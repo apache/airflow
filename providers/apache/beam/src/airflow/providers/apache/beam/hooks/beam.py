@@ -235,7 +235,7 @@ def run_beam_command(
 
     # Corner case: check if more output was created between the last read and the process termination
     for readable_fd in reads:
-        process_fd(
+        on_dataflow_job_id_found_callback_called = process_fd(
             proc,
             readable_fd,
             log,
