@@ -36,6 +36,7 @@ from airflow._shared.observability.metrics import stats
 from airflow.callbacks.callback_requests import (
     CallbackRequest,
     DagCallbackRequest,
+    DagSkippedIntervalsCallbackRequest,
     EmailRequest,
     TaskCallbackRequest,
 )
@@ -469,6 +470,10 @@ def _execute_callbacks(
                     _execute_dag_callbacks(
                         dagbag, request, log, team_name=team_name, before_execute=start_request
                     )
+                elif isinstance(request, DagSkippedIntervalsCallbackRequest):
+                    _execute_dag_skipped_intervals_callback(
+                        dagbag, request, log, team_name=team_name, before_execute=start_request
+                    )
                 elif isinstance(request, EmailRequest):
                     _execute_email_callbacks(dagbag, request, log, before_execute=start_request)
         except Exception as error:
@@ -537,6 +542,48 @@ def _execute_dag_callbacks(
             "failure" if request.is_failure_callback else "success",
             dag_id=request.dag_id,
         )
+        try:
+            callback(context)
+        except Exception:
+            log.exception("Callback failed", dag_id=request.dag_id)
+            stats.incr(
+                "dag.callback_exceptions",
+                tags=prune_dict({"dag_id": request.dag_id, "team_name": team_name}),
+            )
+
+
+def _execute_dag_skipped_intervals_callback(
+    dagbag: DagBag,
+    request: DagSkippedIntervalsCallbackRequest,
+    log: FilteringBoundLogger,
+    *,
+    team_name: str | None = None,
+    before_execute: Callable[[], None] | None = None,
+) -> None:
+    from airflow._shared.timezones import timezone
+    from airflow.timetables.base import DataInterval
+
+    dag, _ = _get_dag_with_task(dagbag, request.dag_id)
+    callbacks = dag.on_skipped_intervals_callback
+    if not callbacks:
+        log.warning("Skipped intervals callback requested, but dag didn't have any", dag_id=request.dag_id)
+        return
+
+    callbacks = callbacks if isinstance(callbacks, list) else [callbacks]
+    skipped_intervals = [
+        DataInterval(start=timezone.coerce_datetime(start), end=timezone.coerce_datetime(end))
+        for start, end in request.skipped_intervals
+    ]
+    context: Context = {  # type: ignore[typeddict-unknown-key]
+        "dag": dag,
+        "reason": "skipped_intervals",
+        "skipped_intervals": skipped_intervals,
+    }
+
+    if before_execute is not None:
+        before_execute()
+    for callback in callbacks:
+        log.info("Executing on_skipped_intervals_callback", dag_id=request.dag_id)
         try:
             callback(context)
         except Exception:
