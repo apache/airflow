@@ -61,8 +61,8 @@ from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
     DagCallbackRequest,
     DagRunContext,
-    EmailRequest,
     DagSkippedIntervalsCallbackRequest,
+    EmailRequest,
     TaskCallbackRequest,
 )
 from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
@@ -15124,6 +15124,7 @@ class TestSchedulerJob:
         mock_send_callback.assert_called_once()
         request = mock_send_callback.call_args.args[0]
         assert isinstance(request, DagSkippedIntervalsCallbackRequest)
+
 
 @pytest.mark.non_db_test_override
 @pytest.mark.parametrize("state", sorted(TI_METRIC_STATES))
