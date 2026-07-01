@@ -43,6 +43,10 @@ import pendulum
 import psutil
 import pytest
 import time_machine
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 from sqlalchemy import Delete, delete, event as sa_event, false, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
@@ -52,6 +56,7 @@ from sqlalchemy.sql import Subquery, visitors
 from airflow import settings
 from airflow._shared.logging.types import Logger
 from airflow._shared.module_loading import qualname
+from airflow._shared.observability import traces
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.metrics.metrics_registry import MetricsRegistry
 from airflow._shared.timezones import timezone
@@ -2794,6 +2799,54 @@ class TestSchedulerJob:
         assert pools["a"]["scheduled"] == 0
         assert pools["a"]["open"] == 3
         assert pools["a"]["running"] == 1
+
+    @mock.patch(
+        "airflow.models.pool.Pool.slots_stats",
+        autospec=True,
+        side_effect=OperationalError("lock", params=None, orig=RuntimeError("55P03")),
+    )
+    def test_lost_critical_section_lock_does_not_fail_the_debug_spans(
+        self, mock_slots_stats, session, monkeypatch
+    ):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+        monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with pytest.raises(OperationalError):
+            self.job_runner._critical_section_queue_task_instances(session=session)
+
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        for name in ("scheduler._acquire_pool_capacity", "scheduler._critical_section_queue_task_instances"):
+            assert spans[name].status.status_code is StatusCode.UNSET
+        assert spans["scheduler._acquire_pool_capacity"].events == ()
+        assert [event.name for event in spans["scheduler._critical_section_queue_task_instances"].events] == [
+            "airflow.scheduler.lock_not_acquired"
+        ]
+
+    @pytest.mark.parametrize(
+        ("parallelism", "expected_events"),
+        [
+            pytest.param(32, ["airflow.scheduler.lock_acquired"], id="lock_taken"),
+            pytest.param(0, [], id="no_free_slots_so_no_lock_attempt"),
+        ],
+    )
+    def test_critical_section_lock_acquired_event(self, parallelism, expected_events, session, monkeypatch):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+        monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._parallelism = parallelism
+
+        self.job_runner._critical_section_queue_task_instances(session=session)
+
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        span = spans["scheduler._critical_section_queue_task_instances"]
+        assert [event.name for event in span.events] == expected_events
 
     def test_find_executable_task_instances_pool(self, dag_maker):
         dag_id = "SchedulerJobTest.test_find_executable_task_instances_pool"

@@ -115,6 +115,7 @@ from airflow.models.task_coordinates import (
     LOOP_GATE_OPERATOR,
     TaskCoordinateResolver,
     build_coordinate_filters,
+    get_coordinate_span_attributes,
     get_public_region,
     public_map_index_expression,
 )
@@ -970,14 +971,10 @@ def _emit_task_span(ti, state, *, resolver: TaskCoordinateResolver):
             "airflow.task_id": ti.task_id,
             "airflow.dag_run.run_id": ti.run_id,
             "airflow.task_instance.try_number": ti.try_number,
-            "airflow.task_instance.map_index": map_index,
             "airflow.task_instance.state": state,
             "airflow.task_instance.id": str(ti.id),
+            **get_coordinate_span_attributes(ti, public_map_index=map_index),
         }
-        region_id, region_index = get_public_region(ti.region_id, ti.region_index)
-        if region_id is not None and region_index is not None:
-            attributes["airflow.task_instance.region_id"] = str(region_id)
-            attributes["airflow.task_instance.region_index"] = region_index
         span.set_attributes(attributes)
         status_code = StatusCode.OK if state == TaskInstanceState.SUCCESS else StatusCode.ERROR
         span.set_status(status_code)

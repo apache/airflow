@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
@@ -28,10 +30,11 @@ from airflow.executors.workloads.base import BundleInfo
 from airflow.executors.workloads.task import ExecuteTask
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
-from airflow.models.dynamic_region import AmbiguousProducerError, DynamicRegion
+from airflow.models.dynamic_region import SENTINEL_REGION_ID, AmbiguousProducerError, DynamicRegion
 from airflow.models.task_coordinates import (
     TaskCoordinateResolver,
     build_coordinate_filters,
+    get_coordinate_span_attributes,
     get_public_map_index,
     is_plain_expansion,
 )
@@ -715,3 +718,40 @@ def test_selected_mapped_producers_match_resolved_producers(mapped_run, session)
         resolved = {ti.id for ti in resolver.resolve(**arguments)}
         assert set(session.scalars(resolver.select_producer_ids(**arguments))) == resolved
         assert resolved
+
+
+_REGION_ID = UUID("0199a8f0-0000-7000-8000-000000000001")
+
+
+@pytest.mark.parametrize(
+    ("region_id", "public_map_index", "expected_attributes"),
+    [
+        pytest.param(SENTINEL_REGION_ID, None, {"airflow.task_instance.map_index": 2}, id="no_region"),
+        pytest.param(
+            SENTINEL_REGION_ID, 5, {"airflow.task_instance.map_index": 5}, id="no_region_with_map_index"
+        ),
+        pytest.param(
+            _REGION_ID,
+            None,
+            {"airflow.task_instance.region_id": str(_REGION_ID), "airflow.task_instance.region_index": 2},
+            id="in_region",
+        ),
+        pytest.param(
+            _REGION_ID,
+            -1,
+            {
+                "airflow.task_instance.region_id": str(_REGION_ID),
+                "airflow.task_instance.region_index": 2,
+                "airflow.task_instance.map_index": -1,
+            },
+            id="in_region_with_map_index",
+        ),
+    ],
+)
+def test_get_coordinate_span_attributes(region_id, public_map_index: int, expected_attributes):
+    task_instance = SimpleNamespace(region_id=region_id, region_index=2)
+
+    assert (
+        get_coordinate_span_attributes(task_instance, public_map_index=public_map_index)
+        == expected_attributes
+    )
