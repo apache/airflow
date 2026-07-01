@@ -43,8 +43,6 @@ from integration.performance.code_under_test import (
     run_airflow,
 )
 from tests_common.test_utils.integration_setup import (
-    OTEL_COLLECTOR_HOST,
-    OTEL_COLLECTOR_PORT,
     ProgressReporter,
     build_testing_bundle_config,
     compute_usable_cpu_count,
@@ -56,6 +54,10 @@ from tests_common.test_utils.integration_setup import (
     start_processes,
     terminate_processes,
     wait_for_dag_runs,
+)
+from tests_common.test_utils.otel.collector_utils import (
+    OTEL_COLLECTOR_HOST,
+    OTEL_COLLECTOR_PORT,
     wait_for_otel_collector,
 )
 

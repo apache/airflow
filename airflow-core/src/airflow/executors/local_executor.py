@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from airflow.configuration import conf
 from airflow.executors.base_executor import BaseExecutor, get_execution_api_server_url
 from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.types import state_class_for_key
@@ -76,6 +77,13 @@ def _run_worker(
     team_conf,
 ):
     import signal
+
+    if conf.getboolean("traces", "otel_on", fallback=False):
+        from opentelemetry import context as otel_context
+
+        # A forked worker inherits the trace context of its parent process,
+        # which must not become the parent of what the worker sends or starts.
+        otel_context.attach(otel_context.Context())
 
     # Ignore ctrl-c in this process -- we don't want to kill _this_ one. we let tasks run to completion
     signal.signal(signal.SIGINT, signal.SIG_IGN)

@@ -198,6 +198,26 @@ def get_public_region(region_id: UUID, region_index: int) -> tuple[UUID | None, 
     return region_id, region_index
 
 
+def get_coordinate_span_attributes(
+    task_instance: TaskCoordinate, *, public_map_index: int | None = None
+) -> dict[str, str | int]:
+    """Build the span attributes for the map index and the region of a task instance."""
+    attributes: dict[str, str | int] = {}
+    # The public map index of a task instance in a region needs a query, so it is set only when given.
+    if public_map_index is not None:
+        attributes["airflow.task_instance.map_index"] = public_map_index
+
+    region_id, region_index = get_public_region(task_instance.region_id, task_instance.region_index)
+    if region_id is not None and region_index is not None:
+        attributes["airflow.task_instance.region_id"] = str(region_id)
+        attributes["airflow.task_instance.region_index"] = region_index
+    else:
+        # Outside a region the stored region index is the public map index.
+        attributes.setdefault("airflow.task_instance.map_index", task_instance.region_index)
+
+    return attributes
+
+
 def build_coordinate_filters(
     model, *, map_index: int | None, region_id: UUID | None = None, region_index: int | None = None
 ) -> list[ColumnElement[bool]]:

@@ -43,6 +43,10 @@ import pendulum
 import psutil
 import pytest
 import time_machine
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 from sqlalchemy import Delete, delete, event as sa_event, false, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
@@ -52,6 +56,7 @@ from sqlalchemy.sql import Subquery, visitors
 from airflow import settings
 from airflow._shared.logging.types import Logger
 from airflow._shared.module_loading import qualname
+from airflow._shared.observability import traces
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.metrics.metrics_registry import MetricsRegistry
 from airflow._shared.timezones import timezone
@@ -115,7 +120,7 @@ from airflow.models.dag import DagModel, get_last_dagrun, infer_automated_data_i
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import CachedDBDagBag
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, debug_trace_loop_totals
 from airflow.models.dagwarning import DagWarning
 from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.deadline import Deadline
@@ -2794,6 +2799,119 @@ class TestSchedulerJob:
         assert pools["a"]["scheduled"] == 0
         assert pools["a"]["open"] == 3
         assert pools["a"]["running"] == 1
+
+    @mock.patch(
+        "airflow.models.pool.Pool.slots_stats",
+        autospec=True,
+        side_effect=OperationalError("lock", params=None, orig=RuntimeError("55P03")),
+    )
+    def test_lost_critical_section_lock_does_not_fail_the_debug_spans(
+        self, mock_slots_stats, session, monkeypatch
+    ):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+        monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with pytest.raises(OperationalError):
+            self.job_runner._critical_section_queue_task_instances(session=session)
+
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        for name in ("scheduler._acquire_pool_capacity", "scheduler._critical_section_queue_task_instances"):
+            assert spans[name].status.status_code is StatusCode.UNSET
+        assert spans["scheduler._acquire_pool_capacity"].events == ()
+        assert [event.name for event in spans["scheduler._critical_section_queue_task_instances"].events] == [
+            "airflow.scheduler.lock_not_acquired"
+        ]
+
+    @pytest.mark.parametrize(
+        ("parallelism", "expected_events"),
+        [
+            pytest.param(32, ["airflow.scheduler.lock_acquired"], id="lock_taken"),
+            pytest.param(0, [], id="no_free_slots_so_no_lock_attempt"),
+        ],
+    )
+    def test_critical_section_lock_acquired_event(self, parallelism, expected_events, session, monkeypatch):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+        monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._parallelism = parallelism
+
+        self.job_runner._critical_section_queue_task_instances(session=session)
+
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        span = spans["scheduler._critical_section_queue_task_instances"]
+        assert [event.name for event in span.events] == expected_events
+
+    @pytest.mark.parametrize(
+        ("added_totals", "expected_attributes"),
+        [
+            pytest.param(
+                {},
+                {
+                    "airflow.scheduler.num_dag_runs_examined": 0,
+                    "airflow.scheduler.num_dep_checks": 0,
+                    "airflow.scheduler.num_ready_tis": 0,
+                },
+                id="nothing_examined",
+            ),
+            pytest.param(
+                {
+                    "airflow.scheduler.num_dag_runs_examined": 2,
+                    "airflow.scheduler.num_dep_checks": 7,
+                    "airflow.scheduler.num_ready_tis": 3,
+                },
+                {
+                    "airflow.scheduler.num_dag_runs_examined": 2,
+                    "airflow.scheduler.num_dep_checks": 7,
+                    "airflow.scheduler.num_ready_tis": 3,
+                },
+                id="runs_examined",
+            ),
+        ],
+    )
+    def test_scheduler_loop_debug_span_has_the_loop_summary(
+        self, added_totals, expected_attributes, monkeypatch
+    ):
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+        monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+
+        def do_scheduling(job_runner, session):
+            for name, value in added_totals.items():
+                debug_trace_loop_totals[name] += value
+            return 0
+
+        monkeypatch.setattr(SchedulerJobRunner, "_do_scheduling", do_scheduling)
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        loop_span = next(s for s in exporter.get_finished_spans() if s.name == "scheduler.scheduler_loop")
+        assert expected_attributes.items() <= dict(loop_span.attributes).items()
+        assert debug_trace_loop_totals == {}
+
+    def test_do_scheduling_counts_the_examined_dag_runs_for_the_loop_summary(self, dag_maker, session):
+        with dag_maker(schedule=None, session=session):
+            EmptyOperator(task_id="task")
+        dag_maker.create_dagrun(state=DagRunState.RUNNING)
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        debug_trace_loop_totals.clear()
+
+        self.job_runner._do_scheduling(session)
+
+        assert debug_trace_loop_totals["airflow.scheduler.num_dag_runs_examined"] == 1
 
     def test_find_executable_task_instances_pool(self, dag_maker):
         dag_id = "SchedulerJobTest.test_find_executable_task_instances_pool"

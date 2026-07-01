@@ -21,6 +21,7 @@ import itertools
 import logging
 import os
 import re
+import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -79,8 +80,12 @@ from airflow._shared.observability.traces import (
     DAGRUN_PARENT_TRACE_CONTEXT_KEY,
     TASK_SPAN_DETAIL_LEVEL_KEY,
     TRACE_SAMPLED_KEY,
+    add_debug_span_event,
+    is_debug_traces_on,
     new_dagrun_trace_carrier,
     override_ids,
+    set_debug_span_attributes,
+    start_debug_span,
 )
 from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import DagCallbackRequest, DagRunContext
@@ -146,6 +151,16 @@ if TYPE_CHECKING:
 RUN_ID_REGEX = r"^(?:manual|scheduled|asset_triggered)__(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00)$"
 
 log = structlog.get_logger(__name__)
+
+# With the debug traces on, a dependency check gets its own span only when it takes
+# longer than this threshold, in seconds. This check is enforced to avoid having traces
+# that are too big for the tracing backends.
+_SLOW_DEP_CHECK_SPAN_THRESHOLD = 0.05
+_MAX_TASKS_IN_DEP_CHECK_EVENTS = 10
+
+# Totals of one scheduler loop iteration, for its debug span. The scheduler loop sets the starting values,
+# sets the totals on its root span at the end of the iteration and clears them.
+debug_trace_loop_totals: defaultdict[str, int] = defaultdict(int)
 
 tracer = trace.get_tracer(__name__)
 
@@ -1082,6 +1097,7 @@ class DagRun(Base, LoggingMixin):
     ) -> Sequence[Row[Any]]: ...
 
     @staticmethod
+    @start_debug_span("dagrun.fetch_task_instances")
     @provide_session
     def fetch_task_instances(
         dag_id: str | None = None,
@@ -1387,6 +1403,7 @@ class DagRun(Base, LoggingMixin):
             span.end()
 
     @provide_session
+    @start_debug_span("dagrun.update_state")
     def update_state(
         self, *, session: Session = NEW_SESSION, execute_callbacks: bool = True
     ) -> tuple[list[TI], DagCallbackRequest | None]:
@@ -1574,8 +1591,18 @@ class DagRun(Base, LoggingMixin):
         session.merge(self)
         # We do not flush here for performance reasons(It increases queries count by +20)
 
+        set_debug_span_attributes(
+            {
+                "airflow.dag_id": self.dag_id,
+                "airflow.dag_run.run_id": self.run_id,
+                "airflow.dag_run.state": str(self.state),
+                "airflow.dag_run.num_schedulable_tis": len(schedulable_tis),
+            }
+        )
+
         return schedulable_tis, callback
 
+    @start_debug_span("dagrun.task_instance_scheduling_decisions")
     @provide_session
     def task_instance_scheduling_decisions(self, *, session: Session = NEW_SESSION) -> TISchedulingDecision:
         # Fetch finished task instances as lightweight read-only rows and only the
@@ -1678,6 +1705,16 @@ class DagRun(Base, LoggingMixin):
             changed_tis = False
 
         tis: list[SchedulingTI] = [*unfinished_tis, *finished_tis]
+
+        set_debug_span_attributes(
+            {
+                "airflow.dag_run.num_tis": len(tis),
+                "airflow.dag_run.num_schedulable_tis": len(schedulable_tis),
+                "airflow.dag_run.num_unfinished_tis": len(unfinished_tis),
+                "airflow.dag_run.num_finished_tis": len(finished_tis),
+            }
+        )
+
         return TISchedulingDecision(
             tis=tis,
             schedulable_tis=schedulable_tis,
@@ -1877,6 +1914,7 @@ class DagRun(Base, LoggingMixin):
                     ),
                 )
 
+    @start_debug_span("dagrun._get_ready_tis")
     def _get_ready_tis(
         self,
         schedulable_tis: list[TI],
@@ -1893,11 +1931,33 @@ class DagRun(Base, LoggingMixin):
         # If we expand TIs, we need a new list so that we iterate over them too. (We can't alter
         # `schedulable_tis` in place and have the `for` loop pick them up
         additional_tis: list[TI] = []
+        debug_traces_on = is_debug_traces_on()
         dep_context = DepContext(
             flag_upstream_failed=True,
             ignore_unmapped_tasks=True,  # Ignore this Dep, as we will expand it if we can.
             finished_tis=finished_tis,
+            dep_timings={} if debug_traces_on else None,
         )
+        # Per task id: [number of checks, total seconds, slowest check in seconds]
+        check_timings: dict[str, list] = {}
+
+        def _record_dependency_check(ti: TI, duration: float) -> None:
+            timing = check_timings.setdefault(ti.task_id, [0, 0.0, 0.0])
+            timing[0] += 1
+            timing[1] += duration
+            timing[2] = max(timing[2], duration)
+            if duration >= _SLOW_DEP_CHECK_SPAN_THRESHOLD:
+                end_time = time.time_ns()
+                with start_debug_span(
+                    "dagrun.resolve_dependencies_for_ti",
+                    start_time=end_time - int(duration * 1e9),
+                    attributes={
+                        "airflow.task_id": ti.task_id,
+                        **get_coordinate_span_attributes(ti),
+                    },
+                    end_on_exit=False,
+                ) as span:
+                    span.end(end_time=end_time)
 
         def _expand_mapped_task_if_needed(ti: TI) -> Iterable[TI] | None:
             """
@@ -1929,79 +1989,118 @@ class DagRun(Base, LoggingMixin):
                 return expanded_tis
             return ()
 
+        from airflow.models.task_coordinates import get_coordinate_span_attributes
+
         # Check dependencies.
         expansion_happened = False
         # (task id, region id) pairs for which _revise_map_indexes_if_mapped was already done
         revised_expansion_keys: set[tuple[str, UUID]] = set()
         now = timezone.utcnow()
         for schedulable in itertools.chain(schedulable_tis, additional_tis):
-            if TYPE_CHECKING:
-                assert isinstance(schedulable.task, Operator)
-            old_state = schedulable.state
-            if old_state == TaskInstanceState.UP_FOR_RETRY:
-                # Worker-reported retries arrive without one; storing it spares later passes the
-                # previous-attempt lookup.
-                if schedulable.retry_at is None:
-                    schedulable.retry_at = schedulable.next_retry_datetime()
-                # Not due yet, so no dependency of it can pass; _are_premature_tis still counts it
-                # as runnable when the run looks for a deadlock.
-                if schedulable.retry_at >= now:
+            check_start = time.monotonic() if debug_traces_on else 0.0
+            try:
+                if TYPE_CHECKING:
+                    assert isinstance(schedulable.task, Operator)
+                old_state = schedulable.state
+                if old_state == TaskInstanceState.UP_FOR_RETRY:
+                    # Worker-reported retries arrive without one; storing it spares later passes the
+                    # previous-attempt lookup.
+                    if schedulable.retry_at is None:
+                        schedulable.retry_at = schedulable.next_retry_datetime()
+                    # Not due yet, so no dependency of it can pass; _are_premature_tis still counts it
+                    # as runnable when the run looks for a deadlock.
+                    if schedulable.retry_at >= now:
+                        continue
+                if not schedulable.are_dependencies_met(session=session, dep_context=dep_context):
+                    not_ready.append((schedulable, old_state))
                     continue
-            if not schedulable.are_dependencies_met(session=session, dep_context=dep_context):
-                not_ready.append((schedulable, old_state))
-                continue
-            # If schedulable is not yet expanded, try doing it now. This is
-            # called in two places: First and ideally in the mini scheduler at
-            # the end of LocalTaskJob, and then as an "expansion of last resort"
-            # in the scheduler to ensure that the mapped task is correctly
-            # expanded before executed. Also see _revise_map_indexes_if_mapped
-            # docstring for additional information.
-            new_tis = None
-            if schedulable.region_index < 0:
-                new_tis = _expand_mapped_task_if_needed(schedulable)
-                if new_tis is not None:
-                    additional_tis.extend(new_tis)
-                    expansion_happened = True
-                    # Expansion changes a mapped task's instance count, which invalidates the
-                    # trigger-rule upstream-count memo on this DepContext (a downstream evaluated
-                    # later in this same pass must see the post-expansion count).
-                    dep_context.invalidate_upstream_task_id_counts()
-            if new_tis is None and schedulable.state in SCHEDULEABLE_STATES:
-                # It's enough to revise map index once per task and region,
-                # checking the map index for each mapped task significantly slows down scheduling
-                expansion_key = (schedulable.task.task_id, schedulable.region_id)
-                if expansion_key not in revised_expansion_keys:
-                    revised_tis, removed_indexes = self._revise_map_indexes_if_mapped(
-                        schedulable,
-                        session=session,
-                    )
-                    if removed_indexes:
-                        # Mirror the bulk UPDATE onto the frozen views, as the session does for ORM rows.
-                        for i, fti in enumerate(finished_tis):
-                            if (
-                                isinstance(fti, FinishedTI)
-                                and fti.task_id == schedulable.task_id
-                                and fti.region_id == schedulable.region_id
-                                and fti.region_index in removed_indexes
-                            ):
-                                finished_tis[i] = replace(fti, state=TaskInstanceState.REMOVED)
-                    ready_tis.extend(revised_tis)
-                    revised_expansion_keys.add(expansion_key)
-                    if revised_tis:
-                        # Revising a mapped task can add new instances, growing its instance count
-                        # the same way expansion does. Drop the upstream-count memo so a downstream
-                        # evaluated later in this pass recomputes it instead of reading a stale value.
+                # If schedulable is not yet expanded, try doing it now. This is
+                # called in two places: First and ideally in the mini scheduler at
+                # the end of LocalTaskJob, and then as an "expansion of last resort"
+                # in the scheduler to ensure that the mapped task is correctly
+                # expanded before executed. Also see _revise_map_indexes_if_mapped
+                # docstring for additional information.
+                new_tis = None
+                if schedulable.region_index < 0:
+                    new_tis = _expand_mapped_task_if_needed(schedulable)
+                    if new_tis is not None:
+                        additional_tis.extend(new_tis)
+                        expansion_happened = True
+                        # Expansion changes a mapped task's instance count, which invalidates the
+                        # trigger-rule upstream-count memo on this DepContext (a downstream evaluated
+                        # later in this same pass must see the post-expansion count).
                         dep_context.invalidate_upstream_task_id_counts()
+                if new_tis is None and schedulable.state in SCHEDULEABLE_STATES:
+                    # It's enough to revise map index once per task and region,
+                    # checking the map index for each mapped task significantly slows down scheduling
+                    expansion_key = (schedulable.task.task_id, schedulable.region_id)
+                    if expansion_key not in revised_expansion_keys:
+                        revised_tis, removed_indexes = self._revise_map_indexes_if_mapped(
+                            schedulable,
+                            session=session,
+                        )
+                        if removed_indexes:
+                            # Mirror the bulk UPDATE onto the frozen views, as the session does for ORM rows.
+                            for i, fti in enumerate(finished_tis):
+                                if (
+                                    isinstance(fti, FinishedTI)
+                                    and fti.task_id == schedulable.task_id
+                                    and fti.region_id == schedulable.region_id
+                                    and fti.region_index in removed_indexes
+                                ):
+                                    finished_tis[i] = replace(fti, state=TaskInstanceState.REMOVED)
+                        ready_tis.extend(revised_tis)
+                        revised_expansion_keys.add(expansion_key)
+                        if revised_tis:
+                            # Revising a mapped task can add new instances, growing its instance count
+                            # the same way expansion does. Drop the upstream-count memo so a downstream
+                            # evaluated later in this pass recomputes it instead of reading a stale value.
+                            dep_context.invalidate_upstream_task_id_counts()
 
-                # _revise_map_indexes_if_mapped might mark the current task as REMOVED
-                # after calculating mapped task length, so we need to re-check
-                # the task state to ensure it's still schedulable
-                if schedulable.state in SCHEDULEABLE_STATES:
-                    ready_tis.append(schedulable)
+                    # _revise_map_indexes_if_mapped might mark the current task as REMOVED
+                    # after calculating mapped task length, so we need to re-check
+                    # the task state to ensure it's still schedulable
+                    if schedulable.state in SCHEDULEABLE_STATES:
+                        ready_tis.append(schedulable)
+            finally:
+                if debug_traces_on:
+                    _record_dependency_check(schedulable, time.monotonic() - check_start)
 
         # The dependency checks change states through these objects (set_state merges and flushes), so a check
         # that changes states with a bulk UPDATE must also update these objects.
         changed_tis = any(ti.state != old_state for ti, old_state in not_ready)
+
+        if debug_traces_on:
+            num_dep_checks = len(schedulable_tis) + len(additional_tis)
+            set_debug_span_attributes(
+                {
+                    "airflow.dag_run.num_ready_tis": len(ready_tis),
+                    "airflow.dag_run.num_dep_checks": num_dep_checks,
+                }
+            )
+            # The dict entries are set as attributes in the root span of the scheduler loop.
+            debug_trace_loop_totals["airflow.scheduler.num_ready_tis"] += len(ready_tis)
+            debug_trace_loop_totals["airflow.scheduler.num_dep_checks"] += num_dep_checks
+            slowest_tasks = sorted(check_timings.items(), key=lambda item: item[1][1], reverse=True)
+            for task_id, (count, total, slowest) in slowest_tasks[:_MAX_TASKS_IN_DEP_CHECK_EVENTS]:
+                add_debug_span_event(
+                    "airflow.dag_run.dep_checks.task",
+                    {
+                        "airflow.task_id": task_id,
+                        "airflow.dep_checks.count": count,
+                        "airflow.dep_checks.total_ms": round(total * 1000, 3),
+                        "airflow.dep_checks.max_ms": round(slowest * 1000, 3),
+                    },
+                )
+            for dep_name, (count, total) in (dep_context.dep_timings or {}).items():
+                add_debug_span_event(
+                    "airflow.dag_run.dep_checks.dep",
+                    {
+                        "airflow.dep.name": dep_name,
+                        "airflow.dep_checks.count": count,
+                        "airflow.dep_checks.total_ms": round(total * 1000, 3),
+                    },
+                )
 
         return ready_tis, changed_tis, expansion_happened
 
@@ -2839,6 +2938,7 @@ class DagRun(Base, LoggingMixin):
             ).all()
         )
 
+    @start_debug_span("dagrun.schedule_tis")
     @provide_session
     def schedule_tis(
         self,
@@ -2971,6 +3071,8 @@ class DagRun(Base, LoggingMixin):
                     )
                 )
                 count += getattr(result, "rowcount", 0)
+
+        set_debug_span_attributes({"airflow.dag_run.num_scheduled_tis": count})
 
         return count
 

@@ -119,6 +119,11 @@ class DepContext:
     )
     coordinate_resolvers: dict[Session, TaskCoordinateResolver] = attr.ib(factory=dict, repr=False)
     dynamic_dags: dict[int, bool] = attr.ib(factory=dict, repr=False)
+    dep_timings: dict[str, list] | None = attr.ib(default=None, repr=False)
+    """
+    When set, the evaluations of each dep class are timed into it as
+    ``{dep name: [number of evaluations, total seconds]}``.
+    """
 
     def has_regions(self, ti: TaskInstance, *, session: Session) -> bool:
         from airflow.models.dynamic_region import DynamicRegion
