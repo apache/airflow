@@ -33,13 +33,45 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
 from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 from opentelemetry.sdk.trace.sampling import Decision
-from opentelemetry.trace import NonRecordingSpan, Span, SpanContext, TraceFlags, TraceState
+from opentelemetry.trace import INVALID_SPAN, NonRecordingSpan, Span, SpanContext, TraceFlags, TraceState
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
     from configparser import ConfigParser
+
+    from opentelemetry.util.types import AttributeValue
 log = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
+
+_otel_debug_traces_on = False
+
+
+@contextmanager
+def start_debug_span(name: str, **kwargs) -> Iterator[Span]:
+    """
+    Start a current span if the ``[traces] otel_debug_traces_on`` flag is enabled.
+
+    Usable as a context manager or as a decorator.
+    When the flag is disabled, a non-recording span is yielded.
+    """
+    if not _otel_debug_traces_on:
+        yield INVALID_SPAN
+        return
+    with tracer.start_as_current_span(name, **kwargs) as span:
+        yield span
+
+
+def set_debug_span_attributes(attributes: Mapping[str, AttributeValue]) -> None:
+    """
+    Set attributes on the current span if the ``[traces] otel_debug_traces_on`` flag is enabled.
+
+    If the flag is off and no debug span was started, there might be a current span available
+    that will belong to another trace.
+    """
+    if _otel_debug_traces_on:
+        trace.get_current_span().set_attributes(attributes)
+
 
 OVERRIDE_SPAN_ID_KEY = context.create_key("override_span_id")
 OVERRIDE_TRACE_ID_KEY = context.create_key("override_trace_id")
@@ -110,7 +142,8 @@ def new_dagrun_trace_carrier(
     else:
         trace_id = gen.generate_trace_id()
         parent_trace_state = None
-        sampler_parent_context = None
+        # Use an empty context so that it becomes root.
+        sampler_parent_context = context.Context()
 
     if force_sampled is not None:
         sampled = force_sampled
@@ -120,7 +153,7 @@ def new_dagrun_trace_carrier(
         sampler = getattr(provider, "sampler", None)
         if sampler is not None:
             result = sampler.should_sample(
-                parent_context=sampler_parent_context,  # None => root decision; else inherit parent
+                parent_context=sampler_parent_context,  # empty => root decision; else inherit parent
                 trace_id=trace_id,
                 name="dag_run",
                 attributes=attributes or {},
@@ -159,7 +192,9 @@ def new_dagrun_trace_carrier(
 
 def new_task_run_carrier(dag_run_context_carrier):
     parent_context = (
-        TraceContextTextMapPropagator().extract(dag_run_context_carrier) if dag_run_context_carrier else None
+        TraceContextTextMapPropagator().extract(dag_run_context_carrier)
+        if dag_run_context_carrier
+        else context.Context()
     )
     span = tracer.start_span("notused", context=parent_context)  # intentionally never closed
     new_ctx = trace.set_span_in_context(span)
@@ -253,9 +288,13 @@ def _load_exporter_from_env() -> SpanExporter:
 
 
 def configure_otel(conf: ConfigParser):
+    global _otel_debug_traces_on
+
     otel_on = conf.getboolean("traces", "otel_on", fallback=False)
     if not otel_on:
         return
+
+    _otel_debug_traces_on = conf.getboolean("traces", "otel_debug_traces_on", fallback=False)
 
     # ideally both endpoint and resource are None here
     # they would only be something other than None if user is using deprecated

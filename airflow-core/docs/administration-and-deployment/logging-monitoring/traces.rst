@@ -87,6 +87,21 @@ Custom spans created this way are automatically nested as children of the Airflo
 task span when tracing is enabled. When tracing is disabled, the no-op tracer provided by
 the OpenTelemetry API is used, so tasks run without any overhead.
 
+Debug traces
+------------
+
+Apart from Dag run traces, there is also the option to export debug traces that can be used
+to identify/diagnose performance issues. They can be enabled like so
+
+.. code-block:: ini
+
+    [traces]
+    otel_on = True
+    otel_debug_traces_on = True
+
+Airflow then exports spans from its internal methods, for example a trace for every iteration of
+the scheduler loop. The option has no effect unless ``otel_on`` is enabled.
+
 Per-run trace controls (run conf)
 ---------------------------------
 

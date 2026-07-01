@@ -58,6 +58,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.sql import expression
 
+from airflow._shared.observability.traces import set_debug_span_attributes, start_debug_span
 from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
@@ -713,6 +714,7 @@ class DagModel(Base):
         return any_deactivated
 
     @classmethod
+    @start_debug_span("dag.dags_needing_dagruns")
     def dags_needing_dagruns(cls, session: Session) -> tuple[Any, dict[str, datetime]]:
         """
         Return (and lock) a list of Dag objects that are due to create a new DagRun.
@@ -852,6 +854,8 @@ class DagModel(Base):
             .order_by(cls.next_dagrun_create_after)
             .limit(cls.NUM_DAGS_PER_DAGRUN_QUERY)
         )
+
+        set_debug_span_attributes({"airflow.dag.asset_triggered_dags": len(triggered_date_by_dag)})
 
         return (
             session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True)),
