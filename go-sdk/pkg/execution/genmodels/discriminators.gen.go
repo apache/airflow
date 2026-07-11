@@ -43,6 +43,7 @@ const (
 	TypeDagResult                   = "DagResult"
 	TypeDagRunResult                = "DagRunResult"
 	TypeDagRunStateResult           = "DagRunStateResult"
+	TypeDagSkippedIntervalsCallbackRequest = "DagSkippedIntervalsCallbackRequest"
 	TypeDeferTask                   = "DeferTask"
 	TypeDeleteAssetStateStoreByName = "DeleteAssetStateStoreByName"
 	TypeDeleteAssetStateStoreByURI  = "DeleteAssetStateStoreByUri"
@@ -182,6 +183,9 @@ func EnsureType(m any) any {
 		return b
 	case DagRunStateResult:
 		b.Type = TypeDagRunStateResult
+		return b
+	case DagSkippedIntervalsCallbackRequest:
+		b.Type = TypeDagSkippedIntervalsCallbackRequest
 		return b
 	case DeferTask:
 		b.Type = TypeDeferTask
