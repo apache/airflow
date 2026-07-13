@@ -22,17 +22,11 @@ import tarfile
 import tempfile
 from abc import abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-import structlog
 
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.sdk import AirflowException
-
-if TYPE_CHECKING:
-    from structlog.typing import FilteringBoundLogger
 
 
 def _require_tar_data_filter() -> None:
@@ -66,21 +60,11 @@ class _S3DagBundleBase(BaseDagBundle):
         self.bucket_name = bucket_name
         # Local path where S3 Dags are downloaded
         self.s3_dags_dir: Path = self.base_dir
-        self._log = self._get_logger()
         self._s3_hook: S3Hook | None = None
 
-    def _log_bindings(self) -> dict[str, str | None]:
+    def _log_context(self) -> dict:
         """Return log context shared by every S3 Dag bundle."""
-        return {
-            "bundle_name": self.name,
-            "version": self.version,
-            "bucket_name": self.bucket_name,
-            "aws_conn_id": self.aws_conn_id,
-        }
-
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with the context common to every S3 Dag bundle."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings())
+        return {"bucket_name": self.bucket_name, "aws_conn_id": self.aws_conn_id}
 
     def _view_url_key(self) -> str:
         return ""
@@ -192,9 +176,9 @@ class S3DagBundle(_S3DagBundleBase):
         self.prefix = prefix
         super().__init__(aws_conn_id=aws_conn_id, bucket_name=bucket_name, **kwargs)
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this prefix bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), prefix=self.prefix)
+    def _log_context(self) -> dict:
+        """Add the prefix to the shared log context."""
+        return {**super()._log_context(), "prefix": self.prefix}
 
     def _view_url_key(self) -> str:
         return self.prefix
@@ -261,9 +245,9 @@ class S3ArchiveDagBundle(_S3DagBundleBase):
         # Keep the Dag tree and its staging dirs under the bundle's own base_dir.
         self.s3_dags_dir = self.base_dir / "dags"
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this archive bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), archive_key=self.archive_key)
+    def _log_context(self) -> dict:
+        """Add the archive key to the shared log context."""
+        return {**super()._log_context(), "archive_key": self.archive_key}
 
     def _view_url_key(self) -> str:
         return self.archive_key
