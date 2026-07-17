@@ -147,6 +147,33 @@ class TestJWTRefreshMiddleware:
         assert '_token=""; HttpOnly; Max-Age=0; Path=/; SameSite=lax' in response.headers["set-cookie"]
         mock_auth_manager.refresh_user.assert_not_called()
 
+    @pytest.mark.parametrize("failing", ["resolve_user", "refresh_user"])
+    def test_unexpected_error_does_not_fail_request(
+        self, failing, mock_resolve_user, mock_auth_manager, caplog
+    ):
+        """
+        A transient error while resolving/refreshing the user (e.g. a dropped DB connection) must not turn
+        the request into a bare 500: the request proceeds without the user and the existing cookie is left
+        untouched so a later request can refresh once the backend recovers.
+        """
+        error = RuntimeError("server closed the connection unexpectedly")
+        if failing == "resolve_user":
+            mock_resolve_user.side_effect = error
+        else:
+            mock_auth_manager.refresh_user.side_effect = error
+        app, seen = _build_app()
+
+        with caplog.at_level("WARNING"):
+            response = TestClient(app, cookies={COOKIE_NAME_JWT_TOKEN: "valid_token"}).get("/api/v2/dags")
+
+        assert response.status_code == 200
+        assert seen["user"] is None
+        assert seen["authenticated_via"] is None
+        # No forced logout: the cookie must not be cleared or rewritten
+        assert "set-cookie" not in response.headers
+        mock_auth_manager.generate_jwt.assert_not_called()
+        assert "proceeding without refresh" in caplog.text
+
     def test_no_refreshed_user(self, mock_resolve_user, mock_auth_manager):
         app, seen = _build_app()
 
