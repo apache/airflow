@@ -155,6 +155,9 @@ class TestJWTRefreshMiddleware:
         A transient error while resolving/refreshing the user (e.g. a dropped DB connection) must not turn
         the request into a bare 500: the request proceeds without the user and the existing cookie is left
         untouched so a later request can refresh once the backend recovers.
+
+        Failing open must not make a genuine bug quieter than the 500 it replaces,
+        so the swallowed exception is logged at ERROR with its traceback.
         """
         error = RuntimeError("server closed the connection unexpectedly")
         if failing == "resolve_user":
@@ -163,7 +166,7 @@ class TestJWTRefreshMiddleware:
             mock_auth_manager.refresh_user.side_effect = error
         app, seen = _build_app()
 
-        with caplog.at_level("WARNING"):
+        with caplog.at_level("ERROR"):
             response = TestClient(app, cookies={COOKIE_NAME_JWT_TOKEN: "valid_token"}).get("/api/v2/dags")
 
         assert response.status_code == 200
@@ -172,7 +175,9 @@ class TestJWTRefreshMiddleware:
         # No forced logout: the cookie must not be cleared or rewritten
         assert "set-cookie" not in response.headers
         mock_auth_manager.generate_jwt.assert_not_called()
-        assert "proceeding without refresh" in caplog.text
+        record = next(r for r in caplog.records if "proceeding without refresh" in r.message)
+        assert record.levelname == "ERROR"
+        assert record.exc_info is not None
 
     def test_no_refreshed_user(self, mock_resolve_user, mock_auth_manager):
         app, seen = _build_app()

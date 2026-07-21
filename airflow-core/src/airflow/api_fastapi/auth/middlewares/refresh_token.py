@@ -97,10 +97,9 @@ class JWTRefreshMiddleware:
             # connection - would surface as a bare 500 for a request that may not even need the refresh.
             # Proceed without injecting the user (the route's own auth dependency revalidates the token)
             # and leave the cookie untouched so a later request can refresh once the backend recovers.
-            log.warning(
-                "Unexpected error refreshing user from JWT token; proceeding without refresh",
-                exc_info=True,
-            )
+            # Logged at ERROR with the traceback: failing open here must not make a genuine bug in the
+            # auth manager quieter than the bare 500 it replaces.
+            log.exception("Unexpected error refreshing user from JWT token; proceeding without refresh")
 
         if session_invalidated or new_user is not None:
             extra_cookies = self.get_extra_cookies(request, new_user)
