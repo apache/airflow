@@ -62,6 +62,7 @@ metadata:
     release: {{ .Release.Name }}
     chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
     heritage: {{ .Release.Service }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "worker") | nindent 4 }}
     {{- with .Values.labels }}
       {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -107,6 +108,7 @@ spec:
         {{- /* Set for every worker set, unlike the immutable spec.selector, so the worker Service can tell
           Celery workers apart from KubernetesExecutor pods, which carry the same labels above. */}}
         worker-set: {{ .Values.workers.celery.name }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "worker") | nindent 8 }}
         {{- if or .Values.labels .Values.workers.celery.labels }}
           {{- mustMerge .Values.workers.celery.labels .Values.labels | toYaml | nindent 8 }}
         {{- end }}
