@@ -62,7 +62,7 @@ class _S3DagBundleBase(BaseDagBundle):
         self.s3_dags_dir: Path = self.base_dir
         self._s3_hook: S3Hook | None = None
 
-    def _log_context(self) -> dict:
+    def _get_log_context(self) -> dict:
         """Return log context shared by every S3 Dag bundle."""
         return {"bucket_name": self.bucket_name, "aws_conn_id": self.aws_conn_id}
 
@@ -176,9 +176,9 @@ class S3DagBundle(_S3DagBundleBase):
         self.prefix = prefix
         super().__init__(aws_conn_id=aws_conn_id, bucket_name=bucket_name, **kwargs)
 
-    def _log_context(self) -> dict:
+    def _get_log_context(self) -> dict:
         """Add the prefix to the shared log context."""
-        return {**super()._log_context(), "prefix": self.prefix}
+        return {**super()._get_log_context(), "prefix": self.prefix}
 
     def _view_url_key(self) -> str:
         return self.prefix
@@ -245,9 +245,9 @@ class S3ArchiveDagBundle(_S3DagBundleBase):
         # Keep the Dag tree and its staging dirs under the bundle's own base_dir.
         self.s3_dags_dir = self.base_dir / "dags"
 
-    def _log_context(self) -> dict:
+    def _get_log_context(self) -> dict:
         """Add the archive key to the shared log context."""
-        return {**super()._log_context(), "archive_key": self.archive_key}
+        return {**super()._get_log_context(), "archive_key": self.archive_key}
 
     def _view_url_key(self) -> str:
         return self.archive_key
