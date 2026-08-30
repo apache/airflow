@@ -296,10 +296,7 @@ export type Msg2 = string | null;
 export type EmailType = "failure" | "retry";
 export type Type16 = "EmailRequest";
 export type CallbackRequests = (
-  | DagCallbackRequest
-  | DagSkippedIntervalsCallbackRequest
-  | TaskCallbackRequest
-  | EmailRequest
+  DagCallbackRequest | DagSkippedIntervalsCallbackRequest | TaskCallbackRequest | EmailRequest
 )[];
 export type CallbacksRequireAck = boolean;
 export type TeamName1 = string | null;
