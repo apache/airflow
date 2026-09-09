@@ -57,11 +57,6 @@ kind: {{ if $persistence }}StatefulSet{{ else }}Deployment{{ end }}
 metadata:
   name: {{ include "airflow.fullname" . }}-worker{{ if ne .Values.workers.celery.name "default" }}-{{ .Values.workers.celery.name }}{{ end }}
   labels:
-    tier: airflow
-    component: worker
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
     {{- include "airflow.standardLabels" (dict "root" . "component" "worker") | nindent 4 }}
     {{- with .Values.labels }}
       {{- toYaml . | nindent 4 }}
@@ -84,9 +79,9 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      tier: airflow
-      component: worker
-      release: {{ .Release.Name }}
+      app.kubernetes.io/part-of: airflow
+      app.kubernetes.io/component: worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
       {{- if ne .Values.workers.celery.name "default" }}
       worker-set: {{ .Values.workers.celery.name }}
       {{- end }}
@@ -102,9 +97,6 @@ spec:
   template:
     metadata:
       labels:
-        tier: airflow
-        component: worker
-        release: {{ .Release.Name }}
         {{- /* Set for every worker set, unlike the immutable spec.selector, so the worker Service can tell
           Celery workers apart from KubernetesExecutor pods, which carry the same labels above. */}}
         worker-set: {{ .Values.workers.celery.name }}
@@ -146,7 +138,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  component: worker
+                  app.kubernetes.io/component: worker
               topologyKey: kubernetes.io/hostname
             weight: 100
         {{- end }}
