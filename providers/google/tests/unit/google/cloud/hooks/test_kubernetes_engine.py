@@ -28,6 +28,7 @@ import kubernetes_asyncio.client
 import pytest
 import pytest_asyncio
 import time_machine
+from aiohttp import ClientResponse
 from google.auth.compute_engine import Credentials
 from google.auth.exceptions import RefreshError
 from google.cloud.container_v1 import ClusterManagerAsyncClient
@@ -36,6 +37,7 @@ from kubernetes_asyncio import client as async_client
 from kubernetes_asyncio.client.rest import RESTResponse
 
 from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermissionError
+from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import API_TIMEOUT
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.kubernetes_engine import (
     GKEAsyncHook,
@@ -573,9 +575,16 @@ class TestGKEKubernetesAsyncHook:
     @mock.patch(GKE_STRING.format("async_client.CoreV1Api.read_namespaced_pod_log"))
     async def test_read_logs(self, read_namespaced_pod_log, get_conn_mock, async_hook, caplog):
         caplog.set_level(logging.INFO)
-        # As logs are read in raw mode, need to mock the response object plus read method
-        response_mock = mock.AsyncMock()
-        response_mock.read.return_value = b"Test string #1\nTest string #2\n"
+
+        # Logs are streamed in raw mode, so the response stands in for an aiohttp ClientResponse:
+        # a MagicMock, since close() is synchronous and iter_chunked returns an async iterator.
+        async def iter_chunked(_chunk_size):
+            yield b"Test string #1\nTest string #2\n"
+
+        response_mock = mock.MagicMock(spec=ClientResponse)
+        response_mock.content.iter_chunked = iter_chunked
+        # A real int: stream_logs range-checks the status, which a MagicMock cannot satisfy.
+        response_mock.status = 200
         self.make_mock_awaitable(read_namespaced_pod_log, result=response_mock)
 
         logs = await async_hook.read_logs(name=POD_NAME, namespace=POD_NAMESPACE)
@@ -587,6 +596,7 @@ class TestGKEKubernetesAsyncHook:
             follow=False,
             timestamps=True,
             _preload_content=False,
+            _request_timeout=(API_TIMEOUT, API_TIMEOUT),
         )
         assert "Test string #1" in logs
         assert "Test string #2" in logs
