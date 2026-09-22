@@ -1170,9 +1170,6 @@ class TestPopenActivitySubprocessClearXComs:
             pytest.param("unreachable", True, "up_for_retry", "Connection refused", id="unreachable-retry"),
         ],
     )
-    # The patch turns off the API client's retry policy, so the case where the API server is
-    # unreachable fails at once instead of after the client's retries and their waits.
-    @patch.object(Client, "_request_with_retry", Client._request_without_retry)
     @patch.object(ActivitySubprocess, "send_msg", autospec=True)
     def test_fails_the_try_without_starting_the_task_when_an_xcom_cannot_be_deleted(
         self,
@@ -1213,7 +1210,9 @@ class TestPopenActivitySubprocessClearXComs:
             what=ti,
             dag_rel_path="bundle",
             bundle_info=FAKE_BUNDLE,
-            client=make_client(transport=httpx2.MockTransport(handle_request)),
+            # A single attempt, so the unreachable API server fails at once instead of after the
+            # client's retries and their waits.
+            client=make_client(transport=httpx2.MockTransport(handle_request), retries=1),
             command=[sys.executable, "-c", _RUNTIME_AWAITING_STARTUP],
             subprocess_logs_to_stdout=False,
         )
@@ -1576,7 +1575,7 @@ class TestPopenActivitySubprocessXComBackend:
         procs: list[_PopenActivitySubprocess] = []
 
         def make(
-            xcom: type[BaseXCom], api: _FakeApi, ti: TaskInstance | None = None
+            xcom: type[BaseXCom], api: _FakeApi, ti: TaskInstance | None = None, **client_kwargs: Any
         ) -> _PopenActivitySubprocess:
             monkeypatch.setattr("airflow.sdk.execution_time.xcom.XCom", xcom)
             ti = ti or _make_ti()
@@ -1588,7 +1587,7 @@ class TestPopenActivitySubprocessXComBackend:
                 process=process,
                 process_log=structlog.get_logger(logger_name="task"),
                 stdin=MagicMock(spec=socket.socket),
-                client=make_client(transport=httpx2.MockTransport(api)),
+                client=make_client(transport=httpx2.MockTransport(api), **client_kwargs),
                 comm_server=MagicMock(spec=socket.socket),
                 logs_server=MagicMock(spec=socket.socket),
             )
@@ -1910,8 +1909,6 @@ class TestPopenActivitySubprocessXComBackend:
             pytest.param(_RefXCom, 500, False, id="read-fails"),
         ],
     )
-    # The patch turns off the API client's retry policy, so the read that fails fails at once.
-    @patch.object(Client, "_request_with_retry", Client._request_without_retry)
     def test_clearing_fails_the_task_when_an_xcom_cannot_be_purged(
         self, make_proc, make_ti_context, captured_logs, xcom, read_status, deleted
     ):
@@ -1920,7 +1917,8 @@ class TestPopenActivitySubprocessXComBackend:
         api = _FakeApi(
             {("GET", _XCOM_PATH): (read_status, {"key": "summary", "value": "ref://task_1/None/summary"})}
         )
-        proc = make_proc(xcom, api)
+        # A single attempt, so the read that fails fails at once.
+        proc = make_proc(xcom, api, retries=1)
         ti_context = make_ti_context().model_copy(update={"xcom_keys_to_clear": ["summary"]})
 
         prepared = proc._prepare_ti_context(proc.ti, ti_context)

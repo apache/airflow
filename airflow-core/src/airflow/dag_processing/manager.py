@@ -2493,7 +2493,15 @@ class DagFileProcessorManager(LoggingMixin):
         from airflow.sdk.api.client import Client
 
         self._api_server = InProcessExecutionAPI()
-        client = Client(base_url=None, token="", dry_run=True, transport=self._api_server.transport)
+        client = Client(
+            base_url=None,
+            token="",
+            dry_run=True,
+            transport=self._api_server.transport,
+            retries=conf.getint("dag_processor", "execution_api_retries"),
+            retry_wait_min=conf.getfloat("dag_processor", "execution_api_retry_wait_min"),
+            retry_wait_max=conf.getfloat("dag_processor", "execution_api_retry_wait_max"),
+        )
         # Mypy is wrong -- the setter accepts a string on the property setter! `URLType = URL | str`
         client.base_url = "http://in-process.invalid./"
         return client
