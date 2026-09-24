@@ -33,6 +33,7 @@ from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
 from airflow.sdk.definitions.dag import DAG
+from airflow.sdk.definitions.iterableoperator import IterableOperator, MappedIterableOperator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.xcom_arg import XComArg
 from airflow.sdk.execution_time.comms import (
@@ -193,6 +194,8 @@ def test_map_unknown_arg_raises():
         pytest.param(lambda partial: partial.expand_kwargs(1), id="expand_kwargs"),
         pytest.param(lambda partial: partial.iterate(file=[1]), id="iterate"),
         pytest.param(lambda partial: partial.iterate_kwargs(1), id="iterate_kwargs"),
+        pytest.param(lambda partial: partial.spread(across=2).iterate(file=[1]), id="spread_iterate"),
+        pytest.param(lambda partial: partial.spread(across=2).iterate_kwargs(1), id="spread_iterate_kwargs"),
     ],
 )
 def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, recwarn):
@@ -204,6 +207,16 @@ def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, r
     gc.collect()
 
     assert not [w for w in recwarn.list if "was never mapped" in str(w.message)]
+
+
+def test_map_spread_across():
+    with DAG("test-dag", schedule=None):
+        iterated = MockOperator.partial(task_id="task_1").iterate(arg1=[1, 2, 3])
+        assert isinstance(iterated, IterableOperator)
+
+        spread = MockOperator.partial(task_id="task_2").spread(across=3).iterate(arg1=[1, 2, 3])
+        assert isinstance(spread, MappedIterableOperator)
+        assert spread.spread_across == 3
 
 
 def test_map_xcom_arg():
