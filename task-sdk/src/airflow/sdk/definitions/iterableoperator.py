@@ -45,9 +45,11 @@ from airflow.sdk.bases.operator import BaseOperator, event_loop
 from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.skipmixin import SkipMixin
 from airflow.sdk.bases.xcom import XComIterable, build_own_coordinate
+from airflow.sdk.definitions._internal.expandinput import SpreadExpandInput
 from airflow.sdk.definitions._internal.fingerprint import InputFingerprint
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.templater import Templater
+from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.param import ParamsDict, process_params
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision
 from airflow.sdk.definitions.xcom_arg import XComArg
@@ -62,7 +64,7 @@ from airflow.sdk.exceptions import (
     DownstreamTasksSkipped,
     TaskDeferred,
 )
-from airflow.sdk.execution_time.context import build_asset_context
+from airflow.sdk.execution_time.context import build_asset_context, context_update_for_unmapped
 from airflow.sdk.execution_time.executor import (
     AsyncAwareExecutor,
     MapInterrupted,
@@ -84,7 +86,6 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions._internal.expandinput import ExpandInput, Resolved
     from airflow.sdk.definitions.context import Context
-    from airflow.sdk.definitions.mappedoperator import MappedOperator
     from airflow.sdk.definitions.retry_policy import RetryPolicy
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
@@ -181,6 +182,65 @@ class IndexedTaskOutcome:
                     f"{indexed_task_name} raised a non-Exception BaseException: "
                     f"{type(self.exception).__name__}: {self.exception}"
                 )
+
+
+def _refuse_what_cannot_be_iterated(operator: MappedOperator) -> None:
+    """
+    Refuse, when the Dag is defined, an operator whose indexed tasks could not do what it does.
+
+    Asked by :class:`IterableOperator` and by :class:`MappedIterableOperator` for ``.spread()``, so
+    both ways of iterating refuse the same operators with the same messages.
+
+    - An operator that can skip downstream tasks: an iteration has no downstream tasks of its own,
+      so ``ShortCircuitOperator``, the branch operators and any other ``SkipMixin`` would skip
+      nothing and let every downstream task run. Checked on the class:
+      ``MappedOperator._can_skip_downstream`` is only derived from ``SkipMixin`` on the classic
+      path, while the ``@task`` path copies a class default that is ``False`` even for
+      ``@task.short_circuit`` and ``@task.branch``.
+    - A sensor in reschedule mode, when the mode is set through ``.partial()`` or ``default_args``.
+      A mode that only shows once the sensor is built (its class's own default, an iterated
+      ``mode``) fails the task when the indexed task reschedules, with the same explanation (see
+      :meth:`IndexedTaskOutcome.fail_fast`).
+    - A stub task: it has no operator code in this process. The task runner hands the whole task
+      instance to a handler of another runtime, bound to the arguments of the task instance, not
+      of an index.
+    """
+    if issubclass(operator.operator_class, SkipMixin):
+        raise TypeError(
+            f"{operator.operator_name} can skip downstream tasks and cannot be iterated: an iteration "
+            f"of {operator.task_id!r} has no downstream tasks of its own, so it would skip nothing and "
+            "every downstream task would run. Use .expand() for it instead."
+        )
+    if (
+        issubclass(operator.operator_class, BaseSensorOperator)
+        and _declared_sensor_mode(operator) == "reschedule"
+    ):
+        raise TypeError(
+            f"{operator.operator_name} cannot be iterated in reschedule mode: an indexed task has no "
+            f"task instance of its own to reschedule, so {operator.task_id!r} would fail once it "
+            "runs. Use mode='poke', or .expand() for a sensor that reschedules."
+        )
+    if operator.is_stub:
+        raise TypeError(
+            f"{operator.operator_name} is a stub task and cannot be iterated: its code runs in another "
+            f"runtime, which gets {operator.task_id!r} as one task instance. Use .expand() for it instead."
+        )
+
+
+def _declared_sensor_mode(operator: MappedOperator) -> Any:
+    """Return the sensor mode set in ``.partial()``, else in the task group's or the Dag's ``default_args``."""
+    if "mode" in operator.partial_kwargs:
+        return operator.partial_kwargs["mode"]
+    task_group, dag = operator.task_group, operator.dag
+    if task_group is not None and "mode" in (task_group.default_args or {}):
+        return task_group.default_args["mode"]
+    return (dag.default_args or {}).get("mode") if dag is not None else None
+
+
+def _iter_upstream_tasks_of(expand_input: ExpandInput) -> Iterator[AbstractOperator]:
+    """Return the upstream tasks whose output ``expand_input`` iterates over."""
+    for operator, _ in XComArg.iter_xcom_references(expand_input):
+        yield operator
 
 
 def keeps_failure_to_its_indexed_task(
@@ -1401,7 +1461,10 @@ class IndexedTaskOutcomes:
             )
         if self.failed:
             raise self._failures.pick_for_runner()
-        if self.total == 0:
+        # A spread instance whose share of a short input is empty is not skipped: the task has
+        # indexed tasks, just not for it, and skipping it would skip an all_success downstream
+        # task. An empty input skips every spread instance in SpreadExpandInput.aresolve.
+        if self.total == 0 and not isinstance(self._operator.expand_input, SpreadExpandInput):
             raise AirflowSkipException("The input to iterate over is empty.")
         if self._first_skip is not None and len(self.skipped) == self.total:
             raise self._first_skip
@@ -2469,36 +2532,7 @@ class IterableOperator(BaseOperator):
     ):
         if operator.get_closest_mapped_task_group() is not None:
             raise NotImplementedError("operator expansion in an expanded task group is not yet supported")
-        # An iteration has no downstream tasks of its own, so ShortCircuitOperator, the branch operators
-        # and any other SkipMixin would skip nothing and let every downstream task run. Checked on the
-        # class: MappedOperator._can_skip_downstream is only derived from SkipMixin on the classic path,
-        # while the @task path copies a class default that is False even for @task.short_circuit and
-        # @task.branch.
-        if issubclass(operator.operator_class, SkipMixin):
-            raise TypeError(
-                f"{operator.operator_name} can skip downstream tasks and cannot be iterated: an iteration "
-                f"of {operator.task_id!r} has no downstream tasks of its own, so it would skip nothing and "
-                "every downstream task would run. Use .expand() for it instead."
-            )
-        # Caught here when the mode is set through .partial() or default_args. A mode that only shows
-        # once the sensor is built (its class's own default, an iterated ``mode``) fails the task
-        # when the indexed task reschedules, with the same explanation (see IndexedTaskOutcome.fail_fast).
-        if (
-            issubclass(operator.operator_class, BaseSensorOperator)
-            and self._declared_sensor_mode(operator) == "reschedule"
-        ):
-            raise TypeError(
-                f"{operator.operator_name} cannot be iterated in reschedule mode: an indexed task has no "
-                f"task instance of its own to reschedule, so {operator.task_id!r} would fail once it "
-                "runs. Use mode='poke', or .expand() for a sensor that reschedules."
-            )
-        # A stub has no operator code in this process: the task runner hands the whole task instance to
-        # a handler of another runtime, bound to the arguments of the task instance, not of an index.
-        if operator.is_stub:
-            raise TypeError(
-                f"{operator.operator_name} is a stub task and cannot be iterated: its code runs in another "
-                f"runtime, which gets {operator.task_id!r} as one task instance. Use .expand() for it instead."
-            )
+        _refuse_what_cannot_be_iterated(operator)
 
         super().__init__(
             **{
@@ -2679,18 +2713,7 @@ class IterableOperator(BaseOperator):
     def iter_expansion_sources(self) -> Iterator[AbstractOperator]:
         # The upstream tasks of the input it iterates. Not reported as mapped dependencies: the
         # iterated task is not mapped, and the scheduler must not count those upstream items.
-        for operator, _ in XComArg.iter_xcom_references(self.expand_input):
-            yield operator
-
-    @staticmethod
-    def _declared_sensor_mode(operator: MappedOperator) -> Any:
-        """Return the sensor mode set in ``.partial()``, else in the task group's or the Dag's ``default_args``."""
-        if "mode" in operator.partial_kwargs:
-            return operator.partial_kwargs["mode"]
-        task_group, dag = operator.task_group, operator.dag
-        if task_group is not None and "mode" in (task_group.default_args or {}):
-            return task_group.default_args["mode"]
-        return (dag.default_args or {}).get("mode") if dag is not None else None
+        return _iter_upstream_tasks_of(self.expand_input)
 
     def _add_outlets(self, outlets: Iterable[Any]) -> None:
         """
@@ -2734,3 +2757,119 @@ class IterableOperator(BaseOperator):
             # Renewed once the run ended, not when it starts (see IterationState): a kill that lands
             # before the run must stop it, and a rerun in the same process must not see that kill.
             self._state = IterationState(self.log)
+
+
+class MappedIterableOperator(MappedOperator):
+    """A thin wrapper around an existing MappedOperator that unmaps an MappedOperator within an IterableOperator."""
+
+    # Shadows MappedOperator's read-only spread_across property (which reads partial_kwargs) so the
+    # instance can hold its own value: the int or XComArg it was built with, replaced by the
+    # resolved int in render_template_fields. partial_kwargs keeps the original, which is what
+    # gets serialized and what the scheduler counts instances from.
+    spread_across: int | XComArg = 0
+
+    def __init__(
+        self,
+        mapped_operator: MappedOperator,
+        expand_input: ExpandInput,
+        spread_across: int | XComArg,
+    ):
+        # Refused when the Dag is defined, not only once an instance builds its IterableOperator.
+        _refuse_what_cannot_be_iterated(mapped_operator)
+        self.delegate = mapped_operator
+        self.delegate.partial_kwargs["spread_across"] = spread_across
+        self.spread_across = spread_across
+        self.expand_input = expand_input
+        self._register_with_dag = True
+        self.__attrs_post_init__()
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return getattr(self.delegate, name)
+
+    def prepare_for_execution(self) -> MappedOperator:
+        return self
+
+    def iter_mapped_dependencies(self) -> Iterator[AbstractOperator]:
+        # The instance count is fixed by spread_across, so no upstream XCom determines this task's
+        # mapping. Reporting one would make the upstream tag its push with the raw item count, which
+        # the API server caps at core.max_map_length: the very limit .spread() exists to sidestep.
+        # A runtime across is not reported either: its upstream is tagged with the integer it
+        # returned by the runner instead (see is_spread_across_source).
+        return iter(())
+
+    def iter_expansion_sources(self) -> Iterator[AbstractOperator]:
+        # What each instance iterates over its share of, which the loop check must see although the
+        # scheduler does not map over it (see iter_mapped_dependencies).
+        return _iter_upstream_tasks_of(self.expand_input)
+
+    @property
+    def multiple_outputs(self) -> bool:
+        # Same contract as IterableOperator; without this __getattr__ would report the wrapped @task's flag.
+        return False
+
+    @property
+    def retries(self) -> int:
+        return self.delegate.retries
+
+    @retries.setter
+    def retries(self, value: int) -> None:
+        self.delegate.retries = value
+
+    def __repr__(self):
+        return f"<MappedIterable({self.task_type}): {self.task_id}>"
+
+    def render_template_fields(
+        self,
+        context: Context,
+        jinja_env: jinja2.Environment | None = None,
+    ) -> None:
+        # Runs on the runner's main thread before execute, so this synchronous pull is safe and
+        # SpreadExpandInput only ever sees an int (see unmap).
+        self._resolve_spread_across(context)
+        # Not MappedOperator's: that resolves the input item at this instance's map_index, which a
+        # spread instance never uses (it iterates over its share) and which fails on an empty input.
+        # The IterableOperator renders nothing itself; each iteration is rendered when it runs.
+        context_update_for_unmapped(context, self.unmap({}))
+
+    def _resolve_spread_across(self, context: Context) -> None:
+        """Replace an XComArg ``across`` with its value, pulled once for this task instance."""
+        if not isinstance(self.spread_across, XComArg):
+            return
+        value = self.spread_across.resolve(context)
+        try:
+            if (across := int(value)) < 1:
+                raise ValueError(value)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{self.task_id!r} spreads across {self.spread_across!r}, which must be an integer of at least 1, got {value!r}"
+            ) from None
+        self.spread_across = across
+
+    def unmap(self, resolve: Mapping[str, Any]) -> BaseOperator:
+        if isinstance(self.spread_across, XComArg):
+            raise RuntimeError(
+                f"{self.task_id!r} spreads across an XComArg that render_template_fields has not resolved yet"
+            )
+        op = IterableOperator(
+            operator=copy.deepcopy(self.delegate),
+            expand_input=SpreadExpandInput(self.expand_input, self.spread_across),
+            _airflow_from_mapped=True,
+        )
+        # As MappedOperator.unmap does: the instance keeps the task's downstream tasks.
+        op.downstream_task_ids = self.downstream_task_ids
+        return op
+
+
+def is_spread_across_source(task: BaseOperator) -> bool:
+    """Whether ``task``'s return value is the number of task instances a downstream task spreads across."""
+    if task.dag is None:
+        return False
+    for task_id in task.downstream_task_ids:
+        across = getattr(task.dag.task_dict.get(task_id), "spread_across", None)
+        if isinstance(across, XComArg) and any(
+            op.task_id == task.task_id for op, _ in across.iter_references()
+        ):
+            return True
+    return False
