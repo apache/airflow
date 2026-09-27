@@ -90,6 +90,10 @@ class SharedReads(Generic[T]):
     def __len__(self) -> int:
         return len(self._reads)
 
+    def __getstate__(self) -> dict[str, Any]:
+        # A copy starts its own reads: those kept here belong to an event loop and cannot be copied.
+        return {**vars(self), "_reads": OrderedDict()}
+
     async def read(self, key: int) -> T:
         """Return what ``read(key)`` gives, starting it unless it is one of the reads kept."""
         read = self._reads.get(key)
@@ -210,8 +214,8 @@ class Source:
 
         The last source of a cross product varies fastest: each of its elements comes back once per
         element of the sources before it. An in-memory container hands the same object every time,
-        so each indexed task gets its own copy (see :func:`own_copy`); a lazy value reads and
-        deserializes the element again for each of them, which is already their own object.
+        so each indexed task gets its own copy (see :func:`own_copy`); a lazy value's ``aget``
+        already gives each of them an object of their own.
         """
         if isinstance(self.value, (list, tuple, range)):
             return CopiedReadsSource(self.value)
