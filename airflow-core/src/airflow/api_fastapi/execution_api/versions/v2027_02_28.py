@@ -270,3 +270,13 @@ def get_mapped_task_need_newer_client_message() -> str:
 
     version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
     return f"The task's arguments need a client at Execution API version {version} or later"
+
+
+class AddXComKeysEndpoint(VersionChange):
+    """Add the ``POST xcoms/{dag_id}/{run_id}/{task_id}`` endpoint that fetches several XCom values by key in one query."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/xcoms/{dag_id}/{run_id}/{task_id}", ["POST"]).didnt_exist,
+    )

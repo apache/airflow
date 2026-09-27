@@ -31,10 +31,12 @@ import attrs
 import structlog
 
 from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
+from airflow.sdk.configuration import conf
 from airflow.sdk.exceptions import XComNotFound
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetXCom,
+    GetXComByKeys,
     GetXComSequenceSlice,
     SetXCom,
     XComResult,
@@ -50,6 +52,17 @@ if TYPE_CHECKING:
 _XComValueWrapper = collections.namedtuple("_XComValueWrapper", "value")
 
 log = structlog.get_logger(logger_name="task")
+
+#: Default for ``[core] xcom_sequence_chunk_size``: values an :class:`XComIterable` fetches per
+#: request when iterated or sliced, and the most it holds at a time while iterated.
+XCOM_SEQUENCE_CHUNK_SIZE = 32
+#: Most keys the Execution API answers in one request (``MAX_XCOM_KEYS_PER_REQUEST`` there).
+MAX_XCOM_KEYS_PER_REQUEST = 1024
+
+
+def _configured_chunk_size() -> int:
+    configured = conf.getint("core", "xcom_sequence_chunk_size", fallback=XCOM_SEQUENCE_CHUNK_SIZE)
+    return min(max(configured, 1), MAX_XCOM_KEYS_PER_REQUEST)
 
 
 @attrs.frozen
@@ -477,6 +490,51 @@ class BaseXCom:
             raise TypeError(f"Expected XComResult, received: {type(msg)} {msg}")
 
         return msg
+
+    @classmethod
+    def get_by_keys(
+        cls,
+        *,
+        keys: list[str],
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        map_index: int | None = None,
+        _previous_iteration: bool = False,
+        _region_id: UUID | None = None,
+        _region_index: int | None = None,
+    ) -> list[Any]:
+        """
+        Retrieve several XCom values of one task instance by key, in one round trip.
+
+        The values come back in the order of ``keys``, ``None`` for a key that has no XCom. This is
+        what :class:`XComIterable` iterates and slices with, since its values live under distinct
+        keys (``return_value_<index>``) of the same task instance.
+
+        :param keys: The XCom keys to read.
+        :param dag_id: Dag ID to pull the XComs from.
+        :param task_id: Task ID to pull the XComs from.
+        :param run_id: Dag run ID for the task.
+        :param map_index: Map index of the task instance. *None* (default) reads the XComs of a
+            non-mapped task, which has map index ``-1``.
+        """
+        from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
+
+        msg = SUPERVISOR_COMMS.send(
+            GetXComByKeys(
+                previous_iteration=_previous_iteration,
+                keys=keys,
+                dag_id=dag_id,
+                task_id=task_id,
+                run_id=run_id,
+                map_index=-1 if map_index is None else map_index,
+                region_id=_region_id,
+                region_index=_region_index,
+            ),
+        )
+        if not isinstance(msg, XComSequenceSliceResult):
+            raise TypeError(f"Expected XComSequenceSliceResult, received: {type(msg)} {msg}")
+        return cls._load_many(msg.root)
 
     @classmethod
     def get_one(
@@ -925,9 +983,11 @@ class XComIterable(Sequence):
     :class:`~airflow.sdk.exceptions.XComNotFound`: its iteration succeeded and pushed a value, so a
     missing one was lost, and reading it as ``None`` would hand the reader wrong data.
 
-    Every element is a remote fetch, so random access costs one XCom read per element, and so do
-    iterating and slicing: N elements are N requests. Reading several in one request needs an
-    Execution API endpoint that takes a list of keys, which does not exist yet.
+    A single index is one XCom read. Iterating or slicing fetches the values wanted a chunk at a
+    time, ``[core] xcom_sequence_chunk_size`` of them per ``GetXComByKeys`` request, since the values
+    live under distinct keys that the slice endpoint for a mapped task's XComs cannot address.
+    Iterating holds one chunk: the next one is fetched when the reader reaches it. The async reads
+    (:meth:`aget`, ``async for``) are one XCom read per value.
 
     Inside a loop, the iterable records the region and pass of the task instance that pushed it
     (``region_id``, ``region_index``), and its element reads name them: a reader outside the loop,
@@ -1013,7 +1073,9 @@ class XComIterable(Sequence):
         )
 
     def __iter__(self) -> Iterator[Any]:
-        return _XComIterator(self)
+        """Fetch the values a chunk at a time, each chunk when the reader reaches it."""
+        for chunk in self._chunked(range(len(self))):
+            yield from self._get_by_keys(chunk)
 
     def __len__(self) -> int:
         return self.length - len(self.skipped)
@@ -1028,11 +1090,8 @@ class XComIterable(Sequence):
         from airflow.sdk.execution_time.xcom import XCom
 
         if isinstance(key, slice):
-            # TODO: One request per element: the keys differ (return_value_<index>), so the
-            # GetXComSequenceSlice endpoint, which ranges over map_index, cannot read them at once.
-            # Known issue #78599, addressed by PR #70223 (one request for several keys).
-            start, stop, step = key.indices(len(self))
-            return [self[i] for i in range(start, stop, step)]
+            positions = range(*key.indices(len(self)))
+            return [value for chunk in self._chunked(positions) for value in self._get_by_keys(chunk)]
 
         index = self._index_of(key)
         if index in self.returned_none:
@@ -1041,6 +1100,44 @@ class XComIterable(Sequence):
         if (value := XCom.get_one(**query)) is None:
             raise self._not_found(query)
         return value
+
+    @staticmethod
+    def _chunked(positions: range) -> Iterator[range]:
+        """Split ``positions`` into the runs one request reads."""
+        size = _configured_chunk_size()
+        for start in range(0, len(positions), size):
+            yield positions[start : start + size]
+
+    def _get_by_keys(self, positions: range) -> list[Any]:
+        """
+        Read the values at ``positions`` with one ``XCom.get_by_keys`` call; no call when none is to be read.
+
+        As for a single index, a position whose iteration returned ``None`` is not read, and any other
+        value that is not found raises :class:`~airflow.sdk.exceptions.XComNotFound`. The producer's
+        region and pass are passed only when set, as :meth:`_item_query` does, so a read outside a
+        loop calls the XCom backend's ``get_by_keys`` with the same arguments as before.
+        """
+        from airflow.sdk.execution_time.xcom import XCom
+
+        indices = [self._index_of(position) for position in positions]
+        pushed = [index for index in indices if index not in self.returned_none]
+        if not pushed:
+            return [None] * len(indices)
+        query: dict[str, Any] = {
+            "keys": [f"{BaseXCom.XCOM_RETURN_KEY}_{index}" for index in pushed],
+            "dag_id": self.dag_id,
+            "task_id": self.task_id,
+            "run_id": self.run_id,
+            "map_index": self.map_index,
+        }
+        if self.region_id is not None:
+            query["_region_id"] = self.region_id
+            query["_region_index"] = self.region_index
+        values = dict(zip(pushed, XCom.get_by_keys(**query), strict=True))
+        for key, value in zip(query["keys"], values.values()):
+            if value is None:
+                raise self._not_found({"key": key})
+        return [values.get(index) for index in indices]
 
     async def aget(self, index: int) -> Any:
         """
@@ -1145,25 +1242,6 @@ class _AsyncXComIterator:
             raise StopAsyncIteration
 
         value = await self._iterable.aget(self._index)
-        self._index += 1
-        return value
-
-
-class _XComIterator:
-    """Iterator for XComIterable."""
-
-    def __init__(self, iterable: XComIterable):
-        self._iterable = iterable
-        self._index = 0
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        if self._index >= len(self._iterable):
-            raise StopIteration
-
-        value = self._iterable[self._index]
         self._index += 1
         return value
 
