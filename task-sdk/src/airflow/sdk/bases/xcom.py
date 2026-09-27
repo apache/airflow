@@ -61,7 +61,8 @@ XCOM_SEQUENCE_CHUNK_SIZE = 32
 MAX_XCOM_KEYS_PER_REQUEST = 1024
 
 
-def _configured_chunk_size() -> int:
+def configured_chunk_size() -> int:
+    """Return ``[core] xcom_sequence_chunk_size``, within what one request can read."""
     configured = conf.getint("core", "xcom_sequence_chunk_size", fallback=XCOM_SEQUENCE_CHUNK_SIZE)
     return min(max(configured, 1), MAX_XCOM_KEYS_PER_REQUEST)
 
@@ -1166,7 +1167,7 @@ class XComIterable(Sequence):
     @staticmethod
     def _chunked(positions: range) -> Iterator[range]:
         """Split ``positions`` into the runs one request reads."""
-        size = _configured_chunk_size()
+        size = configured_chunk_size()
         for start in range(0, len(positions), size):
             yield positions[start : start + size]
 
@@ -1232,7 +1233,7 @@ class XComIterable(Sequence):
         if input_index in self.returned_none:
             return None
         if self._chunk_reads is None:
-            self._chunk_size = _configured_chunk_size()
+            self._chunk_size = configured_chunk_size()
             self._chunk_reads = SharedReads(self._aread_chunk, self.MAX_CHUNK_READS)
         values = await self._chunk_reads.read(position - position % self._chunk_size)
         if (value := values[input_index]) is None:
