@@ -149,3 +149,13 @@ class AddRegionToXComFilterParams(VersionChange):
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
     )
+
+
+class AddXComKeysEndpoint(VersionChange):
+    """Add the ``POST xcoms/{dag_id}/{run_id}/{task_id}`` endpoint that fetches several XCom values by key in one query."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/xcoms/{dag_id}/{run_id}/{task_id}", ["POST"]).didnt_exist,
+    )
