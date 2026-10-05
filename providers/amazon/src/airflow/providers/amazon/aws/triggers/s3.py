@@ -17,15 +17,22 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+from airflow.providers.common.compat.triggers import BaseEventTrigger
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
     from datetime import datetime
+
+# Prefix of the asset state store key holding the last-reported ETag; the full key is
+# suffixed per watched object so several watchers on one asset do not overwrite each other.
+_WATERMARK_KEY_PREFIX = "s3_key_update_etag"
 
 
 class S3KeyTrigger(BaseTrigger):
@@ -266,3 +273,181 @@ class S3KeysUnchangedTrigger(BaseTrigger):
                     await asyncio.sleep(self.polling_period_seconds)
         except Exception as e:
             yield TriggerEvent({"status": "error", "message": str(e)})
+
+
+class S3KeyUpdateTrigger(BaseEventTrigger):
+    """
+    Fire an event whenever a single S3 object is updated.
+
+    Polls ``head_object`` for ``bucket_key`` and emits an event when the object's ``ETag``
+    differs from the one the trigger last reported, which makes an upload to that key usable
+    as a scheduling signal.
+
+    The connection needs ``s3:GetObject`` on the key. To wait for a key that does not exist yet
+    it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key with 403
+    instead of 404, and the trigger fails instead of polling.
+
+    :param bucket_name: Name of the S3 bucket.
+    :param bucket_key: Key of the object to watch.
+    :param aws_conn_id: Optional. Reference to the S3 connection. Default: ``"aws_default"``.
+    :param poke_interval: Optional. Seconds between polls. Default: ``60``.
+    :param region_name: Optional. AWS region for the hook. Default: ``None``.
+    :param verify: Optional. Whether to verify SSL certificates for the S3 connection.
+        Default: ``None``.
+    :param botocore_config: Optional. Configuration dictionary for the underlying botocore
+        client. Default: ``None``.
+    :param last_seen_etag: Optional. ETag already reported. Leave unset to treat the current
+        object as the first event. Default: ``None``.
+    :param hook_params: Optional. Additional parameters passed to the hook. Default: ``None``.
+    """
+
+    def __init__(
+        self,
+        *,
+        bucket_name: str,
+        bucket_key: str,
+        aws_conn_id: str | None = "aws_default",
+        poke_interval: float = 60,
+        region_name: str | None = None,
+        verify: bool | str | None = None,
+        botocore_config: dict | None = None,
+        last_seen_etag: str | None = None,
+        hook_params: dict | None = None,
+    ) -> None:
+        super().__init__()
+        self.bucket_name = bucket_name
+        self.bucket_key = bucket_key
+        self.aws_conn_id = aws_conn_id
+        self.poke_interval = poke_interval
+        self.region_name = region_name
+        self.verify = verify
+        self.botocore_config = botocore_config
+        self.last_seen_etag = last_seen_etag
+        self.hook_params = hook_params or {}
+        self._watermark_warning_logged = False
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        """Serialize S3KeyUpdateTrigger arguments and classpath."""
+        return (
+            "airflow.providers.amazon.aws.triggers.s3.S3KeyUpdateTrigger",
+            {
+                "bucket_name": self.bucket_name,
+                "bucket_key": self.bucket_key,
+                "aws_conn_id": self.aws_conn_id,
+                "poke_interval": self.poke_interval,
+                "region_name": self.region_name,
+                "verify": self.verify,
+                "botocore_config": self.botocore_config,
+                "last_seen_etag": self.last_seen_etag,
+                "hook_params": self.hook_params,
+            },
+        )
+
+    @cached_property
+    def hook(self) -> S3Hook:
+        return S3Hook(
+            aws_conn_id=self.aws_conn_id,
+            region_name=self.region_name,
+            verify=self.verify,
+            config=self.botocore_config,
+            **self.hook_params,
+        )
+
+    @cached_property
+    def _watermark_key(self) -> str:
+        identity = json.dumps(
+            {
+                "bucket_name": self.bucket_name,
+                "bucket_key": self.bucket_key,
+                "aws_conn_id": self.aws_conn_id,
+                "region_name": self.region_name,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        return f"{_WATERMARK_KEY_PREFIX}:{hashlib.sha256(identity).hexdigest()}"
+
+    def _log_watermark_warning_once(self, message: str) -> None:
+        if self._watermark_warning_logged:
+            return
+        self.log.warning(message)
+        self._watermark_warning_logged = True
+
+    async def _load_watermark(self) -> str | None:
+        store = getattr(self, "asset_state_store", None)
+        if store is None:
+            self._log_watermark_warning_once(
+                "Asset state store is unavailable; keeping the last-reported ETag in memory, "
+                "so a triggerer restart re-emits the current object"
+            )
+            return None
+        try:
+            # aget/aset landed in Airflow 3.3.2; 3.3.0 and 3.3.1 only expose the blocking API.
+            if hasattr(store, "aget"):
+                return await store.aget(self._watermark_key)
+            return await asyncio.to_thread(store.get, self._watermark_key)
+        except ValueError:
+            # Before Airflow 3.5.0 a trigger shared by several assets cannot use the store.
+            self._log_watermark_warning_once(
+                "Persisting the ETag requires a single watched asset on this Airflow version; "
+                "keeping it in memory, so a triggerer restart re-emits the current object"
+            )
+            return None
+
+    async def _save_watermark(self, etag: str) -> None:
+        store = getattr(self, "asset_state_store", None)
+        if store is None:
+            return
+        try:
+            if hasattr(store, "aset"):
+                await store.aset(self._watermark_key, etag)
+            else:
+                await asyncio.to_thread(store.set, self._watermark_key, etag)
+        except ValueError:
+            self._log_watermark_warning_once(
+                "Persisting the ETag requires a single watched asset on this Airflow version; "
+                "keeping it in memory, so a triggerer restart re-emits the current object"
+            )
+
+    async def run(self) -> AsyncIterator[TriggerEvent]:
+        """Poll the object and emit an event each time its ETag changes."""
+        # serialize() is captured once when the trigger row is created, so a value mutated on
+        # self is lost when the triggerer restarts and the current object would be re-emitted as
+        # an update. The watermark survives that; the kwarg only seeds the first run.
+        stored = await self._load_watermark()
+        if stored is not None:
+            self.last_seen_etag = stored
+
+        async with await self.hook.get_async_conn() as client:
+            while True:
+                # head_object returns None while the key does not exist yet; keep polling until
+                # it appears.
+                head = (
+                    await self.hook.get_head_object_async(
+                        client=client, key=self.bucket_key, bucket_name=self.bucket_name
+                    )
+                    or {}
+                )
+                # ETag is a content fingerprint, so re-uploading byte-identical content does
+                # not fire, even on a versioned bucket where each upload gets a new VersionId.
+                etag = head.get("ETag")
+                if etag is not None and etag != self.last_seen_etag:
+                    previous_etag = self.last_seen_etag
+
+                    await self._save_watermark(etag)
+                    self.last_seen_etag = etag
+                    last_modified = head.get("LastModified")
+                    yield TriggerEvent(
+                        {
+                            "bucket_name": self.bucket_name,
+                            "bucket_key": self.bucket_key,
+                            "etag": etag,
+                            "previous_etag": previous_etag,
+                            "last_modified": (
+                                last_modified.isoformat() if last_modified is not None else None
+                            ),
+                            "size": head.get("ContentLength"),
+                        }
+                    )
+
+                await asyncio.sleep(self.poke_interval)
