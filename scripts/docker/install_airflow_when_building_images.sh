@@ -86,11 +86,17 @@ function prepare_filtered_install_set() {
 # a lock that no longer matches the manifests is re-resolved first when fallback is allowed, and fails
 # the build otherwise. Without the check, a dependency added without relocking would only surface when
 # `uv pip check` finds it missing after the install.
+#
+# TEMPORARY: wheels in docker-context-files/ are passed as --find-links when present, so a dependency
+# without a wheel for this Python can use a locally supplied wheel. Remove that once upstream publishes it.
 function install_workspace_without_excluded_providers() (
     local allow_relock="${1:-}"
     local work_dir
+    local wheel_dir="${PWD}/docker-context-files"
     local python_bin
     local lock_status=0
+    local -a find_links_args=()
+    local -a hash_args=(--require-hashes)
     local -a member_dirs=()
     local -a editable_args=()
     local member_dir
@@ -101,6 +107,15 @@ function install_workspace_without_excluded_providers() (
     # The CI image sets no VIRTUAL_ENV and keeps resolving python3 from PATH.
     python_bin="${VIRTUAL_ENV:+${VIRTUAL_ENV}/bin/python}"
     python_bin="${python_bin:-$(command -v python3)}"
+    if compgen -G "${wheel_dir}/*.whl" > /dev/null; then
+        find_links_args=(--find-links "${wheel_dir}")
+        # A locally built wheel is not the artifact the lock hashed, and uv checks a hash whenever the
+        # requirements file carries one, so the exported hashes are stripped below as well. Dropping
+        # --require-hashes on its own would still fail on the local wheel. Temporary path only.
+        hash_args=()
+        echo "${COLOR_YELLOW}Using local wheels from docker-context-files:${COLOR_RESET}"
+        ls "${wheel_dir}"/*.whl
+    fi
     echo
     echo "${COLOR_BLUE}Installing the workspace without the providers excluded for this Python version.${COLOR_RESET}"
     echo
@@ -135,12 +150,15 @@ function install_workspace_without_excluded_providers() (
     fi
     set -x
     prepare_filtered_install_set
+    if [[ ${#find_links_args[@]} -gt 0 ]]; then
+        sed -i -E '/^[[:space:]]*--hash=/d; s/[[:space:]]*\\$//' "${work_dir}/requirements.txt"
+    fi
     # --exact removes what an earlier cached layer installed and the set no longer contains; plain
     # `uv pip install` would leave an excluded provider's dependencies behind in an incremental build.
     # The dedicated uv.toml keeps the cooldown for isolated source builds and the build isolation
     # exceptions. Workspace constraints can contain unpinned requirements that --require-hashes rejects.
     uv pip install --python "${python_bin}" --exact --no-deps --no-python-downloads --no-managed-python \
-        --require-hashes --config-file "${work_dir}/uv.toml" --no-binary lxml --no-binary xmlsec \
+        "${hash_args[@]}" --config-file "${work_dir}/uv.toml" --no-binary lxml --no-binary xmlsec "${find_links_args[@]}" \
         --requirement "${work_dir}/requirements.txt"
     mapfile -t member_dirs < "${work_dir}/editables.txt"
     for member_dir in "${member_dirs[@]}"; do
