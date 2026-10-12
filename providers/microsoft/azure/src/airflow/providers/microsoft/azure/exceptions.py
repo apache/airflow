@@ -94,3 +94,7 @@ class ThrottledRequestError(AirflowException):
         super().__init__(message)
         self.status_code = HTTPStatus(status_code)
         self.retry_after = retry_after
+
+
+class AzureContainerAppsJobExecutionError(AirflowException):
+    """Raised when a Container Apps Job execution fails, times out, or cannot be identified."""
