@@ -200,19 +200,27 @@ Durable execution requires Airflow 3.3 or newer, since it relies on the task sta
 3.3, ``durable`` has no effect either way: setting it explicitly only emits a warning, and the
 operator always triggers a fresh run on retry, exactly as before this feature existed.
 
+
 Explicit assets
 ---------------
 
 ``DatabricksRunNowOperator`` does not infer Databricks table assets produced by
 a job. Declare known outputs explicitly using ``outlets``::
 
-    from airflow.sdk import Asset
+    from airflow.providers.databricks.assets.databricks import UnityTableIdentity
+
+    table = UnityTableIdentity(
+        host="my-workspace.cloud.databricks.com",
+        catalog="main",
+        schema="default",
+        table="my_airflow_table",
+    )
 
     DatabricksRunNowOperator(
         task_id="run_now",
         job_id=jobs_create_named.output,
         outlets=[
-            Asset("databricks://my-workspace.cloud.databricks.com/main/default/my_airflow_table")
+            table.to_asset()
         ],
     )
 
@@ -223,8 +231,10 @@ When ``wait_for_termination=False``, a successful task means that the Databricks
 run was submitted successfully, not that the declared table was refreshed.
 The operator emits a warning when outlets are configured in this mode.
 
-With synchronous or deferrable execution, the outlet event represents successful
-remote job completion. Remote failure or cancellation does not produce a
+With synchronous or deferrable execution, task success follows successful remote
+completion. A declared outlet does not prove that a new Delta commit was written.
+If downstream tasks need the table to be ready, use ``wait_for_termination=True``
+or a Delta table sensor. Remote failure or cancellation does not produce a
 successful outlet event.
 
 DatabricksRunNowDeferrableOperator
