@@ -6298,6 +6298,9 @@ components:
           - type: string
           - type: 'null'
           title: Team Name
+        ignore_upstream_deps:
+          type: boolean
+          title: Ignore Upstream Deps
         state_reason:
           anyOf:
           - type: string
@@ -6351,6 +6354,7 @@ components:
       - trigger
       - triggerer_job
       - dag_version
+      - ignore_upstream_deps
       title: TaskInstanceResponse
       description: TaskInstance serializer for responses.
     TaskInstanceState:

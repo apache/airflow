@@ -48,6 +48,7 @@ const taskInstance: TaskInstanceResponse = {
   executor_config: "{}",
   hostname: null,
   id: "execution",
+  ignore_upstream_deps: false,
   in_loop: true,
   logical_date: null,
   map_index: -1,
