@@ -130,7 +130,7 @@ from airflow.serialization.enums import stringify_encoding_keys
 from airflow.settings import task_instance_mutation_hook
 from airflow.task.priority_strategy import validate_and_load_priority_weight_strategy
 from airflow.ti_deps.dep_context import DepContext
-from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS
+from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS, get_upstream_state_deps
 from airflow.ti_deps.deps.ready_to_reschedule import ReadyToRescheduleDep
 from airflow.utils.db import exists_query
 from airflow.utils.helpers import chunks
@@ -463,6 +463,7 @@ def clear_task_instances(
     whole_task_keys: Collection[tuple[str, str, str]] = (),
     superseded_ti_ids: Collection[UUID] = (),
     keep_task_state: bool = False,
+    ignore_upstream_deps: bool = False,
 ) -> list[TaskInstance]:
     """
     Clear a set of task instances, but make sure the running ones get killed.
@@ -485,6 +486,8 @@ def clear_task_instances(
     :param superseded_ti_ids: executions whose generated work is replaced rather than retried; they
         are archived in place instead of receiving a successor.
     :param keep_task_state: keep the ``task_state_store`` entries so the next attempt resumes from them.
+    :param ignore_upstream_deps: re-run the instances even if their dependencies on other task
+        instances are not met; stays set until the instance is cleared again.
 
     :meta private:
     """
@@ -542,6 +545,7 @@ def clear_task_instances(
                 # Prevents the task from re-running and clearing when prevent_running_task from the frontend and the tas is running is True.
 
             ti.state = TaskInstanceState.RESTARTING
+            ti.ignore_upstream_deps = ignore_upstream_deps
         # If a task is cleared when running and the prevent_running_task is false,
         # set its state to RESTARTING so that
         # the task is terminated and becomes eligible for retry.
@@ -596,6 +600,8 @@ def clear_task_instances(
                 # One without a version is never enqueued, and the run keeps its own, so it can
                 # only go there.
                 ti.dag_version_id = dr.created_dag_version_id
+            # After prepare_db_for_next_try, so the archived attempt keeps the finished try's own flag.
+            ti.ignore_upstream_deps = ignore_upstream_deps
             session.merge(ti)
         cleared.append(ti)
 
@@ -1002,6 +1008,7 @@ def apply_loop_clear_scope(
     prevent_running_task: bool | None = None,
     whole_task_keys: Collection[tuple[str, str, str]] = (),
     keep_task_state: bool = False,
+    ignore_upstream_deps: bool = False,
 ) -> list[TaskInstance]:
     """Apply a planned clear while the caller holds its DagRun lock."""
     from airflow.exceptions import AirflowClearRunningTaskException
@@ -1055,6 +1062,7 @@ def apply_loop_clear_scope(
         prevent_running_task=prevent_running_task,
         whole_task_keys=whole_task_keys,
         keep_task_state=keep_task_state,
+        ignore_upstream_deps=ignore_upstream_deps,
     )
 
 
@@ -1320,6 +1328,10 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     # When an UP_FOR_RETRY attempt becomes due; written by the scheduler on its first pass after the
     # attempt is created.
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+    ignore_upstream_deps: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
 
     __table_args__ = (
         Index("ti_dag_state", dag_id, state),
@@ -2244,6 +2256,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             assert self.task is not None
         dep_context = dep_context or DepContext()
         for dep in dep_context.deps | self.task.deps:
+            if self.ignore_upstream_deps and isinstance(dep, get_upstream_state_deps()):
+                continue
             for dep_status in dep.get_dep_statuses(self, dep_context, session=session):
                 self.log.debug(
                     "%s dependency '%s' PASSED: %s, %s",
@@ -3672,6 +3686,10 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             )
             ti.try_number = last_tries.get(index, -1) + 1
             ti.max_tries += ti.try_number
+            if unmapped_ti is not None:
+                # unmapped_ti can be None here when indexes are added to an already-expanded
+                # task (e.g. the mapped length grew); there is no single source row to copy from.
+                ti.ignore_upstream_deps = unmapped_ti.ignore_upstream_deps
             task.log.debug("Expanding TIs upserted %s", ti)
             _add_and_prime_mapped_ti(
                 ti, task, dr, session=session, context_carrier=new_task_run_carrier(dr.context_carrier)

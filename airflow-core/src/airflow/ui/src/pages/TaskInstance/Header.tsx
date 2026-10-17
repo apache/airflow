@@ -197,6 +197,7 @@ export const Header = ({
               <>
                 <ClearTaskInstanceButton
                   bg="bg"
+                  data-testid="clear-task-instance-button"
                   isHotkeyEnabled
                   onOpen={() => setClearOpen(true)}
                   taskInstance={taskInstance}
