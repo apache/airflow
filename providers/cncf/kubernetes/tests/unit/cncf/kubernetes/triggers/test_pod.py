@@ -35,7 +35,7 @@ from sqlalchemy.orm.session import Session
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.triggers.base import TriggerEvent
+from airflow.triggers.base import TriggerEvent, TaskSuccessEvent, TaskFailedEvent
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
@@ -56,6 +56,7 @@ TRIGGER_START_TIME = datetime.datetime.now(tz=datetime.timezone.utc)
 FAILED_RESULT_MSG = "Test message that appears when trigger have failed event."
 BASE_CONTAINER_NAME = "base"
 ON_FINISH_ACTION = "delete_pod"
+END_FROM_TRIGGER = False
 
 
 @pytest.fixture
@@ -66,6 +67,7 @@ def trigger():
         base_container_name=BASE_CONTAINER_NAME,
         kubernetes_conn_id=CONN_ID,
         poll_interval=POLL_INTERVAL,
+        end_from_trigger=END_FROM_TRIGGER,
         cluster_context=CLUSTER_CONTEXT,
         config_dict=CONFIG_DICT,
         in_cluster=IN_CLUSTER,
@@ -122,6 +124,7 @@ class TestKubernetesPodTrigger:
             "base_container_name": BASE_CONTAINER_NAME,
             "kubernetes_conn_id": CONN_ID,
             "connection_extras": None,
+            "end_from_trigger": False,
             "poll_interval": POLL_INTERVAL,
             "cluster_context": CLUSTER_CONTEXT,
             "config_dict": CONFIG_DICT,
@@ -147,6 +150,7 @@ class TestKubernetesPodTrigger:
             base_container_name=BASE_CONTAINER_NAME,
             kubernetes_conn_id=CONN_ID,
             connection_extras=extras,
+            end_from_trigger=END_FROM_TRIGGER,
             poll_interval=POLL_INTERVAL,
             cluster_context=CLUSTER_CONTEXT,
             config_dict=CONFIG_DICT,
@@ -187,10 +191,12 @@ class TestKubernetesPodTrigger:
 
     @pytest.mark.asyncio
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    async def test_run_loop_return_success_event(self, mock_wait_pod, trigger):
+    @pytest.mark.parametrize(("end_from_trigger"), [False, True])
+    async def test_run_loop_return_success_event(self, mock_wait_pod, trigger, end_from_trigger):
+        trigger.end_from_trigger = end_from_trigger
         mock_wait_pod.return_value = ContainerState.TERMINATED
 
-        expected_event = TriggerEvent(
+        expected_payload = (
             {
                 "status": "success",
                 "namespace": "default",
@@ -198,6 +204,12 @@ class TestKubernetesPodTrigger:
                 "message": "All containers inside pod have started successfully.",
             }
         )
+
+        if end_from_trigger:
+            expected_event = TaskSuccessEvent(expected_payload)
+        else
+            expected_event = TriggerEvent(expected_payload)
+
         actual_event = await trigger.run().asend(None)
 
         assert actual_event == expected_event
@@ -244,7 +256,9 @@ class TestKubernetesPodTrigger:
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
     @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
     @mock.patch(f"{TRIGGER_PATH}.hook")
+    @pytest.mark.parametrize(("end_from_trigger"), [False, True])
     async def test_run_loop_return_failed_event(self, mock_hook, mock_method, mock_wait_pod, trigger):
+        trigger.end_from_trigger = end_from_trigger
         mock_hook.get_pod.return_value = self._mock_pod_result(
             mock.MagicMock(
                 status=mock.MagicMock(
@@ -254,7 +268,7 @@ class TestKubernetesPodTrigger:
         )
         mock_method.return_value = ContainerState.FAILED
 
-        expected_event = TriggerEvent(
+        expected_payload = (
             {
                 "status": "failed",
                 "namespace": "default",
@@ -263,10 +277,16 @@ class TestKubernetesPodTrigger:
                 "last_log_time": None,
             }
         )
+
+        if end_from_trigger:
+            expected_event = TaskFailedEvent(expected_payload)
+        else:
+            expected_event = TriggerEvent(expected_payload)
+
         actual_event = await trigger.run().asend(None)
 
         assert actual_event == expected_event
-
+# TODO: finish end_from_trigger tests for this trigger
     @pytest.mark.asyncio
     @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
     @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")

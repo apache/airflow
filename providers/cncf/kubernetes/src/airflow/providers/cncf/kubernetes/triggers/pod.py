@@ -196,85 +196,59 @@ class KubernetesPodTrigger(BaseTrigger):
         execution_deadline = self.trigger_kwargs.get("_execution_deadline")
         if execution_deadline is not None and time.time() >= execution_deadline:
             self._fired_event = True
-            if not self.end_from_trigger:
-                yield TriggerEvent(
-                    {
-                        "status": "timeout",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": (
-                            f"Pod {self.pod_namespace}/{self.pod_name} reached the task's "
-                            "execution_timeout deadline before the trigger could begin polling."
-                        ),
-                        **self.trigger_kwargs,
-                    }
-                )
-                return
-
-            if self.end_from_trigger:
-                yield TaskFailedEvent(
-                    {
-                        "status": "timeout",
-                        "namespace": self.pod_namespace,
-                        "name": self.pod_name,
-                        "message": (
-                            f"Pod {self.pod_namespace}/{self.pod_name} reached the task's "
-                            "execution_timeout deadline before the trigger could begin polling."
-                        ),
-                        **self.trigger_kwargs,
-                    }
-                )
-
+            yield self._get_trigger_event(
+                {
+                    "status": "timeout",
+                    "namespace": self.pod_namespace,
+                    "name": self.pod_name,
+                    "message": (
+                        f"Pod {self.pod_namespace}/{self.pod_name} reached the task's "
+                        "execution_timeout deadline before the trigger could begin polling."
+                    ),
+                    **self.trigger_kwargs,
+                }
+            )
             return
+
         try:
             state = await self._wait_for_pod_start_within_deadline()
             if state == ContainerState.TERMINATED:
-                event = TriggerEvent(
-                    {
+                payload = {
                         "status": "success",
                         "namespace": self.pod_namespace,
                         "name": self.pod_name,
                         "message": "All containers inside pod have started successfully.",
                         **self.trigger_kwargs,
-                    }
-                )
-                task_event = TaskSuccessEvent()
+                }
             elif state == ContainerState.FAILED:
-                event = TriggerEvent(
-                    {
+                payload = {
                         "status": "failed",
                         "namespace": self.pod_namespace,
                         "name": self.pod_name,
                         "message": "pod failed",
                         **self.trigger_kwargs,
-                    }
-                )
-                task_event = TaskFailedEvent()
+                }
+
             else:
-                event = await self._wait_for_container_completion()
+                payload = await self._wait_for_container_completion()
 
             self._fired_event = True
-            yield event
 
-            if self.end_from_trigger:
-                yield task_event
+            yield self._get_trigger_event(payload)
 
             return
         except PodLaunchTimeoutException as e:
             message = self._format_exception_description(e)
             self._fired_event = True
-            yield TriggerEvent(
-                {
+            payload = {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
                     "status": "timeout",
                     "message": message,
                     **self.trigger_kwargs,
-                }
-            )
+            }
 
-            if self.end_from_trigger:
-                yield TaskFailedEvent()
+            yield self._get_trigger_event(payload)
 
             return
         except KubernetesApiPermissionError as e:
@@ -284,7 +258,7 @@ class KubernetesPodTrigger(BaseTrigger):
                 f"Original error: {e}"
             )
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._get_trigger_event(
                 {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
@@ -294,9 +268,6 @@ class KubernetesPodTrigger(BaseTrigger):
                 }
             )
 
-            if self.end_from_trigger:
-                yield TaskFailedEvent()
-
             return
         except Exception as e:
             self.log.exception(
@@ -305,7 +276,7 @@ class KubernetesPodTrigger(BaseTrigger):
                 self.pod_namespace,
             )
             self._fired_event = True
-            yield TriggerEvent(
+            yield self._get_trigger_event(
                 {
                     "name": self.pod_name,
                     "namespace": self.pod_namespace,
@@ -316,10 +287,17 @@ class KubernetesPodTrigger(BaseTrigger):
                 }
             )
 
-            if self.end_from_trigger:
-                yield TaskFailedEvent()
-
             return
+
+    def _get_trigger_event(payload: dict[str, Any]) -> TriggerEvent:
+        if not self.end_from_trigger:
+            return TriggerEvent(payload)
+
+        if payload.get("status") == "success":
+            return TaskSuccessEvent(payload)
+
+        return TaskFailedEvent(payload)
+
 
     def _format_exception_description(self, exc: Exception) -> Any:
         if isinstance(exc, PodLaunchTimeoutException):
@@ -385,12 +363,12 @@ class KubernetesPodTrigger(BaseTrigger):
 
         return self.define_pod_container_state(await self._get_pod())
 
-    async def _wait_for_container_completion(self) -> TriggerEvent:
+    async def _wait_for_container_completion(self) -> dict[str, Any]:
         """
         Wait for container completion.
 
         Waits until container is no longer in running state. If trigger is configured with a logging period,
-        then will emit an event to resume the task for the purpose of fetching more logs.
+        then will return the event payload to resume the task for the purpose of fetching more logs.
         """
         time_begin = datetime.datetime.now(tz=datetime.timezone.utc)
         time_get_more_logs = None
@@ -406,7 +384,7 @@ class KubernetesPodTrigger(BaseTrigger):
                     self.pod_namespace,
                     self.pod_name,
                 )
-                return TriggerEvent(
+                return (
                     {
                         "status": "timeout",
                         "namespace": self.pod_namespace,
@@ -419,10 +397,12 @@ class KubernetesPodTrigger(BaseTrigger):
                         **self.trigger_kwargs,
                     }
                 )
+
             pod = await self._get_pod()
             pod_container_state = self.define_pod_container_state(pod)
+
             if pod_container_state == ContainerState.TERMINATED:
-                return TriggerEvent(
+                return (
                     {
                         "status": "success",
                         "namespace": self.pod_namespace,
@@ -431,8 +411,9 @@ class KubernetesPodTrigger(BaseTrigger):
                         **self.trigger_kwargs,
                     }
                 )
+
             if pod_container_state == ContainerState.FAILED:
-                return TriggerEvent(
+                return (
                     {
                         "status": "failed",
                         "namespace": self.pod_namespace,
@@ -442,6 +423,7 @@ class KubernetesPodTrigger(BaseTrigger):
                         **self.trigger_kwargs,
                     }
                 )
+
             self.log.debug("Container is not completed and still working.")
             now = datetime.datetime.now(tz=datetime.timezone.utc)
             if time_get_more_logs and now >= time_get_more_logs:
