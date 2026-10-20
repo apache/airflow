@@ -22,6 +22,7 @@ adbc
 additionalProperties
 adelete
 adf
+adfs
 adhoc
 adls
 adobjects
