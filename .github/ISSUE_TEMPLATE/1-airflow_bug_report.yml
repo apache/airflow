@@ -176,6 +176,7 @@ body:
         - jdbc
         - jenkins
         - keycloak
+        - microsoft-adfs
         - microsoft-azure
         - microsoft-mssql
         - microsoft-psrp
