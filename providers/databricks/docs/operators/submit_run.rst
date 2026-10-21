@@ -272,8 +272,8 @@ operator always submits a fresh run on retry, exactly as before this feature exi
 Explicit assets
 ---------------
 
-``DatabricksSubmitRunOperator`` does not infer Databricks table assets produced
-by a submitted job. Declare known outputs explicitly using ``outlets``::
+Use ``outlets`` to declare the Unity Catalog tables that the submitted run writes to,
+using :class:`~airflow.providers.databricks.assets.databricks.UnityTableIdentity`::
 
     from airflow.providers.databricks.assets.databricks import UnityTableIdentity
 
