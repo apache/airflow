@@ -1133,7 +1133,7 @@ task-sdk/tests/task_sdk/execution_time/test_run_task_handler.py::2
 task-sdk/tests/task_sdk/execution_time/test_secrets.py::8
 task-sdk/tests/task_sdk/execution_time/test_sentry.py::9
 task-sdk/tests/task_sdk/execution_time/test_supervisor.py::162
-task-sdk/tests/task_sdk/execution_time/test_task_runner.py::200
+task-sdk/tests/task_sdk/execution_time/test_task_runner.py::185
 task-sdk/tests/task_sdk/execution_time/test_timeout.py::4
 task-sdk/tests/task_sdk/execution_time/test_tracing.py::1
 task-sdk/tests/task_sdk/importers/test_python_importer.py::6

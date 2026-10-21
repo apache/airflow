@@ -425,3 +425,47 @@ class TestReturnsDagResultBackwardCompat:
         response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
+
+
+@pytest.mark.parametrize(
+    ("version", "emitted"),
+    [
+        pytest.param("2026-12-01", False, id="older-client-emits-them-itself"),
+        pytest.param("2027-02-28", True, id="server-emits-them"),
+    ],
+)
+class TestTaskLifecycleMetricsByVersion:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_run_start_counter(self, mock_stats, client, session, create_task_instance, version, emitted):
+        ti = create_task_instance(task_id="test_ti_run_start_counter", state=State.QUEUED, session=session)
+        session.commit()
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert mock_stats.incr.called is emitted
+
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    def test_ti_update_state_finish_metrics(
+        self, mock_emit, client, session, create_task_instance, version, emitted
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_finish_metrics", state=State.RUNNING, session=session
+        )
+        session.commit()
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": "success", "end_date": "2024-09-30T12:05:00Z"},
+        )
+
+        assert response.status_code == 204
+        assert mock_emit.called is emitted
