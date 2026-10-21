@@ -2642,18 +2642,26 @@ class TestSchedulerJob:
             session.merge(ti)
         session.flush()
 
-        res = self.job_runner._executable_task_instances_to_queued(max_tis=1, session=session)
+        res = self.job_runner._select_task_instances_to_queue(1, make_pool_stats(), set(), session=session)
         session.flush()
         assert [ti.key for ti in res] == [tis[1].key]
         session.rollback()
 
-    def test_find_executable_task_instances_order_mixed_asset_triggered_and_dated(self, dag_maker):
+    @pytest.mark.parametrize(
+        ("asset_run_after_hours", "expected_first"),
+        [
+            pytest.param(1, "asset", id="asset-run-after-earlier"),
+            pytest.param(3, "dated", id="asset-run-after-later"),
+        ],
+    )
+    def test_find_executable_task_instances_order_mixed_asset_triggered_and_dated(
+        self, dag_maker, asset_run_after_hours, expected_first
+    ):
         """
         A mix of dated and asset-triggered dagruns interleaves by
         coalesce(logical_date, run_after) rather than one run type categorically
         preceding the other (which NULL logical_date otherwise causes,
-        backend-dependently). The asset-triggered run with the earlier run_after
-        must beat the dated run with the later logical_date.
+        backend-dependently). The dated run has logical_date at hour 2.
         """
         dag_id_1 = "SchedulerJobTest.test_find_executable_task_instances_order_mixed-a"
         dag_id_2 = "SchedulerJobTest.test_find_executable_task_instances_order_mixed-b"
@@ -2668,7 +2676,7 @@ class TestSchedulerJob:
         dr2 = dag_maker.create_dagrun(
             run_type=DagRunType.ASSET_TRIGGERED,
             logical_date=None,
-            run_after=DEFAULT_DATE + timedelta(hours=1),
+            run_after=DEFAULT_DATE + timedelta(hours=asset_run_after_hours),
         )
 
         dr1 = session.merge(dr1, load=False)
@@ -2682,9 +2690,49 @@ class TestSchedulerJob:
             session.merge(ti)
         session.flush()
 
-        res = self.job_runner._executable_task_instances_to_queued(max_tis=1, session=session)
+        res = self.job_runner._select_task_instances_to_queue(1, make_pool_stats(), set(), session=session)
         session.flush()
-        assert [ti.key for ti in res] == [tis[1].key]
+        expected_ti = tis[1] if expected_first == "asset" else tis[0]
+        assert [ti.key for ti in res] == [expected_ti.key]
+        session.rollback()
+
+    def test_find_executable_task_instances_order_dag_run_id_tie_break(self, dag_maker):
+        """
+        Runs with the same effective date and priority are ordered by DagRun.id,
+        ahead of region_index.
+        """
+        dag_id_1 = "SchedulerJobTest.test_find_executable_task_instances_order_run_id-a"
+        dag_id_2 = "SchedulerJobTest.test_find_executable_task_instances_order_run_id-b"
+        task_id = "task-a"
+        session = settings.Session()
+        with dag_maker(dag_id=dag_id_1, max_active_tasks=16, session=session):
+            EmptyOperator(task_id=task_id)
+        dr1 = dag_maker.create_dagrun(
+            run_type=DagRunType.ASSET_TRIGGERED, logical_date=None, run_after=DEFAULT_DATE
+        )
+
+        with dag_maker(dag_id=dag_id_2, max_active_tasks=16, session=session):
+            EmptyOperator(task_id=task_id)
+        dr2 = dag_maker.create_dagrun(
+            run_type=DagRunType.ASSET_TRIGGERED, logical_date=None, run_after=DEFAULT_DATE
+        )
+
+        dr1 = session.merge(dr1, load=False)
+        assert dr1.id < dr2.id
+
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+
+        tis = dr1.task_instances + dr2.task_instances
+        for ti, region_index in zip(tis, (5, 1)):
+            ti.state = State.SCHEDULED
+            ti.region_index = region_index
+            session.merge(ti)
+        session.flush()
+
+        res = self.job_runner._select_task_instances_to_queue(1, make_pool_stats(), set(), session=session)
+        session.flush()
+        assert [ti.key for ti in res] == [tis[0].key]
         session.rollback()
 
     def test_find_executable_task_instances_order_priority(self, dag_maker):
@@ -4482,6 +4530,44 @@ class TestSchedulerJob:
         query = SchedulerJobRunner(job=Job())._build_schedulable_tis_query(set(), set(), set(), set(), 1)
 
         assert [ti.dag_id for ti in session.scalars(query)] == [f"p{priorities[-1]:03d}"]
+
+    @pytest.mark.parametrize(
+        ("runs", "expected_first"),
+        [
+            # (run_after hour, region_index) per run, created in order. The earliest run_after has the
+            # highest region_index, so ordering by region_index alone would cut it from the candidates.
+            pytest.param(
+                [(h, CANDIDATE_BATCHES + 1 - h) for h in range(CANDIDATE_BATCHES + 2)],
+                "run0",
+                id="earliest-run-after",
+            ),
+            # Equal run_after: the lowest DagRun.id (created first) has the highest region_index.
+            pytest.param(
+                [(0, CANDIDATE_BATCHES + 1 - i) for i in range(CANDIDATE_BATCHES + 2)],
+                "run0",
+                id="dag-run-id-tie-break",
+            ),
+        ],
+    )
+    def test_build_schedulable_tis_query_orders_asset_triggered_candidates_before_the_limit(
+        self, dag_maker, session, runs, expected_first
+    ):
+        for i, (hours, region_index) in enumerate(runs):
+            with dag_maker(dag_id=f"run{i}", session=session):
+                EmptyOperator(task_id="task")
+            dag_run = dag_maker.create_dagrun(
+                run_type=DagRunType.ASSET_TRIGGERED,
+                logical_date=None,
+                run_after=DEFAULT_DATE + timedelta(hours=hours),
+            )
+            ti = dag_run.get_task_instance("task", session=session)
+            ti.state = State.SCHEDULED
+            ti.region_index = region_index
+        session.flush()
+
+        query = SchedulerJobRunner(job=Job())._build_schedulable_tis_query(set(), set(), set(), set(), 1)
+
+        assert next(ti.dag_id for ti in session.scalars(query)) == expected_first
 
     def test_build_schedulable_tis_query_keeps_the_top_task_instances_of_a_dag_run(self, dag_maker, session):
         with dag_maker(dag_id="one_run", session=session):
