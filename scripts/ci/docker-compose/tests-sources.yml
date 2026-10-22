@@ -105,8 +105,8 @@ services:
       - ../../../providers/jdbc/tests:/opt/airflow/providers/jdbc/tests
       - ../../../providers/jenkins/tests:/opt/airflow/providers/jenkins/tests
       - ../../../providers/keycloak/tests:/opt/airflow/providers/keycloak/tests
-      - ../../../providers/microsoft/adfs/tests:/opt/airflow/providers/microsoft/adfs/tests
       - ../../../providers/microsoft/azure/tests:/opt/airflow/providers/microsoft/azure/tests
+      - ../../../providers/microsoft/identity/tests:/opt/airflow/providers/microsoft/identity/tests
       - ../../../providers/microsoft/mssql/tests:/opt/airflow/providers/microsoft/mssql/tests
       - ../../../providers/microsoft/psrp/tests:/opt/airflow/providers/microsoft/psrp/tests
       - ../../../providers/microsoft/winrm/tests:/opt/airflow/providers/microsoft/winrm/tests
