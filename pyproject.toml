@@ -1275,10 +1275,10 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/jenkins/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/keycloak/src",
     "$MYPY_CONFIG_FILE_DIR/providers/keycloak/tests",
-    "$MYPY_CONFIG_FILE_DIR/providers/microsoft/adfs/src",
-    "$MYPY_CONFIG_FILE_DIR/providers/microsoft/adfs/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/microsoft/azure/src",
     "$MYPY_CONFIG_FILE_DIR/providers/microsoft/azure/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/microsoft/identity/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/microsoft/identity/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/microsoft/mssql/src",
     "$MYPY_CONFIG_FILE_DIR/providers/microsoft/mssql/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/microsoft/psrp/src",
@@ -1586,8 +1586,8 @@ apache-airflow-providers-informatica = false
 apache-airflow-providers-jdbc = false
 apache-airflow-providers-jenkins = false
 apache-airflow-providers-keycloak = false
-apache-airflow-providers-microsoft-adfs = false
 apache-airflow-providers-microsoft-azure = false
+apache-airflow-providers-microsoft-identity = false
 apache-airflow-providers-microsoft-mssql = false
 apache-airflow-providers-microsoft-psrp = false
 apache-airflow-providers-microsoft-winrm = false
@@ -1791,8 +1791,8 @@ apache-airflow-providers-informatica = false
 apache-airflow-providers-jdbc = false
 apache-airflow-providers-jenkins = false
 apache-airflow-providers-keycloak = false
-apache-airflow-providers-microsoft-adfs = false
 apache-airflow-providers-microsoft-azure = false
+apache-airflow-providers-microsoft-identity = false
 apache-airflow-providers-microsoft-mssql = false
 apache-airflow-providers-microsoft-psrp = false
 apache-airflow-providers-microsoft-winrm = false
@@ -1971,8 +1971,8 @@ apache-airflow-providers-informatica = { workspace = true }
 apache-airflow-providers-jdbc = { workspace = true }
 apache-airflow-providers-jenkins = { workspace = true }
 apache-airflow-providers-keycloak = { workspace = true }
-apache-airflow-providers-microsoft-adfs = { workspace = true }
 apache-airflow-providers-microsoft-azure = { workspace = true }
+apache-airflow-providers-microsoft-identity = { workspace = true }
 apache-airflow-providers-microsoft-mssql = { workspace = true }
 apache-airflow-providers-microsoft-psrp = { workspace = true }
 apache-airflow-providers-microsoft-winrm = { workspace = true }
@@ -2120,8 +2120,8 @@ members = [
     "providers/jdbc",
     "providers/jenkins",
     "providers/keycloak",
-    "providers/microsoft/adfs",
     "providers/microsoft/azure",
+    "providers/microsoft/identity",
     "providers/microsoft/mssql",
     "providers/microsoft/psrp",
     "providers/microsoft/winrm",
