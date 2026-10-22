@@ -1035,13 +1035,15 @@ class BaseExecutor(LoggingMixin):
             from airflow.executors.workloads.callback import (
                 CALLBACK_KWARGS_ENCODING_KEY,
                 DEADLINE_CONTEXT_KEY,
+                EXECUTION_TIMEOUT_KEY,
+                CallbackFetchMethod,
             )
             from airflow.sdk.execution_time.callback_supervisor import supervise_callback
 
-            # Only passed when set, so callbacks stored without it run on any Task SDK, while
-            # encoded kwargs fail on a Task SDK that cannot decode them instead of reaching
-            # the callback encoded.
-            optional_kwargs = {}
+            # Only passed when set, so callbacks stored without them run on any Task SDK, while
+            # encoded kwargs and Dag-attribute callbacks fail on a Task SDK that cannot run them
+            # instead of reaching the callback encoded or running nothing.
+            optional_kwargs: dict[str, Any] = {}
             if kwargs_encoding := workload.callback.data.get(CALLBACK_KWARGS_ENCODING_KEY):
                 optional_kwargs["callback_kwargs_encoding"] = kwargs_encoding
             # Callbacks queued without it use the context stored in their kwargs.
@@ -1050,6 +1052,10 @@ class BaseExecutor(LoggingMixin):
                 for key in ("run_id", "deadline_id", "deadline_time"):
                     optional_kwargs[key] = deadline_context.get(key)
                 optional_kwargs["multi_team"] = bool(deadline_context.get("multi_team"))
+            if workload.callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
+                optional_kwargs["fetch_method"] = workload.callback.fetch_method.value
+            if execution_timeout := workload.callback.data.get(EXECUTION_TIMEOUT_KEY):
+                optional_kwargs["execution_timeout"] = execution_timeout
             return supervise_callback(
                 id=workload.callback.id,
                 callback_path=workload.callback.data.get("path", ""),
