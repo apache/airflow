@@ -138,3 +138,13 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
 
     description = __doc__
     instructions_to_migrate_to_previous_version = ()
+
+
+class AddCallbackContextEndpoint(VersionChange):
+    """Add the endpoint a routed Dag processor callback reads its context from."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/callbacks/{callback_id}/context", ["GET"]).didnt_exist,
+    )

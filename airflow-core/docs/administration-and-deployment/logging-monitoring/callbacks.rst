@@ -46,6 +46,15 @@ e.g. ``on_failure_callback=[callback_func_1, callback_func_2]``.
     By default, dag processor logs do not show up in the UI and instead can be found in
     ``$AIRFLOW_HOME/logs/dag_processor/latest/dags-folder/<the_path_for_your_dag>/DAG_FILE.py.log``
 
+.. note::
+    Dag callbacks, and the task failure and retry callbacks and emails that a task cannot run itself (for example
+    after it was killed externally or stopped heartbeating), run in a Dag processor by default. Set
+    :ref:`callbacks.route_dag_processor_callbacks <config:callbacks__route_dag_processor_callbacks>` to ``True`` to
+    run them on executors instead: a task's callbacks run on the task's executor and queue, and a Dag's callbacks on
+    the default executor of the Dag's team. Their logs are then written under
+    ``$AIRFLOW_HOME/logs/executor_callbacks/<dag_id>/<run_id>/``. Callbacks whose executor cannot run callbacks stay
+    with the Dag processor.
+
 
 Callback Types
 --------------

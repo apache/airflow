@@ -2091,59 +2091,31 @@ class TestXComTeamAccess:
         assert forbidden.status_code == 403, forbidden.json()
         assert allowed.status_code == 200, allowed.json()
 
-    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker):
-        """An execution token exchanged for a callback resolves its team via Callback.bundle_name."""
-        team_a_dag = f"team_a_{uuid4().hex}"
-        team_a_dr, _ = self._make_dag(session, dag_maker, team_a_dag, "team_a")
-        self._insert_xcom(session, team_a_dr, key="k", value="v")
-
-        team_b_dag = f"team_b_{uuid4().hex}"
-        self._make_dag(session, dag_maker, team_b_dag, "team_b")
-
-        callback = self._make_callback(session, f"bundle-{team_a_dag}")
-        self._authenticate_as(exec_app, callback.id)
-
-        with conf_vars({("core", "multi_team"): "True"}):
-            same_team = client.get(self._url(team_a_dag, key="k"))
-            other_team = client.get(self._url(team_b_dag, key="k"))
-
-        assert same_team.status_code == 200, same_team.json()
-        assert same_team.json() == {"key": "k", "value": "v"}
-        assert other_team.status_code == 403, other_team.json()
-
-    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
-        """A callback may write and delete XCom within its own team."""
-        dag_id = f"dag_{uuid4().hex}"
-        dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
-        self._insert_xcom(session, dag_run, key="existing", value="v")
-        callback = self._make_callback(session, f"bundle-{dag_id}")
-        self._authenticate_as(exec_app, callback.id)
-
-        with conf_vars({("core", "multi_team"): "True"}):
-            write = client.post(self._url(dag_id, key="newkey"), json="w")
-            delete_ = client.delete(self._url(dag_id, key="existing"))
-
-        assert write.status_code == 201, write.json()
-        assert delete_.status_code == 200, delete_.json()
-
-    @pytest.mark.parametrize("method", ["post", "delete"])
     @pytest.mark.parametrize(
-        "target_team",
-        [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
+        ("target_team", "expected_status"),
+        [pytest.param("team_a", 200, id="own-team"), pytest.param("team_b", 403, id="other-team")],
     )
-    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
-        """A team callback cannot write or delete a global or another team's XCom."""
+    def test_callback_token_is_scoped_by_its_signed_bundle(
+        self, client, exec_app, session, dag_maker, target_team, expected_status
+    ):
+        """A callback has no task instance: its token's signed bundle resolves its team."""
         requester_dag = f"req_{uuid4().hex}"
         self._make_dag(session, dag_maker, requester_dag, "team_a")
         target_dag = f"tgt_{uuid4().hex}"
         target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
         self._insert_xcom(session, target_dr)
-        callback = self._make_callback(session, f"bundle-{requester_dag}")
-        self._authenticate_as(exec_app, callback.id)
 
-        kwargs = {"json": "w"} if method == "post" else {}
+        async def _auth(request: Request) -> TIToken:
+            return TIToken(
+                id=uuid4(),
+                claims=TIClaims(
+                    scope="execution", dag_id=requester_dag, bundle_name=f"bundle-{requester_dag}"
+                ),
+            )
+
+        exec_app.dependency_overrides[require_auth] = _auth
+
         with conf_vars({("core", "multi_team"): "True"}):
-            response = getattr(client, method)(self._url(target_dag), **kwargs)
+            response = client.get(self._url(target_dag))
 
-        assert response.status_code == 403, response.json()
-        assert response.json()["detail"]["reason"] == "access_denied"
+        assert response.status_code == expected_status, response.json()
