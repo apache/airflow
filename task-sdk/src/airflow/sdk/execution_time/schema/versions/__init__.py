@@ -51,6 +51,7 @@ def get_bundle() -> VersionBundle:
         AddCallbackContextToDagFileParseRequest,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
+        AddTaskStartedToCallbackRequests,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
     )
@@ -64,6 +65,7 @@ def get_bundle() -> VersionBundle:
             AddExternalClearTargetToSucceedTask,
             MakeSupervisorVariableValueNonNullable,
             AddXComBackendErrorType,
+            AddTaskStartedToCallbackRequests,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
