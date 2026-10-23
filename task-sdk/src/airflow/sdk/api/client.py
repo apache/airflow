@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import ssl
 import sys
 import uuid
@@ -35,7 +36,6 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, JsonValue
 from tenacity import (
-    Retrying,
     before_log,
     retry,
     retry_if_exception,
@@ -53,6 +53,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetStateStorePutBody,
     AssetStateStoreResponse,
     CallbackContextResponse,
+    CallbackRunPayload,
     CallbackTerminalState,
     CallbackTerminalStatePayload,
     ConnectionResponse,
@@ -1280,44 +1281,10 @@ class CallbackOperations:
         self.client = client
 
     def run(self, callback_id: uuid.UUID) -> None:
-        """
-        Exchange the single-use callback token for an execution token.
-
-        The server uses up the token on the first request it handles, and a retry after that gets a 409.
-        So give a slow server longer to answer, and keep retrying for longer while it is down.
-        """
-        reached_server = False
-
-        def before_sleep(retry_state) -> None:
-            # Only an attempt that may have reached the server can have used the token.
-            nonlocal reached_server
-            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
-                reached_server = True
-            _log_and_trace_retry(retry_state)
-
-        retrying = Retrying(
-            retry=retry_if_exception(_should_retry_api_request),
-            stop=_callback_run_stop(),
-            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
-            before_sleep=before_sleep,
-            reraise=True,
-        )
-        try:
-            retrying(
-                self.client.request,
-                "PATCH",
-                f"callbacks/{callback_id}/run",
-                retry=False,
-                timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
-            )
-        except httpx2.HTTPStatusError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
-                log.error(
-                    "Callback token already used, possibly by an earlier attempt of this exchange",
-                    callback_id=callback_id,
-                    attempts=retrying.statistics["attempt_number"],
-                )
-            raise
+        """Exchange the single-use callback token for an execution token."""
+        # Identifies this process, so a retry of an exchange whose response was lost is accepted.
+        body = CallbackRunPayload(hostname=get_hostname(), pid=os.getpid())
+        self.client.patch(f"callbacks/{callback_id}/run", content=body.model_dump_json())
 
     def get_context(self, callback_id: uuid.UUID) -> CallbackContextResponse:
         """Fetch the context of a running Dag-attribute callback from the API server."""
