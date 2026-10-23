@@ -1060,7 +1060,7 @@ class BaseExecutor(LoggingMixin):
                 optional_kwargs["multi_team"] = bool(deadline_context.get("multi_team"))
             if workload.callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
                 optional_kwargs["fetch_method"] = workload.callback.fetch_method.value
-            if execution_timeout := workload.callback.data.get(EXECUTION_TIMEOUT_KEY):
+            if (execution_timeout := workload.callback.data.get(EXECUTION_TIMEOUT_KEY)) is not None:
                 optional_kwargs["execution_timeout"] = execution_timeout
             return supervise_callback(
                 id=workload.callback.id,
