@@ -551,6 +551,24 @@ def get_configured_bundle_team_names() -> dict[str, str | None]:
     return dict(source.current().team_names)
 
 
+def get_configured_bundle_config(name: str) -> _ExternalBundleConfig:
+    """
+    Get the configuration of one explicitly configured Dag bundle, without importing any bundle class.
+
+    For callers that build a single bundle on a host that may not have the other configured
+    bundles' classes installed, such as a deployment pipeline publishing a release.
+
+    :raises ValueError: if no bundle named ``name`` is configured.
+    """
+    source = _get_bundle_config_source()
+    source.refresh()
+    snapshot = source.current()
+    # ``team_names`` holds only the declared bundles, not the example-Dag bundles Airflow adds.
+    if name not in snapshot.team_names:
+        raise ValueError(f"Requested bundle '{name}' is not configured.")
+    return snapshot.configs[name]
+
+
 def _add_example_dag_bundle(bundle_config_list: list[_ExternalBundleConfig]):
     from airflow import example_dags
 
