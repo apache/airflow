@@ -1461,6 +1461,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         evaluated here as a subquery of this query.
         """
         dr_task_concurrency_subquery = _select_current_dr_task_concurrency().subquery()
+        # Tasks resuming on a worker (next_method set: after a trigger fired, failed or timed out, or after
+        # human input) go first, whatever their priority_weight.
+        is_not_resumed = TI.next_method.is_(None)
 
         query = (
             select(TI.id)
@@ -1511,11 +1514,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 func.row_number()
                 .over(
                     partition_by=[TI.dag_id, TI.run_id],
-                    order_by=[-TI.priority_weight, DR.logical_date, TI.region_index],
+                    order_by=[is_not_resumed, -TI.priority_weight, DR.logical_date, TI.region_index],
                 )
                 .label("row_num"),
                 DM.max_active_tasks.label("dr_max_active_tasks"),
                 # Create columns for the order_by checks here for sqlite.
+                is_not_resumed.label("is_not_resumed_for_ordering"),
                 TI.priority_weight.label("priority_weight_for_ordering"),
                 DR.logical_date.label("logical_date_for_ordering"),
                 TI.region_index.label("region_index_for_ordering"),
@@ -1528,6 +1532,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         candidates_query = (
             select(
                 ranked_query.c.id,
+                ranked_query.c.is_not_resumed_for_ordering,
                 ranked_query.c.priority_weight_for_ordering,
                 ranked_query.c.logical_date_for_ordering,
                 ranked_query.c.region_index_for_ordering,
@@ -1539,6 +1544,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 ranked_query.c.row_num <= max_tis * CANDIDATE_BATCHES // 2,
             )
             .order_by(
+                ranked_query.c.is_not_resumed_for_ordering,
                 -ranked_query.c.priority_weight_for_ordering,
                 ranked_query.c.logical_date_for_ordering,
                 ranked_query.c.region_index_for_ordering,
@@ -1557,6 +1563,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             # Add the order_by columns from the candidates subquery for sqlite.
             .order_by(
+                candidates_query.c.is_not_resumed_for_ordering,
                 -candidates_query.c.priority_weight_for_ordering,
                 candidates_query.c.logical_date_for_ordering,
                 candidates_query.c.region_index_for_ordering,
