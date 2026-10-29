@@ -18,13 +18,16 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from threading import Barrier
 from unittest import mock
 
 import pendulum
 import pytest
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -47,6 +50,7 @@ from airflow.models.backfill import (
     _create_runs_non_partitioned,
     _create_runs_partitioned,
     _do_dry_run,
+    _get_info_list,
     _get_latest_dag_run_row_query,
     _handle_clear_run,
 )
@@ -55,6 +59,8 @@ from airflow.sdk import Asset, CronPartitionTimetable, Param, PartitionedAssetTi
 from airflow.settings import get_policy_plugin_manager
 from airflow.ti_deps.dep_context import DepContext
 from airflow.timetables.base import DagRunInfo, DataInterval
+from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.strings import get_random_string
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -904,6 +910,136 @@ def test_active_dag_run(dag_maker, session):
             triggering_user_name="pytest",
             dag_run_conf={"this": "param"},
         )
+
+
+@mock.patch("airflow.models.backfill._get_info_list", autospec=True)
+@mock.patch("airflow.models.backfill.with_row_locks", autospec=True)
+def test_create_backfill_locks_dag_row(mock_with_row_locks, mock_get_info_list, dag_maker, session):
+    """_create_backfill acquires the DagModel FOR UPDATE lock only after _get_info_list."""
+    locked_queries = []
+    lock_calls_during_info_list = []
+
+    def capture_locked_query(query, **kwargs):
+        locked = with_row_locks(query, **kwargs)
+        locked_queries.append(locked)
+        return locked
+
+    def record_info_list(**kwargs):
+        lock_calls_during_info_list.append(mock_with_row_locks.call_count)
+        return _get_info_list(**kwargs)
+
+    mock_with_row_locks.side_effect = capture_locked_query
+    mock_get_info_list.side_effect = record_info_list
+
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.commit()
+
+    _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=timezone.parse("2021-01-01"),
+        to_date=timezone.parse("2021-01-05"),
+        max_active_runs=10,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={"this": "param"},
+    )
+
+    assert lock_calls_during_info_list == [0]
+    mock_get_info_list.assert_called_once()
+    mock_with_row_locks.assert_called_once_with(
+        mock.ANY,
+        of=DagModel,
+        session=mock.ANY,
+        key_share=False,
+    )
+    assert len(locked_queries) == 1
+    compiled = str(locked_queries[0].compile(dialect=postgresql.dialect())).upper()
+    assert "FROM DAG" in compiled
+    assert "FOR UPDATE OF DAG" in compiled
+
+
+@pytest.mark.backend("postgres", "mysql")
+def test_create_backfill_waits_for_dag_row_lock(dag_maker, session):
+    """_create_backfill blocks on the DagModel FOR UPDATE lock and sees committed backfills."""
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.commit()
+
+    def create():
+        return _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=timezone.parse("2021-01-01"),
+            to_date=timezone.parse("2021-01-05"),
+            max_active_runs=10,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf={"this": "param"},
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as executor, create_session(scoped=False) as locker:
+        locker.scalar(select(DagModel.dag_id).where(DagModel.dag_id == dag.dag_id).with_for_update())
+        future = executor.submit(create)
+        with pytest.raises(TimeoutError):
+            future.result(timeout=1)
+
+        locker.add(
+            Backfill(
+                dag_id=dag.dag_id,
+                from_date=timezone.parse("2021-01-01"),
+                to_date=timezone.parse("2021-01-05"),
+                max_active_runs=10,
+                dag_run_conf={},
+                reprocess_behavior=ReprocessBehavior.NONE,
+                triggering_user_name="pytest",
+            )
+        )
+        locker.commit()
+
+        with pytest.raises(AlreadyRunningBackfill, match="Another backfill is running for Dag"):
+            future.result(timeout=30)
+
+    active_backfills = session.scalars(
+        select(Backfill).where(Backfill.dag_id == dag.dag_id, Backfill.completed_at.is_(None))
+    ).all()
+    assert len(active_backfills) == 1
+
+
+@pytest.mark.backend("postgres", "mysql")
+def test_concurrent_create_backfill_same_dag(dag_maker, session):
+    """Concurrent _create_backfill calls for the same Dag allow only one active backfill."""
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.commit()
+
+    barrier = Barrier(2)
+
+    def try_create() -> Backfill | None:
+        barrier.wait(timeout=10)
+        try:
+            return _create_backfill(
+                dag_id=dag.dag_id,
+                from_date=timezone.parse("2021-01-01"),
+                to_date=timezone.parse("2021-01-05"),
+                max_active_runs=10,
+                reverse=False,
+                triggering_user_name="pytest",
+                dag_run_conf={"this": "param"},
+            )
+        except AlreadyRunningBackfill:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(try_create) for _ in range(2)]
+        outcomes = [future.result(timeout=30) for future in futures]
+
+    assert len([b for b in outcomes if b is not None]) == 1
+    assert outcomes.count(None) == 1
+
+    active_backfills = session.scalars(
+        select(Backfill).where(Backfill.dag_id == dag.dag_id, Backfill.completed_at.is_(None))
+    ).all()
+    assert len(active_backfills) == 1
 
 
 def create_next_run(
