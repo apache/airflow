@@ -32,6 +32,11 @@ Changelog
     policy and notification channel operations instead of Application Default Credentials. Deployments
     that relied on the previous identity must grant the required permissions to the connection identity.
 
+.. note::
+    ``CreateBatchPredictionJobOperator`` now fails the task when Vertex AI reports a batch
+    prediction job as succeeded but every input row failed. Set
+    ``fail_on_empty_predictions=False`` to keep the previous behavior.
+
 23.1.0
 ......
 
