@@ -2970,6 +2970,18 @@ scheduler:
       type: integer
       default: "20"
       see_also: ":ref:`scheduler:ha:tunables`"
+    max_dagruns_with_finished_tis_per_loop:
+      description: |
+        How many more running DagRuns, with a task instance that finished since
+        the DagRun was last examined, a scheduler should examine (and lock) in
+        each loop, in addition to ``max_dagruns_per_loop_to_schedule``. This lets
+        the tasks after a finished task start without waiting for the DagRun's
+        turn. Set to 0 to turn this off.
+      example: ~
+      version_added: 3.5.0
+      type: integer
+      default: "20"
+      see_also: ":ref:`scheduler:ha:tunables`"
     partition_mapper_max_downstream_keys:
       description: |
         Maximum number of downstream partition keys produced by a single
