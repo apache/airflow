@@ -37,7 +37,12 @@
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
 import { resolveArgs, type BoundArgs } from "./arg-binding.js";
-import { createCoordinatorClient, XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
+import {
+  createCoordinatorClient,
+  parseFrameError,
+  XCOM_RETURN_KEY,
+  type CoordinatorClient,
+} from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
 import {
@@ -70,8 +75,10 @@ import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import { createExecutionTimeout, executionTimeoutOf } from "./execution-timeout.js";
 import {
   runInTaskScope,
+  TaskTimeoutError,
   type TaskContext,
   type TaskFunction,
   type TaskScope,
@@ -401,7 +408,20 @@ async function handleTask(
     return response;
   }
 
-  const ctx = buildContext(details, signal, logs);
+  const timeoutSeconds = executionTimeoutOf(details.ti_context);
+  const timeout =
+    timeoutSeconds === null
+      ? null
+      : createExecutionTimeout(timeoutSeconds, {
+          cleanupMs: ABORT_GRACE_PERIOD_MS,
+          stopWaiting: signal,
+        });
+  // The task sees one signal: aborted by SIGTERM/SIGINT, or at its timeout.
+  const ctx = buildContext(
+    details,
+    timeout ? AbortSignal.any([signal, timeout.signal]) : signal,
+    logs,
+  );
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
@@ -410,25 +430,37 @@ async function handleTask(
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
+  // Starts the task's work, its handler call or its operator, and waits for it
+  // under its execution_timeout, which counts from here. The order matters: a
+  // timeout that has already passed fails before the work starts, and the
+  // supervisor's deadline starts right before the work, as the runtime's does.
+  const runTimed: RunTimed = async (start) => {
+    if (timeout === null) return start();
+    if (timeout.seconds < 0) throw new TaskTimeoutError(timeout.seconds);
+    await sendTimeoutToSupervisor(comm, logs, timeout.seconds);
+    return timeout.wait(start());
+  };
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(details, task.fn, scope, client, logs, allIterationsArgs);
+    return runHandler(details, task.fn, scope, client, logs, runTimed, allIterationsArgs);
   }
 
   try {
     switch (task.kind) {
       case BundleTaskKind.OPERATOR:
-        return await runOperator(
-          task.operator,
-          buildOperatorContext({
-            details,
-            dag: task.dag,
-            ctx,
-            client,
-            logs,
-            fail,
-            scope,
-            ...(allIterationsArgs && { allIterationsArgs }),
-          }),
+        return await runTimed(() =>
+          runOperator(
+            task.operator,
+            buildOperatorContext({
+              details,
+              dag: task.dag,
+              ctx,
+              client,
+              logs,
+              fail,
+              scope,
+              ...(allIterationsArgs && { allIterationsArgs }),
+            }),
+          ),
         );
     }
   } catch (err) {
@@ -479,6 +511,7 @@ async function runHandler(
   scope: TaskScope,
   client: CoordinatorClient,
   logs: LogChannel,
+  runTimed: RunTimed,
   allIterationsArgs?: ReadonlySet<string>,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
   const { ctx } = scope;
@@ -492,7 +525,11 @@ async function runHandler(
     // The scope is installed around the call, not awaited inside it: the store
     // follows the handler across every `await` it makes, so `getContext()` and
     // `getClient()` work at any depth without the handler being handed either.
-    const result = await runInTaskScope(scope, () => handler(bound.args as never));
+    // A handler that times out never gets here, even if it returns: its result
+    // is not pushed, and the task fails with the timeout.
+    const result = await runTimed(async () =>
+      runInTaskScope(scope, () => handler(bound.args as never)),
+    );
     if (result !== undefined) {
       await client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue });
     }
@@ -508,7 +545,7 @@ async function runHandler(
     return response;
   } catch (err) {
     const message = errorMessage(err);
-    logs.error("Task failed", {
+    logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
       task_id: ctx.taskId,
       error: message,
       stack: errorStack(err),
@@ -518,6 +555,27 @@ async function runHandler(
       bound_args: bound.names,
     });
     return buildFailureResponse(details, message);
+  }
+}
+
+/** Starts a task's own work and waits for it under its execution_timeout, if it has one. */
+type RunTimed = <T>(start: () => Promise<T>) => Promise<T>;
+
+/**
+ * Tell the supervisor the task's timeout now, so its own deadline counts from the
+ * same moment as the runtime's. A supervisor that rejects the message keeps the
+ * deadline it set when the runtime started.
+ */
+async function sendTimeoutToSupervisor(
+  comm: CommChannel,
+  logs: LogChannel,
+  timeoutSeconds: number,
+): Promise<void> {
+  const err = parseFrameError(
+    await comm.request({ type: "SetExecutionTimeout", timeout_seconds: timeoutSeconds }),
+  );
+  if (err) {
+    logs.warning("Supervisor did not take SetExecutionTimeout", { error: err.code });
   }
 }
 
