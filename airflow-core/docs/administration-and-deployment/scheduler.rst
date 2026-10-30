@@ -247,6 +247,14 @@ However, you can also look at other non-performance-related scheduler configurat
   schedulers could also lead to one scheduler taking all the Dag runs
   leaving no work for the others.
 
+- :ref:`config:scheduler__max_dagruns_with_finished_tis_per_loop`
+
+  How many more running DagRuns, with a task instance that finished since the
+  DagRun was last examined, should a scheduler examine (and lock) in each loop.
+  These DagRuns have new work, so their next tasks start without waiting for
+  the DagRun's turn. One loop can examine up to the sum of this setting and
+  ``max_dagruns_per_loop_to_schedule`` DagRuns. Set to 0 to turn this off.
+
 - :ref:`config:scheduler__use_row_level_locking`
 
   Should the scheduler issue ``SELECT ... FOR UPDATE`` in relevant queries.
