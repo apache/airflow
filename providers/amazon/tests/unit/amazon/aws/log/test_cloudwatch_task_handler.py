@@ -424,6 +424,18 @@ class TestCloudRemoteLogIO:
                 '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
             ]
 
+    @conf_vars({("aws", "cloudwatch_task_handler_create_log_group"): "False"})
+    def test_handler_skips_log_group_creation_when_disabled(self):
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=self.local_log_location,
+            log_group_arn=f"arn:aws:logs:{self.region_name}:11111111:log-group:managed_elsewhere",
+        )
+
+        with mock.patch.object(CloudWatchLogHandler, "_ensure_log_group", autospec=True) as ensure_log_group:
+            assert isinstance(subject.handler, CloudWatchLogHandler)
+
+        ensure_log_group.assert_not_called()
+
     def test_handler_not_rebuilt_after_close(self):
         # Once the IO has been closed, a closed handler must NOT be rebuilt: a record arriving
         # after teardown should be dropped silently rather than spin up an orphan handler and its

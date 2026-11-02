@@ -172,6 +172,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             use_queues=True,
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
+            create_log_group=conf.getboolean(
+                "aws", "cloudwatch_task_handler_create_log_group", fallback=True
+            ),
         )
 
     @property
