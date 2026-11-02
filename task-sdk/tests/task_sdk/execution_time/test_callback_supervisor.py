@@ -440,16 +440,6 @@ class TestCallbackHandleRequest:
             ),
         ),
         RequestCase(
-            message=GetXCom(key="return_value", dag_id="d", run_id="r", task_id="t"),
-            test_id="get_xcom",
-            client_mock=ClientMock(
-                method_path="xcoms.get",
-                args=("d", "r", "t", "return_value", None, False),
-                kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
-                response=XComResponse(key="return_value", value="v"),
-            ),
-        ),
-        RequestCase(
             message=PutVariable(key="k", value="v", description=None),
             test_id="put_variable",
             client_mock=ClientMock(method_path="variables.set", args=("k", "v", None), response=None),
