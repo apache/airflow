@@ -66,3 +66,12 @@ These options can be set through ``[logging] remote_task_handler_kwargs``:
   read. The local log files are then kept even with ``[logging] delete_local_logs``, so the shipper can finish
   reading them, and deleting them is up to it. For Airflow to read the logs, the shipper has to name each log
   stream after the log file's path relative to ``[logging] base_log_folder``, with ``:`` replaced by ``_``.
+
+By default, each CloudWatch log handler checks that the log group exists, with a ``DescribeLogGroups`` call, and
+creates it if it doesn't. If the log group is managed elsewhere, for example by infrastructure as code, turn this off
+with the ``[aws] cloudwatch_task_handler_create_log_group`` option, so the handlers skip both calls:
+
+.. code-block:: ini
+
+    [aws]
+    cloudwatch_task_handler_create_log_group = False
