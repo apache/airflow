@@ -1874,13 +1874,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 func.row_number()
                 .over(
                     partition_by=[TI.dag_id, TI.run_id],
-                    order_by=[-TI.priority_weight, DR.logical_date, TI.region_index],
+                    order_by=[-TI.priority_weight, DR.run_after, TI.region_index],
                 )
                 .label("row_num"),
                 DM.max_active_tasks.label("dr_max_active_tasks"),
                 # Create columns for the order_by checks here for sqlite.
                 TI.priority_weight.label("priority_weight_for_ordering"),
-                DR.logical_date.label("logical_date_for_ordering"),
+                DR.run_after.label("run_after_for_ordering"),
                 TI.region_index.label("region_index_for_ordering"),
             )
         ).subquery()
@@ -1892,7 +1892,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             select(
                 ranked_query.c.id,
                 ranked_query.c.priority_weight_for_ordering,
-                ranked_query.c.logical_date_for_ordering,
+                ranked_query.c.run_after_for_ordering,
                 ranked_query.c.region_index_for_ordering,
             )
             .where(
@@ -1903,7 +1903,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             .order_by(
                 -ranked_query.c.priority_weight_for_ordering,
-                ranked_query.c.logical_date_for_ordering,
+                ranked_query.c.run_after_for_ordering,
                 ranked_query.c.region_index_for_ordering,
             )
             .limit(max_tis * CANDIDATE_BATCHES)
@@ -1921,7 +1921,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # Add the order_by columns from the candidates subquery for sqlite.
             .order_by(
                 -candidates_query.c.priority_weight_for_ordering,
-                candidates_query.c.logical_date_for_ordering,
+                candidates_query.c.run_after_for_ordering,
                 candidates_query.c.region_index_for_ordering,
             )
             .options(selectinload(TI.dag_model))
@@ -4825,8 +4825,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         :param runs_on_latest: The ids of the runs with a task instance on their Dag's latest version, read
             along with ``latest_versions``.
         :param skipped_examination_at: Set for a run that ``_find_runs_that_cannot_progress`` found, to
-            the time before that query. The run is then only checked for its timeout and logical date, and
-            recorded as examined at that time.
+            the time before that query. The run is then only checked for its timeout, and recorded as
+            examined at that time.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
@@ -4915,10 +4915,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     ),
                 )
             return callback_to_execute
-
-        if dag_run.logical_date and dag_run.logical_date > timezone.utcnow():
-            self.log.error("Logical date is in future: %s", dag_run.logical_date)
-            return callback
 
         if skipped_examination_at is not None:
             dag_run.scheduled_by_job_id = self.job.id
