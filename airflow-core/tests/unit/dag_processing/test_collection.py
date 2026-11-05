@@ -25,7 +25,9 @@ import sys
 import textwrap
 import warnings
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 from unittest import mock
 from unittest.mock import patch
 
@@ -44,11 +46,13 @@ from airflow._shared.timezones import timezone as tz
 from airflow.configuration import conf
 from airflow.dag_processing.collection import (
     AssetModelOperation,
+    DagBundleOwnershipError,
     DagModelOperation,
     _get_latest_runs_stmt,
     _get_latest_runs_stmt_partitioned,
     _update_dag_tags,
     _update_import_errors,
+    reject_unpublishable_dags,
     update_dag_parsing_results_in_db,
 )
 from airflow.example_dags.plugins.business_day_window import BusinessDayWindow
@@ -1235,9 +1239,33 @@ class TestUpdateDagParsingResults:
         # Test that 3 attempts were made to run 'DAG.bulk_write_to_db' successfully
         mock_bulk_write_to_db.assert_has_calls(
             [
-                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
-                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
-                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
+                mock.call(
+                    "testing",
+                    None,
+                    mock.ANY,
+                    None,
+                    enforce_bundle_ownership=False,
+                    reject_cross_bundle_collisions=True,
+                    session=mock.ANY,
+                ),
+                mock.call(
+                    "testing",
+                    None,
+                    mock.ANY,
+                    None,
+                    enforce_bundle_ownership=False,
+                    reject_cross_bundle_collisions=True,
+                    session=mock.ANY,
+                ),
+                mock.call(
+                    "testing",
+                    None,
+                    mock.ANY,
+                    None,
+                    enforce_bundle_ownership=False,
+                    reject_cross_bundle_collisions=True,
+                    session=mock.ANY,
+                ),
             ]
         )
         # Assert that rollback is called twice (i.e. whenever OperationalError occurs)
@@ -2941,3 +2969,606 @@ class TestRejectOtherTeamsPluginClasses:
 
         assert stored == set()
         assert "belonging to other_team" in errors[(bundle_name, "team_dag.py")]
+
+
+@pytest.mark.db_test
+class TestRejectCrossBundleDagIdCollisions:
+    """A Dag whose dag_id is already registered in another active bundle must be rejected."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        yield
+        clear_db_serialized_dags()
+        clear_db_dags()
+        clear_db_import_errors()
+        clear_db_dag_bundles()
+
+    @staticmethod
+    def _create_bundle(name, session):
+        bundle = session.get(DagBundleModel, name)
+        if not bundle:
+            bundle = DagBundleModel(name=name)
+            session.add(bundle)
+            session.flush()
+        return name
+
+    @staticmethod
+    def _serialized(dag_id="colliding_dag", relative_fileloc=None, fileloc=None):
+        with DAG(dag_id, schedule=None) as dag:
+            EmptyOperator(task_id="task_1")
+        dag.relative_fileloc = relative_fileloc or f"{dag_id}.py"
+        if fileloc:
+            dag.fileloc = fileloc
+        return LazyDeserializedDAG.from_dag(dag)
+
+    def test_cross_bundle_duplicate_dag_id_is_rejected_with_import_error(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            dag_a = self._serialized("duplicate_dag", relative_fileloc="dags/alpha.py")
+            import_errors_a = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors=import_errors_a,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+            assert not import_errors_a
+
+            dm_a = session.get(DagModel, "duplicate_dag")
+            assert dm_a is not None
+            assert dm_a.bundle_name == bundle_a
+            assert dm_a.relative_fileloc == "dags/alpha.py"
+
+            dag_b = self._serialized("duplicate_dag", relative_fileloc="dags/beta.py")
+            import_errors_b = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[dag_b],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert (bundle_b, "dags/beta.py") in import_errors_b
+        err_msg = import_errors_b[(bundle_b, "dags/beta.py")]
+        assert "DAG 'duplicate_dag' is already registered in bundle 'bundle_alpha' (dags/alpha.py)" in err_msg
+        assert "DAG IDs must be unique across all bundles" in err_msg
+
+        dm_after = session.get(DagModel, "duplicate_dag")
+        assert dm_after.bundle_name == bundle_a
+        assert dm_after.relative_fileloc == "dags/alpha.py"
+
+    def test_cross_bundle_collision_only_rejects_colliding_dag_in_batch(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            dag_a = self._serialized("registered_dag", relative_fileloc="dags/alpha.py")
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+            dag_colliding = self._serialized("registered_dag", relative_fileloc="dags/beta_colliding.py")
+            dag_clean = self._serialized("clean_dag", relative_fileloc="dags/beta_clean.py")
+            import_errors_b = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[dag_colliding, dag_clean],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert (bundle_b, "dags/beta_colliding.py") in import_errors_b
+        assert (bundle_b, "dags/beta_clean.py") not in import_errors_b
+
+        dm_clean = session.get(DagModel, "clean_dag")
+        assert dm_clean is not None
+        assert dm_clean.bundle_name == bundle_b
+
+        dm_registered = session.get(DagModel, "registered_dag")
+        assert dm_registered.bundle_name == bundle_a
+
+    def test_cross_bundle_stale_dag_id_can_be_adopted_by_new_bundle(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            dag_a = self._serialized("stale_dag", relative_fileloc="dags/alpha.py")
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+            dm = session.get(DagModel, "stale_dag")
+            assert dm is not None
+            assert dm.bundle_name == bundle_a
+
+            dm.is_stale = True
+            session.commit()
+
+            dag_b = self._serialized("stale_dag", relative_fileloc="dags/beta.py")
+            import_errors_b = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[dag_b],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert not import_errors_b
+        dm_adopted = session.get(DagModel, "stale_dag")
+        assert dm_adopted.bundle_name == bundle_b
+        assert dm_adopted.relative_fileloc == "dags/beta.py"
+        assert dm_adopted.is_stale is False
+
+    def test_active_bundle_missing_from_local_config_still_blocks_collision(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        """A bundle active in DB must block collisions even when absent from this processor's config."""
+        bundle_remote = self._create_bundle("bundle_remote", session)
+        bundle_local = self._create_bundle("bundle_local", session)
+
+        with configure_dag_bundles({"bundle_remote": tmp_path}):
+            dag_a = self._serialized("remote_dag", relative_fileloc="dags/remote.py")
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_remote,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        with configure_dag_bundles({"bundle_local": tmp_path}):
+            dag_b = self._serialized("remote_dag", relative_fileloc="dags/local.py")
+            import_errors_b: dict[tuple[str, str], str] = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_local,
+                bundle_version=None,
+                dags=[dag_b],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert (bundle_local, "dags/local.py") in import_errors_b
+        dm_remote = session.get(DagModel, "remote_dag")
+        assert dm_remote is not None
+        assert dm_remote.bundle_name == bundle_remote
+        assert dm_remote.relative_fileloc == "dags/remote.py"
+
+    def test_inactive_bundle_dag_id_can_be_adopted(self, session):
+        """A Dag whose owning bundle is inactive in the DB can be adopted by an active bundle."""
+        bundle_ghost = self._create_bundle("bundle_ghost", session)
+        bundle_current = self._create_bundle("bundle_current", session)
+
+        dag_a = self._serialized("orphaned_dag", relative_fileloc="dags/ghost.py")
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_ghost,
+            bundle_version=None,
+            dags=[dag_a],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        session.get(DagBundleModel, bundle_ghost).active = False
+        session.flush()
+
+        dag_b = self._serialized("orphaned_dag", relative_fileloc="dags/current.py")
+        import_errors_b: dict[tuple[str, str], str] = {}
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_current,
+            bundle_version=None,
+            dags=[dag_b],
+            import_errors=import_errors_b,
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        assert not import_errors_b
+        dm_adopted = session.get(DagModel, "orphaned_dag")
+        assert dm_adopted is not None
+        assert dm_adopted.bundle_name == bundle_current
+        assert dm_adopted.relative_fileloc == "dags/current.py"
+
+    def test_same_file_reparsing_across_bundles_is_accepted(self, configure_dag_bundles, tmp_path, session):
+        """Same-file parsing across bundles is accepted and reattributed."""
+
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        shared_path = tmp_path / "shared_dag.py"
+        shared_path.write_text("dummy")
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            dag_a = self._serialized(
+                "shared_dag",
+                fileloc=str(shared_path),
+                relative_fileloc="shared_dag.py",
+            )
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+            dm = session.get(DagModel, "shared_dag")
+            assert dm is not None
+            assert dm.bundle_name == bundle_a
+
+            dag_b = self._serialized(
+                "shared_dag",
+                fileloc=str(shared_path),
+                relative_fileloc="shared_dag.py",
+            )
+            import_errors_b = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[dag_b],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert not import_errors_b
+        dm_adopted = session.get(DagModel, "shared_dag")
+        assert dm_adopted.bundle_name == bundle_b
+
+    def test_reject_unpublishable_dags_defers_cross_bundle_ownership_to_api_check(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        """API publication lets validate_dag_bundle_ownership raise 409 rather than swallowing collisions."""
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            dag_a = self._serialized("owned_dag", relative_fileloc="dags/alpha.py")
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[dag_a],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+            dag_b = self._serialized("owned_dag", relative_fileloc="dags/beta.py")
+            import_errors_b: dict[tuple[str, str], str] = {}
+            accepted = reject_unpublishable_dags(bundle_b, [dag_b], import_errors_b, session=session)
+            assert [dag.dag_id for dag in accepted] == ["owned_dag"]
+            assert import_errors_b == {}
+
+            with pytest.raises(DagBundleOwnershipError):
+                update_dag_parsing_results_in_db(
+                    bundle_name=bundle_b,
+                    bundle_version=None,
+                    dags=[dag_b],
+                    import_errors=import_errors_b,
+                    parse_duration=None,
+                    warnings=set(),
+                    session=session,
+                    enforce_bundle_ownership=True,
+                )
+
+    def test_cross_bundle_collision_and_same_bundle_duplicate_share_lookup(
+        self, configure_dag_bundles, tmp_path, session
+    ):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        with configure_dag_bundles({"bundle_alpha": tmp_path, "bundle_beta": tmp_path}):
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[self._serialized("alpha_dag", relative_fileloc="dags/alpha.py")],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[self._serialized("beta_dag", relative_fileloc="dags/beta_old.py")],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+            import_errors_b: dict[tuple[str, str], str] = {}
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_b,
+                bundle_version=None,
+                dags=[
+                    self._serialized("alpha_dag", relative_fileloc="dags/beta_takeover.py"),
+                    self._serialized("beta_dag", relative_fileloc="dags/beta_new.py"),
+                ],
+                import_errors=import_errors_b,
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert (bundle_b, "dags/beta_takeover.py") in import_errors_b
+        assert (bundle_b, "dags/beta_new.py") not in import_errors_b
+        beta_warning = session.scalar(select(DagWarning).where(DagWarning.dag_id == "beta_dag"))
+        assert beta_warning is not None
+        assert beta_warning.warning_type == DagWarningType.DUPLICATE_DAG_ID
+        assert "dags/beta_old.py" in beta_warning.message
+
+    def test_cross_bundle_collision_and_valid_dag_in_same_file(self, session):
+        """A file error marks valid sibling Dags in the same file stale until collisions are removed."""
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_a,
+            bundle_version=None,
+            dags=[self._serialized("colliding_dag", relative_fileloc="dags/alpha.py")],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        import_errors_b: dict[tuple[str, str], str] = {}
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_b,
+            bundle_version=None,
+            dags=[
+                self._serialized("colliding_dag", relative_fileloc="dags/shared.py"),
+                self._serialized("valid_dag", relative_fileloc="dags/shared.py"),
+            ],
+            import_errors=import_errors_b,
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            files_parsed={(bundle_b, "dags/shared.py")},
+        )
+
+        assert (bundle_b, "dags/shared.py") in import_errors_b
+        assert session.get(DagModel, "colliding_dag").bundle_name == bundle_a
+        stored_err = session.scalar(
+            select(ParseImportError).where(
+                ParseImportError.bundle_name == bundle_b,
+                ParseImportError.filename == "dags/shared.py",
+            )
+        )
+        assert stored_err is not None
+        valid_dm = session.get(DagModel, "valid_dag")
+        assert valid_dm is not None
+        assert valid_dm.bundle_name == bundle_b
+        assert valid_dm.is_stale is True
+        assert valid_dm.has_import_errors is True
+
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_b,
+            bundle_version=None,
+            dags=[self._serialized("valid_dag", relative_fileloc="dags/shared.py")],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            files_parsed={(bundle_b, "dags/shared.py")},
+        )
+
+        session.expire(valid_dm)
+        assert valid_dm.is_stale is False
+        assert valid_dm.has_import_errors is False
+        assert session.scalar(select(ParseImportError)) is None
+
+    @pytest.mark.parametrize("race_stage", ["before_persistence", "stale_identity_map", "missing_row"])
+    def test_locked_ownership_check_rejects_race(self, session, mocker, race_stage):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+
+        if race_stage in ("before_persistence", "stale_identity_map"):
+            update_dag_parsing_results_in_db(
+                bundle_name=bundle_a,
+                bundle_version=None,
+                dags=[self._serialized("raced_dag", relative_fileloc="dags/alpha.py")],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+            if race_stage == "stale_identity_map":
+                dm = session.get(DagModel, "raced_dag")
+                dm.is_stale = True
+                session.commit()
+                # Leave dm.is_stale=True cached in session while DB records active ownership.
+                session.execute(
+                    update(DagModel)
+                    .where(DagModel.dag_id == "raced_dag")
+                    .values(is_stale=False)
+                    .execution_options(synchronize_session=False)
+                )
+            # Simulate stale unlocked pre-filter missing the row committed just before persistence.
+            mocker.patch(
+                "airflow.dag_processing.collection._fetch_active_dag_model_rows",
+                autospec=True,
+                return_value=[],
+            )
+        else:
+            real_find = DagModelOperation.find_orm_dags
+            inserted = False
+
+            def inject_winner_after_initial_miss(op, *, session):
+                nonlocal inserted
+                result = real_find(op, session=session)
+                if op.bundle_name == bundle_b and not result and not inserted:
+                    inserted = True
+                    session.add(
+                        DagModel(
+                            dag_id="raced_dag",
+                            bundle_name=bundle_a,
+                            relative_fileloc="dags/alpha.py",
+                            is_stale=False,
+                        )
+                    )
+                    session.flush()
+                    session.expunge_all()
+                return result
+
+            mocker.patch.object(
+                DagModelOperation,
+                "find_orm_dags",
+                autospec=True,
+                side_effect=inject_winner_after_initial_miss,
+            )
+
+        import_errors_b: dict[tuple[str, str], str] = {}
+        update_dag_parsing_results_in_db(
+            bundle_name=bundle_b,
+            bundle_version=None,
+            dags=[
+                self._serialized("raced_dag", relative_fileloc="dags/beta_raced.py"),
+                self._serialized("clean_dag", relative_fileloc="dags/beta_clean.py"),
+            ],
+            import_errors=import_errors_b,
+            parse_duration=None,
+            warnings={
+                DagWarning("raced_dag", DagWarningType.RUNTIME_VARYING_VALUE, "non-deterministic"),
+            },
+            session=session,
+        )
+
+        assert (bundle_b, "dags/beta_raced.py") in import_errors_b
+        assert session.get(DagModel, "raced_dag").bundle_name == bundle_a
+        assert session.get(DagModel, "clean_dag").bundle_name == bundle_b
+        assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "raced_dag")) is None
+
+    @pytest.mark.backend("postgres")
+    @pytest.mark.parametrize("race_stage", ["before_persistence", "missing_row"])
+    def test_concurrent_db_mode_cannot_overwrite_another_bundle(self, session, mocker, race_stage):
+        bundle_a = self._create_bundle("bundle_alpha", session)
+        bundle_b = self._create_bundle("bundle_beta", session)
+        session.commit()
+
+        reached_stage = Event()
+        competitor_done = Event()
+        paused = False
+
+        if race_stage == "before_persistence":
+            real_bulk_write = airflow.dag_processing.collection.SerializedDAG.bulk_write_to_db
+
+            def wait_before_write(bundle_name, *args, **kwargs):
+                nonlocal paused
+                if bundle_name == bundle_b and not paused:
+                    paused = True
+                    reached_stage.set()
+                    assert competitor_done.wait(timeout=30)
+                return real_bulk_write(bundle_name, *args, **kwargs)
+
+            mocker.patch.object(
+                airflow.dag_processing.collection.SerializedDAG,
+                "bulk_write_to_db",
+                autospec=True,
+                side_effect=wait_before_write,
+            )
+        else:
+            real_find = DagModelOperation.find_orm_dags
+
+            def wait_after_find(op, *, session):
+                nonlocal paused
+                result = real_find(op, session=session)
+                if op.bundle_name == bundle_b and not result and not paused:
+                    paused = True
+                    reached_stage.set()
+                    assert competitor_done.wait(timeout=30)
+                return result
+
+            mocker.patch.object(
+                DagModelOperation, "find_orm_dags", autospec=True, side_effect=wait_after_find
+            )
+
+        def run_bundle_beta():
+            with create_session() as s1:
+                errors_b: dict[tuple[str, str], str] = {}
+                update_dag_parsing_results_in_db(
+                    bundle_name=bundle_b,
+                    bundle_version=None,
+                    dags=[
+                        self._serialized("raced_dag", relative_fileloc="dags/beta_raced.py"),
+                        self._serialized("clean_dag", relative_fileloc="dags/beta_clean.py"),
+                    ],
+                    import_errors=errors_b,
+                    parse_duration=None,
+                    warnings=set(),
+                    session=s1,
+                )
+                return errors_b
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(run_bundle_beta)
+            try:
+                assert reached_stage.wait(timeout=30)
+                with create_session() as s2:
+                    update_dag_parsing_results_in_db(
+                        bundle_name=bundle_a,
+                        bundle_version=None,
+                        dags=[self._serialized("raced_dag", relative_fileloc="dags/alpha.py")],
+                        import_errors={},
+                        parse_duration=None,
+                        warnings=set(),
+                        session=s2,
+                    )
+            finally:
+                competitor_done.set()
+            errors_b = future.result(timeout=30)
+
+        assert (bundle_b, "dags/beta_raced.py") in errors_b
+        session.expire_all()
+        assert session.get(DagModel, "raced_dag").bundle_name == bundle_a
+        assert session.get(DagModel, "clean_dag").bundle_name == bundle_b
+        err = session.scalar(
+            select(ParseImportError).where(
+                ParseImportError.bundle_name == bundle_b,
+                ParseImportError.filename == "dags/beta_raced.py",
+            )
+        )
+        assert err is not None
+        assert "bundle_alpha" in err.stacktrace

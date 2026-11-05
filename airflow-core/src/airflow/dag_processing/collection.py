@@ -96,6 +96,14 @@ class DagBundleOwnershipError(ValueError):
     """A publication would replace a Dag owned by another bundle."""
 
 
+class _CrossBundleDagIdCollisionError(DagBundleOwnershipError):
+    """Raised when locked DagModel rows belong to another active bundle."""
+
+    def __init__(self, conflicts: dict[str, DagModel]) -> None:
+        self.conflicts = conflicts
+        super().__init__(f"Colliding Dags owned by another bundle: {sorted(conflicts)}")
+
+
 class DagPublicationValidationError(ValueError):
     """A publication contains invalid Dag metadata."""
 
@@ -402,10 +410,32 @@ def _serialize_dag_capturing_errors(
         ]
 
 
+def _fetch_active_dag_model_rows(dag_ids: Collection[str], *, session: Session) -> list[Any]:
+    """Fetch active DagModel identity rows once for collision checks and duplicate warnings."""
+    return list(
+        session.execute(
+            select(
+                DagModel.dag_id,
+                DagModel.bundle_name,
+                DagModel.relative_fileloc,
+                DagModel.fileloc,
+                DagBundleModel.active.label("bundle_active"),
+            )
+            .outerjoin(DagBundleModel, DagModel.bundle_name == DagBundleModel.name)
+            .where(
+                DagModel.dag_id.in_(dag_ids),
+                DagModel.is_stale == false(),
+            )
+        )
+    )
+
+
 def _build_duplicate_dag_id_warnings(
     dags: Collection[LazyDeserializedDAG],
     bundle_name: str,
     session: Session,
+    *,
+    existing_rows: Collection[Any] | None = None,
 ) -> set[DagWarning]:
     """
     Detect dag_ids that are defined in multiple files and return DagWarning objects for each.
@@ -418,16 +448,14 @@ def _build_duplicate_dag_id_warnings(
     if not dag_by_id:
         return set()
 
-    existing_rows = session.execute(
-        select(DagModel.dag_id, DagModel.bundle_name, DagModel.relative_fileloc).where(
-            DagModel.dag_id.in_(dag_by_id),
-            DagModel.is_stale == false(),
-        )
-    )
+    if existing_rows is None:
+        existing_rows = _fetch_active_dag_model_rows(dag_by_id, session=session)
 
     warnings: set[DagWarning] = set()
     for existing in existing_rows:
-        dag = dag_by_id[existing.dag_id]
+        dag = dag_by_id.get(existing.dag_id)
+        if dag is None:
+            continue
         if bundle_name == existing.bundle_name and dag.relative_fileloc == existing.relative_fileloc:
             continue
 
@@ -747,6 +775,72 @@ def _reject_dags_with_unloadable_timetables(
     return accepted
 
 
+def _is_same_dag_file(existing: Any, dag: LazyDeserializedDAG) -> bool:
+    return bool(
+        existing.fileloc
+        and dag.fileloc
+        and existing.fileloc == dag.fileloc
+        and existing.relative_fileloc == dag.relative_fileloc
+    )
+
+
+def _record_cross_bundle_collision(
+    bundle_name: str,
+    dag: LazyDeserializedDAG,
+    existing: Any,
+    import_errors: dict[tuple[str, str], str],
+) -> None:
+    log.warning(
+        "Refusing Dag with colliding dag_id from another bundle",
+        dag_id=dag.dag_id,
+        incoming_bundle=bundle_name,
+        incoming_fileloc=dag.relative_fileloc,
+        existing_bundle=existing.bundle_name,
+        existing_fileloc=existing.relative_fileloc,
+    )
+    import_errors[(bundle_name, dag.relative_fileloc)] = (
+        f"DAG '{dag.dag_id}' is already registered in bundle '{existing.bundle_name}' "
+        f"({existing.relative_fileloc}). DAG IDs must be unique across all bundles."
+    )
+
+
+def _drop_rejected_warnings(
+    original_dags: Collection[LazyDeserializedDAG],
+    accepted_dags: Collection[LazyDeserializedDAG],
+    warnings: set[DagWarning],
+) -> set[DagWarning]:
+    if len(accepted_dags) == len(original_dags):
+        return warnings
+    # A rejected Dag may have no ``dag`` row yet, and dag_warning has a foreign key to it.
+    rejected_ids = {dag.dag_id for dag in original_dags} - {dag.dag_id for dag in accepted_dags}
+    return {warning for warning in warnings if warning.dag_id not in rejected_ids}
+
+
+def _reject_cross_bundle_dag_id_collisions(
+    bundle_name: str,
+    dags: Collection[LazyDeserializedDAG],
+    import_errors: dict[tuple[str, str], str],
+    *,
+    existing_rows: Collection[Any],
+) -> list[LazyDeserializedDAG]:
+    """Drop Dags whose dag_id is already registered in another active bundle, recording an import error."""
+    conflicts = {
+        row.dag_id: row
+        for row in existing_rows
+        if row.bundle_name != bundle_name and row.bundle_active is True
+    }
+    if not conflicts:
+        return list(dags)
+
+    accepted: list[LazyDeserializedDAG] = []
+    for dag in dags:
+        if (existing := conflicts.get(dag.dag_id)) is not None and not _is_same_dag_file(existing, dag):
+            _record_cross_bundle_collision(bundle_name, dag, existing, import_errors)
+            continue
+        accepted.append(dag)
+    return accepted
+
+
 def _reject_invalid_serialized_dags(
     bundle_name: str,
     dags: Collection[LazyDeserializedDAG],
@@ -844,13 +938,20 @@ def update_dag_parsing_results_in_db(
         is still recorded, but the file's Dags keep running until they outlast stale_dag_threshold, as
         after a DB-mode timeout.
     """
+    existing_rows: list[Any] | None = None
     if not dags_checked:
-        accepted = _reject_other_teams_plugin_classes(bundle_name, dags, import_errors, session=session)
+        accepted = list(dags)
+        if not enforce_bundle_ownership and accepted:
+            existing_rows = _fetch_active_dag_model_rows({dag.dag_id for dag in accepted}, session=session)
+            accepted = _reject_cross_bundle_dag_id_collisions(
+                bundle_name,
+                accepted,
+                import_errors,
+                existing_rows=existing_rows,
+            )
+        accepted = _reject_other_teams_plugin_classes(bundle_name, accepted, import_errors, session=session)
         accepted = _reject_dags_with_unloadable_timetables(bundle_name, accepted, import_errors)
-        if len(accepted) != len(dags):
-            # A rejected Dag may have no ``dag`` row yet, and dag_warning has a foreign key to it.
-            rejected_ids = {dag.dag_id for dag in dags} - {dag.dag_id for dag in accepted}
-            warnings = {warning for warning in warnings if warning.dag_id not in rejected_ids}
+        warnings = _drop_rejected_warnings(dags, accepted, warnings)
         dags = accepted
 
     dag_source_codes = dag_source_codes or {}
@@ -858,7 +959,9 @@ def update_dag_parsing_results_in_db(
     # of any Operational Errors
     # In case of failures, provide_session handles rollback
     try:
-        duplicate_warnings = _build_duplicate_dag_id_warnings(dags, bundle_name, session)
+        duplicate_warnings = _build_duplicate_dag_id_warnings(
+            dags, bundle_name, session, existing_rows=existing_rows
+        )
     except Exception:
         if atomic:
             raise
@@ -888,14 +991,27 @@ def update_dag_parsing_results_in_db(
             )
             log.debug("Calling the DAG.bulk_sync_to_db method")
             try:
-                SerializedDAG.bulk_write_to_db(
-                    bundle_name,
-                    bundle_version,
-                    dags,
-                    parse_duration,
-                    enforce_bundle_ownership=enforce_bundle_ownership,
-                    session=session,
-                )
+                while dags:
+                    try:
+                        SerializedDAG.bulk_write_to_db(
+                            bundle_name,
+                            bundle_version,
+                            dags,
+                            parse_duration,
+                            enforce_bundle_ownership=enforce_bundle_ownership,
+                            reject_cross_bundle_collisions=not enforce_bundle_ownership,
+                            session=session,
+                        )
+                        break
+                    except _CrossBundleDagIdCollisionError as collision:
+                        accepted = [dag for dag in dags if dag.dag_id not in collision.conflicts]
+                        for dag in dags:
+                            if dag.dag_id in collision.conflicts:
+                                _record_cross_bundle_collision(
+                                    bundle_name, dag, collision.conflicts[dag.dag_id], import_errors
+                                )
+                        warnings = _drop_rejected_warnings(dags, accepted, warnings)
+                        dags = accepted
                 # Bulk prefetch metadata for all DAGs to avoid the standard per-DAG
                 # metadata lookups in write_dag. This replaces the update-interval,
                 # hash, and version queries with 2 bulk queries total; DAGs with
@@ -959,6 +1075,8 @@ class DagModelOperation(NamedTuple):
     bundle_name: str
     bundle_version: str | None
     enforce_bundle_ownership: bool = False
+    reject_cross_bundle_collisions: bool = False
+    populate_existing: bool = False
 
     def find_orm_dags(self, *, session: Session) -> dict[str, DagModel]:
         """Find existing DagModel objects from DAG objects."""
@@ -973,40 +1091,78 @@ class DagModelOperation(NamedTuple):
             .options(joinedload(DagModel.dag_owner_links))
         )
         if self.enforce_bundle_ownership:
-            stmt = stmt.with_for_update(of=DagModel, key_share=True).execution_options(populate_existing=True)
+            stmt = stmt.with_for_update(of=DagModel, key_share=True)
         else:
             stmt = with_row_locks(stmt, of=DagModel, session=session)
+        if self.populate_existing:
+            stmt = stmt.execution_options(populate_existing=True)
         return {dm.dag_id: dm for dm in session.scalars(stmt).unique()}
 
+    def _find_cross_bundle_conflicts(
+        self, orm_dags: dict[str, DagModel], *, session: Session
+    ) -> dict[str, DagModel]:
+        foreign = [
+            dm
+            for dm in orm_dags.values()
+            if dm.bundle_name != self.bundle_name
+            and not dm.is_stale
+            and not _is_same_dag_file(dm, self.dags[dm.dag_id])
+        ]
+        if not foreign:
+            return {}
+        foreign_bundles = sorted({dm.bundle_name for dm in foreign})
+        active_bundles = {
+            name
+            for name, active in session.execute(
+                with_row_locks(
+                    select(DagBundleModel.name, DagBundleModel.active)
+                    .where(DagBundleModel.name.in_(foreign_bundles))
+                    .order_by(DagBundleModel.name),
+                    of=DagBundleModel,
+                    session=session,
+                    key_share=False,
+                    read=True,
+                )
+            )
+            if active is True
+        }
+        return {dm.dag_id: dm for dm in foreign if dm.bundle_name in active_bundles}
+
+    def _upsert_missing_dags(self, missing: Iterable[str], *, session: Session) -> None:
+        dialect = get_dialect_name(session)
+        for dag_id in missing:
+            model = DagModel(dag_id=dag_id, bundle_name=self.bundle_name, bundle_version=self.bundle_version)
+            values = {
+                key: getattr(model, key)
+                for key in (
+                    "dag_id",
+                    "bundle_name",
+                    "bundle_version",
+                    "max_active_tasks",
+                    "max_active_runs",
+                    "max_consecutive_failed_dag_runs",
+                    "has_task_concurrency_limits",
+                )
+            }
+            if self.dags[dag_id].is_paused_upon_creation is not None:
+                values["is_paused"] = self.dags[dag_id].is_paused_upon_creation
+            # A competing insert must retain its ownership until we inspect the locked row.
+            session.execute(
+                build_upsert_stmt(dialect, DagModel, ["dag_id"], values, {"dag_id": DagModel.dag_id})
+            )
+
     def add_dags(self, *, session: Session) -> dict[str, DagModel]:
-        orm_dags = self.find_orm_dags(session=session)
-        if self.enforce_bundle_ownership:
-            for dag_id in sorted(self.dags.keys() - orm_dags.keys()):
-                model = DagModel(
-                    dag_id=dag_id, bundle_name=self.bundle_name, bundle_version=self.bundle_version
-                )
-                values = {
-                    key: getattr(model, key)
-                    for key in (
-                        "dag_id",
-                        "bundle_name",
-                        "bundle_version",
-                        "max_active_tasks",
-                        "max_active_runs",
-                        "max_consecutive_failed_dag_runs",
-                        "has_task_concurrency_limits",
-                    )
-                }
-                if self.dags[dag_id].is_paused_upon_creation is not None:
-                    values["is_paused"] = self.dags[dag_id].is_paused_upon_creation
-                # A competing insert must retain its ownership until we inspect the locked row.
-                session.execute(
-                    build_upsert_stmt(
-                        get_dialect_name(session), DagModel, ["dag_id"], values, {"dag_id": DagModel.dag_id}
-                    )
-                )
-            orm_dags = self.find_orm_dags(session=session)
-            validate_dag_bundle_ownership(orm_dags.values(), self.bundle_name, session=session)
+        refresh_existing = self.enforce_bundle_ownership or self.reject_cross_bundle_collisions
+        lookup = self._replace(populate_existing=True) if refresh_existing else self
+        orm_dags = lookup.find_orm_dags(session=session)
+        if refresh_existing:
+            if missing := sorted(self.dags.keys() - orm_dags.keys()):
+                self._upsert_missing_dags(missing, session=session)
+                orm_dags = lookup.find_orm_dags(session=session)
+            if self.enforce_bundle_ownership:
+                validate_dag_bundle_ownership(orm_dags.values(), self.bundle_name, session=session)
+            elif conflicts := self._find_cross_bundle_conflicts(orm_dags, session=session):
+                raise _CrossBundleDagIdCollisionError(conflicts)
             return orm_dags
         orm_dags.update(
             (model.dag_id, model)
