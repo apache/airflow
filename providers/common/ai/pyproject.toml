@@ -85,8 +85,7 @@ dependencies = [
 # pydantic-ai has no batch abstraction. anthropic 1.0.0 is the first stable major. openai
 # 2.47.0 is the first release that accepts the httpx2 client pydantic-ai-slim>=2.33 hands it
 # (2.45 and 2.46 raise TypeError on it); pydantic-ai-slim[openai]>=2.33.0 itself asks for
-# openai>=3, so this floor only matters where that requirement is overridden, as in this
-# repository's lock.
+# openai>=3, so this floor only matters to an install that overrides that requirement.
 "anthropic" = ["pydantic-ai-slim[anthropic]>=2.33.0", "anthropic>=1.0.0"]
 "bedrock" = ["pydantic-ai-slim[bedrock]>=2.33.0"]
 "google" = ["pydantic-ai-slim[google]>=2.33.0"]
@@ -173,9 +172,6 @@ dev = [
     "pydantic-ai-skills>=1.2.0",
     "apache-airflow-providers-common-sql[datafusion]",
     "langchain>=1.0.0",
-    "llama-index-core>=0.14.5",
-    "llama-index-embeddings-openai>=0.6.0",
-    "llama-index-llms-openai>=0.6.8",
     # @task.llm_batch's OpenAI/Anthropic adapters call these SDKs directly. The dev group
     # needs them so the adapter tests, which build real SDK models, run instead of skipping.
     "openai>=2.47.0",
