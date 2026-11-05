@@ -31,6 +31,7 @@ import selectors
 import signal
 import sys
 import time
+import traceback
 from collections import Counter, OrderedDict, defaultdict, deque
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
@@ -45,7 +46,7 @@ import attrs
 import httpx2
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import load_only
 from tabulate import tabulate
@@ -87,6 +88,7 @@ from airflow.dag_processing.requested_work import (
     get_callback_target,
 )
 from airflow.dag_processing.timeouts import API_SEND_BUDGET_SECONDS, get_job_heartbeat_timeout
+from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import remove_references_to_deleted_dags
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DagPriorityParsingRequest
@@ -360,6 +362,8 @@ class DagFileProcessorManager(LoggingMixin):
     _bundles_waiting_for_refresh: set[str] = attrs.field(factory=set, init=False)
     _dispatch_sequence: int = attrs.field(default=0, init=False)
     _bundles_needing_refresh: set[str] = attrs.field(factory=set, init=False)
+    _bundles_needing_discovery: set[str] = attrs.field(factory=set, init=False)
+    _bundles_with_refresh_errors: set[str] = attrs.field(factory=set, init=False)
     _bundle_refresh_retry_at: dict[str, float] = attrs.field(factory=dict, init=False)
     """Monotonic retry deadlines for bundles whose failed refresh or listing left a usable source."""
     _bundle_failed_sources: dict[str, frozenset[str]] = attrs.field(factory=dict, init=False)
@@ -1401,6 +1405,8 @@ class DagFileProcessorManager(LoggingMixin):
                         any_refreshed = True
                     except Exception as e:
                         self.log.exception("Error initializing bundle %s: %s", bundle.name, e)
+                        if self.api_client is None:
+                            self._record_bundle_refresh_error(bundle.name, traceback.format_exc())
                         self._bundles_needing_refresh.add(bundle.name)
                         continue
                     self.heartbeat()
@@ -1435,6 +1441,7 @@ class DagFileProcessorManager(LoggingMixin):
                 if (
                     bundle.name not in self._bundles_waiting_for_refresh
                     and bundle.name not in self._bundles_needing_refresh
+                    and bundle.name not in self._bundles_needing_discovery
                     and bundle.name in self._bundle_parse_sources
                     and self.should_skip_refresh(
                         bundle=bundle,
@@ -1466,6 +1473,8 @@ class DagFileProcessorManager(LoggingMixin):
                     any_refreshed = True
                 except Exception as error:
                     self.log.exception("Error refreshing bundle %s", bundle.name)
+                    if self.api_client is None:
+                        self._record_bundle_refresh_error(bundle.name, traceback.format_exc())
                     source_unchanged = not bundle.refresh_changes_source or (
                         isinstance(error, DagBundleRefreshError) and error.source_unchanged
                     )
@@ -1515,12 +1524,14 @@ class DagFileProcessorManager(LoggingMixin):
                         self.api_client is None
                         and previously_seen
                         and pre_refresh_version == version_after_refresh
+                        and bundle.name not in self._bundles_needing_discovery
                     ):
                         self.log.debug(
                             "Bundle %s version not changed after refresh: %s",
                             bundle.name,
                             version_after_refresh,
                         )
+                        self._clear_bundle_refresh_error(bundle.name)
                         try:
                             self.update_bundle_state(bundle.name, last_refreshed=now, version=None)
                         except Exception:
@@ -1538,6 +1549,9 @@ class DagFileProcessorManager(LoggingMixin):
                     # Keep the bundle's known files and Dags, and leave its version unadvanced so the
                     # next refresh lists it again.
                     self.log.exception("Error listing Dag definitions in bundle %s", bundle.name)
+                    if self.api_client is None:
+                        self._record_bundle_refresh_error(bundle.name, traceback.format_exc())
+                        self._bundles_needing_discovery.add(bundle.name)
                     if self.api_client is not None:
                         # Unlike an inventory the API refuses, a failed listing can succeed on retry,
                         # so the bundle keeps its claimed work while it waits.
@@ -1547,7 +1561,10 @@ class DagFileProcessorManager(LoggingMixin):
                     else:
                         self._delay_draining_refresh_retry(bundle, known_files.get(bundle.name, ()))
                     continue
+                self._bundles_needing_discovery.discard(bundle.name)
                 self._bundle_listing_retry_delays.pop(bundle.name, None)
+                if self.api_client is None:
+                    self._clear_bundle_refresh_error(bundle.name)
 
                 if self.api_client is not None:
                     discovery = self._filter_api_discovery_result(bundle.name, discovery)
@@ -1754,6 +1771,91 @@ class DagFileProcessorManager(LoggingMixin):
                     session.delete(error)
         except Exception:
             self.log.exception("Error removing old import errors")
+
+    def _record_bundle_refresh_error(
+        self,
+        bundle_name: str,
+        stacktrace: str,
+        *,
+        session: Session | None = None,
+    ) -> None:
+        """Persist a bundle-level ParseImportError and notify import error listeners."""
+        if session is None:
+            with create_session() as session:
+                self._record_bundle_refresh_error(bundle_name, stacktrace, session=session)
+            return
+        now = timezone.utcnow()
+        try:
+            existing = session.scalar(
+                select(ParseImportError).where(
+                    ParseImportError.bundle_name == bundle_name,
+                    ParseImportError.filename == bundle_name,
+                )
+            )
+            if existing is not None:
+                existing.stacktrace = stacktrace
+                existing.timestamp = now
+                target_error = existing
+            else:
+                target_error = ParseImportError(
+                    bundle_name=bundle_name,
+                    filename=bundle_name,
+                    source_reference=".",
+                    timestamp=now,
+                    stacktrace=stacktrace,
+                )
+                session.add(target_error)
+            session.flush()
+            self._bundles_with_refresh_errors.add(bundle_name)
+
+            try:
+                listener_manager = get_listener_manager()
+                try:
+                    file_path = target_error.full_file_path()
+                except Exception:
+                    file_path = bundle_name
+                if existing is not None:
+                    listener_manager.hook.on_existing_dag_import_error(
+                        filename=file_path,
+                        stacktrace=stacktrace,
+                        bundle_name=bundle_name,
+                        relative_fileloc=bundle_name,
+                    )
+                else:
+                    listener_manager.hook.on_new_dag_import_error(
+                        filename=file_path,
+                        stacktrace=stacktrace,
+                        bundle_name=bundle_name,
+                        relative_fileloc=bundle_name,
+                    )
+            except Exception:
+                self.log.exception("Error calling import error listener for bundle %s", bundle_name)
+        except Exception:
+            self.log.exception("Error recording import error for bundle %s", bundle_name)
+
+    def _clear_bundle_refresh_error(
+        self,
+        bundle_name: str,
+        *,
+        session: Session | None = None,
+    ) -> None:
+        """Delete the bundle-level ParseImportError once refresh and discovery succeed."""
+        if bundle_name not in self._bundles_with_refresh_errors:
+            return
+        if session is None:
+            with create_session() as session:
+                self._clear_bundle_refresh_error(bundle_name, session=session)
+            return
+        try:
+            session.execute(
+                delete(ParseImportError).where(
+                    ParseImportError.bundle_name == bundle_name,
+                    ParseImportError.filename == bundle_name,
+                )
+            )
+            self._bundles_with_refresh_errors.discard(bundle_name)
+        except Exception:
+            self.log.exception("Error clearing refresh import error for bundle %s", bundle_name)
 
     def _log_file_processing_stats(self, known_files: dict[str, set[DagFileInfo]]):
         """

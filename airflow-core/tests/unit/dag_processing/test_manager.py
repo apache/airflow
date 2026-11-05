@@ -6252,6 +6252,154 @@ class TestDagFileProcessorManager:
 
         healthy_bundle.refresh.assert_called_once()
 
+    @pytest.mark.parametrize("failure_mode", ["initialize", "refresh"])
+    @pytest.mark.parametrize("supports_versioning", [False, True], ids=["unversioned", "versioned"])
+    def test_refresh_dag_bundles_init_or_refresh_failure_records_and_clears_import_error(
+        self, session, failure_mode, supports_versioning
+    ):
+        manager = DagFileProcessorManager(max_runs=1)
+        version = "v1" if supports_versioning else None
+        bundle = self._make_refresh_bundle(supports_versioning=supports_versioning, current_version=version)
+        bundle.name = f"{failure_mode}_fail_bundle"
+        if supports_versioning:
+            manager._bundle_versions[bundle.name] = version
+        if failure_mode == "initialize":
+            bundle.is_initialized = False
+            failing_hook = bundle.initialize
+        else:
+            failing_hook = bundle.refresh
+        failing_hook.side_effect = [
+            ConnectionResetError("Remote connection reset"),
+            ConnectionResetError("Still failing"),
+            None,
+        ]
+        initial_state = BundleState(last_refreshed=None, version=version)
+
+        with mock.patch("airflow.dag_processing.manager.get_listener_manager", autospec=True) as mock_get_lm:
+            hook = mock_get_lm.return_value.hook
+            self._refresh_with_mocked_state(manager, [bundle], initial_state)
+
+            error = session.scalar(
+                select(ParseImportError).where(
+                    ParseImportError.bundle_name == bundle.name,
+                    ParseImportError.filename == bundle.name,
+                )
+            )
+            assert error is not None
+            assert "ConnectionResetError: Remote connection reset" in error.stacktrace
+            hook.on_new_dag_import_error.assert_called_once()
+            hook.on_existing_dag_import_error.assert_not_called()
+
+            self._refresh_with_mocked_state(manager, [bundle], initial_state)
+            session.expire_all()
+            updated_error = session.scalar(
+                select(ParseImportError).where(
+                    ParseImportError.bundle_name == bundle.name,
+                    ParseImportError.filename == bundle.name,
+                )
+            )
+            assert updated_error is not None
+            assert "ConnectionResetError: Still failing" in updated_error.stacktrace
+            hook.on_existing_dag_import_error.assert_called_once()
+
+        bundle.is_initialized = True
+        self._refresh_with_mocked_state(manager, [bundle], initial_state)
+        session.expire_all()
+
+        assert (
+            session.scalar(
+                select(ParseImportError).where(
+                    ParseImportError.bundle_name == bundle.name,
+                    ParseImportError.filename == bundle.name,
+                )
+            )
+            is None
+        )
+        assert bundle.name not in manager._bundles_with_refresh_errors
+
+    def test_refresh_dag_bundles_discovery_failure_records_retries_and_clears_import_error(self, session):
+        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
+        bundle.name = "discovery_fail_bundle"
+        manager._bundle_versions[bundle.name] = "v1"
+        initial_state = BundleState(last_refreshed=None, version="v1")
+
+        self._refresh_with_mocked_state(
+            manager,
+            [bundle],
+            initial_state,
+            find_files=PermissionError("Permission denied scanning bundle"),
+        )
+
+        error = session.scalar(
+            select(ParseImportError).where(
+                ParseImportError.bundle_name == "discovery_fail_bundle",
+                ParseImportError.filename == "discovery_fail_bundle",
+            )
+        )
+        assert error is not None
+        assert "PermissionError: Permission denied scanning bundle" in error.stacktrace
+        assert manager._bundle_versions["discovery_fail_bundle"] == "v1"
+
+        # Even if the bundle reverts to the already-seen version "v1", discovery must retry cleanly.
+        bundle.get_current_version.return_value = "v1"
+        with mock.patch.object(manager, "_clear_bundle_refresh_error", autospec=True) as mock_clear:
+            self._refresh_with_mocked_state(
+                manager,
+                [bundle],
+                initial_state,
+                find_files=PermissionError("Still denied"),
+            )
+            mock_clear.assert_not_called()
+
+        session.expire_all()
+        updated_error = session.scalar(
+            select(ParseImportError).where(
+                ParseImportError.bundle_name == "discovery_fail_bundle",
+                ParseImportError.filename == "discovery_fail_bundle",
+            )
+        )
+        assert updated_error is not None
+        assert "PermissionError: Still denied" in updated_error.stacktrace
+
+        self._refresh_with_mocked_state(
+            manager,
+            [bundle],
+            initial_state,
+        )
+        session.expire_all()
+        assert (
+            session.scalar(
+                select(ParseImportError).where(
+                    ParseImportError.bundle_name == "discovery_fail_bundle",
+                    ParseImportError.filename == "discovery_fail_bundle",
+                )
+            )
+            is None
+        )
+        assert "discovery_fail_bundle" not in manager._bundles_needing_discovery
+        assert "discovery_fail_bundle" not in manager._bundles_with_refresh_errors
+
+    def test_bundle_refresh_error_helpers_handle_db_and_listener_failures(self, session):
+        manager = DagFileProcessorManager(max_runs=1)
+        mock_session = mock.create_autospec(session, instance=True)
+        mock_session.scalar.side_effect = RuntimeError("db read failed")
+
+        manager._record_bundle_refresh_error("broken_bundle", "trace", session=mock_session)
+        assert "broken_bundle" not in manager._bundles_with_refresh_errors
+
+        with mock.patch("airflow.dag_processing.manager.get_listener_manager", autospec=True) as mock_get_lm:
+            mock_get_lm.return_value.hook.on_new_dag_import_error.side_effect = RuntimeError("listener boom")
+            manager._record_bundle_refresh_error("broken_bundle", "trace")
+        assert "broken_bundle" in manager._bundles_with_refresh_errors
+
+        mock_session.execute.side_effect = RuntimeError("db delete failed")
+        manager._clear_bundle_refresh_error("broken_bundle", session=mock_session)
+        assert "broken_bundle" in manager._bundles_with_refresh_errors
+
+        manager._clear_bundle_refresh_error("broken_bundle")
+        assert "broken_bundle" not in manager._bundles_with_refresh_errors
+
     def test_refresh_dag_bundles_update_bundle_state_failure_still_scans_files(self):
         """A failure in update_bundle_state() logs but does not skip file scanning.
 
