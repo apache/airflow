@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session, joinedload, load_only
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
+from airflow.dag_processing.bundles.manager import get_configured_bundle_names
 from airflow.exceptions import DeserializationError
 from airflow.models.asset import (
     AssetActive,
@@ -399,10 +400,29 @@ def _serialize_dag_capturing_errors(
         ]
 
 
+def _fetch_active_dag_model_rows(dag_ids: Collection[str], *, session: Session) -> list[Any]:
+    """Fetch active DagModel identity rows once for collision checks and duplicate warnings."""
+    return list(
+        session.execute(
+            select(
+                DagModel.dag_id,
+                DagModel.bundle_name,
+                DagModel.relative_fileloc,
+                DagModel.fileloc,
+            ).where(
+                DagModel.dag_id.in_(dag_ids),
+                DagModel.is_stale == false(),
+            )
+        )
+    )
+
+
 def _build_duplicate_dag_id_warnings(
     dags: Collection[LazyDeserializedDAG],
     bundle_name: str,
     session: Session,
+    *,
+    existing_rows: Collection[Any] | None = None,
 ) -> set[DagWarning]:
     """
     Detect dag_ids that are defined in multiple files and return DagWarning objects for each.
@@ -415,16 +435,14 @@ def _build_duplicate_dag_id_warnings(
     if not dag_by_id:
         return set()
 
-    existing_rows = session.execute(
-        select(DagModel.dag_id, DagModel.bundle_name, DagModel.relative_fileloc).where(
-            DagModel.dag_id.in_(dag_by_id),
-            DagModel.is_stale == false(),
-        )
-    )
+    if existing_rows is None:
+        existing_rows = _fetch_active_dag_model_rows(dag_by_id, session=session)
 
     warnings: set[DagWarning] = set()
     for existing in existing_rows:
-        dag = dag_by_id[existing.dag_id]
+        dag = dag_by_id.get(existing.dag_id)
+        if dag is None:
+            continue
         if bundle_name == existing.bundle_name and dag.relative_fileloc == existing.relative_fileloc:
             continue
 
@@ -733,6 +751,52 @@ def _reject_dags_with_unloadable_timetables(
     return accepted
 
 
+def _reject_cross_bundle_dag_id_collisions(
+    bundle_name: str,
+    dags: Collection[LazyDeserializedDAG],
+    import_errors: dict[tuple[str, str], str],
+    *,
+    configured_bundles: Collection[str],
+    existing_rows: Collection[Any],
+) -> list[LazyDeserializedDAG]:
+    """Drop Dags whose dag_id is already registered in another active bundle, recording an import error."""
+    conflicts = {
+        row.dag_id: row
+        for row in existing_rows
+        if row.bundle_name != bundle_name and row.bundle_name in configured_bundles
+    }
+    if not conflicts:
+        return list(dags)
+
+    accepted: list[LazyDeserializedDAG] = []
+    for dag in dags:
+        if dag.dag_id in conflicts:
+            existing = conflicts[dag.dag_id]
+            if (
+                existing.fileloc
+                and dag.fileloc
+                and existing.fileloc == dag.fileloc
+                and existing.relative_fileloc == dag.relative_fileloc
+            ):
+                accepted.append(dag)
+                continue
+            log.warning(
+                "Refusing Dag with colliding dag_id from another bundle",
+                dag_id=dag.dag_id,
+                incoming_bundle=bundle_name,
+                incoming_fileloc=dag.relative_fileloc,
+                existing_bundle=existing.bundle_name,
+                existing_fileloc=existing.relative_fileloc,
+            )
+            import_errors[(bundle_name, dag.relative_fileloc)] = (
+                f"DAG '{dag.dag_id}' is already registered in bundle '{existing.bundle_name}' "
+                f"({existing.relative_fileloc}). DAG IDs must be unique across all bundles."
+            )
+            continue
+        accepted.append(dag)
+    return accepted
+
+
 def _reject_invalid_serialized_dags(
     bundle_name: str,
     dags: Collection[LazyDeserializedDAG],
@@ -830,8 +894,23 @@ def update_dag_parsing_results_in_db(
         is still recorded, but the file's Dags keep running until they outlast stale_dag_threshold, as
         after a DB-mode timeout.
     """
+    existing_rows: list[Any] | None = None
     if not dags_checked:
-        accepted = _reject_other_teams_plugin_classes(bundle_name, dags, import_errors, session=session)
+        accepted = list(dags)
+        if not enforce_bundle_ownership and accepted:
+            configured_bundles = get_configured_bundle_names()
+            if bundle_name in configured_bundles:
+                existing_rows = _fetch_active_dag_model_rows(
+                    {dag.dag_id for dag in accepted}, session=session
+                )
+                accepted = _reject_cross_bundle_dag_id_collisions(
+                    bundle_name,
+                    accepted,
+                    import_errors,
+                    configured_bundles=configured_bundles,
+                    existing_rows=existing_rows,
+                )
+        accepted = _reject_other_teams_plugin_classes(bundle_name, accepted, import_errors, session=session)
         accepted = _reject_dags_with_unloadable_timetables(bundle_name, accepted, import_errors)
         if len(accepted) != len(dags):
             # A rejected Dag may have no ``dag`` row yet, and dag_warning has a foreign key to it.
@@ -844,7 +923,9 @@ def update_dag_parsing_results_in_db(
     # of any Operational Errors
     # In case of failures, provide_session handles rollback
     try:
-        duplicate_warnings = _build_duplicate_dag_id_warnings(dags, bundle_name, session)
+        duplicate_warnings = _build_duplicate_dag_id_warnings(
+            dags, bundle_name, session, existing_rows=existing_rows
+        )
     except Exception:
         if atomic:
             raise
