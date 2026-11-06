@@ -549,7 +549,7 @@ ARG_RUN_DEBUG = Arg(
 # standalone
 ARG_STANDALONE_PROJECT = Arg(
     ("--project",),
-    help="Serve the local run history of the project in the current directory instead, read-only",
+    help="Serve and schedule the project in the current directory instead",
     action="store_true",
 )
 ARG_STANDALONE_PORT = Arg(
@@ -2479,9 +2479,11 @@ core_commands: list[CLICommand] = [
         description=(
             "Run an all-in-one copy of Airflow on AIRFLOW_HOME. With --project, serve Airflow's UI instead on "
             "the runs kept in .airflow/ next to the project's pyproject.toml, found from the current "
-            "directory. That server listens on 127.0.0.1 only, on a free port unless --port names one, and "
-            "needs no login. The history is read-only: no scheduler runs, so changes such as Trigger and "
-            "Clear are refused. While it runs, runs in the project print a link to their page."
+            "directory, and run a scheduler, a Dag processor and a triggerer for the project, which log to "
+            ".airflow/logs/. That server listens on 127.0.0.1 only, on a free port unless --port names one, "
+            "and needs no login: it accepts changes such as unpausing, Trigger and Clear from its own pages "
+            "and from programs on this machine, and refuses them from pages of other sites. While it runs, "
+            "runs in the project print a link to their page."
         ),
         func=lazy_load_command("airflow.cli.commands.standalone_command.standalone"),
         args=(ARG_STANDALONE_PROJECT, ARG_STANDALONE_PORT),
