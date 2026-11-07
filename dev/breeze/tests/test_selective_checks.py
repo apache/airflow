@@ -5031,6 +5031,17 @@ def test_opensearch_provider_integration_triggered_by_affected_provider():
     assert "cassandra" not in result
 
 
+def test_oras_provider_selects_only_oras_integration():
+    selective_checks = SelectiveChecks(
+        files=("providers/oras/src/airflow/providers/oras/hooks/oras.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        platform=CI_AMD_PLATFORM,
+    )
+
+    assert selective_checks.testable_providers_integrations == ["oras"]
+
+
 def test_individual_providers_excludes_platform_excluded_on_arm():
     """ibm.mq and ibm.db2 declare `excluded-platforms: [linux/arm64]`, so they must be
     absent from the ARM individual-providers matrix (used by the Low-dep ARM canary job)
