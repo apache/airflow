@@ -1168,11 +1168,7 @@ class WatchedSubprocess:
         else:
             err_resp = self._serialize_response(error) if error else None
             frame = _ResponseFrame(id=request_id, error=err_resp)
-        self._send_frame(
-            frame.as_bytes(
-                allow_large_ints=self.supports_large_ints and self._subprocess_schema_version is None
-            )
-        )
+        self._send_frame(frame.as_bytes(allow_large_ints=self.supports_large_ints))
 
     def _send_frame(self, data: bytes | bytearray) -> None:
         self.stdin.sendall(data)
