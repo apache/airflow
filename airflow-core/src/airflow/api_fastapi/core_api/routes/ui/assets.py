@@ -297,8 +297,8 @@ def next_run_assets(
 
     # Partitioned Dags: enrich with per-asset received/required counts and rollup flag.
     # This shows the pending APDR that has waited longest. It is not necessarily the
-    # next run: the scheduler (``_create_dagruns_for_partitioned_asset_dags``) visits
-    # pending APDRs in rotation and fires whichever is satisfied, whatever its age.
+    # next run: the scheduler (``_create_dagruns_for_partitioned_asset_dags``) fires
+    # whichever pending APDR is satisfied, whatever its age.
     pending_apdr = session.execute(
         select(AssetPartitionDagRun.id, AssetPartitionDagRun.partition_key)
         .where(
