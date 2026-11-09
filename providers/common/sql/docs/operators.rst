@@ -35,6 +35,8 @@ different databases. Parameters of the operators are:
 - ``handler`` (optional) the function that will be applied to the cursor. If it's ``None`` results won't returned (default: fetch_all_handler).
 - ``split_statements`` (optional) if split single SQL string into statements and run separately (default: False).
 - ``return_last`` (optional) depends ``split_statements`` and if it's ``True`` this parameter is used to return the result of only last statement or all split statements (default: True).
+- ``validate_sql`` (optional) if ``True``, validates SQL syntax locally with ``sqlglot`` before execution. Requires the ``sqlglot`` extra (default: ``False``).
+- ``dialect`` (optional) SQL dialect override passed to ``sqlglot``. By default, detected from the hook's ``conn_type``, falling back to ``dialect_name`` (default: ``None``).
 
 The example below shows how to instantiate the SQLExecuteQueryOperator task.
 
@@ -54,6 +56,84 @@ to dynamically build SQL queries without having to worry about top-level code. T
     :dedent: 4
     :start-after: [START howto_decorator_sql_execute_query]
     :end-before: [END howto_decorator_sql_execute_query]
+
+Pre-flight SQL validation
+-------------------------
+
+Install the ``sqlglot`` extra to validate SQL syntax locally before opening a database session or submitting
+a query:
+
+.. code-block:: bash
+
+    pip install 'apache-airflow-providers-common-sql[sqlglot]'
+
+Pass ``validate_sql=True`` to :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator`
+(or subclasses such as ``SnowflakeSqlApiOperator``) to fail syntax errors in the worker task before calling
+the hook:
+
+.. code-block:: python
+
+    SQLExecuteQueryOperator(
+        task_id="validate_before_run",
+        conn_id="postgres_default",
+        sql="SELECT id, name FROM users WHERE id = 1",
+        validate_sql=True,
+    )
+
+When ``dialect`` is omitted, validation checks ``hook.conn_type`` first and falls back to
+``hook.dialect_name`` if ``sqlglot`` does not recognize the connection type (for example, on generic
+transport hooks such as ``JdbcHook``, ``OdbcHook``, or ``AdbcHook``). Pass ``dialect`` explicitly
+when a transport hook targets a different dialect or cannot expose one via ``dialect_name``.
+
+For workload-specific guardrails such as requiring a filter on a partition column, use warehouse-native
+enforcement such as BigQuery's ``require_partition_filter`` table setting where supported, or subclass
+:class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator` to inspect the parsed
+``sqlglot`` AST in ``execute``:
+
+.. code-block:: python
+
+    from sqlglot import exp
+    from sqlglot.optimizer.scope import traverse_scope
+
+    from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+    from airflow.providers.common.sql.sql_validation import (
+        SQLValidationError,
+        resolve_sqlglot_dialect,
+        validate_query,
+    )
+
+
+    class PartitionGuardedSQLOperator(SQLExecuteQueryOperator):
+        def __init__(self, *, partition_column: str = "ds", **kwargs):
+            super().__init__(**kwargs)
+            self.partition_column = partition_column.lower()
+
+        def execute(self, context):
+            dialect = self.dialect
+            if dialect is None:
+                hook = self.get_db_hook()
+                dialect = getattr(hook, "conn_type", None)
+                if resolve_sqlglot_dialect(dialect) is None:
+                    dialect = hook.dialect_name
+
+            for root in validate_query(self.sql, dialect=dialect):
+                for scope in traverse_scope(root):
+                    if not any(isinstance(src, exp.Table) for src in scope.sources.values()):
+                        continue
+                    where = scope.expression.args.get("where")
+                    if where is None or not any(
+                        col.name.lower() == self.partition_column for col in where.find_all(exp.Column)
+                    ):
+                        raise SQLValidationError(f"Query must filter on '{self.partition_column}'.")
+            return super().execute(context)
+
+.. note::
+    This example only shows how to hook custom ``sqlglot`` AST checks into
+    :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator`. Because
+    ``where.find_all(exp.Column)`` descends into nested subqueries, a query such as
+    ``SELECT * FROM events e WHERE EXISTS (SELECT 1 FROM dates d WHERE d.ds = '2025-01-01')`` still passes,
+    and ``JOIN ... ON`` predicates, tautologies, and DML statements are not checked. For strict enforcement,
+    use database-native controls such as BigQuery's ``require_partition_filter``.
 
 .. _howto/operator:SQLColumnCheckOperator:
 

@@ -795,6 +795,47 @@ class TestSnowflakeSqlApiOperator:
 
         mock_cancel_queries.assert_not_called()
 
+    @pytest.mark.parametrize("deferrable", [False, True])
+    def test_snowflake_sql_api_validate_sql_rejects_invalid_query(self, deferrable, mock_execute_query):
+        pytest.importorskip("sqlglot")
+        from airflow.providers.common.sql.sql_validation import SQLValidationError
+
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="SELECT * FROM",
+            deferrable=deferrable,
+            validate_sql=True,
+        )
+
+        with pytest.raises(SQLValidationError, match="SQL syntax error for dialect 'snowflake'"):
+            operator.execute(create_context(operator))
+
+        mock_execute_query.assert_not_called()
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    def test_snowflake_sql_api_validate_sql_allows_valid_query(
+        self, deferrable, mock_execute_query, mock_get_sql_api_query_status, mock_check_query_output
+    ):
+        pytest.importorskip("sqlglot")
+
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql=SINGLE_STMT,
+            statement_count=1,
+            do_xcom_push=False,
+            durable=False,
+            deferrable=deferrable,
+            validate_sql=True,
+        )
+        mock_execute_query.return_value = ["uuid1"]
+        mock_get_sql_api_query_status.side_effect = [{"status": "success"}]
+
+        operator.execute(create_context(operator))
+
+        mock_execute_query.assert_called_once()
+
 
 @pytest.mark.skipif(
     not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"

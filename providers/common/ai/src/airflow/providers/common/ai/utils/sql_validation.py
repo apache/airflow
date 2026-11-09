@@ -31,40 +31,16 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.dialects import Dialects
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel, TokenError
 from sqlglot.tokens import Token, TokenType
 
+from airflow.providers.common.sql.sql_validation import (
+    resolve_sqlglot_dialect as resolve_sqlglot_dialect,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
-
-# Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
-# value never breaks parsing (sqlglot raises on an unknown dialect).
-_KNOWN_SQLGLOT_DIALECTS: frozenset[str] = frozenset(d.value for d in Dialects)
-
-# SQLAlchemy ``dialect_name`` → sqlglot dialect mapping for names that differ.
-_SQLALCHEMY_TO_SQLGLOT_DIALECT: dict[str, str] = {
-    "postgresql": "postgres",
-    "mssql": "tsql",
-}
-
-
-def resolve_sqlglot_dialect(dialect_name: str | None) -> str | None:
-    """
-    Normalize a SQLAlchemy dialect name to a sqlglot dialect.
-
-    Returns ``None`` (dialect-agnostic parsing) for empty, non-string, or
-    unknown inputs, so a bad dialect value never breaks SQL validation.
-
-    :param dialect_name: A SQLAlchemy ``dialect_name`` (e.g. ``"postgresql"``).
-    :return: The matching sqlglot dialect (e.g. ``"postgres"``), or ``None``.
-    """
-    if not isinstance(dialect_name, str) or not dialect_name:
-        return None
-    mapped = _SQLALCHEMY_TO_SQLGLOT_DIALECT.get(dialect_name, dialect_name)
-    return mapped if mapped in _KNOWN_SQLGLOT_DIALECTS else None
-
 
 # Allowlist: only these top-level statement types pass validation by default.
 # - Select: plain queries and CTE-wrapped queries (WITH ... AS ... SELECT is parsed

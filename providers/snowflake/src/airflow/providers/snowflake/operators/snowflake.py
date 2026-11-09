@@ -473,6 +473,8 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
 
         By deferring the SnowflakeSqlApiTrigger class passed along with query ids.
         """
+        if self.validate_sql:
+            self._validate_sql_query()
         if not self.deferrable:
             return self.execute_resumable(context)
 

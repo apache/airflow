@@ -541,6 +541,11 @@ class TestResolveSqlglotDialect:
     def test_resolution(self, dialect_name, expected):
         assert resolve_sqlglot_dialect(dialect_name) == expected
 
+    def test_uses_common_sql_implementation(self):
+        from airflow.providers.common.sql.sql_validation import resolve_sqlglot_dialect as shared
+
+        assert resolve_sqlglot_dialect is shared
+
 
 class TestParseSQL:
     """``parse_sql`` enforces only the empty- and multi-statement guards."""
