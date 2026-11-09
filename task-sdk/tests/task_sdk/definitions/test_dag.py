@@ -1420,7 +1420,38 @@ class TestDagRunMethod:
             run_conf={"n": 1},
             connections_file="conns.yaml",
             variables_file="vars.json",
+            task_ids=None,
+            task_group_ids=None,
+            include_upstream=False,
+            include_downstream=False,
+            run_id=None,
             debug=debug,
+        )
+
+    @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
+    def test_run_hands_its_task_selection_to_the_launcher(self, mock_run_dag_file):
+        dag = DAG("local_dag", schedule=None, start_date=DEFAULT_DATE)
+
+        dag.run(
+            task_ids=["total", ("double", 1)],
+            task_group_ids=["transform"],
+            include_upstream=True,
+            include_downstream=True,
+            run_id="manual__1",
+        )
+
+        mock_run_dag_file.assert_called_once_with(
+            dag.fileloc,
+            dag_id="local_dag",
+            run_conf=None,
+            connections_file=None,
+            variables_file=None,
+            task_ids=["total", ("double", 1)],
+            task_group_ids=["transform"],
+            include_upstream=True,
+            include_downstream=True,
+            run_id="manual__1",
+            debug=False,
         )
 
     @mock.patch("airflow.sdk.definitions.dag.run_dag_file", autospec=True)
