@@ -23,11 +23,13 @@ from unittest import mock
 import pytest
 from jsonschema import FormatChecker
 
-from airflow.sdk import DAG
-from airflow.sdk.definitions.param import Param, ParamsDict
+from airflow.sdk import DAG, BaseOperator
+from airflow.sdk.definitions.param import Param, ParamsDict, process_params
 from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
 from airflow.serialization.definitions.param import SerializedParam
 from airflow.serialization.serialized_objects import BaseSerialization
+
+from tests_common.test_utils.config import conf_vars
 
 
 class TestParam:
@@ -426,3 +428,138 @@ class TestDagParam:
         context = {"params": dag.params}
 
         assert first.resolve(context) == second.resolve(context) == "second"
+
+
+class TestProcessParams:
+    def _make_dag(self, params: dict) -> mock.MagicMock:
+        dag = mock.MagicMock(spec=DAG)
+        dag.params = ParamsDict(params)
+        return dag
+
+    def _make_task(self) -> mock.MagicMock:
+        task = mock.MagicMock(spec=BaseOperator)
+        task.params = None
+        return task
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_string_param_declared_as_password(self, mock_mask_secret):
+        dag = self._make_dag({"one_time_code": Param("default", type="string", format="password")})
+        task = self._make_task()
+
+        resolved = process_params(
+            dag, task, {"one_time_code": "super-secret-value"}, suppress_exception=False
+        )
+
+        assert resolved["one_time_code"] == "super-secret-value"
+        # The raw conf value, the stale default (registered before the debug log line) and the
+        # final resolved value all get registered; masker patterns are a set, so overlap is fine.
+        mock_mask_secret.assert_any_call("default")
+        mock_mask_secret.assert_any_call("super-secret-value")
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_does_not_mask_plain_string_param(self, mock_mask_secret):
+        dag = self._make_dag({"greeting": Param("default", type="string")})
+        task = self._make_task()
+
+        resolved = process_params(dag, task, {"greeting": "hello"}, suppress_exception=False)
+
+        assert resolved["greeting"] == "hello"
+        mock_mask_secret.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_ignores_non_string_password_format_param(self, mock_mask_secret):
+        # format="password" on a non-string type is not a supported combination;
+        # it must not crash and must not attempt to mask a non-string value.
+        dag = self._make_dag({"retry_count": Param(3, type="integer", format="password")})
+        task = self._make_task()
+
+        resolved = process_params(dag, task, {"retry_count": 5}, suppress_exception=False)
+
+        assert resolved["retry_count"] == 5
+        mock_mask_secret.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_does_not_mask_when_key_has_no_declared_param(self, mock_mask_secret):
+        dag = self._make_dag({})
+        task = self._make_task()
+
+        resolved = process_params(dag, task, {"undeclared_key": "value"}, suppress_exception=False)
+
+        assert resolved["undeclared_key"] == "value"
+        mock_mask_secret.assert_not_called()
+
+    @mock.patch("airflow.sdk.definitions.param.logger", autospec=True)
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_dagrun_conf_value_before_debug_log(self, mock_mask_secret, mock_logger):
+        # Regression test: dag_run_conf_overrides_params=True (the default) logs dagrun_conf via
+        # logger.debug(). mask_secret() must be called before that log line, not after, or the
+        # SecretsMasker filter won't yet know to redact the value from the emitted log record.
+        events = []
+        mock_mask_secret.side_effect = lambda *args, **kwargs: events.append("mask_secret")
+        mock_logger.debug.side_effect = lambda *args, **kwargs: events.append("debug")
+
+        dag = self._make_dag({"one_time_code": Param("default", type="string", format="password")})
+        task = self._make_task()
+
+        process_params(dag, task, {"one_time_code": "super-secret-value"}, suppress_exception=False)
+
+        assert "mask_secret" in events
+        assert "debug" in events
+        assert events.index("mask_secret") < events.index("debug"), (
+            "mask_secret must be registered before the debug log referencing dagrun_conf"
+        )
+
+    @mock.patch("airflow.sdk.definitions.param.logger", autospec=True)
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_password_default_before_debug_log(self, mock_mask_secret, mock_logger):
+        # Regression test: a password-format param's *default* value (never overridden by
+        # dagrun_conf) must also be registered before the debug log line, since that log line
+        # renders `params` itself, not just `dagrun_conf`. Masking only dagrun_conf's values
+        # would miss this default entirely.
+        events = []
+        mock_mask_secret.side_effect = lambda *args, **kwargs: events.append(("mask_secret", args[0]))
+        mock_logger.debug.side_effect = lambda *args, **kwargs: events.append(("debug", None))
+
+        dag = self._make_dag(
+            {"one_time_code": Param("default-secret-value", type="string", format="password")}
+        )
+        task = self._make_task()
+
+        # dagrun_conf touches an unrelated key only; one_time_code keeps its default.
+        process_params(dag, task, {"unrelated_key": "not-a-secret"}, suppress_exception=False)
+
+        debug_index = events.index(("debug", None))
+        assert ("mask_secret", "default-secret-value") in events[:debug_index], (
+            "the default value must be masked before the debug log, not after"
+        )
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "False"})
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_dagrun_conf_even_when_overrides_params_disabled(self, mock_mask_secret):
+        # Regression test: dag_run.conf remains readable from task code/templates via
+        # context["dag_run"].conf regardless of dag_run_conf_overrides_params, so a password-format
+        # value in dagrun_conf must be masked even when this setting is False and dagrun_conf never
+        # gets merged into task params at all.
+        dag = self._make_dag({"one_time_code": Param("default", type="string", format="password")})
+        task = self._make_task()
+
+        resolved = process_params(
+            dag, task, {"one_time_code": "super-secret-value"}, suppress_exception=False
+        )
+
+        # With the override disabled, the task's resolved params keep the default, not the conf
+        # value, but the conf value itself must still have been registered with the masker.
+        assert resolved["one_time_code"] == "default"
+        mock_mask_secret.assert_any_call("super-secret-value")
+
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_optional_string_param_declared_as_password(self, mock_mask_secret):
+        dag = self._make_dag({"one_time_code": Param(None, type=["string", "null"], format="password")})
+        task = self._make_task()
+
+        resolved = process_params(
+            dag, task, {"one_time_code": "super-secret-value"}, suppress_exception=False
+        )
+
+        assert resolved["one_time_code"] == "super-secret-value"
+        mock_mask_secret.assert_any_call("super-secret-value")
