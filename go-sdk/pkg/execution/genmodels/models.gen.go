@@ -379,6 +379,12 @@ type DagCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+// Request permission to begin a callback batch after importing its Dag file.
+type DagCallbacksStarted struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 // Request for DAG File Parsing.
 //
 // This is the request that the manager will send to the DAG parser with the dag
