@@ -29,10 +29,13 @@ import {
 } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DagRunService, DagService } from "openapi/requests/services.gen";
+
 import { TabEntity, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule, reloadAfterFailedRouteModuleLoad } from "src/utils/routeModule";
 import { getTabPath } from "src/utils/tab";
 
+import { client } from "./queryClient";
 import { routerConfig, taskInstanceRoutes } from "./router";
 
 vi.mock("src/pages/DagsList", () => ({ DagsList: () => null }));
@@ -74,6 +77,54 @@ describe("Dag route handles", () => {
     "/dags/example/unknown",
   ])("does not preserve a tab from %s", (pathname) => {
     expect(getAdditionalPath(pathname)).toBe("");
+  });
+});
+
+describe("nested route prefetch", () => {
+  beforeEach(() => {
+    client.clear();
+    vi.spyOn(DagService, "getDag").mockResolvedValue({ dag_id: "example" } as never);
+    vi.spyOn(DagService, "getDagDetails").mockResolvedValue({ dag_id: "example" } as never);
+    vi.spyOn(DagService, "getLatestRunInfo").mockResolvedValue(null);
+    vi.spyOn(DagRunService, "getDagRun").mockResolvedValue({ dag_run_id: "run_1" } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    client.clear();
+  });
+
+  it.each([
+    "/dags/example",
+    "/dags/example/runs/run_1",
+    "/dags/example/runs/run_1/tasks/task_1/details",
+    "/dags/example/runs/run_1/tasks/task_1/mapped/0/details",
+  ])("prefetches only the page queries for %s", async (pathname) => {
+    const matches = matchRoutes(routerConfig as Array<RouteObject>, pathname) ?? [];
+    const request = new Request(`http://localhost${pathname}`);
+    const isDagPage = pathname === "/dags/example";
+
+    expect(matches.length).toBeGreaterThan(1);
+    await Promise.all(
+      matches.slice(1).map(({ params, route }) =>
+        typeof route.loader === "function"
+          ? route.loader({
+              context: {},
+              params,
+              pattern: route.path ?? "",
+              request,
+              url: new URL(request.url),
+            })
+          : undefined,
+      ),
+    );
+
+    await vi.waitFor(() => {
+      expect(DagService.getDag).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
+      expect(DagService.getDagDetails).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
+      expect(DagService.getLatestRunInfo).toHaveBeenCalledTimes(isDagPage ? 1 : 0);
+      expect(DagRunService.getDagRun).toHaveBeenCalledTimes(isDagPage ? 0 : 1);
+    });
   });
 });
 
