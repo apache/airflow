@@ -107,3 +107,15 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddLogIdTemplateToSupervisorTIRunContext(VersionChange):
+    """
+    Add the Dag-run-pinned ``log_id_template`` field to TIRunContext (nested in StartupDetails).
+
+    The supervisor-schema mirror of the execution API's ``AddLogIdTemplateField``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("log_id_template").didnt_exist,)

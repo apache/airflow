@@ -52,7 +52,6 @@ from airflow.api_fastapi.execution_api.versions.v2026_06_30 import (
     AddTeamNameField,
     AddVariableKeysEndpoint,
 )
-from airflow.api_fastapi.execution_api.versions.v2026_09_30 import AddLogIdTemplateField
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
     AddArgBindingsToTIRunContext,
     AddCallbackRunEndpoint,
@@ -75,6 +74,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
     AddExternalClearTargetField,
+    AddLogIdTemplateField,
     MakeVariableValueNonNullable,
     ResolveOmittedXComMapIndexByTaskDefinition,
 )
@@ -89,6 +89,7 @@ bundle = VersionBundle(
         MakeVariableValueNonNullable,
         AddCallbackStateEndpoint,
         ResolveOmittedXComMapIndexByTaskDefinition,
+        AddLogIdTemplateField,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(
@@ -107,10 +108,6 @@ bundle = VersionBundle(
         IdentifyArchivedTaskStateUpdates,
         AddFirstTaskRescheduleStartDateField,
         ReturnNotFoundForMissingDagRun,
-    ),
-    Version(
-        "2026-09-30",
-        AddLogIdTemplateField,
     ),
     Version(
         "2026-06-30",
