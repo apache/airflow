@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from airflow.sdk import task
+from airflow.sdk import DAG, task
 from airflow.sdk.bases.decorator import KNOWN_CONTEXT_KEYS, DecoratedOperator, is_async_callable
 
 RAW_CODE = """
@@ -191,6 +191,25 @@ class TestDefaultFillingLogic:
         f = _make_func(f"def dummy_task({ctx_key}, a): ...")
         with pytest.raises(TypeError, match="missing required argument"):
             make_op(f)
+
+    @pytest.mark.parametrize("name", ["deadline", "callback"])
+    def test_callback_only_context_key_is_a_regular_task_argument(self, name):
+        """Only callbacks have these keys in their context, so tasks can map over and require them."""
+
+        def takes_deadline(deadline):
+            return deadline
+
+        def takes_callback(callback):
+            return callback
+
+        f = task({"deadline": takes_deadline, "callback": takes_callback}[name])
+
+        assert name not in KNOWN_CONTEXT_KEYS
+        with DAG(f"{name}_arg"):
+            f.expand(**{name: [1, 2]})
+            f.partial().expand(**{name: [1, 2]})
+            with pytest.raises(TypeError, match=name):
+                f()
 
     def test_bind_validation_fails_for_missing_required_args(self):
         """Truly required args with no supplied value must still cause a bind failure."""

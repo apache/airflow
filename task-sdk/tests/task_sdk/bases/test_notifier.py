@@ -110,7 +110,6 @@ class TestBaseNotifier:
 
     def test_render_template_fields_with_serialized_dag(self):
         serialized_dag = _make_serialized_dag("serialized_dag_id")
-        assert not hasattr(serialized_dag, "get_template_env")
         notifier = MockNotifier(message="Dag {{ dag.dag_id }} failed")
         context: Context = {"dag": serialized_dag}
         notifier.render_template_fields(context)

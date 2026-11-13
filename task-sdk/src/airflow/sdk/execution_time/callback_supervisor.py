@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import signal
 import sys
@@ -32,16 +33,30 @@ import attrs
 import structlog
 from pydantic import Field, TypeAdapter
 
-from airflow.sdk._shared.module_loading import UNUSUAL_MODULE_PREFIX, accepts_context, accepts_keyword_args
+from airflow.sdk._shared.module_loading import (
+    UNUSUAL_MODULE_PREFIX,
+    accepts_context,
+    accepts_keyword_args,
+    get_unique_dag_module_name,
+)
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState
+from airflow.sdk.bases.notifier import BaseNotifier
+from airflow.sdk.configuration import conf
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    DagRunResult,
     ErrorResponse,
     GetConnection,
+    GetDagRun,
     GetVariable,
     GetVariableKeys,
     GetXCom,
     MaskSecret,
+)
+from airflow.sdk.execution_time.context import (
+    build_deadline_callback_context,
+    convert_stored_callback_context,
+    render_callback_kwargs,
 )
 from airflow.sdk.execution_time.request_handlers import (
     handle_get_connection,
@@ -66,6 +81,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger
 
     from airflow.sdk.api.client import Client
+    from airflow.sdk.definitions.dag import DAG
 
     # Core (airflow.executors.workloads.base.BundleInfo) and SDK (airflow.sdk.api.datamodels._generated.BundleInfo)
     # are structurally identical, but MyPy treats them as different types. This Protocol makes MyPy happy.
@@ -82,9 +98,9 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="callback_superviso
 
 # The set of messages that a callback subprocess can send to the supervisor.
 # This is a minimal subset of ToSupervisor: read-only access to Connections,
-# Variables, and XCom values, plus MaskSecret for the secrets masker.
+# Variables, XCom values and the callback's Dag run, plus MaskSecret for the secrets masker.
 CallbackToSupervisor = Annotated[
-    GetConnection | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
+    GetConnection | GetDagRun | GetVariable | GetVariableKeys | GetXCom | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -93,14 +109,19 @@ def _add_xcom_pull_to_context(callback_kwargs: dict) -> None:
     """
     Add an ``xcom_pull`` helper bound to the callback's Dag run to its context.
 
-    Callbacks have no task instance, so the helper takes ``dag_id`` and ``dag_run_id`` from the
+    Callbacks have no task instance, so the helper takes the Dag and run ids from the
     ``dag_run`` in the context and the callback only names the task to pull from.
     """
     context = callback_kwargs.get("context")
     if not isinstance(context, dict):
         return
     dag_run = context.get("dag_run")
-    if not isinstance(dag_run, dict) or not dag_run.get("dag_id") or not dag_run.get("dag_run_id"):
+    if isinstance(dag_run, dict):
+        # Stored with callbacks queued before the upgrade.
+        dag_id, run_id = dag_run.get("dag_id"), dag_run.get("dag_run_id")
+    else:
+        dag_id, run_id = getattr(dag_run, "dag_id", None), getattr(dag_run, "run_id", None)
+    if not dag_id or not run_id:
         log.warning("Callback context has no Dag run, so xcom_pull is not available")
         return
 
@@ -111,8 +132,8 @@ def _add_xcom_pull_to_context(callback_kwargs: dict) -> None:
 
         value = XCom.get_one(
             key=key,
-            dag_id=dag_run["dag_id"],
-            run_id=dag_run["dag_run_id"],
+            dag_id=dag_id,
+            run_id=run_id,
             task_id=task_id,
             map_index=map_index,
         )
@@ -129,8 +150,7 @@ def decode_callback_kwargs(callback_kwargs: dict[str, Any], encoding: str | None
     Decode the kwargs of a callback, right before the callback is called.
 
     ``encoding`` is ``None`` for kwargs that are passed as they are (callbacks stored by
-    earlier versions), or ``"serde"`` for serde-encoded kwargs. ``context`` is added by the
-    scheduler and is never encoded.
+    earlier versions), or ``"serde"`` for serde-encoded kwargs. ``context`` is never encoded.
     """
     if encoding is None:
         return callback_kwargs
@@ -149,6 +169,7 @@ def execute_callback(
     bundle_path: os.PathLike[str] | None,
     log,
     callback_kwargs_encoding: str | None = None,
+    render_kwargs: bool = False,
 ) -> tuple[bool, str | None]:
     """
     Execute a callback function by importing and calling it, returning the success state.
@@ -170,6 +191,7 @@ def execute_callback(
     :param bundle_path: Path to the bundle file.
     :param log: Logger instance for recording execution.
     :param callback_kwargs_encoding: How ``callback_kwargs`` is encoded, see :func:`decode_callback_kwargs`.
+    :param render_kwargs: Render a function callback's kwargs with ``callback_kwargs["context"]``.
     :return: Tuple of (success: bool, error_message: str | None)
     """
     if not callback_path:
@@ -187,21 +209,27 @@ def execute_callback(
             if not bundle_path:
                 return False, "Bundle path not found."
             abs_path = Path(bundle_path) / Path(dag_rel_path)
-            spec = spec_from_file_location(module_path, abs_path)
-            if spec is None:
-                return False, f"Could not create module spec for {module_path}"
-            if spec.loader is None:
-                return False, f"Module spec has no loader for {module_path}"
-            module = module_from_spec(spec)
-            spec.loader.exec_module(module)
+            # Parsed for the context under this worker's path, which can differ from the Dag processor's.
+            module = sys.modules.get(get_unique_dag_module_name(os.fspath(abs_path)))
+            if module is None:
+                spec = spec_from_file_location(module_path, abs_path)
+                if spec is None:
+                    return False, f"Could not create module spec for {module_path}"
+                if spec.loader is None:
+                    return False, f"Module spec has no loader for {module_path}"
+                module = module_from_spec(spec)
+                spec.loader.exec_module(module)
         else:
             module = import_module(module_path)
         callback_callable = getattr(module, function_name)
         callback_kwargs = decode_callback_kwargs(callback_kwargs, callback_kwargs_encoding)
+        rendered = render_kwargs and not inspect.isclass(callback_callable)
+        if rendered:
+            callback_kwargs = render_callback_kwargs(callback_kwargs, callback_kwargs["context"])
 
-        log.debug("Executing callback", callback_path=callback_path, callback_kwargs=callback_kwargs)
-
+        # The context isn't logged: its var and conn accessors take any attribute as a key, so it can't be.
         kwargs_without_context = {k: v for k, v in callback_kwargs.items() if k != "context"}
+        log.debug("Executing callback", callback_path=callback_path, callback_kwargs=kwargs_without_context)
 
         # Call the callable with all kwargs if it accepts context, otherwise strip context.
         if accepts_context(callback_callable):
@@ -214,7 +242,11 @@ def execute_callback(
         # typically only needs context (e.g. BaseNotifier.__call__(self, *args)).
         # Some callables (like BaseNotifier.__call__) only accept positional args,
         # so check the signature first rather than catching a broad TypeError.
-        if callable(result):
+        if rendered and isinstance(result, BaseNotifier):
+            # Its fields came from the rendered kwargs, and rendering them again would run
+            # any template held in a value such as the run's conf.
+            result.notify(callback_kwargs["context"])
+        elif callable(result):
             context = callback_kwargs.get("context", {})
             if accepts_keyword_args(result):
                 result = result(context=context) if accepts_context(result) else result()
@@ -230,10 +262,39 @@ def execute_callback(
         log.exception(
             "Callback execution failed",
             callback_path=callback_path,
-            callback_kwargs=callback_kwargs,
+            callback_kwargs={k: v for k, v in callback_kwargs.items() if k != "context"},
             error_msg=error_msg,
         )
         return False, error_msg
+
+
+def _parse_callback_dag(
+    dag_id: str,
+    dag_rel_path: os.PathLike[str] | None,
+    bundle_path: str | None,
+    bundle_info: _BundleInfoLike | None,
+    log,
+) -> DAG | None:
+    """Parse the Dag of a callback from its file, the same way as a task's."""
+    from airflow.sdk.definitions.dag import DAG as SdkDag
+    from airflow.sdk.execution_time.task_runner import parse_bundle_dag_file
+
+    if not bundle_path or not dag_rel_path:
+        log.warning("No Dag bundle for the callback, so its context has no Dag", dag_id=dag_id)
+        return None
+    try:
+        bag = parse_bundle_dag_file(
+            os.fspath(Path(bundle_path, dag_rel_path)),
+            Path(bundle_path),
+            bundle_info.name if bundle_info else None,
+        )
+    except Exception:
+        log.warning("Could not parse the Dag file of the callback", dag_id=dag_id, exc_info=True)
+        return None
+    if not isinstance(dag := bag.dags.get(dag_id), SdkDag):
+        log.warning("Dag not found in its file, so the callback context has no Dag", dag_id=dag_id)
+        return None
+    return dag
 
 
 @attrs.define(kw_only=True)
@@ -244,7 +305,7 @@ class CallbackSubprocess(WatchedSubprocess):
     Uses the WatchedSubprocess infrastructure for fork/monitor/signal handling
     while keeping a simple lifecycle: start, run callback, exit.
 
-    Provides a limited set of comms channels (Connections, Variables, and XCom)
+    Provides a limited set of comms channels (Connections, Variables, XCom and the Dag run)
     so that callback code can access runtime services like
     ``Connection.get()``, ``Variable.get()``, and ``context["xcom_pull"]()`` via
     the supervisor's API client.
@@ -263,6 +324,10 @@ class CallbackSubprocess(WatchedSubprocess):
         callback_kwargs: dict,
         callback_kwargs_encoding: str | None = None,
         dag_rel_path: os.PathLike[str],
+        dag_id: str | None = None,
+        run_id: str | None = None,
+        deadline_id: str | None = None,
+        deadline_time: str | None = None,
         bundle_info: _BundleInfoLike | None = None,
         client: Client,
         logger: FilteringBoundLogger | None = None,
@@ -306,14 +371,40 @@ class CallbackSubprocess(WatchedSubprocess):
                         exc_info=True,
                     )
 
-            _add_xcom_pull_to_context(callback_kwargs)
+            kwargs = callback_kwargs
+            if dag_id and run_id:
+                try:
+                    dag_run = task_runner.SUPERVISOR_COMMS.send(GetDagRun(dag_id=dag_id, run_id=run_id))
+                    if not isinstance(dag_run, DagRunResult):
+                        raise TypeError(f"Unexpected response type {type(dag_run).__name__}")
+                    context = build_deadline_callback_context(
+                        dag_run,
+                        _parse_callback_dag(dag_id, dag_rel_path, bundle_path, bundle_info, _log),
+                        deadline_id=deadline_id,
+                        deadline_time=deadline_time,
+                        multi_team=conf.getboolean("core", "multi_team", fallback=False),
+                    )
+                except Exception:
+                    _log.exception("Could not build the callback context", dag_id=dag_id, run_id=run_id)
+                    sys.exit(1)
+                kwargs = {**callback_kwargs, "context": context}
+            elif "context" in callback_kwargs:
+                # Callbacks queued before the upgrade run with the context stored with them.
+                kwargs = {
+                    **callback_kwargs,
+                    "context": convert_stored_callback_context(callback_kwargs["context"]),
+                }
+
+            # Before rendering, so templates can use it too.
+            _add_xcom_pull_to_context(kwargs)
             success, error_msg = execute_callback(
                 callback_path=callback_path,
-                callback_kwargs=callback_kwargs,
+                callback_kwargs=kwargs,
                 dag_rel_path=dag_rel_path,
                 bundle_path=bundle_path,
                 log=_log,
                 callback_kwargs_encoding=callback_kwargs_encoding,
+                render_kwargs=bool(dag_id and run_id),
             )
             if not success:
                 _log.error("Callback failed", error=error_msg)
@@ -424,6 +515,8 @@ class CallbackSubprocess(WatchedSubprocess):
 
         if isinstance(msg, GetConnection):
             resp, dump_opts = handle_get_connection(self.client, msg)
+        elif isinstance(msg, GetDagRun):
+            resp = DagRunResult.from_api_response(self.client.dag_runs.get_detail(msg.dag_id, msg.run_id))
         elif isinstance(msg, GetVariable):
             resp, dump_opts = handle_get_variable(self.client, msg)
         elif isinstance(msg, GetVariableKeys):
@@ -469,6 +562,10 @@ def supervise_callback(
     callback_kwargs: dict,
     dag_rel_path: os.PathLike[str],
     callback_kwargs_encoding: str | None = None,
+    dag_id: str | None = None,
+    run_id: str | None = None,
+    deadline_id: str | None = None,
+    deadline_time: str | None = None,
     log_path: str | None = None,
     bundle_info: _BundleInfoLike | None = None,
     token: str = "",
@@ -483,6 +580,10 @@ def supervise_callback(
     :param callback_kwargs: Keyword arguments to pass to the callback.
     :param dag_rel_path: Relative path to the DAG file.
     :param callback_kwargs_encoding: How ``callback_kwargs`` is encoded, see :func:`decode_callback_kwargs`.
+    :param dag_id: Dag ID of the Dag run the callback context is built from.
+    :param run_id: Run ID of the Dag run the callback context is built from.
+    :param deadline_id: Deadline ID exposed as ``context["deadline"]["id"]``.
+    :param deadline_time: Deadline time exposed as ``context["deadline"]["deadline_time"]``.
     :param log_path: Path to write logs, if required.
     :param bundle_info: When provided, the bundle's path is added to sys.path so callbacks in Dag Bundles are importable.
     :param token: Authentication token for the API client.
@@ -519,6 +620,10 @@ def supervise_callback(
                 callback_kwargs=callback_kwargs,
                 callback_kwargs_encoding=callback_kwargs_encoding,
                 dag_rel_path=dag_rel_path,
+                dag_id=dag_id,
+                run_id=run_id,
+                deadline_id=deadline_id,
+                deadline_time=deadline_time,
                 bundle_info=bundle_info,
                 client=client,
                 logger=logger,

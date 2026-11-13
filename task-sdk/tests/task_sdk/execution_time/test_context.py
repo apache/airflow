@@ -28,7 +28,17 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from airflow.sdk import BaseOperator, get_current_context, timezone
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as TriggererDagRun
+from airflow.sdk import (
+    DAG,
+    BaseOperator,
+    CallbackMeta,
+    CallbackSource,
+    DeadlineContext,
+    Param,
+    get_current_context,
+    timezone,
+)
 from airflow.sdk._shared.state import AssetScope, TaskScope
 from airflow.sdk.api.datamodels._generated import (
     AssetEventResponse,
@@ -46,6 +56,7 @@ from airflow.sdk.definitions.asset import (
     AssetUriRef,
 )
 from airflow.sdk.definitions.connection import Connection
+from airflow.sdk.definitions.context import Context
 from airflow.sdk.exceptions import (
     AirflowNotFoundException,
     AirflowRuntimeError,
@@ -81,6 +92,7 @@ from airflow.sdk.execution_time.comms import (
     GetVariableKeys,
     GetXCom,
     OKResponse,
+    PrevSuccessfulDagRunResult,
     PutVariable,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
@@ -116,7 +128,10 @@ from airflow.sdk.execution_time.context import (
     _process_connection_result_conn,
     _set_variable,
     _wrap_external_ref,
+    build_dag_run_context,
+    build_deadline_callback_context,
     context_to_airflow_vars,
+    render_callback_kwargs,
     set_current_context,
 )
 from airflow.sdk.execution_time.secrets import ExecutionAPISecretsBackend
@@ -3185,3 +3200,240 @@ class TestMacrosAccessorTeamScoping:
 
         assert accessor.team_a_macros.team_a_macro() == "team-a"
         assert accessor.global_macros.shared_macro() == "shared"
+
+
+def _dag_run(**overrides):
+    return DagRun(
+        **{
+            "dag_id": "ctx_dag",
+            "run_id": "ctx_run",
+            "logical_date": timezone.datetime(2024, 6, 15, 12, 30),
+            "data_interval_start": timezone.datetime(2024, 6, 15),
+            "data_interval_end": timezone.datetime(2024, 6, 16),
+            "run_after": timezone.datetime(2024, 6, 16),
+            "start_date": timezone.datetime(2024, 6, 15, 12, 30),
+            "end_date": None,
+            "partition_key": None,
+            "run_type": "scheduled",
+            "state": "running",
+            "consumed_asset_events": [],
+            **overrides,
+        }
+    )
+
+
+def _deadline_context(dag=None):
+    return build_deadline_callback_context(
+        _dag_run(), dag, deadline_id="abc", deadline_time="2024-06-15T13:00:00+00:00"
+    )
+
+
+def _held(value):
+    """The context accessors equal any accessor of their kind, so they're compared by what they hold."""
+    if isinstance(value, dict):
+        return {k: _held(v) for k, v in value.items()}
+    if type(value).__module__ == "airflow.sdk.execution_time.context" and hasattr(value, "__dict__"):
+        return type(value), vars(value)
+    return value
+
+
+class TestBuildDagRunContext:
+    @pytest.mark.parametrize("multi_team", [False, True])
+    @pytest.mark.parametrize(
+        "as_callback_gets_it",
+        [
+            pytest.param(lambda dag_run: TriggererDagRun(**dag_run.model_dump()), id="triggerer"),
+            pytest.param(DagRunResult.from_api_response, id="executor"),
+        ],
+    )
+    def test_values_match_a_task_context(
+        self, as_callback_gets_it, multi_team, create_runtime_ti, mock_supervisor_comms
+    ):
+        """Every key a deadline callback shares with a task of the same Dag run has the task's value."""
+        with DAG("ctx_dag", params={"x": Param(1, type="integer"), "y": "a"}) as dag:
+            task = BaseOperator(task_id="hello")
+        runtime_ti = create_runtime_ti(task=task, dag_id="ctx_dag")
+        mock_supervisor_comms.send.return_value = PrevSuccessfulDagRunResult(
+            data_interval_end=None, data_interval_start=None, start_date=None, end_date=None
+        )
+        from_server = runtime_ti._ti_context_from_server
+        from_server.multi_team = multi_team
+        from_server.dag_run = DagRun.model_validate(
+            {
+                **from_server.dag_run.model_dump(),
+                "conf": {"x": 2},
+                "partition_key": "2024-06-15",
+                "partition_date": timezone.datetime(2024, 6, 15),
+                "team_name": "team_a",
+                "consumed_asset_events": [
+                    {
+                        "asset": {"name": "orders", "uri": "s3://bucket/orders", "extra": {}},
+                        "extra": {"rows": 3},
+                        "source_task_id": "produce",
+                        "source_dag_id": "producer",
+                        "source_run_id": "producer_run",
+                        "source_map_index": -1,
+                        "source_aliases": [{"name": "orders_alias"}],
+                        "timestamp": timezone.datetime(2024, 6, 15, 12),
+                        "partition_key": "2024-06-15",
+                    }
+                ],
+            }
+        )
+
+        task_context = runtime_ti.get_template_context()
+        context = build_deadline_callback_context(
+            as_callback_gets_it(from_server.dag_run),
+            dag,
+            deadline_id="abc",
+            deadline_time="2024-06-15T13:00:00+00:00",
+            multi_team=multi_team,
+        )
+
+        shared = set(context) & set(task_context)
+        assert set(context) - shared == {"callback", "deadline"}
+        assert {
+            "dag",
+            "dag_run",
+            "run_id",
+            "logical_date",
+            "ds",
+            "ds_nodash",
+            "ts",
+            "ts_nodash",
+            "ts_nodash_with_tz",
+            "data_interval_start",
+            "data_interval_end",
+            "params",
+            "partition_key",
+            "partition_date",
+            "triggering_asset_events",
+            "macros",
+            "var",
+            "conn",
+        } <= shared
+        # Each callback path has its own Dag run model, so it's compared by its fields.
+        assert context["dag_run"].model_dump(mode="json", exclude={"type"}) == task_context[
+            "dag_run"
+        ].model_dump(mode="json")
+        for key in shared - {"dag_run"}:
+            assert _held(context[key]) == _held(task_context[key]), key
+        assert len(context["triggering_asset_events"]) == 2
+        assert context["params"] == {"x": 2, "y": "a"}
+
+    def test_without_logical_date(self):
+        dag_run = _dag_run(logical_date=None, data_interval_start=None, data_interval_end=None)
+
+        context = build_dag_run_context(dag_run)
+
+        assert set(context) == {
+            "dag_run",
+            "run_id",
+            "partition_key",
+            "partition_date",
+            "triggering_asset_events",
+            "macros",
+            "var",
+            "conn",
+        }
+
+    def test_params_are_the_dags_with_the_run_conf_applied(self):
+        dag = DAG("ctx_dag", params={"x": 1, "y": "a"})
+
+        context = build_dag_run_context(_dag_run(conf={"x": 2}), dag)
+
+        assert context["dag"] is dag
+        assert context["params"] == {"x": 2, "y": "a"}
+
+
+class TestBuildDeadlineCallbackContext:
+    @pytest.mark.parametrize(
+        "deadline_time",
+        ["2024-06-15T13:00:00+00:00", "2024-06-15T15:00:00+02:00", timezone.datetime(2024, 6, 15, 13)],
+        ids=["utc-string", "offset-string", "datetime"],
+    )
+    def test_deadline_time_is_an_aware_datetime(self, deadline_time):
+        context = build_deadline_callback_context(_dag_run(), deadline_id="abc", deadline_time=deadline_time)
+
+        assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+        # The same type as logical_date, so filters and date math treat them alike.
+        assert type(context["deadline"]["deadline_time"]) is type(context["logical_date"])
+
+    def test_deadline_reads_as_attributes_and_keys(self):
+        deadline = _deadline_context()["deadline"]
+        deadline_time = timezone.datetime(2024, 6, 15, 13)
+
+        assert isinstance(deadline, DeadlineContext)
+        assert (deadline.id, deadline.deadline_time) == ("abc", deadline_time)
+        assert (deadline["id"], deadline.get("deadline_time")) == ("abc", deadline_time)
+        assert dict(deadline) == {"id": "abc", "deadline_time": deadline_time}
+        with pytest.raises(KeyError):
+            deadline["missing"]
+
+    def test_deadline_prints_like_a_dict(self):
+        context = _deadline_context()
+        as_dict = {"id": "abc", "deadline_time": context["deadline"].deadline_time}
+
+        assert repr(context["deadline"]) == str(context["deadline"]) == repr(as_dict)
+        rendered = render_callback_kwargs({"text": "{{ deadline }}", "context": context}, context)
+        assert rendered["text"] == str(as_dict)
+
+    def test_callback_source_is_deadline(self):
+        context = build_deadline_callback_context(_dag_run(), deadline_id=None, deadline_time=None)
+
+        assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE)
+        assert "deadline" not in context
+
+    def test_keys_are_context_keys(self):
+        assert set(_deadline_context(DAG("ctx_dag"))) <= set(Context.__annotations__)
+
+
+class TestRenderCallbackKwargs:
+    def test_renders_nested_values(self):
+        context = _deadline_context()
+        kwargs = {
+            "text": "{{ run_id }} {{ deadline.id }} {{ deadline['id'] }} {{ deadline.deadline_time | ds }}",
+            "nested": {"ds": ["{{ ds }}", ("{{ ds_nodash }}",)], "count": 3},
+            "context": context,
+        }
+
+        rendered = render_callback_kwargs(kwargs, context)
+
+        assert rendered == {
+            "text": "ctx_run abc abc 2024-06-15",
+            "nested": {"ds": ["2024-06-15", ("20240615",)], "count": 3},
+            "context": context,
+        }
+
+    def test_uses_the_dag_template_env(self):
+        dag = DAG(
+            "ctx_dag",
+            params={"x": 7},
+            user_defined_macros={"team": "data"},
+            user_defined_filters={"shout": str.upper},
+        )
+
+        rendered = render_callback_kwargs(
+            {"text": "{{ team | shout }} {{ params.x }}"}, _deadline_context(dag)
+        )
+
+        assert rendered == {"text": "DATA 7"}
+
+    def test_renders_native_objects_when_the_dag_does(self):
+        dag = DAG("ctx_dag", render_template_as_native_obj=True)
+
+        assert render_callback_kwargs({"n": "{{ 1 + 1 }}"}, _deadline_context(dag)) == {"n": 2}
+
+    def test_undefined_value_is_passed_unrendered_with_a_warning(self, captured_logs):
+        """The Dag's StrictUndefined applies, and the failing kwarg is passed as is; the others render."""
+        kwargs = {"bad": "{{ no_such_key }}", "good": "{{ ds }}"}
+
+        rendered = render_callback_kwargs(kwargs, _deadline_context(DAG("ctx_dag")))
+
+        assert rendered == {"bad": "{{ no_such_key }}", "good": "2024-06-15"}
+        assert {
+            "event": "Could not render the template in callback kwarg, passing it unrendered",
+            "kwarg": "bad",
+            "error": "UndefinedError: 'no_such_key' is undefined",
+            "level": "warning",
+        }.items() <= captured_logs[0].items()

@@ -1038,9 +1038,13 @@ class BaseExecutor(LoggingMixin):
             # Only passed when set, so callbacks stored without it run on any Task SDK, while
             # encoded kwargs fail on a Task SDK that cannot decode them instead of reaching
             # the callback encoded.
-            encoding_kwargs = {}
+            optional_kwargs = {}
             if kwargs_encoding := workload.callback.data.get(CALLBACK_KWARGS_ENCODING_KEY):
-                encoding_kwargs["callback_kwargs_encoding"] = kwargs_encoding
+                optional_kwargs["callback_kwargs_encoding"] = kwargs_encoding
+            # Callbacks queued without a run_id use the context stored with them.
+            if workload.callback.data.get("run_id"):
+                for key in ("dag_id", "run_id", "deadline_id", "deadline_time"):
+                    optional_kwargs[key] = workload.callback.data.get(key)
             return supervise_callback(
                 id=workload.callback.id,
                 callback_path=workload.callback.data.get("path", ""),
@@ -1050,7 +1054,7 @@ class BaseExecutor(LoggingMixin):
                 bundle_info=workload.bundle_info,
                 token=workload.token,
                 server=server,
-                **encoding_kwargs,
+                **optional_kwargs,
             )
         if isinstance(workload, TestConnection):
             from airflow.sdk.execution_time.connection_test_supervisor import supervise_connection_test

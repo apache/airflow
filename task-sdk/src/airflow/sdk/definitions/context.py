@@ -20,15 +20,18 @@ from __future__ import annotations
 import copy
 import enum
 import os
-from collections.abc import MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
+
+import attrs
 
 
 class CallbackSource(enum.StrEnum):
-    """Whether a callback was triggered at the Dag level or the task level."""
+    """Whether a callback was triggered at the Dag level, the task level, or by a missed deadline."""
 
     DAG = "dag"
     TASK = "task"
+    DEADLINE = "deadline"
 
 
 class CallbackMeta(NamedTuple):
@@ -37,11 +40,38 @@ class CallbackMeta(NamedTuple):
 
     Present in the callback context as ``context["callback"]``.
 
-    ``source`` tells whether the callback was defined on the Dag or on a task.
+    ``source`` tells whether the callback was defined on the Dag, on a task, or on a deadline alert.
     More fields may be added in the future without breaking existing callbacks.
     """
 
     source: CallbackSource
+
+
+@attrs.frozen(eq=False, repr=False)
+class DeadlineContext(Mapping[str, Any]):
+    """
+    The missed deadline that a deadline callback runs for.
+
+    Present in the callback context as ``context["deadline"]``. Its fields can be read as attributes,
+    ``deadline.deadline_time``, or as keys, ``deadline["deadline_time"]``, as when it was a dict.
+    More fields may be added in the future without breaking existing callbacks.
+    """
+
+    id: str
+    deadline_time: DateTime
+
+    def __getitem__(self, key: str) -> Any:
+        return attrs.asdict(self, recurse=False)[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(attrs.asdict(self, recurse=False))
+
+    def __len__(self) -> int:
+        return len(attrs.fields(type(self)))
+
+    def __repr__(self) -> str:
+        # Printed like the dict it replaces, so ``{{ deadline }}`` renders the same.
+        return repr(dict(self))
 
 
 if TYPE_CHECKING:
@@ -73,6 +103,8 @@ class Context(TypedDict, total=False):
     dag_run: DagRunProtocol
     data_interval_end: NotRequired[DateTime | None]
     data_interval_start: NotRequired[DateTime | None]
+    # Only in deadline callbacks.
+    deadline: NotRequired[DeadlineContext]
     outlet_events: OutletEventAccessorsProtocol
     ds: str
     ds_nodash: str
@@ -115,7 +147,8 @@ class Context(TypedDict, total=False):
     var: Any
 
 
-KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys()) - {"loop"}
+# ``callback`` and ``deadline`` are only in callback contexts, so a task may still take arguments with those names.
+KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys()) - {"loop", "deadline", "callback"}
 
 
 def context_merge(context: Context, *args: Any, **kwargs: Any) -> None:
