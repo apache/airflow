@@ -44,7 +44,7 @@ from airflow.sdk import BaseXCom, TaskInstanceState
 from airflow.sdk.bases.operator import BaseOperator, event_loop
 from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.skipmixin import SkipMixin
-from airflow.sdk.bases.xcom import XComIterable, build_own_coordinate
+from airflow.sdk.bases.xcom import XComIterable, build_own_coordinate, flattened_count
 from airflow.sdk.definitions._internal.expandinput import SpreadExpandInput
 from airflow.sdk.definitions._internal.fingerprint import InputFingerprint
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
@@ -2122,6 +2122,9 @@ class IndexedTaskLifecycle:
         self._runner.merge_outlet_events_into(self._run.context["outlet_events"])
         # Decided after the callback, which may push return_value itself.
         returned_none = not pushed and self.task.pushed_return_value is None
+        if not pushed and not returned_none:
+            # The return value the indexed task pushed itself is an item of the result as well.
+            self._run.count_pushed(self.task.pushed_return_value)
         return IndexedTaskOutcome(self.task, result, returned_none=returned_none)
 
     @keeps_failure_to_its_indexed_task
@@ -2226,8 +2229,9 @@ class IndexedTaskLifecycle:
             await self._executor.run_sync(report)
 
     async def _push_result(self, value: Any) -> None:
-        """Push ``value`` as the indexed task's return value."""
+        """Push ``value`` as the indexed task's return value, and count it for the flattened view."""
         await self.task.axcom_push(key=BaseXCom.XCOM_RETURN_KEY, value=value)
+        self._run.count_pushed(value)
 
 
 class SwallowedTimeout:
@@ -2289,10 +2293,11 @@ class IterationRun:
 
     Made by :meth:`IterableOperator.execute` and dropped with the run. It holds what the run shares
     between its indexed tasks, which the operator, a Dag node, has no use for between runs: the
-    context, the :class:`Checkpoints`, the :class:`IndexedTaskOutcomes` and the resolved input. Its
-    collaborators do the rest: the :class:`IndexedTaskUnmapper` builds each index's indexed task, an
-    :class:`IndexedTaskLifecycle` takes that task to its outcome, and the operator's
-    :class:`IterationState`, handed in as it exists before the run, is what a kill reaches.
+    context, the :class:`Checkpoints`, the :class:`IndexedTaskOutcomes`, the resolved input and the
+    flattened length of what was pushed. Its collaborators do the rest: the
+    :class:`IndexedTaskUnmapper` builds each index's indexed task, an :class:`IndexedTaskLifecycle`
+    takes that task to its outcome, and the operator's :class:`IterationState`, handed in as it
+    exists before the run, is what a kill reaches.
     """
 
     # How long the run waits for its threads to end once it is over: the executor's worker and
@@ -2319,6 +2324,11 @@ class IterationRun:
         self.outcomes = IndexedTaskOutcomes(operator, state, context)
         #: The input resolved for this task instance, once ``aresolve`` returned.
         self.resolved: Resolved | None = None
+        # Tallied as each result is pushed, while the value is in memory, so the returned
+        # XComIterable's flattened view knows its length without reading the pages back (see
+        # FlattenedXComIterable). An iteration that returned None pushes nothing and keeps its
+        # position, so it is one item there too, added when the result is built.
+        self._flattened_length = 0
 
     @property
     def log(self) -> Logger:
@@ -2329,6 +2339,10 @@ class IterationRun:
     def length(self) -> int | None:
         """How many indexed tasks the resolved input gives, or None while it is still being resolved."""
         return self.resolved.length if self.resolved is not None else None
+
+    def count_pushed(self, value: Any) -> None:
+        """Count a pushed result's items for the flattened view of the run's result."""
+        self._flattened_length += flattened_count(value)
 
     def run(self) -> XComIterable | None:
         """Run every index to completion; return the task's result."""
@@ -2366,6 +2380,7 @@ class IterationRun:
             dag_id=self._operator.dag_id,
             run_id=self.context["run_id"],
             length=self.length if length is None else length,
+            flattened_length=self._flattened_length + len(returned_none) if length is None else 0,
             map_index=ti.map_index,
             skipped=skipped,
             region_id=own.region_id,

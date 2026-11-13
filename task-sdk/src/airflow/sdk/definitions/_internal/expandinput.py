@@ -135,8 +135,7 @@ class Source:
     ``DictOfListsExpandInput._expand_mapped_field``. A scalar is refused, as ``.expand()`` refuses
     it: a literal at parse time, a pushed value by :meth:`from_argument`. A value with async
     accessors (an ``XComIterable``, a mapped upstream's ``LazyXComSequence``) is read through them.
-    Anything else may block in ``__getitem__`` (a ``.map()`` result over a lazy sequence, for
-    instance), so it is read in a worker thread.
+    Anything else may block in ``__getitem__``, so it is read in a worker thread.
     """
 
     @classmethod
@@ -176,11 +175,13 @@ class Source:
             return cls(list(argument))
         return cls(argument)
 
-    def __init__(self, value: Sequence[Any]) -> None:
+    def __init__(self, value: Sequence[Any] | dict[Any, Any]) -> None:
         self.value = value
 
     async def alen(self) -> int:
-        """Item count: the value's own async count when it has one, else ``len()`` in a worker thread."""
+        """Item count: the value's own async count when it has one, else ``len()``, off the loop if it may block."""
+        if isinstance(self.value, (list, tuple, range, dict)):
+            return len(self.value)
         if hasattr(self.value, "alen"):
             return await self.value.alen()
         return await asyncio.to_thread(len, self.value)
@@ -252,7 +253,7 @@ class SharedReadsSource(Source):
     #: How many reads a source keeps: the element its indexed tasks use now.
     MAX_READS: ClassVar[int] = 1
 
-    def __init__(self, value: Sequence[Any]) -> None:
+    def __init__(self, value: Sequence[Any] | dict[Any, Any]) -> None:
         super().__init__(value)
         self._reads: SharedReads[Any] = SharedReads(super().aget, self.MAX_READS)
 
