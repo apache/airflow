@@ -109,8 +109,10 @@ def get_callback_log_relative_path(dag_id: str, run_id: str, callback_id: UUID |
 
 def get_callback_trigger_log_relative_path(callback: Callback) -> str:
     """Return the log a callback's trigger writes, under ``unknown`` for a Dag or run its context lacks."""
+    from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
+
     data = callback.data or {}
     dag_run = ((data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
     dag_id = data.get("dag_id") or dag_run.get("dag_id") or "unknown"
-    run_id = dag_run.get("dag_run_id") or "unknown"
+    run_id = (data.get(DEADLINE_CONTEXT_KEY) or {}).get("run_id") or dag_run.get("dag_run_id") or "unknown"
     return get_callback_log_relative_path(dag_id, run_id, callback.id)

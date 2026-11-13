@@ -57,22 +57,29 @@ import structlog
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.orm import joinedload
 from structlog.contextvars import bind_contextvars as bind_log_contextvars
 
 from airflow._shared.module_loading import import_string
 from airflow._shared.observability.metrics import stats
 from airflow._shared.timezones import timezone
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import task_instance_to_runtime
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    DagRun as DRDataModel,
+    task_instance_to_runtime,
+)
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.configuration import conf
 from airflow.exceptions import TaskNotFound
 from airflow.executors import workloads
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.jobs.base_job_runner import BaseJobRunner
 from airflow.jobs.job import perform_heartbeat
 from airflow.models.dagbag import DBDagBag
+from airflow.models.dagrun import DagRun
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind
 from airflow.observability.metrics import stats_utils
@@ -122,7 +129,11 @@ from airflow.sdk.execution_time.comms import (
     _new_encoder,
     _RequestFrame,
 )
-from airflow.sdk.execution_time.context import _TriggerAssetStateStoreAccessors, set_current_team_name
+from airflow.sdk.execution_time.context import (
+    _TriggerAssetStateStoreAccessors,
+    build_deadline_callback_context,
+    set_current_team_name,
+)
 from airflow.sdk.execution_time.request_handlers import (
     handle_clear_asset_state_store_by_name,
     handle_clear_asset_state_store_by_uri,
@@ -152,6 +163,7 @@ from airflow.sdk.execution_time.supervisor import WatchedSubprocess, make_buffer
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, DiscrimatedTriggerEvent, TriggerEvent
+from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamManager
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -170,6 +182,7 @@ from airflow.utils.log.watcher_log import (
 )
 from airflow.utils.retries import run_with_db_retries
 from airflow.utils.session import create_session, provide_session
+from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -1379,8 +1392,36 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             else:
                 self.watched_assets.pop(trigger.id, None)
 
+            dag_run_data = dag_data = deadline_data = None
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
+                callback_data = callback.data or {}
+                deadline_context = callback_data.get(DEADLINE_CONTEXT_KEY) or {}
+                if run_id := deadline_context.get("run_id"):
+                    dag_id = callback_data.get("dag_id") or "unknown"
+                    dag_run = get_dag_run_for_context(
+                        dag_id, run_id, joinedload(DagRun.dag_run_note), session=session
+                    )
+                    try:
+                        if dag_run is None:
+                            raise LookupError(f"Dag run {dag_id}/{run_id} not found")
+                        # Validated from the row, as for a task, so it has team_name and asset events.
+                        dag_run_data = DRDataModel.model_validate(dag_run).model_dump(exclude_unset=True)
+                    except (LookupError, ValidationError) as e:
+                        # A retry would fail the same way, and raising would stop the triggerer. Failing
+                        # also detaches the trigger.
+                        log.error("Failing callback trigger, can't load its Dag run", trigger_id=trigger.id)
+                        event = {PAYLOAD_STATUS_KEY: CallbackState.FAILED, PAYLOAD_BODY_KEY: str(e)}
+                        callback.handle_event(TriggerEvent(event), session)
+                        return None
+                    deadline_data = {
+                        "id": deadline_context.get("deadline_id"),
+                        "deadline_time": deadline_context.get("deadline_time"),
+                    }
+                    if serialized_dag_model := dag_bag.get_serialized_dag_model_for_run(
+                        dag_run, session=session
+                    ):
+                        dag_data = serialized_dag_model.data
                 self.logger_cache[trigger.id] = TriggerLoggingFactory(
                     log_path=get_callback_trigger_log_relative_path(callback),
                     trigger_id=trigger.id,
@@ -1405,6 +1446,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 classpath=trigger.classpath,
                 encrypted_kwargs=trigger.encrypted_kwargs,
                 watched_assets=watched_assets,
+                dag_data=dag_data,
+                dag_run_data=dag_run_data,
+                deadline_data=deadline_data,
             )
 
         if not trigger.task_instance.dag_version_id:
@@ -1981,7 +2025,6 @@ class TriggerRunner:
     def create_runtime_ti(
         cls, task_instance: TaskInstanceDTO, encoded_dag: dict, dag_run_data: dict
     ) -> RuntimeTaskInstance:
-        from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DRDataModel
         from airflow.sdk.api.datamodels._generated import TIRunContext
 
         task = DagSerialization.from_dict(encoded_dag).get_task(task_instance.task_id)
@@ -1994,6 +2037,19 @@ class TriggerRunner:
                 dag_run=DRDataModel(**dag_run_data),
                 max_tries=task.retries,
             ),
+        )
+
+    @staticmethod
+    def _build_callback_context(
+        dag_run_data: dict, encoded_dag: dict | None, deadline_data: dict | None
+    ) -> Context:
+        deadline = deadline_data or {}
+        return build_deadline_callback_context(
+            DRDataModel(**dag_run_data),  # type: ignore[arg-type]
+            DagSerialization.from_dict(encoded_dag) if encoded_dag else None,  # type: ignore[arg-type]
+            deadline_id=deadline.get("id"),
+            deadline_time=deadline.get("deadline_time"),
+            multi_team=conf.getboolean("core", "multi_team"),
         )
 
     async def create_triggers(self):
@@ -2052,6 +2108,13 @@ class TriggerRunner:
                 else:
                     trigger_name = f"ID {trigger_id}"
                     trigger_instance = trigger_class(**deserialised_kwargs)
+                    if workload.dag_run_data and isinstance(trigger_instance, CallbackTrigger):
+                        trigger_instance.context_builder = functools.partial(
+                            self._build_callback_context,
+                            workload.dag_run_data,
+                            workload.dag_data,
+                            workload.deadline_data,
+                        )
             except Exception as err:
                 # Kwargs are decoded here rather than when queued, so one trigger with undecodable
                 # kwargs (e.g. a class not in allowed_deserialization_classes) must not stop the runner.
