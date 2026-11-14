@@ -45,7 +45,6 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy.orm import Session
 
-    from airflow.models.callback import CallbackDefinitionProtocol
     from airflow.models.deadline import DeadlineDagRunProtocol
 
 logger = logging.getLogger(__name__)
@@ -212,6 +211,7 @@ class SerializedReferenceModels:
             if dialect == "postgresql":
                 duration_expr = func.extract("epoch", DagRun.end_date - DagRun.start_date)
             elif dialect == "mysql":
+                # Use TIMESTAMPDIFF to get exact seconds like PostgreSQL EXTRACT(epoch FROM ...)
                 duration_expr = func.timestampdiff(text("SECOND"), DagRun.start_date, DagRun.end_date)
             elif dialect == "sqlite":
                 duration_expr = (func.julianday(DagRun.end_date) - func.julianday(DagRun.start_date)) * 86400
@@ -396,7 +396,14 @@ class SerializedDeadlineAlert:
     reference: SerializedReferenceModels.SerializedBaseDeadlineReference
     interval: timedelta | SerializedVariableInterval
     callback: Any
+    on_resolve: Any = None
     name: str | None = None
+
+    @property
+    def reference_dict(self) -> dict[str, Any]:
+        if self.cron is not None:
+            return {"reference_type": "AssetScheduleDeadline", "cron": self.cron}
+        return {"reference_type": "AssetLastEventDeadline"}
 
 
 class AssetDeadlineFields:
@@ -408,18 +415,19 @@ class AssetDeadlineFields:
     CALLBACK = "callback"
 
 
-@dataclass
+@attrs.define
 class SerializedAssetDeadline:
-    """Serialized representation of an AssetDeadline."""
+    """Serialized representation of an asset deadline."""
 
-    callback: CallbackDefinitionProtocol
-    cron: str | None = None
-    interval: timedelta | Any = None
-    on_resolve: CallbackDefinitionProtocol | None = None
+    cron: str | None
+    interval: timedelta | SerializedVariableInterval | None
+    callback: Any
     name: str | None = None
 
-    @property
-    def reference_dict(self) -> dict[str, Any]:
-        if self.cron is not None:
-            return {"reference_type": "AssetScheduleDeadline", "cron": self.cron}
-        return {"reference_type": "AssetLastEventDeadline"}
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SerializedAssetDeadline):
+            return NotImplemented
+        return self.cron == other.cron and self.interval == other.interval and self.callback == other.callback
+
+    def __hash__(self) -> int:
+        return hash((self.cron, self.interval, self.callback))
