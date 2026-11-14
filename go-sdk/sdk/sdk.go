@@ -112,21 +112,8 @@ type ConnectionClient interface {
 // another task's XCom, or to push under a custom key.
 type XComClient interface {
 	// GetXCom returns the value stored under key by the task identified by
-	// dagID/runID/taskID, or nil if none was pushed.
-	//
-	// A nil mapIndex reads the task's result, which depends on whether the task
-	// is mapped, as its definition in the Dag says, not on how many instances it
-	// ran:
-	//
-	//   - For a task that is not mapped, nil reads its value.
-	//   - For a mapped task, nil reads the values of all its instances as a
-	//     []any ordered by map index. Instances that pushed nothing are left
-	//     out. If none pushed a value, including when the task expanded to no
-	//     instances, the result is nil.
-	//
-	// A map index reads that one instance's value. One that selects no task
-	// instance of the task, such as any map index of a task that is not
-	// mapped, reads nil.
+	// dagID/runID/taskID. For a mapped task instance pass its mapIndex,
+	// otherwise pass nil. If no value exists the error wraps XComNotFound.
 	//
 	// value is reserved for future typed decoding and is currently ignored; the
 	// stored value is returned as the first result instead.
@@ -140,10 +127,11 @@ type XComClient interface {
 
 	// PushXCom stores value under key for the given task instance ti.
 	//
-	// value must be JSON serializable; nil, including a nil pointer, slice or
-	// map, is allowed and is pushed as null.
-	// A time.Time, a byte slice or array such as a uuid.UUID, or a non-finite
-	// float is rejected before it is sent.
+	// value is stored as encoding/json writes it, so json struct tags and
+	// MarshalJSON methods apply: a time.Time is stored as an RFC 3339 string
+	// and a byte slice as a base64 string. nil is allowed and is pushed as
+	// null. A value that json.Marshal rejects, such as a non-finite float, or
+	// an integer that does not fit in 64 bits, is rejected before it is sent.
 	PushXCom(ctx context.Context, ti TaskInstance, key string, value any) error
 }
 
@@ -186,9 +174,11 @@ type TaskStateStore interface {
 	// “[state_store] default_retention_days“; if that setting is invalid or
 	// absent the write fails.
 	//
-	// value must be non-nil and built from strings, numbers, bools, slices,
-	// string-keyed maps, and structs. A time.Time, a byte slice or array, or a
-	// non-finite float is rejected before it is sent.
+	// value must be non-nil. It is stored as encoding/json writes it, so
+	// UnmarshalJSONValue reads it back into the same Go type: a time.Time is
+	// stored as an RFC 3339 string and a byte slice as a base64 string. A
+	// value that json.Marshal rejects, such as a non-finite float, or an
+	// integer that does not fit in 64 bits, is rejected before it is sent.
 	Set(ctx context.Context, key string, value any, opts ...SetOption) error
 
 	// Delete removes the value stored under key. Deleting a key that does not
