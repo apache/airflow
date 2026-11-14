@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
     from sqlalchemy.orm import Session
 
+    from airflow.models.callback import CallbackDefinitionProtocol
     from airflow.models.deadline import DeadlineDagRunProtocol
 
 logger = logging.getLogger(__name__)
@@ -407,19 +408,18 @@ class AssetDeadlineFields:
     CALLBACK = "callback"
 
 
-@attrs.define
+@dataclass
 class SerializedAssetDeadline:
-    """Serialized representation of an asset deadline."""
+    """Serialized representation of an AssetDeadline."""
 
-    cron: str | None
-    interval: timedelta | SerializedVariableInterval | None
-    callback: Any
+    callback: CallbackDefinitionProtocol
+    cron: str | None = None
+    interval: timedelta | Any = None
+    on_resolve: CallbackDefinitionProtocol | None = None
     name: str | None = None
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SerializedAssetDeadline):
-            return NotImplemented
-        return self.cron == other.cron and self.interval == other.interval and self.callback == other.callback
-
-    def __hash__(self) -> int:
-        return hash((self.cron, self.interval, self.callback))
+    @property
+    def reference_dict(self) -> dict[str, Any]:
+        if self.cron is not None:
+            return {"reference_type": "AssetScheduleDeadline", "cron": self.cron}
+        return {"reference_type": "AssetLastEventDeadline"}
