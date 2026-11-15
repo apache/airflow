@@ -184,7 +184,6 @@ apache-airflow-task-sdk-integration-tests = false
 google-cloud-aiplatform = "2026-08-13T00:00:00Z"
 gremlinpython = "2026-12-01T00:00:00Z"
 pip = false
-pypdf = "2026-10-29T00:00:00Z"
 uv = false
 
 [manifest]
