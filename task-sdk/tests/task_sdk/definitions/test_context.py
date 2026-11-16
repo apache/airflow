@@ -26,9 +26,16 @@ from airflow.sdk.definitions.context import (
     _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME,
     _AIRFLOW_PARSING_CONTEXT_DAG_ID,
     _AIRFLOW_PARSING_CONTEXT_TASK_ID,
+    context_merge,
     get_current_context,
     get_parsing_context,
 )
+
+
+def test_context_merge_updates_empty_dict_in_place():
+    context: dict = {}
+    context_merge(context, {"a": 1}, templates_dict={"b": 2})
+    assert context == {"a": 1, "templates_dict": {"b": 2}}
 
 
 class TestCurrentContext:
