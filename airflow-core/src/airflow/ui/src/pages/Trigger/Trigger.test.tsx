@@ -22,7 +22,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { TriggerDetailResponse } from "openapi/requests/types.gen";
 
@@ -33,7 +33,7 @@ import { server } from "src/mocks/server";
 import { routerConfig } from "src/router";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/triggers/1", "/triggers/1/used_by"]));
+await preloadAppRoutes(["/triggers/1", "/triggers/1/used_by"]);
 
 const renderAt = (path: string) =>
   render(

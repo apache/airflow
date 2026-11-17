@@ -19,7 +19,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as ColorMode from "src/context/colorMode";
 import { server } from "src/mocks/server";
@@ -28,7 +28,7 @@ import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 const TI_XCOM_PATH = "/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/log_source/xcom";
 
-beforeAll(() => preloadAppRoutes(["/xcoms", TI_XCOM_PATH]));
+await preloadAppRoutes(["/xcoms", TI_XCOM_PATH]);
 
 vi.mock("src/components/MonacoEditor", () => ({
   default: ({ value }: { readonly value?: string }) => <div data-testid="monaco-editor">{value}</div>,
