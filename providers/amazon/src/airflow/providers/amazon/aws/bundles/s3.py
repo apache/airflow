@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 from abc import abstractmethod
 from pathlib import Path
+from typing import Any
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
@@ -62,7 +63,7 @@ class _S3DagBundleBase(BaseDagBundle):
         self.s3_dags_dir: Path = self.base_dir
         self._s3_hook: S3Hook | None = None
 
-    def _get_log_context(self) -> dict:
+    def _get_log_context(self) -> dict[str, Any]:
         """Return log context shared by every S3 Dag bundle."""
         return {"bucket_name": self.bucket_name, "aws_conn_id": self.aws_conn_id}
 
@@ -176,7 +177,7 @@ class S3DagBundle(_S3DagBundleBase):
         self.prefix = prefix
         super().__init__(aws_conn_id=aws_conn_id, bucket_name=bucket_name, **kwargs)
 
-    def _get_log_context(self) -> dict:
+    def _get_log_context(self) -> dict[str, Any]:
         """Add the prefix to the shared log context."""
         return {**super()._get_log_context(), "prefix": self.prefix}
 
@@ -245,7 +246,7 @@ class S3ArchiveDagBundle(_S3DagBundleBase):
         # Keep the Dag tree and its staging dirs under the bundle's own base_dir.
         self.s3_dags_dir = self.base_dir / "dags"
 
-    def _get_log_context(self) -> dict:
+    def _get_log_context(self) -> dict[str, Any]:
         """Add the archive key to the shared log context."""
         return {**super()._get_log_context(), "archive_key": self.archive_key}
 
