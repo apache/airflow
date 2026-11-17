@@ -255,7 +255,8 @@ jobs:
       - name: "Setup pnpm"
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: 10
+          # Keep in sync with the `packageManager` pins in the repo; `registry/package.json` has none.
+          version: 10.34.9
 
       - name: "Setup Node.js"
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0

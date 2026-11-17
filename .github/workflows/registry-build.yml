@@ -326,7 +326,9 @@ jobs:
       - name: "Setup pnpm"
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: 10
+          # Pinned here, not read from `registry/package.json`: `checkout-ref` can be a release tag
+          # whose `package.json` predates any `packageManager` field. Keep in sync with the others.
+          version: 10.34.9
 
       - name: "Setup Node.js"
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
