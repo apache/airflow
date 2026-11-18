@@ -1527,6 +1527,24 @@ class TestOpenLineageListenerAirflow3:
         task_instance.dag_run = dagrun
         return dagrun, task_instance
 
+    @pytest.mark.parametrize("state", ["running", "success", "failed", "skipped"])
+    def test_asset_refs_are_prefetched_before_emission_process_starts(self, state):
+        """Refs must be resolved in the task runner process, so the forked emitter only reads the cache."""
+        listener, ti = self._create_listener_and_task_instance()
+        order = MagicMock(spec=["prefetch_asset_refs", "execute"])
+        kwargs = {"error": ValueError("test")} if state == "failed" else {}
+        with (
+            mock.patch(
+                "airflow.providers.openlineage.plugins.listener.prefetch_asset_refs",
+                new=order.prefetch_asset_refs,
+            ),
+            mock.patch.object(listener, "_execute", new=order.execute),
+        ):
+            getattr(listener, f"on_task_instance_{state}")(None, ti, **kwargs)
+
+        assert [name for name, *_ in order.mock_calls] == ["prefetch_asset_refs", "execute"]
+        order.prefetch_asset_refs.assert_called_once_with(ti.task, ti)
+
     def _create_listener_and_task_instance(
         self, runtime_ti: bool = True
     ) -> tuple[OpenLineageListener, RuntimeTaskInstance | TaskInstance]:

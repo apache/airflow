@@ -30,7 +30,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import attrs
+from openlineage.client.event_v2 import OutputDataset
 from openlineage.client.facet_v2 import (
+    base_subset_dataset,
     documentation_job,
     job_dependencies_run,
     job_type_job,
@@ -1348,11 +1350,17 @@ class AssetInfo(InfoJsonEncodable):
     * ``"asset_event"`` — emitted dynamically via ``outlet_events[asset].extra``.
     * ``"asset_event_from_alias"`` — resolved at runtime from an ``AssetAlias``
       via ``outlet_events[alias].add(asset, ...)``; ``source_alias`` then carries the alias name.
+    * ``"asset_ref"`` - statically declared as ``Asset.ref(name=...)`` / ``Asset.ref(uri=...)``.
+      Carries the full asset when the ref was resolved (see :func:`prefetch_asset_refs`),
+      otherwise only the ``name`` or ``uri`` the ref was declared with.
+
+    Outlets also carry ``partition_keys`` when their asset events have partition keys,
+    see :class:`OutletPartitionKeys`.
 
     ``AssetAlias`` are intentionally NOT included - they are just helpers with no URI of their own.
     """
 
-    includes = ["uri", "extra"]
+    includes = ["name", "uri", "extra"]
 
     def __init__(self, obj, asset_type: str = "asset", source_alias: str | None = None):
         self.type = asset_type
@@ -1366,12 +1374,9 @@ class AssetInfo(InfoJsonEncodable):
             self._fields.append("source_alias")
 
 
-def get_runtime_outlet_assets(task_instance) -> list[tuple[Asset, AssetAlias | None]]:
+def _get_runtime_outlet_events(task_instance) -> list[tuple[Any, Any]]:
     """
-    Return ``(asset, alias)`` pairs for every runtime-attached outlet.
-
-    * ``outlet_events[AssetAlias].add(asset, ...)`` → ``(asset, alias)``.
-    * ``outlet_events[Asset].extra = {...}`` → ``(asset, None)``.
+    Return ``(key, accessor)`` pairs of the task's ``outlet_events``.
 
     Empty list on AF2 or when ``task_instance`` is not an AF3 ``RuntimeTaskInstance``
     (scheduler / API-server path has no usable worker template context).
@@ -1389,9 +1394,77 @@ def get_runtime_outlet_assets(task_instance) -> list[tuple[Asset, AssetAlias | N
     outlet_events = task_instance.get_template_context().get("outlet_events")
     if outlet_events is None:
         return []
+    return [(key, outlet_events[key]) for key in outlet_events]
+
+
+@attrs.frozen
+class OutletPartitionKeys:
+    """
+    Partition keys of the asset events Airflow creates for a task's outlets.
+
+    An outlet gets one asset event per key the task added with ``outlet_events[asset].add_partitions(...)``
+    (Airflow 3.3+), and otherwise the Dag run's partition key (Airflow 3.2+). Assets added through an
+    ``AssetAlias`` always get the Dag run's key.
+    """
+
+    dag_run_key: str | None = None
+    runtime_keys: dict[tuple[str, str], list[str]] = attrs.field(factory=dict)
+
+    def get_asset_keys(self, name: str | None, uri: str | None) -> list[str]:
+        if keys := self.runtime_keys.get((name, uri)):  # type: ignore[arg-type]
+            return keys
+        return self.get_alias_keys()
+
+    def get_alias_keys(self) -> list[str]:
+        return [self.dag_run_key] if self.dag_run_key else []
+
+
+def get_outlet_partition_keys(task_instance, dag_run) -> OutletPartitionKeys:
+    """Collect the partition keys of the task's outlets; empty before Airflow 3.2."""
+    dag_run_key = getattr(dag_run, "partition_key", None)
+    runtime_keys = {}
+    for key, accessor in _get_runtime_outlet_events(task_instance):
+        keys = getattr(accessor, "partition_keys", None)
+        if isinstance(key, Asset) and isinstance(keys, (set, list, tuple)) and keys:
+            runtime_keys[(key.name, key.uri)] = sorted(keys)
+    return OutletPartitionKeys(
+        dag_run_key=dag_run_key if isinstance(dag_run_key, str) else None, runtime_keys=runtime_keys
+    )
+
+
+def build_partitioned_output_dataset(
+    dataset: OpenLineageDataset, partition_keys: list[str]
+) -> OpenLineageDataset:
+    """Attach the partitions a task wrote to an output dataset, as the standard OpenLineage ``subset`` facet."""
+    if not partition_keys:
+        return dataset
+    subset = base_subset_dataset.OutputSubsetOutputDatasetFacet(
+        outputCondition=base_subset_dataset.PartitionSubsetCondition(
+            partitions=[
+                base_subset_dataset.Partition(identifier=key, dimensions={}) for key in partition_keys
+            ]
+        )
+    )
+    return OutputDataset(
+        namespace=dataset.namespace,
+        name=dataset.name,
+        facets=dataset.facets,
+        outputFacets={**(getattr(dataset, "outputFacets", None) or {}), "subset": subset},
+    )
+
+
+def get_runtime_outlet_assets(task_instance) -> list[tuple[Asset, AssetAlias | None]]:
+    """
+    Return ``(asset, alias)`` pairs for every runtime-attached outlet.
+
+    * ``outlet_events[AssetAlias].add(asset, ...)`` → ``(asset, alias)``.
+    * ``outlet_events[Asset].extra = {...}`` → ``(asset, None)``.
+
+    Empty list on AF2 or when ``task_instance`` is not an AF3 ``RuntimeTaskInstance``
+    (scheduler / API-server path has no usable worker template context).
+    """
     results: list[tuple[Asset, AssetAlias | None]] = []
-    for key in outlet_events:
-        accessor = outlet_events[key]
+    for key, accessor in _get_runtime_outlet_events(task_instance):
         if isinstance(key, AssetAlias):
             for event in getattr(accessor, "asset_alias_events", []) or []:
                 # ``dest_asset_extra`` was introduced in Airflow 3.1.4 ; on
@@ -1412,6 +1485,80 @@ def get_runtime_outlet_assets(task_instance) -> list[tuple[Asset, AssetAlias | N
             if extra := (getattr(accessor, "extra", None) or {}):
                 results.append((Asset(name=key.name, uri=key.uri, extra=dict(extra)), None))
     return results
+
+
+def prefetch_asset_refs(task, task_instance) -> None:
+    """
+    Resolve the ``Asset.ref(...)`` inlets and outlets of ``task`` to concrete assets.
+
+    Resolution asks the Execution API through the supervisor, so it must run in the task runner
+    process before forking for event emission: a forked child shares the supervisor socket without
+    any locking. Results land in the Task SDK's process-wide asset ref cache, which the child inherits
+    and :func:`get_resolved_asset_ref` reads without sending any request. Refs the task resolved
+    itself during execution are already cached and cost nothing.
+
+    No-op on AF2 and when ``task_instance`` is not an AF3 ``RuntimeTaskInstance``.
+    """
+    refs = [obj for obj in (*(task.inlets or ()), *(task.outlets or ())) if _is_asset_ref(obj)]
+    if not refs:
+        return
+    try:
+        from airflow.sdk.execution_time.context import _AssetRefResolutionMixin
+        from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+    except ImportError:
+        return
+    if not isinstance(task_instance, RuntimeTaskInstance):
+        return
+    resolver = _AssetRefResolutionMixin()
+    for obj in refs:
+        try:
+            resolver._resolve_asset_ref(obj)
+        except Exception:
+            log.debug("Could not resolve asset ref `%s`.", obj, exc_info=True)
+
+
+def get_resolved_asset_ref(obj) -> Asset | None:
+    """
+    Return the concrete asset an ``Asset.ref(...)`` points to, read from the Task SDK asset ref cache.
+
+    Never sends a request, so it is safe in forked emission processes. Returns ``None`` when ``obj``
+    is not an asset ref or the ref was not resolved by :func:`prefetch_asset_refs` or the task itself.
+    """
+    if not _is_asset_ref(obj):
+        return None
+    try:
+        from airflow.sdk.execution_time.context import _AssetRefResolutionMixin
+
+        cached = _AssetRefResolutionMixin._asset_ref_cache.get(obj)
+        if cached is None:
+            return None
+        # Airflow 3.0 caches the bare unique key, later versions a (unique key, extra) pair.
+        unique_key, extra = cached if isinstance(cached, tuple) else (cached, {})
+        return Asset(name=unique_key.name, uri=unique_key.uri, extra=extra or {})
+    except Exception:
+        log.debug("Could not read resolved asset ref `%s`.", obj, exc_info=True)
+        return None
+
+
+def get_asset_infos(objs) -> list[AssetInfo]:
+    """Encode the assets and asset refs among a task's inlets or outlets; other lineage objects are skipped."""
+    infos = []
+    for obj in objs or ():
+        if isinstance(obj, Asset):
+            infos.append(AssetInfo(obj))
+        elif _is_asset_ref(obj):
+            infos.append(AssetInfo(get_resolved_asset_ref(obj) or obj, asset_type="asset_ref"))
+    return infos
+
+
+def _is_asset_ref(obj) -> bool:
+    if not AIRFLOW_V_3_0_PLUS:
+        return False
+    try:
+        from airflow.sdk.definitions.asset import AssetRef
+    except ImportError:
+        return False
+    return isinstance(obj, AssetRef)
 
 
 class TaskInfo(InfoJsonEncodable):
@@ -1492,13 +1639,20 @@ class TaskInfo(InfoJsonEncodable):
         #   task "body.inner.work":     task_group "body.inner"                 loop "body"
         #   task "outer.body.work":     task_group "outer.body", the loop       loop "outer.body"
         "loop": lambda task: get_task_loop_info(task),
-        "inlets": lambda task: [AssetInfo(i) for i in task.inlets if isinstance(i, Asset)],
-        "outlets": lambda task: [AssetInfo(o) for o in task.outlets if isinstance(o, Asset)],
+        "inlets": lambda task: get_asset_infos(task.inlets),
+        "outlets": lambda task: get_asset_infos(task.outlets),
         "operator_provider_version": lambda task: get_operator_provider_version(task),
     }
 
-    def __init__(self, obj, runtime_assets: list[tuple[Asset, AssetAlias | None]] | None = None):
-        self._runtime_assets = runtime_assets  # Will not be included in final dict, not in self._fields.
+    def __init__(
+        self,
+        obj,
+        runtime_assets: list[tuple[Asset, AssetAlias | None]] | None = None,
+        partition_keys: OutletPartitionKeys | None = None,
+    ):
+        # Neither is included in the final dict, they are not in self._fields.
+        self._runtime_assets = runtime_assets
+        self._partition_keys = partition_keys
         super().__init__(obj)
 
     def _extend_fields(self) -> None:
@@ -1513,6 +1667,14 @@ class TaskInfo(InfoJsonEncodable):
                 if alias is None
                 else AssetInfo(asset, asset_type="asset_event_from_alias", source_alias=alias.name)
             )
+        if self._partition_keys:
+            for info in getattr(self, "outlets", ()):
+                if info["type"] == "asset_event_from_alias":
+                    keys = self._partition_keys.get_alias_keys()
+                else:
+                    keys = self._partition_keys.get_asset_keys(info.get("name"), info.get("uri"))
+                if keys:
+                    info["partition_keys"] = keys
         # ``inlets`` / ``outlets`` are a Python repr string that consumers cannot reliably parse
         # (``extra`` can hold quotes, ``Decimal``, ``True``, ...). Expose them as real lists too.
         # Set as items rather than fields so ``_cast_basic_types`` does not turn them into strings.
@@ -1619,6 +1781,7 @@ def get_airflow_run_facet(
     end_date: datetime.datetime | None = None,
 ) -> dict[str, AirflowRunFacet]:
     runtime_assets = get_runtime_outlet_assets(task_instance)
+    partition_keys = get_outlet_partition_keys(task_instance, dag_run)
     return {
         "airflow": AirflowRunFacet(
             dag=DagInfo(dag),
@@ -1627,9 +1790,9 @@ def get_airflow_run_facet(
                 task_instance, position=ti_position, dag=dag, dag_run=dag_run, end_date=end_date
             ),
             task=(
-                TaskInfoComplete(task, runtime_assets=runtime_assets)
+                TaskInfoComplete(task, runtime_assets=runtime_assets, partition_keys=partition_keys)
                 if include_full_task_info
-                else TaskInfo(task, runtime_assets=runtime_assets)
+                else TaskInfo(task, runtime_assets=runtime_assets, partition_keys=partition_keys)
             ),
             taskUuid=task_uuid,
         )

@@ -48,6 +48,7 @@ from airflow.providers.openlineage.utils.utils import (
     DagInfo,
     DagRunInfo,
     InfoJsonEncodable,
+    OutletPartitionKeys,
     TaskGroupInfo,
     TaskInfo,
     TaskInfoComplete,
@@ -62,6 +63,7 @@ from airflow.providers.openlineage.utils.utils import (
     _get_tasks_details,
     _truncate_string_to_byte_size,
     build_dag_run_ol_run_id,
+    build_partitioned_output_dataset,
     build_task_event_job_facets,
     build_task_event_run_facets,
     build_task_instance_ol_run_id,
@@ -70,6 +72,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_airflow_mapped_task_facet,
     get_airflow_run_facet,
     get_airflow_state_run_facet,
+    get_asset_infos,
     get_dag_documentation,
     get_dag_job_dependency_facet,
     get_dag_parent_run_facet,
@@ -79,7 +82,9 @@ from airflow.providers.openlineage.utils.utils import (
     get_operator_class,
     get_operator_provider_version,
     get_orm_task_instance_positions,
+    get_outlet_partition_keys,
     get_parent_information_from_dagrun_conf,
+    get_resolved_asset_ref,
     get_root_information_from_dagrun_conf,
     get_runtime_outlet_assets,
     get_task_documentation,
@@ -91,6 +96,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_user_provided_run_facets,
     is_dag_run_asset_triggered,
     is_valid_uuid,
+    prefetch_asset_refs,
     translate_airflow_asset,
 )
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -3760,8 +3766,8 @@ def test_task_info_af3():
         "executor_config": {},
         "hitl_summary": "hitl_summary",
         "ignore_first_depends_on_past": False,
-        "inlets": "[{'uri': 'uri1', 'extra': {'a': 1}, 'type': 'asset'}]",
-        "inlets_list": [{"uri": "uri1", "extra": {"a": 1}, "type": "asset"}],
+        "inlets": "[{'name': 'uri1', 'uri': 'uri1', 'extra': {'a': 1}, 'type': 'asset'}]",
+        "inlets_list": [{"name": "uri1", "uri": "uri1", "extra": {"a": 1}, "type": "asset"}],
         "mapped": False,
         "max_active_tis_per_dag": None,
         "max_active_tis_per_dagrun": None,
@@ -3771,10 +3777,10 @@ def test_task_info_af3():
         "operator_class": "CustomOperator",
         "operator_class_path": get_fully_qualified_class_name(task_10),
         "operator_provider_version": None,  # Custom operator doesn't have provider version
-        "outlets": "[{'uri': 'uri2', 'extra': {'b': 2}, 'type': 'asset'}, {'uri': 'uri3', 'extra': {'c': 3}, 'type': 'asset'}]",
+        "outlets": "[{'name': 'uri2', 'uri': 'uri2', 'extra': {'b': 2}, 'type': 'asset'}, {'name': 'uri3', 'uri': 'uri3', 'extra': {'c': 3}, 'type': 'asset'}]",
         "outlets_list": [
-            {"uri": "uri2", "extra": {"b": 2}, "type": "asset"},
-            {"uri": "uri3", "extra": {"c": 3}, "type": "asset"},
+            {"name": "uri2", "uri": "uri2", "extra": {"b": 2}, "type": "asset"},
+            {"name": "uri3", "uri": "uri3", "extra": {"c": 3}, "type": "asset"},
         ],
         "owner": "airflow",
         "priority_weight": 1,
@@ -3900,8 +3906,8 @@ def test_task_info_af2():
         "is_setup": False,
         "is_teardown": False,
         "sla": None,
-        "inlets": "[{'uri': 'uri1', 'extra': {'a': 1}, 'type': 'asset'}]",
-        "inlets_list": [{"uri": "uri1", "extra": {"a": 1}, "type": "asset"}],
+        "inlets": "[{'name': 'uri1', 'uri': 'uri1', 'extra': {'a': 1}, 'type': 'asset'}]",
+        "inlets_list": [{"name": "uri1", "uri": "uri1", "extra": {"a": 1}, "type": "asset"}],
         "mapped": False,
         "max_active_tis_per_dag": None,
         "max_active_tis_per_dagrun": None,
@@ -3910,10 +3916,10 @@ def test_task_info_af2():
         "operator_class": "CustomOperator",
         "operator_class_path": get_fully_qualified_class_name(task_10),
         "operator_provider_version": None,  # Custom operator doesn't have provider version
-        "outlets": "[{'uri': 'uri2', 'extra': {'b': 2}, 'type': 'asset'}, {'uri': 'uri3', 'extra': {'c': 3}, 'type': 'asset'}]",
+        "outlets": "[{'name': 'uri2', 'uri': 'uri2', 'extra': {'b': 2}, 'type': 'asset'}, {'name': 'uri3', 'uri': 'uri3', 'extra': {'c': 3}, 'type': 'asset'}]",
         "outlets_list": [
-            {"uri": "uri2", "extra": {"b": 2}, "type": "asset"},
-            {"uri": "uri3", "extra": {"c": 3}, "type": "asset"},
+            {"name": "uri2", "uri": "uri2", "extra": {"b": 2}, "type": "asset"},
+            {"name": "uri3", "uri": "uri3", "extra": {"c": 3}, "type": "asset"},
         ],
         "owner": "airflow",
         "priority_weight": 1,
@@ -5814,6 +5820,7 @@ class TestAssetInfo:
     def test_default_static_asset(self):
         asset = Asset(uri="s3://bucket/static.txt", extra={"row_count": 5})
         assert dict(AssetInfo(asset)) == {
+            "name": "s3://bucket/static.txt",
             "uri": "s3://bucket/static.txt",
             "extra": {"row_count": 5},
             "type": "asset",
@@ -5822,6 +5829,7 @@ class TestAssetInfo:
     def test_dynamic_asset_event(self):
         asset = Asset(uri="s3://bucket/dyn.txt", extra={"row_count": 1})
         assert dict(AssetInfo(asset, asset_type="asset_event")) == {
+            "name": "s3://bucket/dyn.txt",
             "uri": "s3://bucket/dyn.txt",
             "extra": {"row_count": 1},
             "type": "asset_event",
@@ -5831,6 +5839,7 @@ class TestAssetInfo:
         asset = Asset(uri="s3://bucket/aliased.txt", extra={"k": "v"})
         result = AssetInfo(asset, asset_type="asset_event_from_alias", source_alias="my-alias")
         assert dict(result) == {
+            "name": "s3://bucket/aliased.txt",
             "uri": "s3://bucket/aliased.txt",
             "extra": {"k": "v"},
             "type": "asset_event_from_alias",
@@ -6078,7 +6087,10 @@ class TestTaskInfoRuntimeAssets:
         )
         info = TaskInfo(task)
         # Exactly one outlet, the static one.
-        assert info["outlets"] == "[{'uri': 's3://bucket/static.txt', 'extra': {'x': 1}, 'type': 'asset'}]"
+        assert (
+            info["outlets"]
+            == "[{'name': 's3://bucket/static.txt', 'uri': 's3://bucket/static.txt', 'extra': {'x': 1}, 'type': 'asset'}]"
+        )
 
     def test_runtime_assets_appended_as_asset_event(self):
         task = BashOperator(
@@ -6089,8 +6101,8 @@ class TestTaskInfoRuntimeAssets:
         dyn = Asset(uri="s3://bucket/dyn.txt", extra={"row_count": 3})
         info = TaskInfo(task, runtime_assets=[(dyn, None)])
         assert info["outlets"] == (
-            "[{'uri': 's3://bucket/static.txt', 'extra': {'x': 1}, 'type': 'asset'}, "
-            "{'uri': 's3://bucket/dyn.txt', 'extra': {'row_count': 3}, 'type': 'asset_event'}]"
+            "[{'name': 's3://bucket/static.txt', 'uri': 's3://bucket/static.txt', 'extra': {'x': 1}, 'type': 'asset'}, "
+            "{'name': 's3://bucket/dyn.txt', 'uri': 's3://bucket/dyn.txt', 'extra': {'row_count': 3}, 'type': 'asset_event'}]"
         )
 
     def test_runtime_alias_resolution_carries_source_alias(self):
@@ -6100,7 +6112,7 @@ class TestTaskInfoRuntimeAssets:
         resolved = Asset(uri="s3://bucket/from_alias.txt", extra={"k": "v"})
         info = TaskInfo(task, runtime_assets=[(resolved, AssetAlias("my-alias"))])
         assert info["outlets"] == (
-            "[{'uri': 's3://bucket/from_alias.txt', 'extra': {'k': 'v'}, "
+            "[{'name': 's3://bucket/from_alias.txt', 'uri': 's3://bucket/from_alias.txt', 'extra': {'k': 'v'}, "
             "'type': 'asset_event_from_alias', 'source_alias': 'my-alias'}]"
         )
 
@@ -6111,7 +6123,10 @@ class TestTaskInfoRuntimeAssets:
         result = dict(info)
         assert "_runtime_assets" not in result
         # The runtime asset itself should still appear in the outlets list, just not the kwarg.
-        assert result["outlets"] == "[{'uri': 's3://x/y.txt', 'extra': {'a': 1}, 'type': 'asset_event'}]"
+        assert (
+            result["outlets"]
+            == "[{'name': 's3://x/y.txt', 'uri': 's3://x/y.txt', 'extra': {'a': 1}, 'type': 'asset_event'}]"
+        )
 
 
 class TestTaskInfoAssetLists:
@@ -6126,8 +6141,12 @@ class TestTaskInfoAssetLists:
             outlets=[Asset(uri="s3://bucket/out.csv", extra=extra)],
         )
         info = TaskInfo(task)
-        assert info["inlets_list"] == [{"uri": "s3://bucket/in.csv", "extra": {"k": "v"}, "type": "asset"}]
-        assert info["outlets_list"] == [{"uri": "s3://bucket/out.csv", "extra": extra, "type": "asset"}]
+        assert info["inlets_list"] == [
+            {"name": "s3://bucket/in.csv", "uri": "s3://bucket/in.csv", "extra": {"k": "v"}, "type": "asset"}
+        ]
+        assert info["outlets_list"] == [
+            {"name": "s3://bucket/out.csv", "uri": "s3://bucket/out.csv", "extra": extra, "type": "asset"}
+        ]
 
     def test_no_assets_gives_empty_lists(self):
         info = TaskInfo(BashOperator(task_id="t", bash_command="echo 1"))
@@ -6143,11 +6162,13 @@ class TestTaskInfoAssetLists:
         info = TaskInfo(task, runtime_assets=[(dyn, None), (aliased, AssetAlias("my-alias"))])
         assert info["outlets_list"] == [
             {
+                "name": "s3://bucket/dyn.csv",
                 "uri": "s3://bucket/dyn.csv",
                 "extra": {"size": "10.5", "day": "2026-01-02"},
                 "type": "asset_event",
             },
             {
+                "name": "s3://bucket/aliased.csv",
                 "uri": "s3://bucket/aliased.csv",
                 "extra": {"checks": [{"passed": True}]},
                 "type": "asset_event_from_alias",
@@ -6161,7 +6182,12 @@ class TestTaskInfoAssetLists:
             task_id="t", bash_command="echo 1", outlets=[Asset(uri="s3://bucket/out.csv", extra={"k": "v"})]
         )
         assert TaskInfoComplete(task)["outlets_list"] == [
-            {"uri": "s3://bucket/out.csv", "extra": {"k": "v"}, "type": "asset"}
+            {
+                "name": "s3://bucket/out.csv",
+                "uri": "s3://bucket/out.csv",
+                "extra": {"k": "v"},
+                "type": "asset",
+            }
         ]
 
 
@@ -6422,7 +6448,7 @@ def test_get_airflow_run_facet_plumbs_runtime_assets(mock_include_full, mock_get
 
     mock_get_runtime.assert_called_once_with(ti)
     assert facet["airflow"].task["outlets"] == (
-        "[{'uri': 's3://bucket/dynamic.txt', 'extra': {'row_count': 7}, 'type': 'asset_event'}]"
+        "[{'name': 's3://bucket/dynamic.txt', 'uri': 's3://bucket/dynamic.txt', 'extra': {'row_count': 7}, 'type': 'asset_event'}]"
     )
 
 
@@ -6437,7 +6463,7 @@ def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_include_full, moc
     task = BashOperator(task_id="t", bash_command="echo 1", outlets=[])
     facet = get_airflow_run_facet(MagicMock(), MagicMock(), MagicMock(), task, MagicMock())
     assert facet["airflow"].task["outlets"] == (
-        "[{'uri': 's3://bucket/dynamic.txt', 'extra': {'x': 1}, 'type': 'asset_event'}]"
+        "[{'name': 's3://bucket/dynamic.txt', 'uri': 's3://bucket/dynamic.txt', 'extra': {'x': 1}, 'type': 'asset_event'}]"
     )
 
 
@@ -6754,3 +6780,284 @@ def test_get_task_parent_run_facet_explicit_root_ignores_dr_conf_job_type():
     assert parent_facet.root.job.name == "explicit_root"
     assert _get_job_type_facets(parent_facet.job) == _DAG_JOB_TYPE
     assert _get_job_type_facets(parent_facet.root.job) is None
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Asset refs exist only on AF3")
+class TestAssetRefs:
+    """``Asset.ref(...)`` inlets/outlets: resolved in the task runner, read from the cache when emitting."""
+
+    @pytest.fixture(autouse=True)
+    def _empty_ref_cache(self):
+        from airflow.sdk.execution_time.context import _AssetRefResolutionMixin
+
+        with mock.patch.dict(_AssetRefResolutionMixin._asset_ref_cache, clear=True):
+            yield _AssetRefResolutionMixin._asset_ref_cache
+
+    @staticmethod
+    def _cache_resolution(cache, ref, name, uri, extra=None):
+        from airflow.sdk.definitions.asset import AssetUniqueKey
+
+        cache[ref] = (AssetUniqueKey(name=name, uri=uri), extra or {})
+
+    @staticmethod
+    def _make_runtime_ti():
+        from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+        return MagicMock(spec=RuntimeTaskInstance)
+
+    def test_get_resolved_asset_ref_reads_cache(self, _empty_ref_cache):
+        ref = Asset.ref(name="orders")
+        self._cache_resolution(_empty_ref_cache, ref, "orders", "s3://bucket/orders", {"k": "v"})
+
+        resolved = get_resolved_asset_ref(ref)
+
+        assert (resolved.name, resolved.uri, resolved.extra) == ("orders", "s3://bucket/orders", {"k": "v"})
+
+    def test_get_resolved_asset_ref_reads_airflow_3_0_cache(self, _empty_ref_cache):
+        """Airflow 3.0 caches the bare unique key, without the asset extra."""
+        from airflow.sdk.definitions.asset import AssetUniqueKey
+
+        ref = Asset.ref(name="orders")
+        _empty_ref_cache[ref] = AssetUniqueKey(name="orders", uri="s3://bucket/orders")
+
+        resolved = get_resolved_asset_ref(ref)
+
+        assert (resolved.name, resolved.uri, resolved.extra) == ("orders", "s3://bucket/orders", {})
+
+    @pytest.mark.parametrize(
+        "obj",
+        [
+            pytest.param(Asset.ref(name="unresolved") if AIRFLOW_V_3_0_PLUS else None, id="unresolved_ref"),
+            pytest.param(Asset(uri="s3://bucket/a"), id="asset"),
+            pytest.param("s3://bucket/a", id="not_an_asset"),
+        ],
+    )
+    def test_get_resolved_asset_ref_returns_none(self, obj):
+        assert get_resolved_asset_ref(obj) is None
+
+    def test_get_asset_infos_encodes_resolved_and_unresolved_refs(self, _empty_ref_cache):
+        resolved_ref = Asset.ref(uri="s3://bucket/known")
+        self._cache_resolution(_empty_ref_cache, resolved_ref, "known", "s3://bucket/known", {"a": 1})
+
+        infos = get_asset_infos(
+            [
+                Asset(name="static", uri="s3://bucket/static"),
+                resolved_ref,
+                Asset.ref(name="by-name"),
+                Asset.ref(uri="s3://bucket/by-uri"),
+                "not-an-asset",
+            ]
+        )
+
+        assert [dict(i) for i in infos] == [
+            {"name": "static", "uri": "s3://bucket/static", "extra": {}, "type": "asset"},
+            {"name": "known", "uri": "s3://bucket/known", "extra": {"a": 1}, "type": "asset_ref"},
+            {"name": "by-name", "type": "asset_ref"},
+            {"uri": "s3://bucket/by-uri", "type": "asset_ref"},
+        ]
+
+    def test_task_info_lists_ref_inlets_and_outlets(self, _empty_ref_cache):
+        outlet_ref = Asset.ref(name="out")
+        self._cache_resolution(_empty_ref_cache, outlet_ref, "out", "s3://bucket/out")
+        task = BashOperator(
+            task_id="t", bash_command="echo 1", inlets=[Asset.ref(uri="s3://bucket/in")], outlets=[outlet_ref]
+        )
+
+        info = TaskInfo(task)
+
+        assert info["inlets_list"] == [{"uri": "s3://bucket/in", "type": "asset_ref"}]
+        assert info["outlets_list"] == [
+            {"name": "out", "uri": "s3://bucket/out", "extra": {}, "type": "asset_ref"}
+        ]
+
+    @mock.patch(
+        "airflow.sdk.execution_time.context._AssetRefResolutionMixin._resolve_asset_ref", autospec=True
+    )
+    def test_prefetch_resolves_only_refs(self, mock_resolve):
+        name_ref, uri_ref = Asset.ref(name="in"), Asset.ref(uri="s3://bucket/out")
+        task = BashOperator(
+            task_id="t",
+            bash_command="echo 1",
+            inlets=[name_ref, Asset(uri="s3://bucket/static-in")],
+            outlets=[uri_ref, Asset(uri="s3://bucket/static-out")],
+        )
+
+        prefetch_asset_refs(task, self._make_runtime_ti())
+
+        assert [c.args[1] for c in mock_resolve.call_args_list] == [name_ref, uri_ref]
+
+    @mock.patch(
+        "airflow.sdk.execution_time.context._AssetRefResolutionMixin._resolve_asset_ref", autospec=True
+    )
+    def test_prefetch_keeps_going_when_a_ref_cannot_be_resolved(self, mock_resolve):
+        first, second = Asset.ref(name="missing"), Asset.ref(name="present")
+        mock_resolve.side_effect = [RuntimeError("asset not found"), None]
+        task = BashOperator(task_id="t", bash_command="echo 1", outlets=[first, second])
+
+        prefetch_asset_refs(task, self._make_runtime_ti())
+
+        assert [c.args[1] for c in mock_resolve.call_args_list] == [first, second]
+
+    @mock.patch(
+        "airflow.sdk.execution_time.context._AssetRefResolutionMixin._resolve_asset_ref", autospec=True
+    )
+    def test_prefetch_skips_non_runtime_task_instance(self, mock_resolve):
+        """Outside the task runner (scheduler / API server) there is no supervisor to ask."""
+        from airflow.models.taskinstance import TaskInstance as DBTaskInstance
+
+        task = BashOperator(task_id="t", bash_command="echo 1", outlets=[Asset.ref(name="out")])
+
+        prefetch_asset_refs(task, MagicMock(spec=DBTaskInstance))
+
+        mock_resolve.assert_not_called()
+
+
+class TestOutletPartitionKeys:
+    """Partition keys of a task's outlet asset events, as Airflow assigns them."""
+
+    @pytest.mark.parametrize(
+        ("partition_keys", "name", "expected"),
+        [
+            pytest.param(OutletPartitionKeys(), "a", [], id="no_partitions"),
+            pytest.param(
+                OutletPartitionKeys(dag_run_key="2026-11-01"), "a", ["2026-11-01"], id="dag_run_key"
+            ),
+            pytest.param(
+                OutletPartitionKeys(dag_run_key="2026-11-01", runtime_keys={("a", "s3://b/a"): ["p1", "p2"]}),
+                "a",
+                ["p1", "p2"],
+                id="runtime_keys_win",
+            ),
+            pytest.param(
+                OutletPartitionKeys(dag_run_key="2026-11-01", runtime_keys={("a", "s3://b/a"): ["p1"]}),
+                "other",
+                ["2026-11-01"],
+                id="runtime_keys_of_other_asset",
+            ),
+        ],
+    )
+    def test_get_asset_keys(self, partition_keys, name, expected):
+        assert partition_keys.get_asset_keys(name, "s3://b/a") == expected
+
+    def test_alias_keys_ignore_runtime_keys(self):
+        partition_keys = OutletPartitionKeys(
+            dag_run_key="2026-11-01", runtime_keys={("a", "s3://b/a"): ["p1"]}
+        )
+        assert partition_keys.get_alias_keys() == ["2026-11-01"]
+
+    @mock.patch("airflow.providers.openlineage.utils.utils._get_runtime_outlet_events", autospec=True)
+    def test_get_outlet_partition_keys(self, mock_events):
+        partitioned, extra_only, alias = (
+            Asset(name="p", uri="s3://b/p"),
+            Asset(uri="s3://b/e"),
+            AssetAlias("al"),
+        )
+        mock_events.return_value = [
+            (partitioned, MagicMock(spec=["partition_keys"], partition_keys={"k2", "k1"})),
+            (extra_only, MagicMock(spec=["partition_keys"], partition_keys=set())),
+            (alias, MagicMock(spec=["partition_keys"], partition_keys=set())),
+        ]
+        ti = MagicMock(spec=TaskInstance)
+
+        result = get_outlet_partition_keys(ti, MagicMock(spec=DagRun, partition_key="2026-11-01"))
+
+        mock_events.assert_called_once_with(ti)
+        assert result == OutletPartitionKeys(
+            dag_run_key="2026-11-01", runtime_keys={("p", "s3://b/p"): ["k1", "k2"]}
+        )
+
+    @pytest.mark.parametrize(
+        "dag_run",
+        [
+            pytest.param(MagicMock(spec=[]), id="before_airflow_3_2"),
+            pytest.param(MagicMock(spec=DagRun, partition_key=None), id="no_dag_run_key"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.openlineage.utils.utils._get_runtime_outlet_events",
+        autospec=True,
+        return_value=[],
+    )
+    def test_get_outlet_partition_keys_without_partitions(self, _mock_events, dag_run):
+        assert get_outlet_partition_keys(MagicMock(spec=TaskInstance), dag_run) == OutletPartitionKeys()
+
+
+class TestBuildPartitionedOutputDataset:
+    def test_without_keys_returns_dataset_unchanged(self):
+        from openlineage.client.event_v2 import Dataset
+
+        dataset = Dataset(namespace="s3://b", name="a")
+        assert build_partitioned_output_dataset(dataset, []) is dataset
+
+    def test_adds_subset_facet_and_keeps_other_output_facets(self):
+        from openlineage.client.event_v2 import OutputDataset
+        from openlineage.client.facet_v2 import base_subset_dataset, output_statistics_output_dataset
+
+        stats = output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(rowCount=1)
+        dataset = OutputDataset(
+            namespace="s3://b", name="a", facets={}, outputFacets={"outputStatistics": stats}
+        )
+
+        result = build_partitioned_output_dataset(dataset, ["p1", "p2"])
+
+        assert result == OutputDataset(
+            namespace="s3://b",
+            name="a",
+            facets={},
+            outputFacets={
+                "outputStatistics": stats,
+                "subset": base_subset_dataset.OutputSubsetOutputDatasetFacet(
+                    outputCondition=base_subset_dataset.PartitionSubsetCondition(
+                        partitions=[
+                            base_subset_dataset.Partition(identifier="p1", dimensions={}),
+                            base_subset_dataset.Partition(identifier="p2", dimensions={}),
+                        ]
+                    )
+                ),
+            },
+        )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Asset names and aliases in the facet are AF3 only")
+class TestTaskInfoPartitionKeys:
+    def test_outlets_carry_their_partition_keys(self):
+        partitioned = Asset(name="partitioned", uri="s3://b/partitioned")
+        task = BashOperator(
+            task_id="t",
+            bash_command="echo 1",
+            inlets=[Asset(uri="s3://b/in")],
+            outlets=[partitioned, Asset(name="plain", uri="s3://b/plain")],
+        )
+        aliased = Asset(name="aliased", uri="s3://b/aliased")
+        partition_keys = OutletPartitionKeys(
+            dag_run_key="run-key", runtime_keys={("partitioned", "s3://b/partitioned"): ["p1", "p2"]}
+        )
+
+        info = TaskInfo(task, runtime_assets=[(aliased, AssetAlias("al"))], partition_keys=partition_keys)
+
+        assert [o.get("partition_keys") for o in info["outlets_list"]] == [
+            ["p1", "p2"],
+            ["run-key"],
+            ["run-key"],
+        ]
+        assert "partition_keys" not in info["inlets_list"][0]
+
+    def test_outlets_without_partition_keys_have_no_field(self):
+        task = BashOperator(task_id="t", bash_command="echo 1", outlets=[Asset(uri="s3://b/plain")])
+
+        info = TaskInfo(task, partition_keys=OutletPartitionKeys())
+
+        assert "partition_keys" not in info["outlets_list"][0]
+
+
+@patch("airflow.providers.openlineage.utils.utils.get_outlet_partition_keys", autospec=True)
+@patch("airflow.providers.openlineage.conf.include_full_task_info", autospec=True, return_value=False)
+def test_get_airflow_run_facet_plumbs_partition_keys(_mock_include_full, mock_partition_keys):
+    mock_partition_keys.return_value = OutletPartitionKeys(dag_run_key="run-key")
+    task = BashOperator(task_id="t", bash_command="echo 1", outlets=[Asset(uri="s3://b/out")])
+    ti, dag_run = MagicMock(spec=TaskInstance), MagicMock(spec=DagRun)
+
+    facet = get_airflow_run_facet(dag_run, DAG(dag_id="d", schedule=None), ti, task, "task-uuid")
+
+    mock_partition_keys.assert_called_once_with(ti, dag_run)
+    assert facet["airflow"].task["outlets_list"][0]["partition_keys"] == ["run-key"]

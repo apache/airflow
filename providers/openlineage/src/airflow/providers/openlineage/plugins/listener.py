@@ -59,6 +59,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_task_parent_run_facet,
     get_user_provided_run_facets,
     is_dag_run_asset_triggered,
+    prefetch_asset_refs,
     print_warning,
 )
 from airflow.settings import configure_orm
@@ -267,6 +268,8 @@ class OpenLineageListener:
         # Needs to be calculated outside of inner method so that it gets cached for usage in fork processes
         debug_facet = get_airflow_debug_facet()
 
+        prefetch_asset_refs(task, task_instance)
+
         @print_warning(self.log)
         def on_running():
             date = dagrun.logical_date
@@ -428,6 +431,8 @@ class OpenLineageListener:
                 task_instance.dag_id,
             )
             return
+
+        prefetch_asset_refs(task, task_instance)
 
         @print_warning(self.log)
         def on_success():
@@ -602,6 +607,8 @@ class OpenLineageListener:
             )
             return
 
+        prefetch_asset_refs(task, task_instance)
+
         @print_warning(self.log)
         def on_failure():
             date = dagrun.logical_date
@@ -750,6 +757,8 @@ class OpenLineageListener:
                 task_instance.dag_id,
             )
             return
+
+        prefetch_asset_refs(task, task_instance)
 
         @print_warning(self.log)
         def on_skipped():

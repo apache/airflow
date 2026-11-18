@@ -711,9 +711,10 @@
                         "downstream_task_ids": "{{ 'task_3' in result and 'check_events' in result }}",
                         "executor_config": {},
                         "ignore_first_depends_on_past": false,
-                        "inlets": "[{'uri': 'file://host1/dir2/file2.txt', 'extra': {'etag': '\"0x8D0000000000001\"', 'owner': \"O'Brien\", 'has_header': True, 'note': None}, 'type': 'asset'}, {'uri': 'unknown_scheme://host1/dir2/file3.txt', 'extra': {}, 'type': 'asset'}]",
+                        "inlets": "[{'name': 'file://host1/dir2/file2.txt', 'uri': 'file://host1/dir2/file2.txt', 'extra': {'etag': '\"0x8D0000000000001\"', 'owner': \"O'Brien\", 'has_header': True, 'note': None}, 'type': 'asset'}, {'name': 'unknown_scheme://host1/dir2/file3.txt', 'uri': 'unknown_scheme://host1/dir2/file3.txt', 'extra': {}, 'type': 'asset'}]",
                         "inlets_list": [
                             {
+                                "name": "file://host1/dir2/file2.txt",
                                 "uri": "file://host1/dir2/file2.txt",
                                 "extra": {
                                     "etag": "\"0x8D0000000000001\"",
@@ -723,6 +724,7 @@
                                 "type": "asset"
                             },
                             {
+                                "name": "unknown_scheme://host1/dir2/file3.txt",
                                 "uri": "unknown_scheme://host1/dir2/file3.txt",
                                 "extra": {},
                                 "type": "asset"
@@ -912,9 +914,10 @@
                         "downstream_task_ids": "{{ 'task_3' in result and 'check_events' in result }}",
                         "executor_config": {},
                         "ignore_first_depends_on_past": false,
-                        "inlets": "[{'uri': 'file://host1/dir2/file2.txt', 'extra': {'etag': '\"0x8D0000000000001\"', 'owner': \"O'Brien\", 'has_header': True, 'note': None}, 'type': 'asset'}, {'uri': 'unknown_scheme://host1/dir2/file3.txt', 'extra': {}, 'type': 'asset'}]",
+                        "inlets": "[{'name': 'file://host1/dir2/file2.txt', 'uri': 'file://host1/dir2/file2.txt', 'extra': {'etag': '\"0x8D0000000000001\"', 'owner': \"O'Brien\", 'has_header': True, 'note': None}, 'type': 'asset'}, {'name': 'unknown_scheme://host1/dir2/file3.txt', 'uri': 'unknown_scheme://host1/dir2/file3.txt', 'extra': {}, 'type': 'asset'}]",
                         "inlets_list": [
                             {
+                                "name": "file://host1/dir2/file2.txt",
                                 "uri": "file://host1/dir2/file2.txt",
                                 "extra": {
                                     "etag": "\"0x8D0000000000001\"",
@@ -924,6 +927,7 @@
                                 "type": "asset"
                             },
                             {
+                                "name": "unknown_scheme://host1/dir2/file3.txt",
                                 "uri": "unknown_scheme://host1/dir2/file3.txt",
                                 "extra": {},
                                 "type": "asset"
@@ -1114,9 +1118,10 @@
                         "operator_class": "EmptyOperator",
                         "operator_class_path": "airflow.providers.standard.operators.empty.EmptyOperator",
                         "operator_provider_version": "{{ regex_match(result, \"^[\\d]+\\.[\\d]+\\.[\\d]+.*\") }}",
-                        "outlets": "[{'uri': 'file://host/dir/file.txt', 'extra': {'checks': [{'passed': True}], 'ratio': 0.5}, 'type': 'asset'}]",
+                        "outlets": "[{'name': 'file://host/dir/file.txt', 'uri': 'file://host/dir/file.txt', 'extra': {'checks': [{'passed': True}], 'ratio': 0.5}, 'type': 'asset'}]",
                         "outlets_list": [
                             {
+                                "name": "file://host/dir/file.txt",
                                 "uri": "file://host/dir/file.txt",
                                 "extra": {
                                     "checks": [
@@ -1306,9 +1311,10 @@
                         "operator_class": "EmptyOperator",
                         "operator_class_path": "airflow.providers.standard.operators.empty.EmptyOperator",
                         "operator_provider_version": "{{ regex_match(result, \"^[\\d]+\\.[\\d]+\\.[\\d]+.*\") }}",
-                        "outlets": "[{'uri': 'file://host/dir/file.txt', 'extra': {'checks': [{'passed': True}], 'ratio': 0.5}, 'type': 'asset'}]",
+                        "outlets": "[{'name': 'file://host/dir/file.txt', 'uri': 'file://host/dir/file.txt', 'extra': {'checks': [{'passed': True}], 'ratio': 0.5}, 'type': 'asset'}]",
                         "outlets_list": [
                             {
+                                "name": "file://host/dir/file.txt",
                                 "uri": "file://host/dir/file.txt",
                                 "extra": {
                                     "checks": [
