@@ -97,6 +97,8 @@ export interface StartCoordinatorOptions {
   logsAddr?: string;
   /** Source argv. Defaults to `process.argv`. */
   argv?: readonly string[];
+  /** Ends the process after a task times out. Defaults to `process.exit`; tests replace it. */
+  exitProcess?: (code: number) => void;
 }
 
 interface ParsedArgs {
@@ -164,6 +166,7 @@ export async function startCoordinator(
   let logs: LogChannel | null = null;
   let comm: CommChannel | null = null;
   let runtimeAbort: RuntimeAbort | null = null;
+  let timedOut = false;
 
   try {
     // Records emitted before the `--logs` socket connects are buffered and
@@ -208,7 +211,7 @@ export async function startCoordinator(
         map_index: body.ti.map_index ?? -1,
         bundle: body.bundle_info.name,
       });
-      const response = await handleTask(
+      const outcome = await handleTask(
         body,
         bundle,
         comm,
@@ -216,7 +219,12 @@ export async function startCoordinator(
         logs.child("client"),
         runtimeAbort.signal,
       );
+      const response = outcome.response;
+      timedOut = outcome.timedOut;
       await sendSupervisorResponse(firstFrame.id, response, comm, runtimeLogs);
+      if (timedOut) {
+        runtimeLogs.info("Exiting after the task timed out", { task_id: body.ti.task_id });
+      }
       if (response.type === "SucceedTask") {
         runtimeLogs.info("Task succeeded", { task_id: body.ti.task_id });
       } else if (response.type === "DeferTask") {
@@ -237,6 +245,10 @@ export async function startCoordinator(
     await comm?.close();
     await logs?.close();
   }
+  // A task that timed out may have left work running that ignored its signal,
+  // which would keep the process alive. Its outcome is already reported, so end
+  // the process as it would end once that work finished.
+  if (timedOut) (opts.exitProcess ?? process.exit)(0);
 }
 
 export function createRuntimeAbort(
@@ -366,7 +378,7 @@ async function handleTask(
   logs: LogChannel,
   clientLogs: LogChannel,
   signal: AbortSignal,
-): Promise<OperatorOutcome> {
+): Promise<{ response: OperatorOutcome; timedOut: boolean }> {
   const ti = details.ti;
   // How a task ends as a failure: log the reason, then report the task as failed (or for retry, if
   // it has retries left). Each operator gets this, and the catches below use it for any error
@@ -389,7 +401,7 @@ async function handleTask(
   try {
     task = getBundleTask(bundle, ti.dag_id, ti.task_id);
   } catch (err) {
-    return fail(errorMessage(err), undefined, errorStack(err));
+    return { response: fail(errorMessage(err), undefined, errorStack(err)), timedOut: false };
   }
 
   if (!task) {
@@ -405,7 +417,7 @@ async function handleTask(
       state: "removed",
       end_date: new Date().toISOString(),
     };
-    return response;
+    return { response, timedOut: false };
   }
 
   const timeoutSeconds = executionTimeoutOf(details.ti_context);
@@ -440,31 +452,61 @@ async function handleTask(
     await sendTimeoutToSupervisor(comm, logs, timeout.seconds);
     return timeout.wait(start());
   };
-  if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(details, task.fn, scope, client, logs, runTimed, allIterationsArgs);
-  }
-
-  try {
-    switch (task.kind) {
-      case BundleTaskKind.OPERATOR:
-        return await runTimed(() =>
-          runOperator(
-            task.operator,
-            buildOperatorContext({
-              details,
-              dag: task.dag,
-              ctx,
-              client,
-              logs,
-              fail,
-              scope,
-              ...(allIterationsArgs && { allIterationsArgs }),
-            }),
-          ),
+  const response =
+    task.kind === BundleTaskKind.HANDLER
+      ? await runHandler(details, task.fn, scope, client, logs, runTimed, allIterationsArgs)
+      : await runOperatorTask(
+          details,
+          task,
+          ctx,
+          client,
+          logs,
+          fail,
+          scope,
+          runTimed,
+          allIterationsArgs,
         );
-    }
+  return { response, timedOut: timeout?.signal.aborted ?? false };
+}
+
+/** Run an operator task under its execution_timeout. */
+async function runOperatorTask(
+  details: StartupDetails,
+  task: Extract<BundleTask, { kind: typeof BundleTaskKind.OPERATOR }>,
+  ctx: TaskContext,
+  client: CoordinatorClient,
+  logs: LogChannel,
+  fail: OperatorContext["fail"],
+  scope: TaskScope,
+  runTimed: RunTimed,
+  allIterationsArgs?: ReadonlySet<string>,
+): Promise<OperatorOutcome> {
+  try {
+    return await runTimed(() =>
+      runOperator(
+        task.operator,
+        buildOperatorContext({
+          details,
+          dag: task.dag,
+          ctx,
+          client,
+          logs,
+          fail,
+          scope,
+          ...(allIterationsArgs && { allIterationsArgs }),
+        }),
+      ),
+    );
   } catch (err) {
-    return fail(errorMessage(err), undefined, errorStack(err));
+    if (err instanceof TaskTimeoutError) {
+      logs.error("Task timed out", {
+        task_id: ctx.taskId,
+        error: err.message,
+        stack: err.stack ?? null,
+      });
+      return buildFailureResponse(details, err.message);
+    }
+    return fail(errorMessage(err));
   }
 }
 
@@ -563,19 +605,25 @@ type RunTimed = <T>(start: () => Promise<T>) => Promise<T>;
 
 /**
  * Tell the supervisor the task's timeout now, so its own deadline counts from the
- * same moment as the runtime's. A supervisor that rejects the message keeps the
- * deadline it set when the runtime started.
+ * same moment as the runtime's. If the message is rejected or cannot be sent, the
+ * supervisor keeps the deadline it set when the runtime started.
  */
 async function sendTimeoutToSupervisor(
   comm: CommChannel,
   logs: LogChannel,
   timeoutSeconds: number,
 ): Promise<void> {
-  const err = parseFrameError(
-    await comm.request({ type: "SetExecutionTimeout", timeout_seconds: timeoutSeconds }),
-  );
-  if (err) {
-    logs.warning("Supervisor did not take SetExecutionTimeout", { error: err.code });
+  try {
+    const err = parseFrameError(
+      await comm.request({ type: "SetExecutionTimeout", timeout_seconds: timeoutSeconds }),
+    );
+    if (err) {
+      logs.warning("Supervisor did not take SetExecutionTimeout", { error: err.code });
+    }
+  } catch (err) {
+    logs.warning("Could not send SetExecutionTimeout", {
+      error: (err as Error).message ?? String(err),
+    });
   }
 }
 
