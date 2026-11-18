@@ -19,10 +19,21 @@
 import { createMemoryRouter } from "react-router-dom";
 
 import { routerConfig } from "src/router";
+import { findUnloadedEntries } from "src/utils/preloadAppRoutes";
 
-export const createAppRouter = (initialEntries: Array<string>, initialIndex?: number) =>
-  createMemoryRouter(
+/** Builds the app's router for a test; every entry must have been preloaded with preloadAppRoutes. */
+export const createAppRouter = (initialEntries: Array<string>, initialIndex?: number) => {
+  const unloaded = findUnloadedEntries(initialEntries);
+
+  if (unloaded.length > 0) {
+    throw new Error(
+      `Add \`await preloadAppRoutes(${JSON.stringify(unloaded)});\` at the top of the test file.`,
+    );
+  }
+
+  return createMemoryRouter(
     // Strip the config loader from tests
     routerConfig.map((route) => ({ ...route, loader: undefined })),
     { basename: "/", initialEntries, initialIndex },
   );
+};

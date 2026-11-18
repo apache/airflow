@@ -20,21 +20,28 @@ import { matchRoutes, type RouteObject } from "react-router-dom";
 
 import { routerConfig } from "src/router";
 
+const preloadedRoutes = new Set<unknown>();
+
+const getRouteLoaders = (entry: string) =>
+  (matchRoutes(routerConfig as Array<RouteObject>, entry) ?? [])
+    .map(({ route }) => route.lazy)
+    .filter((loadRoute): loadRoute is () => Promise<unknown> => typeof loadRoute === "function");
+
 /**
  * Imports the route modules the entries resolve to, so a test renders them without waiting on a
  * lazy import. Await it at the top of the test file: Vitest gives module collection no time limit,
- * while a cold runner can take longer than a hook's to import a whole page.
+ * while a cold runner can take longer than a hook's to import a whole page. createAppRouter, and so
+ * AppWrapper, refuses an entry that was not preloaded.
  */
 export const preloadAppRoutes = async (initialEntries: Array<string>) => {
-  const routeLoaders = new Set<() => Promise<unknown>>();
-
-  for (const entry of initialEntries) {
-    for (const { route } of matchRoutes(routerConfig as Array<RouteObject>, entry) ?? []) {
-      if (typeof route.lazy === "function") {
-        routeLoaders.add(route.lazy);
-      }
-    }
-  }
+  const routeLoaders = new Set(initialEntries.flatMap(getRouteLoaders));
 
   await Promise.all([...routeLoaders].map((loadRoute) => loadRoute()));
+  routeLoaders.forEach((loadRoute) => preloadedRoutes.add(loadRoute));
 };
+
+/** Returns the entries that resolve to a lazy route preloadAppRoutes has not loaded. */
+export const findUnloadedEntries = (initialEntries: Array<string>) =>
+  initialEntries.filter((entry) =>
+    getRouteLoaders(entry).some((loadRoute) => !preloadedRoutes.has(loadRoute)),
+  );
