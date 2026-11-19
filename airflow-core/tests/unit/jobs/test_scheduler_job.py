@@ -11698,13 +11698,14 @@ class TestSchedulerJob:
         (scheduled_run,) = DagRun.find(dag_id=dag.dag_id, run_type=DagRunType.SCHEDULED, session=session)
         assert scheduled_run.state == State.SUCCESS
 
+    @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_update_dagrun_state_for_paused_dag_survives_failed_flush(self, dag_maker, session, caplog):
         """A failed flush, as when a concurrent clear re-keys a task instance, must not escape the sweep."""
         with dag_maker("testdag") as dag:
             EmptyOperator(task_id="task1")
 
         scheduled_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
-        scheduled_run.last_scheduling_decision = datetime.datetime.now(timezone.utc) - timedelta(minutes=1)
+        scheduled_run.last_scheduling_decision = DEFAULT_DATE - timedelta(minutes=1)
         scheduled_run.get_task_instances(session=session)[0].set_state(
             TaskInstanceState.RUNNING, session=session
         )
@@ -11730,7 +11731,10 @@ class TestSchedulerJob:
         ):
             self.job_runner._update_dag_run_state_for_paused_dags()
 
-        assert "Failed to update dag run state for paused dags" in caplog.text
+        assert {
+            "event": re.compile("^Failed to update dag run state for paused dags"),
+            "log_level": "error",
+        } in caplog
         assert session.scalar(select(DagRun.state).where(DagRun.id == run_id)) == DagRunState.RUNNING
 
     def test_update_dagrun_state_for_paused_dag_not_for_backfill(self, dag_maker, session):
