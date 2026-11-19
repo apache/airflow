@@ -142,6 +142,21 @@ def resolve_dialects() -> MutableMapping[str, MutableMapping]:
     }
 
 
+def apply_database_override(hook: DbApiHook, database: str | None) -> None:
+    """
+    Point ``hook`` at ``database`` instead of the connection's default database.
+
+    Postgres hooks expose it as ``database``; every other hook uses ``schema``. Does nothing when
+    ``database`` is empty.
+    """
+    if not database:
+        return
+    if hook.conn_type == "postgres":
+        hook.database = database
+    else:
+        hook.schema = database
+
+
 class ConnectorProtocol(Protocol):
     """Database connection protocol."""
 

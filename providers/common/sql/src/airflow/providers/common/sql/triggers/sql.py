@@ -24,7 +24,7 @@ from asgiref.sync import sync_to_async
 from airflow.providers.common.compat.hook import get_async_hook
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_2_PLUS
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
-from airflow.providers.common.sql.hooks.sql import DbApiHook
+from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
@@ -52,6 +52,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
     :param conn_id: the connection ID used to connect to the database
     :param fetch_results: whether the query results should be fetched and returned to the worker
     :param hook_params: hook parameters
+    :param database: database (``schema`` for non-Postgres hooks) to use instead of the connection's default
     """
 
     def __init__(
@@ -66,6 +67,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         fetch_results: bool = False,
         read_only: bool = False,
         hook_params: dict | None = None,
+        database: str | None = None,
     ):
         super().__init__()
         self.sql = sql
@@ -77,6 +79,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         self.return_last = return_last
         self.read_only = read_only
         self.hook_params = hook_params
+        self.database = database
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize the SQLExecuteQueryTrigger arguments and classpath."""
@@ -92,6 +95,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                 "return_last": self.return_last,
                 "read_only": self.read_only,
                 "hook_params": self.hook_params,
+                "database": self.database,
             },
         )
 
@@ -146,6 +150,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                 " but its provider does not support this. Please set deferrable=False"
                 f" Got {hook.__class__.__name__} with class hierarchy: {hook.__class__.mro()}"
             )
+        apply_database_override(hook, self.database)
         if self.read_only and not (hook.supports_async_execution and hook.supports_readonly_execution):
             raise NotImplementedError(
                 f"{hook.__class__.__name__} does not support read-only execution, so it cannot run a"

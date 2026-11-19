@@ -36,7 +36,7 @@ from airflow.providers.common.compat.sdk import (
     XComArg,
 )
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, return_single_query_results
-from airflow.providers.common.sql.hooks.sql import DbApiHook
+from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override
 from airflow.providers.common.sql.operators.read_only_guard import scan_for_writes
 from airflow.providers.common.sql.triggers.sql import SQLExecuteQueryTrigger
 from airflow.utils.helpers import merge_dicts
@@ -236,11 +236,7 @@ class BaseSQLOperator(BaseOperator):
                 f" Got {hook.__class__.__name__} Hook with class hierarchy: {hook.__class__.mro()}"
             )
 
-        if self.database:
-            if hook.conn_type == "postgres":
-                hook.database = self.database
-            else:
-                hook.schema = self.database
+        apply_database_override(hook, self.database)
 
         return hook
 
@@ -664,6 +660,8 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
                     split_statements=self.split_statements,
                     return_last=self.return_last,
                     read_only=self.enforce_read_only,
+                    hook_params=self.hook_params,
+                    database=self.database,
                 ),
                 method_name="execute_complete",
             )

@@ -67,6 +67,7 @@ class TestSQLExecuteQueryTrigger:
             split_statements=True,
             return_last=False,
             hook_params={"foo": "bar"},
+            database="reporting",
         )
         classpath, kwargs = trigger.serialize()
         assert classpath == "airflow.providers.common.sql.triggers.sql.SQLExecuteQueryTrigger"
@@ -80,6 +81,7 @@ class TestSQLExecuteQueryTrigger:
             "return_last": False,
             "read_only": False,
             "hook_params": {"foo": "bar"},
+            "database": "reporting",
         }
 
     def test_run_fetch_results_returns_rows_and_descriptions(self):
@@ -238,3 +240,23 @@ class TestSQLExecuteQueryTrigger:
             run_trigger(trigger)
 
         mock_get_async_hook.assert_awaited_once_with("test_conn", hook_params={"foo": "bar"})
+
+    @pytest.mark.parametrize(
+        ("conn_type", "attribute"),
+        [
+            pytest.param("postgres", "database", id="postgres"),
+            pytest.param("mysql", "schema", id="other"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_aget_hook_applies_database(self, conn_type, attribute):
+        mock_hook = self._make_mock_hook()
+        mock_hook.conn_type = conn_type
+        trigger = self._make_trigger(database="reporting")
+        with mock.patch(
+            "airflow.providers.common.sql.triggers.sql.get_async_hook",
+            new=mock.AsyncMock(return_value=mock_hook),
+        ):
+            hook = await trigger.aget_hook()
+
+        assert getattr(hook, attribute) == "reporting"

@@ -33,7 +33,7 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
 from airflow.providers.common.sql.dialects.dialect import Dialect
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
-from airflow.providers.common.sql.hooks.sql import DbApiHook, resolve_dialects
+from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override, resolve_dialects
 
 from tests_common.test_utils.common_sql import mock_db_hook
 from tests_common.test_utils.providers import get_provider_min_airflow_version
@@ -934,3 +934,20 @@ def test_inspector_closes_its_dbapi_connections_after_each_inspection(tmp_path):
     assert table_names == ["users"]
     assert opened
     assert closed == opened
+
+
+@pytest.mark.parametrize(
+    ("conn_type", "database", "expected"),
+    [
+        pytest.param("postgres", "reporting", {"database": "reporting", "schema": "default"}, id="postgres"),
+        pytest.param("mysql", "reporting", {"database": "default", "schema": "reporting"}, id="other"),
+        pytest.param("postgres", None, {"database": "default", "schema": "default"}, id="none"),
+        pytest.param("mysql", "", {"database": "default", "schema": "default"}, id="empty"),
+    ],
+)
+def test_apply_database_override(conn_type, database, expected):
+    hook = MagicMock(spec=DbApiHook, conn_type=conn_type, database="default", schema="default")
+
+    apply_database_override(hook, database)
+
+    assert {"database": hook.database, "schema": hook.schema} == expected

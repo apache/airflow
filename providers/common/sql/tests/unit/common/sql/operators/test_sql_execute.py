@@ -481,6 +481,20 @@ class TestSQLExecuteQueryOperatorDeferrable:
         assert isinstance(exc.value.trigger, SQLExecuteQueryTrigger)
         assert exc.value.method_name == "execute_complete"
 
+    def test_execute_passes_hook_params_to_trigger(self):
+        op = SQLExecuteQueryOperator(
+            task_id=TASK_ID, sql="SELECT 1", deferrable=True, hook_params={"enable_log_db_messages": True}
+        )
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+        assert exc.value.trigger.hook_params == {"enable_log_db_messages": True}
+
+    def test_execute_passes_database_to_trigger(self):
+        op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1", deferrable=True, database="reporting")
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+        assert exc.value.trigger.database == "reporting"
+
     def test_execute_complete_raises_on_none_event(self):
         op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1", deferrable=True)
         with pytest.raises(RuntimeError, match="Unknown error in SQLExecuteQueryTrigger"):
