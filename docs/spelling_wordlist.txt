@@ -232,6 +232,7 @@ busybox
 bytestring
 cacert
 Cadwyn
+caf
 callables
 callsite
 camelCase
@@ -283,7 +284,6 @@ cloudant
 CloudantV
 cloudbuild
 CloudBuildClient
-Cloudflare
 cloudformation
 cloudpickle
 CloudTasksClient
@@ -427,8 +427,6 @@ Datafusion
 datafusion
 Datagram
 datagram
-Datalab
-datalab
 Datalake
 datamodel
 Datanodes
@@ -616,6 +614,7 @@ EmrAddSteps
 EmrCreateJobFlow
 enableAutoScale
 enablement
+Enalbe
 encodable
 encryptor
 endian
@@ -822,6 +821,7 @@ Hashicorp
 hashicorp
 hashlib
 hasn
+hbase
 HCatalog
 hdd
 hdfs
@@ -902,7 +902,6 @@ ini
 init
 initdb
 initialisation
-initialised
 initialiser
 initialising
 initializer
@@ -1098,7 +1097,6 @@ lowercased
 lshift
 lte
 lxml
-Lyft
 m-NCUs
 machineTypes
 macOS
@@ -1246,7 +1244,6 @@ objectstorage
 observability
 Obtainability
 obtainability
-OCI
 od
 OData
 odbc
@@ -1261,7 +1258,6 @@ ol
 Ollama
 onboarded
 onboarding
-OneLake
 OnFailure
 Oozie
 OPA
@@ -1296,7 +1292,6 @@ os
 OSS
 oss
 ot
-Otari
 OTel
 otel
 OTLP
@@ -1357,9 +1352,6 @@ PodManager
 PodSpec
 podSpec
 podspec
-Pokémon
-Polaris
-polaris
 polars
 poller
 polyfill
@@ -1499,7 +1491,6 @@ rebalance
 rebase
 Rebasing
 Recency
-RecordBatchReader
 recurse
 redeclare
 redelivery
@@ -1547,6 +1538,7 @@ responder
 reStructuredText
 resultset
 resumable
+retrun
 resync
 retryable
 Reusability
@@ -2107,8 +2099,3 @@ Zhong
 Zsh
 zsh
 值
-amd
-caf
-Enalbe
-hbase
-retrun
