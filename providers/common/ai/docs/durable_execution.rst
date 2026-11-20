@@ -88,6 +88,9 @@ durable execution was turned on, ``on by default`` or ``durable=True``
 (:ref:`durable-task-log`). Each span the agent emits carries the boolean attribute
 ``airflow.common_ai.durable``.
 
+``durable=True`` is not supported with an ``async def`` ``@task.agent`` function
+(:ref:`howto/operator:agent-async`).
+
 ``AgentOperator`` and ``@task.agent`` turn it on by attaching the
 :class:`~airflow.providers.common.ai.durable.AirflowDurability` capability to the agent.
 A pydantic-ai agent you build yourself in a plain ``@task`` takes the capability
