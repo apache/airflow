@@ -731,8 +731,10 @@ class TestDagFileProcessorManager:
                 original = bundle.refresh
                 bundle.refresh = lambda b=bundle, o=original: (events.append(f"refresh:{b.name}"), o())[1]
             with (
-                mock.patch.object(manager, "_service_processor_sockets"),
-                mock.patch.object(manager, "_collect_results", side_effect=lambda: events.append("collect")),
+                mock.patch.object(manager, "_service_processor_sockets", autospec=True),
+                mock.patch.object(
+                    manager, "_collect_results", autospec=True, side_effect=lambda: events.append("collect")
+                ),
             ):
                 manager._refresh_dag_bundles({})
 
@@ -8024,7 +8026,8 @@ def test_equal_claimed_callbacks_dispatch_once_each_after_preparation_recovers(
     return_value=DagBundleDiscoveryResult(files=set(), failed_sources=frozenset()),
 )
 @conf_vars({("core", "multi_team"): "True"})
-def test_refresh_reads_one_fresh_catalog_per_pass(find_files, tmp_path):
+@mock.patch.object(DagFileProcessorManager, "_service_processor_sockets", autospec=True)
+def test_refresh_reads_one_fresh_catalog_per_pass(_sockets, find_files, tmp_path):
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
     manager = create_manager(max_runs=1, api_client=client, bundle_refresh_check_interval=0)
     states = []
@@ -8154,9 +8157,10 @@ def test_finite_run_waits_to_relist_a_bundle_after_an_inventory_conflict(find_fi
 @pytest.mark.parametrize("catalog_failed", [False, True])
 @pytest.mark.parametrize("has_pending_inventory", [False, True])
 @mock.patch("airflow.dag_processing.manager.time", autospec=True)
+@mock.patch.object(DagFileProcessorManager, "_service_processor_sockets", autospec=True)
 @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
 def test_catalog_omission_releases_priority_capacity_and_allows_recovery(
-    find_files, clock, catalog_failed, has_pending_inventory, tmp_path
+    find_files, _sockets, clock, catalog_failed, has_pending_inventory, tmp_path
 ):
     clock.monotonic.return_value = 100
     (tmp_path / "a.py").touch()
