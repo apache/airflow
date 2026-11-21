@@ -32,7 +32,7 @@ description = "Programmatically author, schedule and monitor data pipelines"
 readme = { file = "generated/PYPI_README.md", content-type = "text/markdown" }
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.11,!=3.15.*"
+requires-python = ">=3.11,!=3.16.*"
 authors = [
     { name = "Apache Software Foundation", email = "dev@airflow.apache.org" },
 ]
@@ -51,6 +51,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: System :: Monitoring",
 ]
 
@@ -553,7 +554,7 @@ apache-airflow = "airflow.__main__:main"
     "atlasclient>=0.1.2",
 ]
 "apache-webhdfs" = [
-    "apache-airflow-providers-apache-hdfs",
+    "apache-airflow-providers-apache-hdfs; python_version !=\"3.15\"",
 ]
 "amazon-aws-auth" = [
    "apache-airflow-providers-amazon[python3-saml]",
@@ -573,7 +574,7 @@ apache-airflow = "airflow.__main__:main"
     "apache-airflow-providers-fab[oauth]>=3.10.2",
 ]
 "ldap" = [
-    "python-ldap>=3.4.4",
+    "python-ldap>=3.4.4; python_version != \"3.15\"",
 ]
 "pandas" = [
     "apache-airflow-providers-common-sql[pandas]",
@@ -1459,7 +1460,7 @@ docs-gen = [
 # special case for google's leveldb dependency that is notriously difficult to install
 # we are not installing it by default we only install it in CI image when image is built
 leveldb = [
-    "plyvel>=1.5.1"
+    "plyvel>=1.5.1; python_version != \"3.15\""
 ]
 
 # Aggregate of every group the CI image installs by default. Single source of
@@ -1483,6 +1484,12 @@ ci-image = [
 # floor; `scripts/ci/prek/upgrade_important_versions.py` deliberately skips it.
 required-version = ">=0.13.4"
 no-build-isolation-package = ["sphinx-redoc"]
+# Keep older interpreters on SQLAlchemy 2.0; Snowflake requires 2.1 on Python 3.14+.
+constraint-dependencies = [
+    "sqlalchemy<2.1; python_version < '3.14'",
+    "numpy>=2.5.2; python_version == '3.15'",
+    "pyarrow>=26.0.0; python_version == '3.15'",
+]
 # Common AI's "llamaindex" extra cannot be installed alongside its "openai" extra:
 # llama-index-llms-openai (up to 0.8.3) caps openai below 3, and pydantic-ai-slim[openai]>=2.33
 # needs openai>=3. Declaring them as conflicting lets uv.lock resolve each one on its own, so the
