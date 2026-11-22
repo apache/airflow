@@ -22,11 +22,11 @@ from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import select
-from sqlalchemy.orm import contains_eager, defer
+from sqlalchemy.orm import contains_eager, defer, selectinload
 
 from airflow.models.asset import AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
-from airflow.models.trigger import Trigger
+from airflow.models.trigger import Trigger, TriggerStatus
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -243,7 +243,12 @@ def add_asset_watcher_nodes(
     # Every asset here is readable, so GET /triggers shows each of these triggers that runs for no task or
     # callback: the readable Dags it would also bind are not needed.
     watchers = session.execute(
-        select(AssetWatcherModel.asset_id, AssetWatcherModel.name, Trigger)
+        select(
+            AssetWatcherModel.asset_id,
+            AssetWatcherModel.name,
+            AssetWatcherModel.is_paused,
+            Trigger,
+        )
         .join(AssetWatcherModel.trigger)
         .outerjoin(Trigger.triggerer_job)
         .where(
@@ -251,12 +256,16 @@ def add_asset_watcher_nodes(
             Trigger.used_by_ref["ti_id"].as_string().is_(None),
             Trigger.used_by_ref["callback_id"].as_string().is_(None),
         )
-        .options(defer(Trigger.encrypted_kwargs), contains_eager(Trigger.triggerer_job))
+        .options(
+            defer(Trigger.encrypted_kwargs),
+            contains_eager(Trigger.triggerer_job),
+            selectinload(Trigger.asset_watchers),
+        )
         .order_by(AssetWatcherModel.asset_id, AssetWatcherModel.name, Trigger.id)
     )
     nodes = list(graph["nodes"])
     edges = list(graph["edges"])
-    for asset_id, name, trigger in watchers:
+    for asset_id, name, is_paused, trigger in watchers:
         node_id = f"asset-watcher:{asset_id}:{trigger.id}"
         nodes.append(
             {
@@ -264,7 +273,7 @@ def add_asset_watcher_nodes(
                 "label": name,
                 "type": "asset-watcher",
                 "trigger_id": trigger.id,
-                "trigger_status": trigger.status(),
+                "trigger_status": TriggerStatus.PAUSED if is_paused else trigger.status(),
             }
         )
         edges.append({"source_id": node_id, "target_id": f"asset:{asset_id}"})

@@ -76,6 +76,9 @@ def generate_assets_with_last_event_query() -> Select:
             selectinload(AssetModel.watchers)
             .joinedload(AssetWatcherModel.trigger)
             .joinedload(Trigger.triggerer_job),
+            selectinload(AssetModel.watchers)
+            .joinedload(AssetWatcherModel.trigger)
+            .selectinload(Trigger.asset_watchers),
         )
     )
 
