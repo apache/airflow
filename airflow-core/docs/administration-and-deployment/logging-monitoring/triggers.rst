@@ -43,6 +43,9 @@ Status
     Its triggerer stopped sending heartbeats. Another triggerer takes it over within
     ``[triggerer] triggerer_health_check_threshold`` seconds.
 
+``paused``
+    All asset watchers using this trigger are paused, so no triggerer runs it.
+
 ``triggerer_hostname`` is the host of the triggerer the trigger is assigned to; each live triggerer's heartbeat is
 on the health endpoint. The failure count is kept on the trigger, so it carries over when the triggerer restarts
 or another triggerer takes the trigger over. ``last_error`` is kept after a recovery.
@@ -111,9 +114,11 @@ to 1,000 characters. The full traceback stays in the logs.
 Identity
 --------
 
-A trigger is the unit: its id changes when its arguments change, when a task defers again, or when all the Dags
-scheduled on an asset are paused and unpaused, and a new trigger starts with no failures recorded. An asset
-watcher is identified by its asset and its name.
+A trigger is the unit: its id changes when its arguments change, when a task defers again, when all the Dags
+scheduled on an asset are paused and unpaused, or when ``airflow db clean -t trigger`` removes the row, and a
+new trigger starts with no failures recorded. Because an asset watcher's pause state is stored per
+``(asset, trigger)`` row, a pause is also cleared whenever the watcher's trigger is replaced under a new id.
+An asset watcher is identified by its asset and its name.
 
 Metrics and logs
 ----------------
