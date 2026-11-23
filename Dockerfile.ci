@@ -607,14 +607,17 @@ function check_no_system_python() {
         echo
         exit 1
     fi
-    if dpkg -l | grep -E '^ii  libpython3\.[0-9]+' >/dev/null; then
+    local system_python_packages
+    system_python_packages=$(dpkg -l | awk '$1 == "ii" && ($2 ~ /^libpython3\.[0-9]+/ ||
+        $2 ~ /^python3(\.[0-9]+)?(-minimal)?(:[^ ]+)?$/) {print $2}')
+    if [[ -n "${system_python_packages}" ]]; then
         echo
         echo "ERROR! System python is installed by one of the previous steps"
         echo
-        echo "Please make sure that no python packages are installed by default. Displaying the reason why libpython is installed:"
+        echo "Please make sure that no python packages are installed by default. Displaying the reason why system Python is installed:"
         echo
         apt-get install -yqq aptitude >/dev/null
-        aptitude why "$(dpkg -l | grep -E '^ii  libpython3\.[0-9]+' | head -1 | awk '{print $2}')"
+        aptitude why "${system_python_packages%%$'\n'*}"
         echo
         exit 1
     else
