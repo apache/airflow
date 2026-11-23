@@ -1046,11 +1046,18 @@ def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
         requirements = str(Path(work_dir) / "requirements.txt")
         venv = Path(work_dir) / "venv"
         test_python = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
-        # The workspace resolver may reject an interpreter that Airflow CTL itself supports.
         run_command(
-            ["uv", "export", "--package", "apache-airflow-ctl", "--output-file", requirements, "--quiet"],
+            [
+                "uv",
+                "export",
+                "--frozen",
+                "--package",
+                "apache-airflow-ctl",
+                "--output-file",
+                requirements,
+                "--quiet",
+            ],
             cwd=AIRFLOW_ROOT_PATH,
-            env={"UV_PYTHON": ""},
         )
         run_command(["uv", "venv", "--no-project", "--python", python, str(venv)])
         run_command(

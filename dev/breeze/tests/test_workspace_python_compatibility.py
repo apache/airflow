@@ -31,7 +31,9 @@ from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 
 @pytest.fixture
-def strict_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, Path]:
+def workspace_with_excluded_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, str, Path]:
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is required for the workspace compatibility test")
@@ -42,15 +44,12 @@ def strict_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[P
     for variable in ("UV_NO_SYNC", "UV_LOCKED", "UV_FROZEN", "UV_PYTHON", "VIRTUAL_ENV"):
         monkeypatch.delenv(variable, raising=False)
 
-    interpreters = []
-    for request in ("3.14", ">=3.11,<3.14"):
-        result = subprocess.run(
-            [uv, "python", "find", "--no-project", request], capture_output=True, text=True, check=False
-        )
-        if result.returncode != 0:
-            pytest.skip(f"Install Python {request} to exercise workspace interpreter selection")
-        interpreters.append(Path(result.stdout.strip()).resolve())
-    target_python, resolver_python = interpreters
+    result = subprocess.run(
+        [uv, "python", "find", "--no-project", "3.14"], capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        pytest.skip("Install Python 3.14 to exercise workspace interpreter selection")
+    target_python = Path(result.stdout.strip()).resolve()
 
     wheel_path = tmp_path / "pytest-1.0-py3-none-any.whl"
     with ZipFile(wheel_path, "w") as wheel:
@@ -64,8 +63,9 @@ def strict_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[P
     workspace = tmp_path / "workspace"
     for package in ("ctl", "provider"):
         (workspace / package).mkdir(parents=True)
+    # Match Airflow's root metadata so uv can lock with the image interpreter despite the provider exclusion.
     (workspace / "pyproject.toml").write_text(
-        '[project]\nname = "fixture-root"\nversion = "1.0"\nrequires-python = ">=3.11,!=3.15.*"\n'
+        '[project]\nname = "fixture-root"\nversion = "1.0"\nrequires-python = ">=3.11,!=3.15"\n'
         '[tool.uv.workspace]\nmembers = ["ctl", "provider"]\n[dependency-groups]\nci-image = []\n'
     )
     (workspace / "ctl" / "pyproject.toml").write_text(
@@ -76,13 +76,19 @@ def strict_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[P
         '[project]\nname = "apache-airflow-providers-fixture"\nversion = "1.0"\n'
         'requires-python = ">=3.11,!=3.14.*"\n'
     )
-    subprocess.run([uv, "lock", "--python", str(resolver_python)], cwd=workspace, check=True)
+    subprocess.run([uv, "lock", "--python", str(target_python)], cwd=workspace, check=True)
     monkeypatch.setenv("UV_PYTHON", str(target_python))
     return workspace, uv, target_python
 
 
-def test_airflow_ctl_tests_uses_target_in_a_strict_workspace(strict_workspace, monkeypatch, capfd):
-    workspace, _, _ = strict_workspace
+def test_airflow_ctl_tests_exports_a_stale_lock_without_relocking(
+    workspace_with_excluded_provider, monkeypatch, capfd
+):
+    workspace, _, _ = workspace_with_excluded_provider
+    manifest = workspace / "pyproject.toml"
+    manifest.write_text(manifest.read_text().replace("!=3.15", "!=3.15.*"))
+    lock = workspace / "uv.lock"
+    original_lock = lock.read_bytes()
     monkeypatch.setattr(testing_commands, "AIRFLOW_ROOT_PATH", workspace)
     monkeypatch.setattr(testing_commands, "AIRFLOW_CTL_ROOT_PATH", workspace / "ctl")
 
@@ -91,11 +97,12 @@ def test_airflow_ctl_tests_uses_target_in_a_strict_workspace(strict_workspace, m
     stdout, stderr = capfd.readouterr()
     assert result.exit_code == 0, (result.output, stderr)
     assert "pytest fixture on (3, 14)" in stdout
+    assert lock.read_bytes() == original_lock
 
 
 @pytest.mark.parametrize("upgrade", (False, True))
-def test_filtered_image_resolves_for_a_strict_workspace(strict_workspace, tmp_path, monkeypatch, upgrade):
-    workspace, uv, target_python = strict_workspace
+def test_filtered_image_uses_its_own_python(workspace_with_excluded_provider, tmp_path, monkeypatch, upgrade):
+    workspace, uv, target_python = workspace_with_excluded_provider
     image_scripts = AIRFLOW_ROOT_PATH / "scripts" / "docker"
     installer = tmp_path / "install.sh"
     installer.write_text(
@@ -112,6 +119,7 @@ def test_filtered_image_resolves_for_a_strict_workspace(strict_workspace, tmp_pa
     uv_wrapper.write_text(
         "#!/usr/bin/env bash\n"
         'if [[ "$1" == "pip" ]]; then printf "%s\\n" "$*"; exit 0; fi\n'
+        'if [[ "$1" == "lock" || "$1" == "export" ]]; then printf "%s\\n" "$*"; fi\n'
         f'exec {shlex.quote(uv)} "$@"\n'
     )
     uv_wrapper.chmod(0o755)
@@ -131,7 +139,14 @@ def test_filtered_image_resolves_for_a_strict_workspace(strict_workspace, tmp_pa
     )
 
     assert result.returncode == 0, result.stderr
-    installs = [line for line in result.stdout.splitlines() if line.startswith("pip ")]
+    lock, export, *installs = [
+        line for line in result.stdout.splitlines() if line.startswith(("lock ", "export ", "pip "))
+    ]
+    assert lock.startswith("lock ")
+    assert f"--python {tmp_path / 'python3'}" in lock
+    assert export.startswith("export --frozen ")
+    for command in (lock, export):
+        assert "--no-python-downloads --no-managed-python" in command
     assert len(installs) == 3
     assert all(f"--python {tmp_path / 'python3'}" in line for line in installs)
     assert not any("/provider" in line for line in installs)

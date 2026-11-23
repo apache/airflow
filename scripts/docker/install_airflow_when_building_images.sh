@@ -76,7 +76,8 @@ function prepare_filtered_install_set() {
     for kept_package in "${kept_packages[@]}"; do
         package_args+=(--package "${kept_package}")
     done
-    uv export --frozen "${package_args[@]}" --group ci-image --no-emit-workspace \
+    uv export --frozen --no-python-downloads --no-managed-python \
+        "${package_args[@]}" --group ci-image --no-emit-workspace \
         --output-file "${work_dir}/requirements.txt"
 }
 
@@ -111,8 +112,7 @@ function install_workspace_without_excluded_providers() (
     echo
     if [[ ${allow_relock} == "allow-relock" ]]; then
         set -x
-        # uv may need a different interpreter for the workspace than for the filtered install.
-        UV_PYTHON= uv lock --check || lock_status=$?
+        uv lock --check --python "${python_bin}" --no-python-downloads --no-managed-python || lock_status=$?
         set +x
     fi
     # uv lock --check exits 1 for a lock that does not match the manifests and 2 when it cannot check at
@@ -136,7 +136,7 @@ function install_workspace_without_excluded_providers() (
         echo "${COLOR_BLUE}Falling back to re-resolving dependencies (uv lock, then filtered install).${COLOR_RESET}"
         echo
         set -x
-        UV_PYTHON= uv lock
+        uv lock --python "${python_bin}" --no-python-downloads --no-managed-python
         set +x
     fi
     set -x
@@ -192,7 +192,7 @@ function install_from_sources() {
         echo
         if has_providers_excluded_for_python; then
             set -x
-            UV_PYTHON= uv lock --resolution highest
+            uv lock --resolution highest --python "$(command -v python3)" --no-python-downloads --no-managed-python
             set +x
             install_workspace_without_excluded_providers
             return

@@ -394,9 +394,14 @@ def test_frozen_filtered_install_relocks_a_stale_lock_only_when_fallback_is_allo
         check=False,
     )
 
-    commands = [entry[:2] if entry[0] == "uv" else entry[:1] for entry in _read_commands(log)]
+    entries = _read_commands(log)
+    commands = [entry[:2] if entry[0] == "uv" else entry[:1] for entry in entries]
     assert commands[0] == ["uv", "lock"]
-    assert _read_commands(log)[0][2] == "--check"
+    assert entries[0][2] == "--check"
+    for entry in entries:
+        if entry[:2] == ["uv", "lock"]:
+            assert entry[entry.index("--python") + 1] == str(bin_dir / "python3")
+            assert {"--no-python-downloads", "--no-managed-python"} <= set(entry)
     if check_exit == 0:
         assert result.returncode == 0, result.stderr
         assert commands[1:] == [["python3"], ["uv", "export"], ["uv", "pip"], ["uv", "pip"], ["uv", "pip"]]
@@ -411,7 +416,7 @@ def test_frozen_filtered_install_relocks_a_stale_lock_only_when_fallback_is_allo
             ["uv", "pip"],
             ["uv", "pip"],
         ]
-        assert "--check" not in _read_commands(log)[1]
+        assert "--check" not in entries[1]
     else:
         # Nothing is re-locked, exported or installed, and the check's own status survives.
         assert result.returncode == check_exit
