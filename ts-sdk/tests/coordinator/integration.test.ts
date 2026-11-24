@@ -185,7 +185,13 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
     commAddr: `127.0.0.1:${comm.port}`,
     logsAddr: `127.0.0.1:${logs.port}`,
     argv: [],
-    exitProcess: (code) => exitCodes.push(code),
+    exitProcess: (code): never => {
+      exitCodes.push(code);
+      throw new Error(`exit ${code}`);
+    },
+  }).catch((err: unknown) => {
+    // The stubbed exit, which ends the run as the real one ends the process.
+    if (exitCodes.length === 0) throw err;
   });
 
   const [commSock, logsSock] = await Promise.all([commAccept, logsAccept]);
@@ -2032,7 +2038,7 @@ describe("coordinator runtime integration", () => {
       expect(ran).toBe(false);
       expect(result.firstResponse!.body).toMatchObject({
         type: "RetryTask",
-        retry_reason: "Task timed out after -1 seconds",
+        retry_reason: "Task not run: its execution timeout is negative (-1 seconds)",
       });
     });
 
@@ -2082,8 +2088,7 @@ describe("coordinator runtime integration", () => {
 
     it("reports the timeout at once when the supervisor's SIGTERM comes during cleanup", async () => {
       testDag.task("ignores_signal", async () => {
-        // Past the timeout, as the supervisor's deadline would be, but long before
-        // the runtime's own cleanup wait would end.
+        // Past the timeout, as the supervisor's SIGTERM is.
         setTimeout(() => process.emit("SIGTERM"), 100);
         await new Promise((resolve) => setTimeout(resolve, 60_000).unref());
       })();
@@ -2100,8 +2105,24 @@ describe("coordinator runtime integration", () => {
       expect(result.firstResponse!.body).toMatchObject({
         type: "RetryTask",
         retry_reason: "Task timed out after 0.05 seconds",
-      }); // The handler is still waiting, but the process does not wait for it.
+      });
+      // The handler is still waiting, but the process does not wait for it.
       expect(result.exitCodes).toEqual([0]);
+    });
+
+    it("exits non-zero after a timeout whose outcome cannot be sent", async () => {
+      vi.spyOn(CommChannel.prototype, "sendResponse").mockRejectedValue(
+        new Error("Comm channel closed"),
+      );
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse).toBeNull();
+      // The supervisor reads exit 0 without an outcome as success.
+      expect(result.exitCodes).toEqual([1]);
     });
 
     it("keeps reporting SIGTERM, not a timeout, when Airflow stops the task first", async () => {

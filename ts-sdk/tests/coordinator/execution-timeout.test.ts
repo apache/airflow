@@ -19,10 +19,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  createExecutionTimeout,
-  executionTimeoutOf,
-} from "../../src/coordinator/execution-timeout.js";
+import { createExecutionTimeout } from "../../src/coordinator/execution-timeout.js";
 import { TaskTimeoutError } from "../../src/sdk/task.js";
 
 /** A task that waits on `signal` and settles the way `onAbort` says. */
@@ -38,47 +35,89 @@ function untilAborted<T>(signal: AbortSignal, onAbort: () => T): Promise<T> {
   });
 }
 
-function timeoutOf(seconds: number, stopWaiting: AbortSignal = new AbortController().signal) {
-  return createExecutionTimeout(seconds, stopWaiting);
+function timeoutOf(
+  seconds: number | null | undefined,
+  stop: AbortSignal = new AbortController().signal,
+  tellSupervisor: (seconds: number) => Promise<void> = async () => {},
+) {
+  return createExecutionTimeout({ execution_timeout: seconds }, stop, tellSupervisor);
 }
-
-describe("executionTimeoutOf", () => {
-  it("reads no timeout from an absent, null or zero value", () => {
-    expect(executionTimeoutOf({})).toBeNull();
-    expect(executionTimeoutOf({ execution_timeout: null })).toBeNull();
-    expect(executionTimeoutOf({ execution_timeout: 0 })).toBeNull();
-  });
-
-  it("keeps a positive or negative timeout", () => {
-    expect(executionTimeoutOf({ execution_timeout: 2.5 })).toBe(2.5);
-    expect(executionTimeoutOf({ execution_timeout: -1 })).toBe(-1);
-  });
-});
 
 describe("createExecutionTimeout", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
+  it.each([undefined, null, 0])("runs the task under no timeout for %s", async (seconds) => {
+    const airflowStop = new AbortController();
+    const tellSupervisor = vi.fn(async () => {});
+    const timeout = timeoutOf(seconds, airflowStop.signal, tellSupervisor);
+
+    await expect(timeout.run(async () => 42)).resolves.toBe(42);
+    expect(tellSupervisor).not.toHaveBeenCalled();
+    expect(timeout.timedOut).toBe(false);
+    airflowStop.abort();
+    expect(timeout.signal.aborted).toBe(true);
+    expect(timeout.timedOut).toBe(false);
+  });
+
+  it("tells the supervisor the timeout before starting the task", async () => {
+    const calls: string[] = [];
+    const timeout = timeoutOf(2.5, undefined, async (seconds) => {
+      calls.push(`supervisor ${seconds}`);
+    });
+
+    await timeout.run(async () => calls.push("task"));
+    expect(calls).toEqual(["supervisor 2.5", "task"]);
+  });
+
+  it("fails a negative timeout without starting the task", async () => {
+    const tellSupervisor = vi.fn(async () => {});
+    const start = vi.fn(async () => {});
+    const timeout = timeoutOf(-1, undefined, tellSupervisor);
+
+    await expect(timeout.run(start)).rejects.toThrow(
+      "Task not run: its execution timeout is negative (-1 seconds)",
+    );
+    expect(start).not.toHaveBeenCalled();
+    expect(tellSupervisor).not.toHaveBeenCalled();
+    expect(timeout.timedOut).toBe(false);
+  });
+
+  it("is not timed out when Airflow stops the task first", async () => {
+    const airflowStop = new AbortController();
+    const timeout = timeoutOf(5, airflowStop.signal);
+
+    const outcome = timeout.run(() =>
+      untilAborted(timeout.signal, () => {
+        throw timeout.signal.reason as Error;
+      }),
+    );
+    setTimeout(() => airflowStop.abort(new Error("Task aborted by SIGTERM")), 10);
+
+    await expect(outcome).rejects.toThrow("Task aborted by SIGTERM");
+    expect(timeout.timedOut).toBe(false);
+  });
+
   it("returns what the task returns when it finishes in time", async () => {
     const timeout = timeoutOf(5);
 
-    await expect(timeout.wait(Promise.resolve(42))).resolves.toBe(42);
-    expect(timeout.signal.aborted).toBe(false);
+    await expect(timeout.run(async () => 42)).resolves.toBe(42);
+    expect(timeout.timedOut).toBe(false);
   });
 
   it("passes the task's own failure through", async () => {
     const timeout = timeoutOf(5);
 
-    await expect(timeout.wait(Promise.reject(new Error("boom")))).rejects.toThrow("boom");
-    expect(timeout.signal.aborted).toBe(false);
+    await expect(timeout.run(() => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
+    expect(timeout.timedOut).toBe(false);
   });
 
   it("aborts with TaskTimeoutError at the timeout and fails once the task has cleaned up", async () => {
     const timeout = timeoutOf(0.05);
     let cleanedUp = false;
 
-    const outcome = timeout.wait(
+    const outcome = timeout.run(() =>
       untilAborted(timeout.signal, () => {
         cleanedUp = true;
         throw timeout.signal.reason as Error;
@@ -95,7 +134,7 @@ describe("createExecutionTimeout", () => {
   it("fails with the timeout even when the task returns after being aborted", async () => {
     const timeout = timeoutOf(0.05);
 
-    const outcome = timeout.wait(untilAborted(timeout.signal, () => "done anyway"));
+    const outcome = timeout.run(() => untilAborted(timeout.signal, () => "done anyway"));
 
     await expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
   });
@@ -105,7 +144,7 @@ describe("createExecutionTimeout", () => {
     const timeout = timeoutOf(0.05, airflowStop.signal);
     let settled = false;
 
-    const outcome = timeout.wait(new Promise<never>(() => {}));
+    const outcome = timeout.run(() => new Promise<never>(() => {}));
     void outcome.catch(() => (settled = true));
     await sleep(300);
     expect(timeout.signal.aborted).toBe(true);
@@ -120,7 +159,7 @@ describe("createExecutionTimeout", () => {
     const timeout = timeoutOf(0.05, airflowStop.signal);
     const started = Date.now();
 
-    const outcome = timeout.wait(sleep(10_000));
+    const outcome = timeout.run(() => sleep(10_000));
     setTimeout(() => airflowStop.abort(new Error("Task aborted by SIGTERM")), 100);
 
     await expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
@@ -133,7 +172,7 @@ describe("createExecutionTimeout", () => {
     const airflowStop = new AbortController();
     const timeout = timeoutOf(timeoutMs / 1000, airflowStop.signal);
 
-    const outcome = timeout.wait(new Promise<never>(() => {}));
+    const outcome = timeout.run(() => new Promise<never>(() => {}));
     const failed = expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
     await vi.advanceTimersByTimeAsync(timeoutMs - 1);
     expect(timeout.signal.aborted).toBe(false);

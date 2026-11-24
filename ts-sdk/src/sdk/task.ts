@@ -62,7 +62,11 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
  */
 export class TaskTimeoutError extends Error {
   constructor(public readonly timeoutSeconds: number) {
-    super(`Task timed out after ${timeoutSeconds} seconds`);
+    super(
+      timeoutSeconds < 0
+        ? `Task not run: its execution timeout is negative (${timeoutSeconds} seconds)`
+        : `Task timed out after ${timeoutSeconds} seconds`,
+    );
     this.name = "TaskTimeoutError";
   }
 }
