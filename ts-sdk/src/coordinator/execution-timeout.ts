@@ -27,84 +27,113 @@ import { TaskTimeoutError } from "../sdk/task.js";
 // timeout re-arms the timer in steps of at most this.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-// What the timer resolves with: no value a task returns can equal it.
 const TIMED_OUT = Symbol("timed out");
 
-/**
- * The task's timeout in seconds, from its run context, or `null` when it has
- * none: unset and `0` both mean no timeout.
- */
-export function executionTimeoutOf(tiContext: {
-  execution_timeout?: number | null;
-}): number | null {
-  const seconds = tiContext.execution_timeout;
-  return seconds === undefined || seconds === null || seconds === 0 ? null : seconds;
-}
-
-/** One task's execution timeout: the signal it aborts, and the wait that enforces it. */
+/** Runs one task's work under its `execution_timeout`, or under none. */
 export interface ExecutionTimeout {
-  /** The timeout in seconds. A negative one has already passed. */
-  readonly seconds: number;
-  /** Aborted with a {@link TaskTimeoutError} when the timeout passes. */
+  /** What the task's signal is: aborted when Airflow stops the task or its timeout passes. */
   readonly signal: AbortSignal;
+  /** Whether the timeout passed while the task was running. */
+  readonly timedOut: boolean;
   /**
-   * Wait for the task, which is already running; the timeout counts from here.
+   * Start the task's work and wait for it; the timeout counts from here.
    *
-   * At the timeout {@link signal} is aborted, so a task passing it to its work
-   * stops there. The task then has until the supervisor's SIGTERM, which comes
-   * `killed_task_cleanup_time` after the timeout, to finish; what it returns or
-   * throws by then is ignored, so a task that times out never succeeds. At the
-   * SIGTERM the timeout is reported, and the runtime then ends the process.
+   * At the timeout {@link signal} is aborted with a {@link TaskTimeoutError}, so a
+   * task passing it to its work stops there. The task then has until the
+   * supervisor's SIGTERM, which comes `killed_task_cleanup_time` after the timeout,
+   * to finish; what it returns or throws by then is ignored, so a task that times
+   * out never succeeds. At the SIGTERM the timeout is reported, and the runtime
+   * then ends the process.
    */
-  wait<T>(running: Promise<T>): Promise<T>;
+  run<T>(start: () => Promise<T>): Promise<T>;
 }
 
 /**
- * `stopWaiting` ends the wait after the timeout: the runtime's signal, which the
- * supervisor's SIGTERM aborts. `SetExecutionTimeout` starts the supervisor's
- * deadline when this timeout starts, so the SIGTERM comes exactly
- * `killed_task_cleanup_time` after it, the cleanup time a Python task gets.
+ * The timeout of the task with this run context. Unset and `0` both mean none.
+ *
+ * `stop` is the runtime's signal, which the supervisor's SIGTERM aborts.
+ * `tellSupervisor` starts the supervisor's deadline together with this one, so
+ * its SIGTERM comes exactly `killed_task_cleanup_time` after the timeout, the
+ * cleanup time a Python task gets.
  */
 export function createExecutionTimeout(
-  seconds: number,
-  stopWaiting: AbortSignal,
+  tiContext: { execution_timeout?: number | null },
+  stop: AbortSignal,
+  tellSupervisor: (seconds: number) => Promise<void>,
 ): ExecutionTimeout {
-  const controller = new AbortController();
-  return {
-    seconds,
-    signal: controller.signal,
-    async wait<T>(running: Promise<T>): Promise<T> {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<typeof TIMED_OUT>((resolve) => {
-        const arm = (leftMs: number) => {
-          timer =
-            leftMs > MAX_TIMER_MS
-              ? setTimeout(() => arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
-              : setTimeout(() => resolve(TIMED_OUT), leftMs);
-        };
-        arm(seconds * 1000);
-      });
-      let first: T | typeof TIMED_OUT;
-      try {
-        first = await Promise.race([running, timedOut]);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (first !== TIMED_OUT) return first;
+  const seconds = tiContext.execution_timeout;
+  return seconds ? new EnforcedTimeout(seconds, stop, tellSupervisor) : new NoTimeout(stop);
+}
 
-      const error = new TaskTimeoutError(seconds);
-      controller.abort(error);
-      // Until the task finishes or the supervisor's SIGTERM arrives.
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          stopWaiting.removeEventListener("abort", done);
-          resolve();
-        };
-        stopWaiting.addEventListener("abort", done);
-        if (stopWaiting.aborted) done();
-        running.then(done, done);
-      });
-      throw error;
-    },
-  };
+class NoTimeout implements ExecutionTimeout {
+  readonly timedOut = false;
+
+  constructor(readonly signal: AbortSignal) {}
+
+  run<T>(start: () => Promise<T>): Promise<T> {
+    return start();
+  }
+}
+
+class EnforcedTimeout implements ExecutionTimeout {
+  readonly signal: AbortSignal;
+  private readonly controller = new AbortController();
+
+  constructor(
+    private readonly seconds: number,
+    private readonly stop: AbortSignal,
+    private readonly tellSupervisor: (seconds: number) => Promise<void>,
+  ) {
+    this.signal = AbortSignal.any([stop, this.controller.signal]);
+  }
+
+  get timedOut(): boolean {
+    return this.controller.signal.aborted;
+  }
+
+  async run<T>(start: () => Promise<T>): Promise<T> {
+    if (this.seconds < 0) throw new TaskTimeoutError(this.seconds);
+    // Last thing before the work starts, so both deadlines count from the same moment.
+    await this.tellSupervisor(this.seconds);
+    const running = start();
+
+    const first = await this.raceTimer(running);
+    if (first !== TIMED_OUT) return first;
+
+    const error = new TaskTimeoutError(this.seconds);
+    this.controller.abort(error);
+    await this.finishedOrStopped(running);
+    throw error;
+  }
+
+  private async raceTimer<T>(running: Promise<T>): Promise<T | typeof TIMED_OUT> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<typeof TIMED_OUT>((resolve) => {
+      const arm = (leftMs: number) => {
+        timer =
+          leftMs > MAX_TIMER_MS
+            ? setTimeout(() => arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
+            : setTimeout(() => resolve(TIMED_OUT), leftMs);
+      };
+      arm(this.seconds * 1000);
+    });
+    try {
+      return await Promise.race([running, timeUp]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Wait until the task finishes or the supervisor's SIGTERM arrives. */
+  private finishedOrStopped(running: Promise<unknown>): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.stop.removeEventListener("abort", done);
+        resolve();
+      };
+      this.stop.addEventListener("abort", done);
+      if (this.stop.aborted) done();
+      running.then(done, done);
+    });
+  }
 }
