@@ -502,8 +502,7 @@ export function createCoordinatorClient(
       const msg: SetXCom = {
         type: "SetXCom",
         ...target,
-        // Awaited only for a sequence, so a push without one leaves before the next call does.
-        value: holdsXComSequence(client, opts.value)
+        value: holdsXComSequence(opts.value)
           ? ((await materializeXComSequences(opts.value)) as JsonValue)
           : opts.value,
         map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
