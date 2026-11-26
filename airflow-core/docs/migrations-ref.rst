@@ -39,7 +39,9 @@ Here's the list of all the Database Migrations that are executed via when you ru
 +-------------------------+------------------+-------------------+--------------------------------------------------------------+
 | Revision ID             | Revises ID       | Airflow Version   | Description                                                  |
 +=========================+==================+===================+==============================================================+
-| ``f9520b8eed39`` (head) | ``1d032b08a6d1`` | ``3.5.0``         | Store callback deadlines and index waiting and expired       |
+| ``b54a81cd79e2`` (head) | ``f9520b8eed39`` | ``3.5.0``         | Link executor callbacks to their Dag runs.                   |
++-------------------------+------------------+-------------------+--------------------------------------------------------------+
+| ``f9520b8eed39``        | ``1d032b08a6d1`` | ``3.5.0``         | Store callback deadlines and index waiting and expired       |
 |                         |                  |                   | callbacks.                                                   |
 +-------------------------+------------------+-------------------+--------------------------------------------------------------+
 | ``1d032b08a6d1``        | ``000829a451e8`` | ``3.5.0``         | Drop the ti_heartbeat index from task_instance.              |
