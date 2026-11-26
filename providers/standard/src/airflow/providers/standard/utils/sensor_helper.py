@@ -25,6 +25,7 @@ from airflow.models import DagRun, TaskInstance
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.version_compat import AIRFLOW_V_3_0_PLUS
 from airflow.utils.session import NEW_SESSION, provide_session
+from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -140,6 +141,67 @@ def _get_external_task_group_task_ids(
     # returning default task_id as group_id itself, this will avoid any failure in case of
     # 'check_existence=False' and will fail on timeout
     return [(external_task_group_id, -1)]
+
+
+def _task_id_of_state_key(key: str, task_ids: Collection[str]) -> str | None:
+    """
+    Return which of ``task_ids`` a key of ``get_task_states`` belongs to, or None.
+
+    The key is ``<task_id>`` for an unmapped task and ``<task_id>_<map_index>`` for each instance of a
+    mapped task.
+    """
+    if key in task_ids:
+        return key
+    task_id, separator, map_index = key.rpartition("_")
+    if separator and map_index.isdigit() and task_id in task_ids:
+        return task_id
+    return None
+
+
+def _count_runs_by_task_states(
+    run_id_task_state_map: dict[str, dict[str, Any]],
+    task_ids: Collection[str],
+    states: Collection[str] | None,
+    *,
+    any_instance: bool,
+) -> int:
+    """
+    Count the runs whose task instances of ``task_ids`` match ``states``, mapped tasks included.
+
+    Counting task instances and dividing by ``len(task_ids)`` does not work for mapped tasks: each map
+    index is a task instance, so the map indexes of one task could stand in for another task, and a mapped
+    task alone would never reach the expected count.
+
+    :param states: states to match; None matches any state, like ``get_ti_count`` without a state filter.
+    :param any_instance: count a run if any of its task instances is in ``states`` (for failed and skipped
+        states); otherwise only if every task has task instances and all of them are in ``states``. Map
+        indexes left over from a longer expansion are ``removed`` when a mapped task is rerun with fewer
+        items; the run itself ignores them, so they are ignored here too, unless ``states`` has ``removed``.
+    """
+    wanted_states = None if states is None else set(states)
+
+    def matches(state: Any) -> bool:
+        return wanted_states is None or state in wanted_states
+
+    def is_done(task_states: list[Any]) -> bool:
+        current = [state for state in task_states if state != TaskInstanceState.REMOVED or matches(state)]
+        return bool(current) and all(matches(state) for state in current)
+
+    count = 0
+    for task_states in run_id_task_state_map.values():
+        states_by_task: dict[str, list[Any]] = {}
+        for key, state in task_states.items():
+            task_id = _task_id_of_state_key(key, task_ids)
+            if task_id is not None:
+                states_by_task.setdefault(task_id, []).append(state)
+        if any_instance:
+            matched = any(
+                matches(state) for task_states_ in states_by_task.values() for state in task_states_
+            )
+        else:
+            matched = all(is_done(states_by_task.get(task_id, [])) for task_id in task_ids)
+        count += int(matched)
+    return count
 
 
 def _get_count_by_matched_states(
