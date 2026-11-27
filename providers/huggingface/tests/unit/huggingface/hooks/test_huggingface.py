@@ -265,9 +265,9 @@ def test_find_commit_by_marker_scans_pull_request_refs_when_requested():
 
 
 @pytest.mark.asyncio
-async def test_aget_token_falls_back_to_ambient_for_default_connection(monkeypatch, mocker):
-    monkeypatch.setenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", '{"conn_type":"huggingface"}')
-    hook = HuggingFaceHook(None)
+async def test_aget_token_falls_back_to_ambient_for_default_connection(monkeypatch):
+    monkeypatch.delenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", raising=False)
+    hook = HuggingFaceHook()
 
     assert await hook._aget_token() is None
 
