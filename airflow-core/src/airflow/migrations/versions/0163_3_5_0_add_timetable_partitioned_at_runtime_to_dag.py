@@ -21,7 +21,7 @@ Add timetable_partitioned_at_runtime to dag.
 
 Revision ID: b8f1c0a4d276
 Revises: 1d032b08a6d1
-Create Date: 2026-11-02 12:00:00.000000
+Create Date: 2026-12-16 12:00:00.000000
 
 """
 
