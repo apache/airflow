@@ -64,94 +64,16 @@ apache-airflow-providers-apache-cassandra = false
 apache-airflow-providers-apache-drill = false
 apache-airflow-providers-apache-druid = false
 apache-airflow-providers-apache-flink = false
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> 87c4d1f683 (Apply Markdown example links during doctree resolution)
 apache-airflow-providers-apache-hdfs = false
 apache-airflow-providers-apache-hive = false
 apache-airflow-providers-apache-iceberg = false
 apache-airflow-providers-apache-impala = false
-<<<<<<< HEAD
 apache-airflow-providers-apache-kafka = false
 apache-airflow-providers-apache-kylin = false
 apache-airflow-providers-apache-livy = false
 apache-airflow-providers-apache-pig = false
 apache-airflow-providers-apache-pinot = false
 apache-airflow-providers-apache-polaris = false
-apache-airflow-providers-apache-spark = false
-apache-airflow-providers-apache-tinkerpop = false
-apache-airflow-providers-apprise = false
-apache-airflow-providers-arangodb = false
-apache-airflow-providers-asana = false
-apache-airflow-providers-atlassian-jira = false
-apache-airflow-providers-celery = false
-apache-airflow-providers-clickhousedb = false
-apache-airflow-providers-cloudant = false
-=======
->>>>>>> fc119c7bdf (Add tests and Markdown redirect coverage for LLM docs)
-apache-airflow-providers-cncf-kubernetes = false
-apache-airflow-providers-cohere = false
-apache-airflow-providers-common-ai = false
-apache-airflow-providers-common-compat = false
-apache-airflow-providers-common-dataquality = false
-apache-airflow-providers-common-io = false
-apache-airflow-providers-common-messaging = false
-apache-airflow-providers-common-sql = false
-apache-airflow-providers-databricks = false
-apache-airflow-providers-datadog = false
-apache-airflow-providers-dbt-cloud = false
-apache-airflow-providers-dingding = false
-apache-airflow-providers-discord = false
-apache-airflow-providers-docker = false
-apache-airflow-providers-duckdb = false
-apache-airflow-providers-edge3 = false
-apache-airflow-providers-elasticsearch = false
-apache-airflow-providers-exasol = false
-apache-airflow-providers-fab = false
-apache-airflow-providers-facebook = false
-apache-airflow-providers-ftp = false
-apache-airflow-providers-git = false
-apache-airflow-providers-github = false
-apache-airflow-providers-google = false
-apache-airflow-providers-grpc = false
-apache-airflow-providers-hashicorp = false
-apache-airflow-providers-http = false
-apache-airflow-providers-huggingface = false
-apache-airflow-providers-ibm-db2 = false
-apache-airflow-providers-ibm-mq = false
-apache-airflow-providers-imap = false
-apache-airflow-providers-influxdb = false
-apache-airflow-providers-informatica = false
-apache-airflow-providers-jdbc = false
-apache-airflow-providers-jenkins = false
-apache-airflow-providers-keycloak = false
-apache-airflow-providers-microsoft-azure = false
-apache-airflow-providers-microsoft-mssql = false
-apache-airflow-providers-microsoft-psrp = false
-apache-airflow-providers-microsoft-winrm = false
-apache-airflow-providers-modal = false
-apache-airflow-providers-mongo = false
-apache-airflow-providers-mysql = false
-apache-airflow-providers-neo4j = false
-apache-airflow-providers-odbc = false
-apache-airflow-providers-openai = false
-apache-airflow-providers-openfaas = false
-apache-airflow-providers-openlineage = false
-apache-airflow-providers-opensearch = false
-apache-airflow-providers-opsgenie = false
-apache-airflow-providers-apache-livy = false
-apache-airflow-core = false
-apache-airflow-providers-hashicorp = false
-apache-airflow-providers-pagerduty = false
-apache-airflow-providers-datadog = false
-=======
->>>>>>> 87c4d1f683 (Apply Markdown example links during doctree resolution)
-apache-airflow-providers-apache-kafka = false
-apache-airflow-providers-apache-kylin = false
-apache-airflow-providers-apache-livy = false
-apache-airflow-providers-apache-pig = false
-apache-airflow-providers-apache-pinot = false
 apache-airflow-providers-apache-spark = false
 apache-airflow-providers-apache-tinkerpop = false
 apache-airflow-providers-apprise = false
@@ -24612,18 +24534,8 @@ resolution-markers = [
     "(python_full_version < '3.11.3' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.11.3' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
 dependencies = [
-<<<<<<< HEAD
-<<<<<<< HEAD
     { name = "snowflake-connector-python", version = "4.8.1", source = { registry = "https://pypi.org/simple" } },
     { name = "sqlalchemy", version = "2.0.57", source = { registry = "https://pypi.org/simple" } },
->>>>>>> fc119c7bdf (Add tests and Markdown redirect coverage for LLM docs)
-=======
-    { name = "snowflake-connector-python", version = "4.8.0", source = { registry = "https://pypi.org/simple" } },
-=======
-    { name = "snowflake-connector-python", version = "4.8.1", source = { registry = "https://pypi.org/simple" } },
->>>>>>> 87c4d1f683 (Apply Markdown example links during doctree resolution)
-    { name = "sqlalchemy" },
->>>>>>> 8c19ab81a5 (Improve LLM documentation build diagnostics and tests)
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f2/0d/94458e9231da61efe076ff8b9d808da9c8e3be39d99eaff8e6fe85f7295e/snowflake_sqlalchemy-1.11.1.tar.gz", hash = "sha256:942b203de0404b79550c4098ca851aee2b0b22f695426b073e58d71772e38d51", size = 252184, upload-time = "2026-09-04T06:51:26.892Z" }
 wheels = [
