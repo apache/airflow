@@ -999,8 +999,9 @@ def get_asset_deadlines(
         .where(DagModel.is_stale.is_(False))
         .with_only_columns(SerializedDagModel.id)
     )
-    alerts = session.scalars(
-        select(DeadlineAlert)
+    alert_rows = session.execute(
+        select(DeadlineAlert, SerializedDagModel.dag_id)
+        .outerjoin(SerializedDagModel, DeadlineAlert.serialized_dag_id == SerializedDagModel.id)
         .where(
             DeadlineAlert.asset_id == asset_id,
             DeadlineAlert.is_retired.is_(False),
@@ -1014,6 +1015,17 @@ def get_asset_deadlines(
     ).all()
 
     return AssetDeadlinesResponse(
-        alerts=[AssetDeadlineAlertResponse.model_validate(a, from_attributes=True) for a in alerts],
+        alerts=[
+            AssetDeadlineAlertResponse(
+                id=a.id,
+                dag_id=dag_id,
+                name=a.name,
+                cron=a.cron,
+                interval=a.interval,
+                is_producer=a.is_producer,
+                created_at=a.created_at,
+            )
+            for a, dag_id in alert_rows
+        ],
         deadlines=[AssetDeadlineInstanceResponse.model_validate(d, from_attributes=True) for d in deadlines],
     )

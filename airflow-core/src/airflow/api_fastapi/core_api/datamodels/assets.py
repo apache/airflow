@@ -346,6 +346,7 @@ class AssetDeadlineAlertResponse(BaseModel):
     """Configured AssetDeadline rule serializer for responses."""
 
     id: UUID
+    dag_id: str | None = None
     name: str | None = None
     cron: str | None = None
     interval: float | None = Field(
@@ -384,7 +385,7 @@ class AssetDeadlineAlertResponse(BaseModel):
             return data
         payload = {
             field_name: getattr(data, field_name)
-            for field_name in ("id", "name", "cron", "interval", "is_producer", "created_at")
+            for field_name in ("id", "dag_id", "name", "cron", "interval", "is_producer", "created_at")
             if hasattr(data, field_name)
         }
         payload["interval_variable_key"] = var_key
