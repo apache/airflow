@@ -51,6 +51,7 @@ export type AssetCollectionResponse = {
  */
 export type AssetDeadlineAlertResponse = {
     id: string;
+    dag_id?: string | null;
     name?: string | null;
     cron?: string | null;
     interval?: {
