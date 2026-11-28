@@ -17,11 +17,13 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
 import logging
 import math
+import os
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -94,7 +96,7 @@ from airflow._shared.observability.traces import (
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
-from airflow.exceptions import RemovedInAirflow4Warning
+from airflow.exceptions import RemovedInAirflow4Warning, TaskInstanceNotFound
 from airflow.executors.workloads import BaseWorkload
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import AssetModel
@@ -178,6 +180,7 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from sqlalchemy.engine import Connection as SAConnection, Engine
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import ORMExecuteState
     from sqlalchemy.sql import Update
     from sqlalchemy.sql.elements import ColumnElement
@@ -2884,6 +2887,49 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         rtif.write(session=session)
         session.flush()
         RenderedTaskInstanceFields.delete_old_records(self.task_id, self.dag_id, session=session)
+
+    @staticmethod
+    async def update_rtif_async(
+        task_instance_id: UUID,
+        task_id: str,
+        dag_id: str,
+        rendered_fields: dict,
+        *,
+        session: AsyncSession,
+    ) -> None:
+        """Persist rendered fields and enforce retention in one transaction."""
+        from airflow.models.renderedtifields import RenderedTaskInstanceFields
+
+        k8s_pod_yaml = None
+
+        if os.environ.get("AIRFLOW_IS_K8S_EXECUTOR_POD"):
+
+            def render_pod():
+                # The synchronous renderer may load ORM relationships,
+                # read template files and invoke pod mutation hooks.
+                # Keep its session entirely within the worker thread.
+                with settings.Session.session_factory() as sync_session:
+                    ti = sync_session.scalar(
+                        select(TaskInstance)
+                        .where(TaskInstance.id == task_instance_id)
+                        .execution_options(include_all_attempts=True)
+                    )
+                    if ti is None:
+                        raise TaskInstanceNotFound(
+                            f"Task instance {task_instance_id} disappeared during pod rendering"
+                        )
+                    return RenderedTaskInstanceFields.render_pod_yaml(ti)
+
+            k8s_pod_yaml = await asyncio.to_thread(render_pod)
+
+        await RenderedTaskInstanceFields.set_for_attempt_async(
+            task_instance_id=task_instance_id,
+            rendered_fields=rendered_fields,
+            k8s_pod_yaml=k8s_pod_yaml,
+            session=session,
+        )
+        await session.flush()
+        await RenderedTaskInstanceFields.delete_old_records_async(task_id, dag_id, session=session)
 
     def update_heartbeat(self):
         with create_session() as session:
