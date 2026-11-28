@@ -107,3 +107,17 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddTaskInstanceArchivedErrorType(VersionChange):
+    """Reject task state store reads from an archived attempt under their own error type."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (enum(ErrorType).didnt_have("TASK_INSTANCE_ARCHIVED"),)
+
+    @convert_response_to_previous_version_for(ErrorResponse)  # type: ignore[arg-type]
+    def report_as_a_generic_error(response: ResponseInfo = None) -> None:  # type: ignore[assignment]
+        """Report the archival as a generic error to a runtime whose version has no type for it."""
+        if response.body.get("error") == ErrorType.TASK_INSTANCE_ARCHIVED.value:
+            response.body["error"] = ErrorType.GENERIC_ERROR.value

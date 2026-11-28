@@ -1937,6 +1937,15 @@ class TestTaskStateStoreAccessor:
         with pytest.raises(AirflowRuntimeError):
             TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).get("some_key")
 
+    def test_get_archived_attempt_raises_instead_of_returning_default(self, mock_supervisor_comms):
+        """An archived attempt's read must fail loudly, not fall back to the default."""
+        mock_supervisor_comms.send.return_value = ErrorResponse(
+            error=ErrorType.TASK_INSTANCE_ARCHIVED, detail={"key": "job_id", "status_code": 410}
+        )
+
+        with pytest.raises(AirflowRuntimeError):
+            TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).get("job_id", default="fresh-submit")
+
     def test_set_none_raises(self, mock_supervisor_comms):
         with pytest.raises(ValueError, match="Cannot set value as None"):
             TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).set("job_id", None)

@@ -140,6 +140,7 @@ class TestGetTaskState:
     def test_archived_attempt_returns_404(
         self, client: TestClient, create_task_instance: CreateTaskInstance, session, method
     ):
+        """Older clients keep the pre-gate 404 response for an archived attempt."""
         ti = create_task_instance(state=TaskInstanceState.RUNNING)
         session.commit()
         old_id = ti.id
@@ -151,7 +152,27 @@ class TestGetTaskState:
         response = getattr(client, method)(_api_url(old_id, "job_id"), **kwargs)
 
         assert response.status_code == 404
-        assert "Task instance" in response.json()["detail"]["message"]
+        assert response.json()["detail"]["reason"] == "not_found"
+        assert "Task Instance not found" in response.json()["detail"]["message"]
+
+    @pytest.mark.parametrize("method", ["get", "put", "delete", "clear"])
+    def test_archived_attempt_returns_410(
+        self, client: TestClient, create_task_instance: CreateTaskInstance, session, method
+    ):
+        """Reads and writes from an archived attempt are rejected like the other TI endpoints."""
+        ti = create_task_instance(state=TaskInstanceState.RUNNING)
+        session.commit()
+        old_id = ti.id
+        ti.prepare_db_for_next_try(session)
+        session.commit()
+        url = _api_url(old_id) if method == "clear" else _api_url(old_id, "job_id")
+        kwargs = {"json": {"value": "stale"}} if method == "put" else {}
+
+        response = getattr(client, "delete" if method == "clear" else method)(url, **kwargs)
+
+        assert response.status_code == 410
+        assert response.json()["detail"]["reason"] == "not_found"
+        assert "moved to the Task Instance History table" in response.json()["detail"]["message"]
 
 
 class TestPutTaskState:
