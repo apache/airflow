@@ -150,6 +150,17 @@ export const $AssetDeadlineAlertResponse = {
             format: 'uuid',
             title: 'Id'
         },
+        dag_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Dag Id'
+        },
         name: {
             anyOf: [
                 {
