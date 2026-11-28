@@ -26,7 +26,6 @@ import zipfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
-from xml.etree import ElementTree
 
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
@@ -107,12 +106,25 @@ def _check_docx_part_sizes(stream: BinaryIO, *, source_hint: str) -> None:
     to 1 GiB (2 GiB on Python 3.14) before it cuts the data at the declared size, so a forged
     size alone would not bound memory.
 
-    A part counts as XML when its content type ends in "xml" or it is a ``.rels`` file, which
-    python-docx parses whatever its content type. Content types are looked up the way
-    python-docx does it, so a part cannot escape the XML limit through its name.
+    A part counts as XML when python-docx parses it: its content type maps to an ``XmlPart``, or
+    it is a ``.rels`` file, which python-docx parses whatever its content type. Other parts, such
+    as SVG images, are kept as bytes. ``[Content_Types].xml`` is read with python-docx's parser
+    and content types are looked up the way python-docx does it, so a part cannot escape the XML
+    limit through its name or an entity.
     """
+    from docx.opc.part import PartFactory, XmlPart
+    from docx.oxml.parser import parse_xml
+
     with zipfile.ZipFile(stream) as zf:
         infos = zf.infolist()
+        for info in infos:
+            # zipfile inflates bzip2 and lzma parts without bounding each read, so a few hundred
+            # bytes can take a gigabyte. Word writes only stored and deflated parts.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError(
+                    f"Cannot load DOCX {source_hint}: part {info.filename!r} uses compression "
+                    f"method {info.compress_type}, but only stored and deflated parts are read."
+                )
         total_bytes = sum(info.file_size for info in infos)
         if total_bytes > _DOCX_MAX_UNCOMPRESSED_BYTES:
             raise _build_docx_size_error(source_hint, "its parts", total_bytes, _DOCX_MAX_UNCOMPRESSED_BYTES)
@@ -122,9 +134,7 @@ def _check_docx_part_sizes(stream: BinaryIO, *, source_hint: str) -> None:
             raise _build_docx_size_error(
                 source_hint, "its XML parts", content_types_info.file_size, _DOCX_MAX_XML_BYTES
             )
-        types = ElementTree.fromstring(
-            b"".join(_iter_docx_part_chunks(zf, content_types_info, source_hint=source_hint))
-        )
+        types = parse_xml(b"".join(_iter_docx_part_chunks(zf, content_types_info, source_hint=source_hint)))
         defaults = {
             e.get("Extension", "").lower(): e.get("ContentType", "")
             for e in types.findall(f"{_CONTENT_TYPES_NS}Default")
@@ -134,11 +144,14 @@ def _check_docx_part_sizes(stream: BinaryIO, *, source_hint: str) -> None:
             for e in types.findall(f"{_CONTENT_TYPES_NS}Override")
         }
 
+        parsed_types = {
+            ct for ct, part_cls in PartFactory.part_type_for.items() if issubclass(part_cls, XmlPart)
+        }
         xml_bytes = 0
         for info in infos:
             name = info.filename.lower()
             content_type = overrides.get(f"/{name}") or defaults.get(posixpath.splitext(name)[1][1:], "")
-            if info is content_types_info or name.endswith(".rels") or content_type.endswith("xml"):
+            if info is content_types_info or name.endswith(".rels") or content_type in parsed_types:
                 xml_bytes += info.file_size
         if xml_bytes > _DOCX_MAX_XML_BYTES:
             raise _build_docx_size_error(source_hint, "its XML parts", xml_bytes, _DOCX_MAX_XML_BYTES)

@@ -369,6 +369,12 @@ _HEADER_OVERRIDE = (
     b'<Override PartName="/word/media/a.png" '
     b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
 )
+_SVG_DEFAULT = b'<Default Extension="svg" ContentType="image/svg+xml"/>'
+# python-docx does not expand entities, so it never sees this Override for the document part.
+_HIDE_DOCUMENT_DOCTYPE = (
+    b'<!DOCTYPE Types [<!ENTITY hide \'<Override PartName="/word/document.xml" '
+    b'ContentType="application/octet-stream"/>\'>]><Types'
+)
 
 
 class TestPdfParser:
@@ -807,8 +813,8 @@ class TestDocxParser:
 
         assert _load_docx_text(_get_docx_bytes(doc)) == "| Outer n1 / n2; n3 / n4 | Right |"
 
-    # The python-docx template already hold about 820 KB of XML, so the limits sit above of it
-    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_XML_BYTES", 1_000_000)
+    # python-docx parses about 360 KB of the XML in its template, so the limits sit above it.
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_XML_BYTES", 500_000)
     @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_UNCOMPRESSED_BYTES", 2_000_000)
     @pytest.mark.parametrize(
         ("build", "match"),
@@ -827,6 +833,31 @@ class TestDocxParser:
                 ),
                 "XML parts total",
                 id="xml-content-type-under-image-name",
+            ),
+            pytest.param(
+                lambda raw: _rewrite_docx_parts(
+                    _edit_docx_part(raw, _CONTENT_TYPES, b"</Types>", _HEADER_OVERRIDE + b"</Types>"),
+                    add={"word/media/A.png": b" " * 300_000},
+                ),
+                "XML parts total",
+                id="override-matched-ignoring-case",
+            ),
+            pytest.param(
+                lambda raw: _edit_docx_part(
+                    _edit_docx_part(
+                        _edit_docx_part(
+                            raw, "word/document.xml", b"<w:body>", b"<w:body>" + b"<w:p/>" * 50_000
+                        ),
+                        _CONTENT_TYPES,
+                        b"<Types",
+                        _HIDE_DOCUMENT_DOCTYPE,
+                    ),
+                    _CONTENT_TYPES,
+                    b"</Types>",
+                    b"&hide;</Types>",
+                ),
+                "XML parts total",
+                id="entity-overriding-the-document-type",
             ),
             pytest.param(
                 lambda raw: _rewrite_docx_parts(
@@ -853,6 +884,38 @@ class TestDocxParser:
 
         with pytest.raises(ValueError, match=match):
             _load_docx_text(raw)
+
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_XML_BYTES", 500_000)
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_UNCOMPRESSED_BYTES", 2_000_000)
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(
+                lambda raw: _rewrite_docx_parts(raw, add={"word/media/padding.bin": bytes(500_000)}),
+                id="binary-part",
+            ),
+            pytest.param(
+                lambda raw: _rewrite_docx_parts(
+                    _edit_docx_part(raw, _CONTENT_TYPES, b"</Types>", _SVG_DEFAULT + b"</Types>"),
+                    add={"word/media/a.svg": b" " * 500_000},
+                ),
+                id="svg-image",
+            ),
+        ],
+    )
+    def test_docx_parts_not_parsed_stay_out_of_xml_limit(self, build):
+        raw = build(_build_docx_bytes("Body text"))
+
+        assert _load_docx_text(raw) == "Body text"
+
+    @pytest.mark.parametrize("compress_type", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bzip2", "lzma"])
+    def test_docx_part_with_other_compression_raises(self, compress_type):
+        buffer = io.BytesIO(_get_docx_bytes(_create_docx()))
+        with zipfile.ZipFile(buffer, "a") as zf:
+            zf.writestr("word/media/a.bin", b"x", compress_type=compress_type)
+
+        with pytest.raises(ValueError, match="only stored and deflated parts"):
+            _load_docx_text(buffer.getvalue())
 
     @pytest.mark.parametrize(
         ("crc_bytes", "error", "match"),
