@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -31,9 +31,12 @@ from uuid import UUID
 
 import httpx2
 import structlog
+from pydantic import TypeAdapter, ValidationError
 from uuid6 import uuid7
 
 from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
+    MAX_PROCESSOR_WORK_CLAIM_BUNDLES,
+    MAX_PROCESSOR_WORK_CLAIM_LIMIT,
     DagBundleInventoryBody,
     DagBundleInventoryResponse,
     DagBundleStateResponse,
@@ -54,6 +57,8 @@ from airflow.api_fastapi.execution_api.datamodels.job import (
     TerminalJobState,
 )
 from airflow.api_fastapi.execution_api.versions import bundle
+from airflow.dag_processing import DagProcessorRegistrationRetired as DagProcessorRegistrationRetired
+from airflow.dag_processing.timeouts import get_job_heartbeat_timeout
 from airflow.sdk.api.client import BearerAuth, Client
 from airflow.sdk.execution_time.comms import GetConnection, GetVariable, MaskSecret
 from airflow.sdk.execution_time.request_handlers import handle_get_connection, handle_get_variable
@@ -74,10 +79,35 @@ class DagParseContext:
 # Core owns the control contracts, so it speaks the version its datamodels match, as the Task SDK does
 # for its own; runtime requests keep the SDK's negotiated version.
 _JOB_API_HEADERS = {"Airflow-API-Version": bundle.version_values[0]}
+_RAW_WORK_ITEMS = TypeAdapter(list[dict[str, Any]])
+_MAX_CLAIM_DECODE_FAILURES = 3
 
 
-class DagProcessorRegistrationRetired(RuntimeError):
-    """The manager must restart; the Job ended or no longer belongs to this session."""
+@dataclass
+class _PendingWorkClaim:
+    body: ProcessorWorkClaimBody
+    outcome_unknown: bool = False
+    decode_failures: int = 0
+    drain_attempts: int = 0
+    drain_deadline: float | None = None
+
+
+def _decode_work_item(
+    kind: Literal["callbacks", "priority"], item: dict[str, Any], *, claim_id: UUID
+) -> ProcessorWorkItem:
+    try:
+        work = ProcessorWorkItem.model_validate(item)
+    except ValidationError:
+        if kind != "callbacks" or item.get("callback") is None:
+            raise
+        # With a valid envelope, the rest of the batch is still delivered while this callback stays claimed.
+        work = ProcessorWorkItem.model_validate({**item, "callback": None})
+    if work.claim_id != claim_id:
+        raise ValueError("Work item belongs to a different claim")
+    if kind == "callbacks":
+        # Callback acknowledgments take UUIDs. Priority requests have string keys.
+        UUID(work.id)
+    return work
 
 
 class DagProcessorJobAlreadyRunning(RuntimeError):
@@ -91,6 +121,10 @@ def get_error_reason(error: httpx2.HTTPStatusError) -> str | None:
         return None
     detail = payload.get("detail") if isinstance(payload, dict) else None
     return detail.get("reason") if isinstance(detail, dict) else None
+
+
+def get_status_code(error: httpx2.HTTPError) -> int | None:
+    return error.response.status_code if isinstance(error, httpx2.HTTPStatusError) else None
 
 
 def is_transient_api_error(error: BaseException) -> bool:
@@ -161,8 +195,9 @@ class DagProcessorAPIClient(Client):
         self._job_id: int | None = None
         self._completion_state: TerminalJobState | None = None
         self._completed = False
-        self._pending_claims: dict[str, ProcessorWorkClaimBody] = {}
+        self._pending_claims: dict[str, _PendingWorkClaim] = {}
         self._claim_sequences: dict[str, int] = {}
+        self._claim_group_starts: dict[str, int] = {}
         super().__init__(base_url=base_url, token="", **kwargs)
 
     @property
@@ -184,9 +219,25 @@ class DagProcessorAPIClient(Client):
             raise ValueError("A Dag processor request needs a nonempty bundle name")
         context = self._bundle_context.set(bundle_name)
         try:
-            yield self
+            with self.propagate_registration_retirement():
+                yield self
         finally:
             self._bundle_context.reset(context)
+
+    @contextmanager
+    def propagate_registration_retirement(self) -> Iterator[None]:
+        """Surface an unhandled failure as retirement while allowing work with a still-valid Job token."""
+        try:
+            yield
+        except DagProcessorRegistrationRetired:
+            raise
+        except Exception as error:
+            # A bundle provider can wrap the original registration error.
+            if self.restart_required:
+                raise DagProcessorRegistrationRetired(
+                    "The Dag processor registration has ended; restart required"
+                ) from error
+            raise
 
     @contextmanager
     def use_parse(self, context: DagParseContext) -> Iterator[DagProcessorAPIClient]:
@@ -443,20 +494,63 @@ class DagProcessorAPIClient(Client):
         )
         return [DagBundleStateResponse.model_validate(item) for item in response.json()]
 
+    @property
+    def pending_claim_kinds(self) -> Collection[str]:
+        """Work types whose last claim has no definitive response."""
+        return self._pending_claims.keys()
+
     def claim_work(
         self, kind: Literal["callbacks", "priority"], bundle_names: list[str], limit: int
     ) -> list[ProcessorWorkItem]:
         if not bundle_names:
             return []
-        body = self._pending_claims.setdefault(
-            kind,
-            ProcessorWorkClaimBody(
+        # A lost response can leave the claim committed. Replay its original bundles and limit.
+        pending = self._pending_claims.get(kind)
+        if pending is None:
+            group = self._rotate_claim_bundles(kind, bundle_names)
+            body = ProcessorWorkClaimBody(
                 claim_id=uuid7(),
                 claim_sequence=self._claim_sequences.get(kind, 0) + 1,
-                bundle_names=bundle_names,
-                limit=min(limit, 100),
-            ),
-        )
+                bundle_names=group,
+                limit=min(limit, MAX_PROCESSOR_WORK_CLAIM_LIMIT),
+            )
+            pending = self._pending_claims[kind] = _PendingWorkClaim(body)
+        try:
+            return self._send_work_claim(kind, pending, replay_only=False)
+        except httpx2.HTTPError as error:
+            if is_transient_api_error(error):
+                pending.outcome_unknown = True
+            elif isinstance(error, httpx2.HTTPStatusError):
+                if pending.outcome_unknown or error.response.status_code == 409:
+                    raise RuntimeError(
+                        f"Unable to resolve previously sent {kind} claim {pending.body.claim_id}"
+                    ) from error
+                self._close_claim(kind, pending.body)
+            raise
+
+    def replay_pending_claim(self, kind: Literal["callbacks", "priority"]) -> list[ProcessorWorkItem]:
+        """Resolve the last claim during a finite drain, failing the Job if its outcome stays unknown."""
+        pending = self._pending_claims.get(kind)
+        if pending is None:
+            return []
+        pending.drain_attempts += 1
+        if pending.drain_deadline is None:
+            # Replays run about once per loop pass, so a count would give up during a short API restart.
+            pending.drain_deadline = monotonic() + get_job_heartbeat_timeout()
+        try:
+            return self._send_work_claim(kind, pending, replay_only=True)
+        except httpx2.HTTPError as error:
+            if is_transient_api_error(error) and monotonic() < pending.drain_deadline:
+                raise
+            raise RuntimeError(
+                f"Unable to resolve {kind} claim {pending.body.claim_id} while draining the Dag processor "
+                f"after {pending.drain_attempts} replay attempt(s): {type(error).__name__}"
+            ) from None
+
+    def _send_work_claim(
+        self, kind: Literal["callbacks", "priority"], pending: _PendingWorkClaim, *, replay_only: bool
+    ) -> list[ProcessorWorkItem]:
+        body = pending.body.model_copy(update={"replay_only": True}) if replay_only else pending.body
         response = self.request(
             "POST",
             f"jobs/{self._require_job_id()}/requested-work/{kind}/claim",
@@ -465,10 +559,39 @@ class DagProcessorAPIClient(Client):
             retry=False,
             timeout=self._get_response_timeout(),
         )
-        work = [ProcessorWorkItem.model_validate(item) for item in response.json()]
+        try:
+            items = _RAW_WORK_ITEMS.validate_json(response.content)
+            work = [_decode_work_item(kind, item, claim_id=body.claim_id) for item in items]
+        except ValueError as error:
+            pending.decode_failures += 1
+            if pending.decode_failures >= _MAX_CLAIM_DECODE_FAILURES:
+                log.error(
+                    "Repeated requested-work claim responses cannot be decoded",
+                    kind=kind,
+                    claim_id=str(body.claim_id),
+                    attempts=pending.decode_failures,
+                    # Validation messages quote the response, which can carry user-supplied run conf.
+                    error_type=type(error).__name__,
+                )
+                raise RuntimeError(
+                    f"Unable to decode {kind} claim {body.claim_id}; ending the Dag processor Job"
+                ) from None
+            raise httpx2.DecodingError("Invalid requested-work response", request=response.request) from error
+        self._close_claim(kind, body)
+        return work
+
+    def _rotate_claim_bundles(self, kind: str, bundle_names: list[str]) -> list[str]:
+        """Return the bundles for a new claim, rotating through more bundles than one claim may name."""
+        if len(bundle_names) <= MAX_PROCESSOR_WORK_CLAIM_BUNDLES:
+            return bundle_names
+        start = self._claim_group_starts.get(kind, 0) % len(bundle_names)
+        group = (bundle_names[start:] + bundle_names[:start])[:MAX_PROCESSOR_WORK_CLAIM_BUNDLES]
+        self._claim_group_starts[kind] = start + len(group)
+        return group
+
+    def _close_claim(self, kind: str, body: ProcessorWorkClaimBody) -> None:
         self._claim_sequences[kind] = body.claim_sequence
         del self._pending_claims[kind]
-        return work
 
     def acknowledge_work(self, kind: Literal["callbacks", "priority"], work: ProcessorWorkItem) -> None:
         body = ProcessorWorkAckBody(claim_id=work.claim_id)

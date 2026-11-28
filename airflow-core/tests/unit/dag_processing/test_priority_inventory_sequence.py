@@ -43,7 +43,12 @@ from airflow.dag_processing.manager import (
 from airflow.dag_processing.processor import DagFileParsingResult, DagFileProcessorProcess, DagParseSource
 from airflow.utils.file import find_enclosing_file
 
-from unit.dag_processing.requested_work_helpers import create_manager, get_api_work_source, make_work
+from unit.dag_processing.requested_work_helpers import (
+    create_manager,
+    get_api_work_source,
+    make_status_error,
+    make_work,
+)
 
 
 @pytest.fixture
@@ -162,7 +167,6 @@ def test_priority_archive_resolves_again_after_refresh(
     work = make_work(bundle.name, "archive.zip/member.py")
     client.claim_work.return_value = [work]
     manager._file_stats[archive] = DagFileStat(run_count=1)
-    manager._num_run = 1
     known_files = {bundle.name: {archive}}
     processor = mock.create_autospec(DagFileProcessorProcess, instance=True)
     processor.id = uuid7()
@@ -170,6 +174,8 @@ def test_priority_archive_resolves_again_after_refresh(
     create.return_value = processor
 
     manager._queue_requested_files_for_parsing()
+    # Reach the run limit only after claiming: a finished finite run claims no new requests.
+    manager._num_run = 1
     if path_state == "missing":
         write_archive()
     manager._refresh_dag_bundles(known_files)
@@ -192,7 +198,7 @@ def test_priority_archive_resolves_again_after_refresh(
     )
 
     manager._processors.pop(archive)
-    source.attempt_finished(processor.id, had_callbacks=False)
+    source.attempt_finished(processor.id)
     source.flush()
     client.acknowledge_work.assert_called_once_with("priority", work)
     assert not source.has_outstanding_work()
@@ -269,7 +275,9 @@ def test_callback_for_removed_file_does_not_restore_acknowledged_priority_reques
         processor.id = uuid7()
         processor.had_callbacks = True
         processor.api_request_error = None
-        processor.callback_targets_missing = False
+        processor.started_callbacks = {0}
+        processor.missing_callbacks = set()
+        processor.callback_retry_requested = False
         processor.is_ready = True
         processor.start_time = 0
         processor.parse_source = source
@@ -327,11 +335,12 @@ def test_failed_fetch_parks_priority_work_until_new_inventory_without_starving_r
     manager.max_runs = max_runs
     manager._file_process_interval = file_process_interval
     manager._parallelism = 1
-    manager._num_run = 1
     healthy_file = replace(file, rel_path=Path("healthy.py"))
     (bundle.path / healthy_file.rel_path).write_text("from airflow.sdk import DAG\ndag = DAG('healthy')\n")
     known_files = {bundle.name: {file, healthy_file}}
     manager._queue_requested_files_for_parsing()
+    # Reach the run limit only after claiming: a finished finite run claims no new requests.
+    manager._num_run = 1
     manager._refresh_dag_bundles(known_files)
     manager._add_files_to_queue([healthy_file], mode="back")
 
@@ -402,3 +411,46 @@ def test_failed_fetch_parks_priority_work_until_new_inventory_without_starving_r
     manager._publish_pending_results()
     assert manager._file_stats[file].run_count == 1
     assert get_api_work_source(manager)._pending_work_acks == [("priority", work)]
+
+
+@mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
+def test_rejected_inventory_retires_requeued_priority_parse(create, api_manager):
+    manager, client, bundle, file, work = api_manager
+    client.pending_claim_kinds = ()
+    manager._file_stats[file] = DagFileStat(run_count=1)
+    known = {bundle.name: {file}}
+    manager._queue_requested_files_for_parsing()
+    manager._num_run = 1
+    manager._refresh_dag_bundles(known)
+
+    def start(_, current_file, *, source, team_name):
+        process = mock.create_autospec(DagFileProcessorProcess, instance=True)
+        process.id = uuid7()
+        process.is_ready = True
+        process.had_callbacks = False
+        process.api_request_error = None
+        process.start_time = 0
+        process.parse_source = source
+        process.parsing_result = DagFileParsingResult(
+            fileloc=str(current_file.absolute_path), serialized_dags=[]
+        )
+        return process
+
+    create.side_effect = start
+    manager._start_new_processes()
+    assert file not in manager._priority_files
+    assert manager.work_source.has_priority_request(file)
+    manager._collect_results()
+    client.publish_parse_result.side_effect = make_status_error(409, "source_changed")
+    manager._publish_pending_results()
+    assert file in manager._file_queue
+    assert file not in manager._priority_files
+    client.publish_inventory.side_effect = make_status_error(413)
+    manager._refresh_dag_bundles(known)
+    manager.work_source.flush()
+    client.acknowledge_work.assert_called_once_with("priority", work)
+    assert not manager.work_source.has_outstanding_work()
+    manager._start_new_processes()
+    assert file not in manager._files_awaiting_source
+    assert manager._file_stats[file].run_count == manager.max_runs
+    assert manager.max_runs_reached()

@@ -64,7 +64,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 from airflow.api_fastapi.execution_api.datamodels.job import FILELOC_MAX_LENGTH, DagParseTokenBody
 from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.configuration import conf
-from airflow.dag_processing.api_requested_work import get_status_code
+from airflow.dag_processing import DagProcessorRegistrationRetired
 from airflow.dag_processing.bundles.base import (
     BundleUsageTrackingManager,
     DagBundleRefreshError,
@@ -86,6 +86,7 @@ from airflow.dag_processing.requested_work import (
     RequestedWorkSource,
     get_callback_target,
 )
+from airflow.dag_processing.timeouts import API_SEND_BUDGET_SECONDS, get_job_heartbeat_timeout
 from airflow.models.asset import remove_references_to_deleted_dags
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DagPriorityParsingRequest
@@ -127,12 +128,14 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.utils.sqlalchemy import Select
 
-# The budget limits when another send starts; an in-flight request retains its read/write timeout.
-_API_SEND_BUDGET_SECONDS = 1.0
 _MAX_REJECTION_REASON_LENGTH = 1024
 _REJECTED_CONTENT_REASONS = frozenset({"dag_owned_by_another_bundle", "plugin_not_granted"})
 _SOCKET_HEARTBEAT_INTERVAL_SECONDS = 1.0
 _BUSY_QUEUE_RESCAN_INTERVAL_SECONDS = 5.0
+
+
+class DagBundleLoadError(ValueError):
+    """A bundle this processor must parse could not be constructed."""
 
 
 def _is_rejected_content(status_code: int, reason: str | None) -> bool:
@@ -334,6 +337,10 @@ class DagFileProcessorManager(LoggingMixin):
 
     _file_queue: OrderedDict[DagFileInfo, None] = attrs.field(factory=OrderedDict, init=False)
     _next_busy_queue_scan: float = attrs.field(default=0, init=False)
+    _draining: bool = attrs.field(default=False, init=False)
+    """Set once a finite run has finished parsing; see :meth:`_is_draining`."""
+    _orphaned_callback_attempts: set[UUID] = attrs.field(factory=set, init=False)
+    """Callback attempts left running after their file was removed, whose results must not restore its stats."""
     _priority_files: set[DagFileInfo] = attrs.field(factory=set, init=False)
     _files_awaiting_source: dict[DagFileInfo, None] = attrs.field(factory=dict, init=False)
     """Files deferred while other bundles continue to refill the dispatch queue."""
@@ -341,6 +348,10 @@ class DagFileProcessorManager(LoggingMixin):
     _file_stats: dict[DagFileInfo, DagFileStat] = attrs.field(
         factory=lambda: defaultdict(DagFileStat), init=False
     )
+    _present_file_keys: set[tuple[str, Path]] = attrs.field(factory=set, init=False)
+    """Presence keys of the files in the latest bundle listings, each of which a finite run must parse."""
+    _missing_file_keys: set[tuple[str, Path]] = attrs.field(factory=set, init=False)
+    """Listed files found missing since the latest listing; a finite run does not wait for them."""
 
     _dag_bundles: list[BaseDagBundle] = attrs.field(factory=list, init=False)
     _bundle_versions: dict[str, str | None] = attrs.field(factory=dict, init=False)
@@ -358,10 +369,13 @@ class DagFileProcessorManager(LoggingMixin):
     _processors: dict[DagFileInfo, BaseDagFileProcessorProcess] = attrs.field(factory=dict, init=False)
     _pending_publications: dict[DagFileInfo, PendingDagPublication] = attrs.field(factory=dict, init=False)
     _pending_inventories: dict[str, PendingBundleInventory] = attrs.field(factory=dict, init=False)
+    _conflicted_inventory_bundles: set[str] = attrs.field(factory=set, init=False)
+    """Bundles whose inventory lost a revision race; a finite run waits for the relisting this requests."""
     _bundle_inventory_retry_times: dict[str, float] = attrs.field(factory=dict, init=False)
     _bundle_listing_retry_delays: dict[str, float] = attrs.field(factory=dict, init=False)
     _bundles_missing_from_catalog: set[str] = attrs.field(factory=set, init=False)
     _catalog_retry_at: float = attrs.field(default=0.0, init=False)
+    _has_read_catalog: bool = attrs.field(default=False, init=False)
 
     _parsing_start_time: float | None = attrs.field(default=None, init=False)
     _num_run: int = attrs.field(default=0, init=False)
@@ -382,8 +396,8 @@ class DagFileProcessorManager(LoggingMixin):
     bundle_refresh_check_interval: int = attrs.field(
         factory=_config_int_factory("dag_processor", "bundle_refresh_check_interval")
     )
-    _bundles_last_refreshed: float = attrs.field(default=0, init=False)
-    """Last time we checked if any bundles are ready to be refreshed"""
+    _bundles_last_refreshed: float = attrs.field(default=-math.inf, init=False)
+    """Last time we checked if any bundles are ready to be refreshed; the first check is due at once."""
     _force_refresh_bundles: set[str] = attrs.field(factory=set, init=False)
     """List of bundles that need to be force refreshed in the next loop"""
 
@@ -404,12 +418,7 @@ class DagFileProcessorManager(LoggingMixin):
     """
 
     work_source: RequestedWorkSource = attrs.field(
-        default=attrs.Factory(
-            lambda self: DatabaseRequestedWorkSource(
-                self._claim_priority_files, self._fetch_callbacks_from_db
-            ),
-            takes_self=True,
-        )
+        default=attrs.Factory(lambda self: self._create_requested_work_source(), takes_self=True)
     )
 
     _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
@@ -447,9 +456,19 @@ class DagFileProcessorManager(LoggingMixin):
         """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
         self.log.info("Exiting gracefully upon receiving signal %s", signum)
         self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
+        if self.api_client is None:
+            self.terminate()
+            self.end()
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
+
+    def _create_requested_work_source(self) -> RequestedWorkSource:
+        if self.api_client is not None:
+            from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
+
+            return ExecutionAPIWorkSource(self.api_client)
+        return DatabaseRequestedWorkSource(self._claim_priority_files, self._fetch_callbacks_from_db)
 
     def _create_bundle_manager(self) -> DagBundlesManager:
         if self.api_client is None:
@@ -518,6 +537,8 @@ class DagFileProcessorManager(LoggingMixin):
         self.register_exit_signals()
         self.log.info("Processing files using up to %s processes at a time ", self._parallelism)
         self.log.info("Process each file at most once every %s seconds", self._file_process_interval)
+        # An API-mode Job ends after job_heartbeat_timeout, and its health file is first written here.
+        self.heartbeat()
         self.prepare_bundles()
         self._symlink_latest_log_directory()
         self.warm_importers()
@@ -537,6 +558,7 @@ class DagFileProcessorManager(LoggingMixin):
     def warm_importers(self) -> None:
         """Build each bundle's Dag importers, so parse processes forked later share them."""
         for bundle in self._dag_bundles:
+            self.heartbeat()
             try:
                 with self._use_bundle(bundle.name):
                     get_importer_registry(bundle.name).warm_importers()
@@ -601,8 +623,17 @@ class DagFileProcessorManager(LoggingMixin):
     def load_dag_bundles(self) -> None:
         """Populate ``self._dag_bundles`` via ``get_all_bundles()`` (may hit the DB), filtered by ``bundle_names_to_parse``."""
         dag_bundles = self.get_all_bundles()
+        requested: set[str] = set(self.bundle_names_to_parse or ())
+        if self.api_client is not None:
+            # The API Job registers every requested or configured bundle, so one that fails to build would go
+            # unparsed. Without the API, the processor parses the bundles that loaded and logs the others.
+            requested = requested or set(self._create_bundle_manager().get_all_bundle_names())
+            if missing := requested.difference(bundle.name for bundle in dag_bundles):
+                raise DagBundleLoadError(
+                    f"Could not load requested Dag bundles: {', '.join(sorted(missing))}"
+                )
         if self.bundle_names_to_parse:
-            dag_bundles = [b for b in dag_bundles if b.name in self.bundle_names_to_parse]
+            dag_bundles = [bundle for bundle in dag_bundles if bundle.name in requested]
         self._dag_bundles = dag_bundles
 
         for bundle in self._dag_bundles:
@@ -781,6 +812,7 @@ class DagFileProcessorManager(LoggingMixin):
 
             self.print_stats(known_files=known_files)
 
+            self._release_claims_of_failing_bundles_when_draining()
             if self.max_runs_reached():
                 self._emit_parse_cycle_metrics_if_due()
                 self.log.info(
@@ -839,11 +871,13 @@ class DagFileProcessorManager(LoggingMixin):
         now = time.monotonic()
         return self.work_source.claim_priority_files(
             self._dag_bundles,
-            capacity=self._parallelism,
+            capacity=0 if self._is_draining() else self._parallelism,
             unavailable_bundles=self._bundles_needing_refresh
             | {bundle.name for bundle in self._dag_bundles if not bundle.is_initialized}
             # A bundle whose inventory was rejected cannot dispatch until its inventory is retried.
-            | {name for name, retry_at in self._bundle_inventory_retry_times.items() if now < retry_at},
+            | {name for name, retry_at in self._bundle_inventory_retry_times.items() if now < retry_at}
+            # Nor can one whose inventory publication is being retried; its claims wait without using capacity.
+            | {name for name, pending in self._pending_inventories.items() if pending.attempts},
             active_attempts=active_attempts,
             inventory_sequence=self._dispatch_sequence + 1,
         )
@@ -898,8 +932,16 @@ class DagFileProcessorManager(LoggingMixin):
         return files
 
     def fetch_callbacks(self) -> list[CallbackRequest]:
-        """Fetch and claim callbacks for this manager's bundles."""
-        return self.work_source.fetch_callbacks(self._dag_bundles, limit=self.max_callbacks_per_loop)
+        """Claim callbacks only for bundles whose live source can run them."""
+        limit = 0 if self._is_draining() else self.max_callbacks_per_loop
+        if self.api_client is None:
+            return self.work_source.fetch_callbacks(self._dag_bundles, limit=limit)
+        bundles = [
+            bundle
+            for bundle in self._dag_bundles
+            if bundle.is_initialized and self._is_live_callback_source_ready(bundle.name)
+        ]
+        return self.work_source.fetch_callbacks(bundles, limit=limit)
 
     @provide_session
     @retry_db_transaction
@@ -954,7 +996,7 @@ class DagFileProcessorManager(LoggingMixin):
         """
         Return a usable bundle or ``None`` to skip; override for API-backed bundles.
 
-        Reuse loaded bundles for unversioned requests; versioning bundles must be initialized.
+        Reuse the loaded bundle, once initialized, for unversioned requests.
         """
         if request.bundle_version is None:
             # Reuse the scan path without fetching or checking out per callback.
@@ -964,12 +1006,12 @@ class DagFileProcessorManager(LoggingMixin):
                     "Bundle %s is not parsed by this processor, skipping callback", request.bundle_name
                 )
                 return None
-            if loaded.supports_versioning and not loaded.is_initialized:
+            if not loaded.is_initialized:
                 self.log.error("Bundle %s is not initialized, skipping callback", request.bundle_name)
                 return None
             return loaded
-        with self._use_bundle(request.bundle_name):
-            try:
+        try:
+            with self._use_bundle(request.bundle_name):
                 bundle = self._create_bundle_manager().get_bundle(
                     name=request.bundle_name,
                     version=request.bundle_version,
@@ -977,32 +1019,24 @@ class DagFileProcessorManager(LoggingMixin):
                 )
                 if bundle.supports_versioning:
                     bundle.initialize()
-            except Exception as error:
-                if self.api_client is not None:
-                    # Runtime API-client imports stay local so managers using the in-process API do not load it.
-                    from airflow.dag_processing.api_client import DagProcessorRegistrationRetired
-
-                    if isinstance(error, DagProcessorRegistrationRetired):
-                        raise
-                    if self.api_client.restart_required:
-                        raise DagProcessorRegistrationRetired(
-                            "The Dag processor registration has ended; restart required"
-                        ) from error
-                if self.work_source.has_callback_claim(request):
-                    self.log.warning(
-                        "Unable to prepare callback bundle; retrying",
-                        bundle_name=request.bundle_name,
-                        bundle_version=request.bundle_version,
-                        target=get_callback_target(request),
-                        error=str(error),
-                    )
-                else:
-                    self.log.exception(
-                        "Error preparing bundle %s version %s for callback, skipping",
-                        request.bundle_name,
-                        request.bundle_version,
-                    )
-                return None
+        except DagProcessorRegistrationRetired:
+            raise
+        except Exception as error:
+            if self.work_source.has_callback_claim(request):
+                self.log.warning(
+                    "Unable to prepare callback bundle; retrying",
+                    bundle_name=request.bundle_name,
+                    bundle_version=request.bundle_version,
+                    target=get_callback_target(request),
+                    error=str(error),
+                )
+            else:
+                self.log.exception(
+                    "Error preparing bundle %s version %s for callback, skipping",
+                    request.bundle_name,
+                    request.bundle_version,
+                )
+            return None
         return bundle
 
     def _add_callbacks_to_queue(self, callbacks: Iterable[CallbackRequest]) -> None:
@@ -1014,26 +1048,29 @@ class DagFileProcessorManager(LoggingMixin):
         self,
         request: CallbackRequest,
         *,
-        prepared_bundles: dict[str, BaseDagBundle | None] | None = None,
+        prepared_bundles: dict[str, BaseDagBundle | None],
     ) -> None:
-        self.log.debug("Queuing %s CallbackRequest: %s", type(request).__name__, request)
         if get_claiming_importer(request.filepath, request.bundle_name) is not None:
             self._log_dropped_lang_sdk_callback(request)
             self.work_source.callback_discarded(request)
             return
         if not self.work_source.is_callback_preparation_ready(request):
             return
+        # The request itself can carry user-supplied run conf, so only its identifiers are logged.
+        self.log.debug(
+            "Queuing %s for %s (%s)", type(request).__name__, request.filepath, get_callback_target(request)
+        )
         self.heartbeat()
-        if prepared_bundles is None:
-            bundle = self.prepare_callback_bundle(request)
-        else:
-            key = json.dumps(
-                request.model_dump(mode="json", include={"bundle_name", "bundle_version", "version_data"}),
-                sort_keys=True,
-            )
-            if key not in prepared_bundles:
-                prepared_bundles[key] = self.prepare_callback_bundle(request)
+        key = json.dumps(
+            request.model_dump(mode="json", include={"bundle_name", "bundle_version", "version_data"}),
+            sort_keys=True,
+        )
+        if key in prepared_bundles:
             bundle = prepared_bundles[key]
+        else:
+            bundle = self.prepare_callback_bundle(request)
+            if bundle is not None or self.work_source.has_callback_claim(request):
+                prepared_bundles[key] = bundle
         if bundle is None:
             self.work_source.callback_deferred(request)
             return
@@ -1107,7 +1144,7 @@ class DagFileProcessorManager(LoggingMixin):
             self._defer_unusable_bundle_inventory(bundle_name)
             return
         # Runtime API-client imports stay local so managers using the in-process API do not load it.
-        from airflow.dag_processing.api_client import is_transient_api_error
+        from airflow.dag_processing.api_client import get_status_code, is_transient_api_error
 
         try:
             receipt = self.api_client.publish_inventory(bundle_name, pending.body)
@@ -1122,6 +1159,7 @@ class DagFileProcessorManager(LoggingMixin):
                 return
             if status_code == 409:
                 del self._pending_inventories[bundle_name]
+                self._conflicted_inventory_bundles.add(bundle_name)
                 self.request_bundle_refresh(bundle_name)
             elif status_code == 413:
                 self._defer_unusable_bundle_inventory(bundle_name)
@@ -1141,8 +1179,8 @@ class DagFileProcessorManager(LoggingMixin):
             inventory_sequence=pending.body.dispatch_sequence,
         )
         self._bundle_versions[bundle_name] = pending.source.bundle_version
-        known_files[bundle_name] = pending.found_files
         self._bundle_failed_sources[bundle_name] = frozenset(pending.body.failed_sources)
+        known_files[bundle_name] = pending.found_files
         priority_files = self.work_source.inventory_published(
             bundle_name,
             sequence=pending.body.dispatch_sequence,
@@ -1161,11 +1199,16 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _discard_unusable_bundle_source(self, bundle_name: str) -> None:
         self._pending_inventories.pop(bundle_name, None)
+        self._conflicted_inventory_bundles.discard(bundle_name)
         self._bundle_inventory_retry_times.pop(bundle_name, None)
         self._bundle_refresh_retry_at.pop(bundle_name, None)
         self._bundle_parse_sources.pop(bundle_name, None)
         self._force_refresh_bundles.discard(bundle_name)
         self._bundles_waiting_for_refresh.discard(bundle_name)
+        self._release_bundle_priority_claims(bundle_name, acknowledge=True)
+
+    def _release_bundle_priority_claims(self, bundle_name: str, *, acknowledge: bool) -> None:
+        """Release the bundle's priority claims that no active attempt holds, and dequeue their files."""
         active_attempts = {
             processor.id for file, processor in self._processors.items() if file.bundle_name == bundle_name
         }
@@ -1174,7 +1217,25 @@ class DagFileProcessorManager(LoggingMixin):
             for file, pending in self._pending_publications.items()
             if file.bundle_name == bundle_name
         )
-        self.work_source.bundle_unusable(bundle_name, active_attempts=active_attempts)
+        claimed = [
+            file
+            for file in self._priority_files | self._file_queue.keys() | self._files_awaiting_source.keys()
+            if file.bundle_name == bundle_name and self.work_source.has_priority_request(file)
+        ]
+        self.work_source.bundle_unusable(
+            bundle_name, active_attempts=active_attempts, acknowledge=acknowledge
+        )
+        for file in claimed:
+            if self.work_source.has_priority_request(file):
+                continue
+            self._priority_files.discard(file)
+            stat = self._file_stats.get(file)
+            if file not in self._callback_to_execute and (
+                file.presence_key not in self._present_file_keys
+                or (self.max_runs >= 0 and stat is not None and stat.run_count >= self.max_runs)
+            ):
+                self._file_queue.pop(file, None)
+                self._files_awaiting_source.pop(file, None)
 
     def _defer_unusable_bundle_inventory(self, bundle_name: str) -> None:
         self._discard_unusable_bundle_source(bundle_name)
@@ -1211,7 +1272,7 @@ class DagFileProcessorManager(LoggingMixin):
         self._bundle_inventory_retry_times[bundle_name] = check_started_at + delay
 
     def _publish_pending_inventories(self, known_files: dict[str, set[DagFileInfo]]) -> bool:
-        deadline = time.monotonic() + _API_SEND_BUDGET_SECONDS
+        deadline = time.monotonic() + API_SEND_BUDGET_SECONDS
         attempted = False
         for bundle_name in list(self._pending_inventories):
             now = time.monotonic()
@@ -1286,6 +1347,7 @@ class DagFileProcessorManager(LoggingMixin):
                     )
                 self._bundles_missing_from_catalog = missing_bundles
                 self._catalog_retry_at = 0.0
+                self._has_read_catalog = True
             except httpx2.HTTPError:
                 self.log.warning("Unable to read the bundle catalog; retrying on a later refresh")
                 self._catalog_retry_at = now_seconds + self.bundle_refresh_check_interval
@@ -1376,6 +1438,9 @@ class DagFileProcessorManager(LoggingMixin):
 
                 self._bundles_waiting_for_refresh.discard(bundle.name)
                 self._bundle_refresh_retry_at.pop(bundle.name, None)
+                # The relisting has started: it either queues a new inventory, which a finite run waits for,
+                # or fails, and a run does not wait for a bundle that cannot be listed.
+                self._conflicted_inventory_bundles.discard(bundle.name)
                 self.log.info("Refreshing bundle %s", bundle.name)
 
                 previous_source = self._bundle_parse_sources.get(bundle.name)
@@ -1471,7 +1536,6 @@ class DagFileProcessorManager(LoggingMixin):
                 if self.api_client is not None:
                     discovery = self._filter_api_discovery_result(bundle.name, discovery)
                 found_files = discovery.files
-
                 if self.api_client is not None:
                     self._dispatch_sequence += 1
                     try:
@@ -1507,8 +1571,8 @@ class DagFileProcessorManager(LoggingMixin):
                 else:
                     self._bundle_versions[bundle.name] = version_after_refresh
 
-                known_files[bundle.name] = found_files
                 self._bundle_failed_sources[bundle.name] = discovery.failed_sources
+                known_files[bundle.name] = found_files
 
                 # Subclass overrides may keep the original signatures, so failed sources go through instance state.
                 self.deactivate_deleted_dags(bundle_name=bundle.name, present=found_files)
@@ -1809,6 +1873,8 @@ class DagFileProcessorManager(LoggingMixin):
         for v in known_files.values():
             files_set |= v
 
+        self._present_file_keys = {file.presence_key for file in files_set}
+        self._missing_file_keys.clear()
         self.purge_removed_files_from_queue(present=files_set)
         self.terminate_orphan_processes(present=files_set)
         self.remove_orphaned_file_stats(present=files_set)
@@ -1839,6 +1905,13 @@ class DagFileProcessorManager(LoggingMixin):
             if file.presence_key not in present_keys:
                 del self._pending_publications[file]
 
+    def _pop_orphaned_callback_attempt(self, processor: BaseDagFileProcessorProcess) -> bool:
+        """Forget a finished attempt; return whether it ran callbacks for a file removed meanwhile."""
+        if processor.id not in self._orphaned_callback_attempts:
+            return False
+        self._orphaned_callback_attempts.discard(processor.id)
+        return True
+
     def terminate_orphan_processes(self, present: set[DagFileInfo]):
         """Stop processors that are working on deleted files."""
         present_keys = {file.presence_key for file in present}
@@ -1847,6 +1920,8 @@ class DagFileProcessorManager(LoggingMixin):
 
         for file in list(self._processors.keys()):
             if self.work_source.has_callback_attempt(self._processors[file].id):
+                if file.presence_key not in present_keys:
+                    self._orphaned_callback_attempts.add(self._processors[file].id)
                 continue
             if file.presence_key not in present_keys:
                 processor = self._processors.pop(file, None)
@@ -1865,6 +1940,7 @@ class DagFileProcessorManager(LoggingMixin):
                         }
                     ),
                 )
+                processor.accept_callback_starts = False
                 processor.kill(signal.SIGKILL)
                 processor.close()
                 self._file_stats.pop(file, None)
@@ -1917,7 +1993,7 @@ class DagFileProcessorManager(LoggingMixin):
         next_stat = process_parse_results(
             run_duration=run_duration,
             finish_time=finish_time,
-            run_count=self._file_stats[file].run_count,
+            run_count=self._file_stats.get(file, DagFileStat()).run_count,
             bundle_name=file.bundle_name,
             parsing_result=proc.parsing_result,
             is_callback_only=is_callback_only,
@@ -1964,12 +2040,22 @@ class DagFileProcessorManager(LoggingMixin):
                 file.bundle_name,
             )
             self._record_failed_publication(file, next_stat)
-            self.work_source.attempt_finished(proc.id, had_callbacks=False)
+            self.work_source.attempt_finished(proc.id)
             return
 
         if proc.parsing_result is None and not is_callback_only:
-            self.work_source.attempt_finished(proc.id, had_callbacks=False)
-        self._file_stats[file] = next_stat
+            self.work_source.attempt_finished(proc.id)
+        if self._pop_orphaned_callback_attempt(proc):
+            return
+        if is_callback_only:
+            self._record_callback_attempt(file, next_stat)
+        else:
+            self._file_stats[file] = next_stat
+
+    def _record_callback_attempt(self, file: DagFileInfo, stat: DagFileStat) -> None:
+        # A callback parses nothing, but an unversioned one shares the stat entry of the file's last parse;
+        # replacing that entry would count the callback as a parse or erase the parse's finish time and Dag count.
+        self._file_stats.setdefault(file, stat)
 
     def _queue_failed_parse_result(
         self,
@@ -2002,7 +2088,7 @@ class DagFileProcessorManager(LoggingMixin):
         except ValidationError:
             self.log.exception("Unable to report failed parse for %s; preserving previous result", file)
             self._record_failed_publication(file, stat)
-            self.work_source.attempt_finished(proc.id, had_callbacks=False)
+            self.work_source.attempt_finished(proc.id)
 
     def _record_failed_publication(self, file: DagFileInfo, stat: DagFileStat) -> None:
         self._file_stats[file] = attrs.evolve(
@@ -2018,13 +2104,12 @@ class DagFileProcessorManager(LoggingMixin):
             return
         # Runtime API-client imports stay local so managers using the in-process API do not load it.
         from airflow.dag_processing.api_client import (
-            DagProcessorRegistrationRetired,
             get_error_reason,
             is_transient_api_error,
         )
 
         if deadline is None:
-            deadline = time.monotonic() + _API_SEND_BUDGET_SECONDS
+            deadline = time.monotonic() + API_SEND_BUDGET_SECONDS
         files = deque(self._pending_publications)
         while files and time.monotonic() < deadline:
             file = files.popleft()
@@ -2072,10 +2157,13 @@ class DagFileProcessorManager(LoggingMixin):
                         message = status_error.response.json()["detail"].get("message")
                         if isinstance(message, str):
                             detail += f": {message}"
+                    self.work_source.attempt_finished(pending.body.attempt_id)
+                    self._dispatch_sequence += 1
                     try:
                         self._pending_publications[file] = self._build_rejection_report(
                             file,
-                            rejected_attempt_id=pending.body.attempt_id,
+                            attempt_id=uuid7(),
+                            dispatch_sequence=self._dispatch_sequence,
                             bundle_version=pending.body.bundle_version,
                             bundle_revision=pending.body.bundle_revision,
                             parse_duration=pending.body.parse_duration,
@@ -2094,7 +2182,7 @@ class DagFileProcessorManager(LoggingMixin):
                 self._record_failed_publication(file, pending.stat)
             else:
                 self._file_stats[file] = pending.stat
-            self.work_source.attempt_finished(pending.body.attempt_id, had_callbacks=False)
+            self.work_source.attempt_finished(pending.body.attempt_id)
             del self._pending_publications[file]
 
     def _build_pending_publication(
@@ -2116,9 +2204,12 @@ class DagFileProcessorManager(LoggingMixin):
                     body=body, stat=stat, refresh_generation=source.refresh_generation
                 )
             reason = f"it exceeds the {MAX_PUBLICATION_BYTES // (1024 * 1024)} MiB publication limit"
+        self.work_source.attempt_finished(proc.id)
+        self._dispatch_sequence += 1
         return self._build_rejection_report(
             file,
-            rejected_attempt_id=proc.id,
+            attempt_id=uuid7(),
+            dispatch_sequence=self._dispatch_sequence,
             bundle_version=source.bundle_version,
             bundle_revision=source.bundle_revision,
             parse_duration=run_duration,
@@ -2127,8 +2218,8 @@ class DagFileProcessorManager(LoggingMixin):
             reason=reason,
         )
 
+    @staticmethod
     def _build_rejection_report(
-        self,
         file: DagFileInfo,
         *,
         bundle_version: str | None,
@@ -2137,27 +2228,17 @@ class DagFileProcessorManager(LoggingMixin):
         stat: DagFileStat,
         refresh_generation: int,
         reason: str,
-        rejected_attempt_id: UUID | None = None,
-        attempt_id: UUID | None = None,
-        dispatch_sequence: int | None = None,
+        attempt_id: UUID,
+        dispatch_sequence: int,
     ) -> PendingDagPublication:
-        """
-        Report a failed parse or an unpublishable result as an import error users can see.
-
-        :param rejected_attempt_id: The import whose unpublishable result is replaced and claims released.
-        """
-        if rejected_attempt_id is not None:
-            self.work_source.attempt_finished(rejected_attempt_id, had_callbacks=False)
-        if dispatch_sequence is None:
-            self._dispatch_sequence += 1
-            dispatch_sequence = self._dispatch_sequence
+        """Report a failed parse or an unpublishable result as an import error users can see."""
         if len(reason) > _MAX_REJECTION_REASON_LENGTH:
             reason = reason[:_MAX_REJECTION_REASON_LENGTH] + "..."
         relative_fileloc = str(file.rel_path)
         import_errors = {relative_fileloc: f"The parsing result was not published: {reason}."}
         return PendingDagPublication(
             body=DagParseResultBody(
-                attempt_id=attempt_id if attempt_id is not None else uuid7(),
+                attempt_id=attempt_id,
                 dispatch_sequence=dispatch_sequence,
                 bundle_name=file.bundle_name,
                 relative_fileloc=relative_fileloc,
@@ -2312,27 +2393,33 @@ class DagFileProcessorManager(LoggingMixin):
             processor.close()
 
     def _finish_callback_attempt(
-        self, processor: BaseDagFileProcessorProcess, *, timed_out_before_callbacks: bool = False
+        self, processor: BaseDagFileProcessorProcess, *, started_before_kill: set[int] | None = None
     ) -> None:
-        # Running a callback again repeats its side effects, so retry only a process that ran none of them.
-        if not (processor.callback_targets_missing or timed_out_before_callbacks):
-            self.work_source.attempt_finished(processor.id, had_callbacks=True)
-            return
+        # Running a callback again repeats its side effects, so retry only the requests the child was not
+        # allowed to start. A request whose target the child confirmed missing has nothing to run.
+        started = processor.started_callbacks if started_before_kill is None else started_before_kill
+        self.work_source.callbacks_settled(processor.id, started | processor.missing_callbacks)
         if not self.work_source.callbacks_interrupted(processor.id):
             return
-        if timed_out_before_callbacks:
+        if started_before_kill is not None:
             self.log.warning(
                 "Retrying callbacks killed before execution",
                 file=processor.dag_file_rel_path,
                 bundle_name=processor.bundle_name,
                 timeout=self.processor_timeout,
             )
-        else:
+        elif processor.callback_retry_requested:
             self.log.warning(
                 "Retrying callbacks after an Execution API request failed",
                 file=processor.dag_file_rel_path,
                 bundle_name=processor.bundle_name,
                 error=processor.api_request_error or "Request interrupted before its response was received",
+            )
+        else:
+            self.log.warning(
+                "Retrying callbacks whose process exited before running them",
+                file=processor.dag_file_rel_path,
+                bundle_name=processor.bundle_name,
             )
 
     def _get_log_dir(self) -> str:
@@ -2427,7 +2514,7 @@ class DagFileProcessorManager(LoggingMixin):
             bundle_name=dag_file.bundle_name,
             dag_file_rel_path=str(dag_file.rel_path),
             callbacks=callback_to_execute_for_file,
-            callbacks_require_ack=self.api_client is not None,
+            callbacks_require_ack=self.work_source.has_callback_attempt(process_id),
             team_name=team_name,
             selector=self.selector,
             logger=logger,
@@ -2439,9 +2526,8 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _get_dispatch_source(self, file: DagFileInfo) -> DagParseSource | None:
         if file in self._callback_to_execute and (
-            file.bundle_version is not None or file.bundle_name not in self._bundles_waiting_for_refresh
+            file.bundle_version is not None or self._is_live_callback_source_ready(file.bundle_name)
         ):
-            # Callbacks can run after refresh failures, but pending refreshes must drain unversioned callbacks.
             return DagParseSource.for_callback(file.bundle_version)
         if (
             file.bundle_name in self._bundles_waiting_for_refresh
@@ -2454,9 +2540,27 @@ class DagFileProcessorManager(LoggingMixin):
             return None
         return source
 
+    def _is_live_callback_source_ready(self, bundle_name: str) -> bool:
+        """
+        Whether an unversioned callback can run against the bundle's live source.
+
+        A pending refresh must drain first. With the API, a failed refresh that may have changed the source
+        must also succeed, or the child could find no Dag; the claim keeps the callback while it waits. The
+        database source has already deleted the callback, so it runs against the existing checkout instead
+        of waiting in memory, where a restart would lose it.
+        """
+        if bundle_name in self._bundles_waiting_for_refresh:
+            return False
+        if self.api_client is None:
+            return True
+        return bundle_name not in self._bundles_needing_refresh or bundle_name in self._bundle_parse_sources
+
     def _has_priority_request(self, file: DagFileInfo) -> bool:
         # A claim outlives the queue marker when its file is requeued behind a running or stale import.
         return file in self._priority_files or self.work_source.has_priority_request(file)
+
+    def _is_requested(self, file: DagFileInfo) -> bool:
+        return file in self._callback_to_execute or self._has_priority_request(file)
 
     def _readmit_files_with_source(self) -> None:
         ready = [file for file in self._files_awaiting_source if self._get_dispatch_source(file) is not None]
@@ -2511,7 +2615,7 @@ class DagFileProcessorManager(LoggingMixin):
             processor.dispatch_sequence = self._dispatch_sequence
             if processor.had_callbacks:
                 # Callback execution cannot satisfy a request for a fresh ordinary parse.
-                if has_priority_request:
+                if has_priority_request or file in self._callback_to_execute:
                     requested_later[file] = None
             else:
                 self._priority_files.discard(file)
@@ -2554,7 +2658,7 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _add_new_files_to_queue(self, known_files: dict[str, set[DagFileInfo]]):
         """
-        Add new files to the front of the queue.
+        Queue new files ahead of other files, but behind callbacks and requested reparses.
 
         A "new" file is a file that has not been processed yet and is not currently being processed.
         """
@@ -2571,35 +2675,32 @@ class DagFileProcessorManager(LoggingMixin):
                     tracked_presence_keys.add(file.presence_key)
 
         if new_files:
-            self.log.info("Adding %d new files to the front of the queue", len(new_files))
-            self._add_files_to_queue(new_files, mode="front")
+            self.log.info("Adding %d new files to the queue", len(new_files))
+            self._add_files_to_queue(new_files, mode="afterprio")
 
     def _resort_file_queue(self):
         if self._file_parsing_sort_mode == "modified_time" and self._file_queue:
-            # Separate files with pending callbacks from regular files
-            # Callbacks should stay at the front regardless of mtime
+            # Callbacks, then requested reparses, keep their queue order ahead of the files sorted by mtime.
             callback_files = []
+            priority_files = []
             regular_files = []
             for file in self._file_queue:
                 if file in self._callback_to_execute:
                     callback_files.append(file)
+                elif self._has_priority_request(file):
+                    priority_files.append(file)
                 else:
                     regular_files.append(file)
 
-            # Sort only the regular files by mtime
             sorted_regular_files, _ = self._sort_by_mtime(regular_files)
-
-            # Put callback files at the front, then sorted regular files
-            self._file_queue = OrderedDict.fromkeys(callback_files + sorted_regular_files)
+            self._file_queue = OrderedDict.fromkeys(callback_files + priority_files + sorted_regular_files)
 
     def _resolve_stats_by_presence_key(self) -> dict[tuple[str, Path], DagFileStat]:
         """
         Resolve one stat per physical file from the bundle scan's entries.
 
-        A callback pins ``bundle_version``, so its entry is separate from the scan's and does
-        not track parses of the current file: a callback-only result has no ``last_finish_time``,
-        and a timed-out callback processor is stamped although nothing parsed the current version.
-        A file with no scan entry has no stat, so it is queued.
+        A callback that pins ``bundle_version`` has its own entry, which never records a parse of
+        the current file. A file with no scan entry has no stat, so it is queued.
         """
         return {
             file.presence_key: stat for file, stat in self._file_stats.items() if file.bundle_version is None
@@ -2612,6 +2713,7 @@ class DagFileProcessorManager(LoggingMixin):
         for file in files:
             try:
                 modified_timestamp = os.path.getmtime(file.absolute_path)
+                self._missing_file_keys.discard(file.presence_key)
                 modified_datetime = datetime.fromtimestamp(modified_timestamp, tz=timezone.utc)
                 files_with_mtime[file] = modified_timestamp
                 stat = file_stats_by_presence_key.get(file.presence_key)
@@ -2623,6 +2725,8 @@ class DagFileProcessorManager(LoggingMixin):
             except FileNotFoundError:
                 self.log.warning("Skipping processing of missing file: %s", file)
                 self._priority_files.discard(file)
+                # A finite run must not wait for the next listing to drop a file that is already gone.
+                self._missing_file_keys.add(file.presence_key)
                 stats_to_remove = [
                     tracked_file
                     for tracked_file in self._file_stats
@@ -2795,20 +2899,25 @@ class DagFileProcessorManager(LoggingMixin):
                     ),
                 )
                 # kill() can drain a queued start request; snapshot permission before stopping the child.
-                timed_out_before_callbacks = not processor.callbacks_started
+                started_before_kill = set(processor.started_callbacks)
+                processor.accept_callback_starts = False
                 processor.kill(signal.SIGKILL)
 
-                processors_to_remove.append((file, timed_out_before_callbacks))
+                processors_to_remove.append((file, started_before_kill))
 
+                if processor.had_callbacks:
+                    if not self._pop_orphaned_callback_attempt(processor):
+                        self._record_callback_attempt(file, DagFileStat(last_duration=duration))
+                    continue
                 stat = DagFileStat(
                     num_dags=0,
                     import_errors=1,
                     last_finish_time=timezone.utcnow(),
                     last_duration=duration,
-                    run_count=self._file_stats[file].run_count + 1,
+                    run_count=self._file_stats.get(file, DagFileStat()).run_count + 1,
                     last_num_of_db_queries=0,
                 )
-                if self.api_client is not None and not processor.had_callbacks:
+                if self.api_client is not None:
                     self._queue_failed_parse_result(
                         file,
                         processor,
@@ -2818,25 +2927,27 @@ class DagFileProcessorManager(LoggingMixin):
                     )
                 else:
                     self._file_stats[file] = stat
-                    if not processor.had_callbacks:
-                        self.work_source.attempt_finished(processor.id, had_callbacks=False)
+                    self.work_source.attempt_finished(processor.id)
 
         # Clean up `self._processors` after iterating over it
-        for proc, timed_out_before_callbacks in processors_to_remove:
+        for proc, started_before_kill in processors_to_remove:
             processor = self._processors.pop(proc)
             if processor.had_callbacks:
-                self._finish_callback_attempt(
-                    processor, timed_out_before_callbacks=timed_out_before_callbacks
-                )
+                self._finish_callback_attempt(processor, started_before_kill=started_before_kill)
             processor.close()
 
     def _add_files_to_queue(
         self,
         files: list[DagFileInfo],
         *,
-        mode: Literal["front", "back", "frontprio"],
+        mode: Literal["front", "back", "frontprio", "afterprio"],
     ):
-        """Add stuff to the back or front of the file queue, unless it's already present."""
+        """
+        Add stuff to the file queue, unless it's already present.
+
+        ``afterprio`` adds the files behind the callbacks and requested reparses at the front of the queue;
+        added files that are themselves requested join those.
+        """
         if mode == "frontprio":
             for file in files:
                 self._priority_files.add(file)
@@ -2852,6 +2963,15 @@ class DagFileProcessorManager(LoggingMixin):
             for file in files:
                 if file not in self._file_queue:
                     self._file_queue[file] = None
+        elif mode == "afterprio":
+            queued = list(self._file_queue)
+            split = next(
+                (index for index, file in enumerate(queued) if not self._is_requested(file)), len(queued)
+            )
+            added = [file for file in dict.fromkeys(files) if file not in self._file_queue]
+            requested = [file for file in added if self._is_requested(file)]
+            regular = [file for file in added if not self._is_requested(file)]
+            self._file_queue = OrderedDict.fromkeys([*queued[:split], *requested, *regular, *queued[split:]])
         else:
             assert_never(mode)
 
@@ -2862,41 +2982,70 @@ class DagFileProcessorManager(LoggingMixin):
 
         stats.gauge("dag_processing.file_path_queue_size", len(self._file_queue))
 
+    def _is_draining(self) -> bool:
+        """
+        Whether a finite run has finished parsing and only finishes requested work it already claimed.
+
+        It then claims no new callbacks or priority parses, so requests that keep arriving cannot hold
+        it open. Once set it stays set: a request claimed earlier and parsed afterwards must not reopen
+        claiming. The database source ignores these claim limits, so only API mode stops claiming.
+        """
+        if not self._draining:
+            self._draining = self._has_met_parse_quotas()
+        return self._draining
+
+    def _release_claims_of_failing_bundles_when_draining(self) -> None:
+        """
+        Give up priority claims that a draining run cannot parse because their bundle failed to refresh.
+
+        A priority parse waits for a successful refresh, which may never come, so a finite run would never
+        finish. The claims are not acknowledged: the API server offers them again once this Job ends.
+        """
+        if self._is_draining():
+            for bundle_name in self._bundles_needing_refresh:
+                self._release_bundle_priority_claims(bundle_name, acknowledge=False)
+
+    def _has_met_parse_quotas(self) -> bool:
+        """Close admission once the initial listings and ordinary parse quotas are complete."""
+        if self.max_runs == -1 or self._num_run < self.max_runs:
+            return False
+        if (
+            self._pending_inventories.keys() | self._conflicted_inventory_bundles
+        ) - self._bundle_versions.keys() or (self._catalog_retry_at and not self._has_read_catalog):
+            return False
+        # A callback's version-pinned stats never count parses, so only the scan's stats can finish a run.
+        scan_stats = self._resolve_stats_by_presence_key()
+        return all(
+            key in scan_stats and scan_stats[key].run_count >= self.max_runs
+            for key in self._present_file_keys - self._missing_file_keys
+        )
+
     def max_runs_reached(self):
         """
-        Whether every file has been parsed *max_runs* times.
+        Whether every file has been parsed *max_runs* times and no requested work is outstanding.
 
-        A file that is still queued, waiting for its bundle source, or being
-        parsed is not done, even if its stats already show *max_runs*.
         Callbacks do not count as parses, but API mode waits for claimed callback
         work and its pending acknowledgments before exiting.
         """
-        if self.max_runs == -1:  # Unlimited runs.
-            return False
-        if self._num_run < self.max_runs:
-            return False
-        if self._priority_files:
-            return False
-        if self._pending_publications:
-            return False
-        if self._pending_inventories:
-            return False
-        if self.work_source.has_outstanding_work():
-            return False
-        if any(
-            file not in self._callback_to_execute
-            for file in [*self._file_queue, *self._files_awaiting_source]
-        ) or any(not proc.had_callbacks for proc in self._processors.values()):
-            return False
-        return all(stat.run_count >= self.max_runs for stat in self._file_stats.values())
+        return (
+            self._has_met_parse_quotas()
+            and not self._pending_inventories
+            and not self._conflicted_inventory_bundles
+            and not self._pending_publications
+            and not any(
+                file not in self._callback_to_execute
+                for file in (*self._file_queue, *self._files_awaiting_source)
+            )
+            and not any(not proc.had_callbacks for proc in self._processors.values())
+            and not self._priority_files
+            and not self.work_source.has_outstanding_work()
+        )
 
     def terminate(self):
         """Stop all running processors."""
         for processor in self._processors.values():
-            # The shutdown signal can also reach children through the process group, so only a clean
-            # exit shows that a callback finished; a stopped callback is delivered again.
-            if processor.had_callbacks and processor.exited_cleanly:
-                self.work_source.attempt_finished(processor.id, had_callbacks=True)
+            processor.accept_callback_starts = False
+        self._acknowledge_observed_callbacks_on_shutdown()
         bundle_to_team = self._get_team_names({file.bundle_name for file in self._processors})
 
         for file, processor in self._processors.items():
@@ -2914,23 +3063,35 @@ class DagFileProcessorManager(LoggingMixin):
             # SIGTERM, wait 5s, SIGKILL if still alive
             processor.kill(signal.SIGTERM, escalation_delay=5.0)
 
+    def _acknowledge_observed_callbacks_on_shutdown(self) -> None:
+        # Stopping a started callback must not make it run again, as with any other exit after the start.
+        for processor in self._processors.values():
+            self.work_source.callbacks_settled(
+                processor.id, processor.started_callbacks | processor.missing_callbacks
+            )
+
     def end(self):
-        """Kill child processes so none are orphaned, then acknowledge work that already finished."""
+        """Kill child processes so none are orphaned, then acknowledge callbacks already observed."""
+        for processor in self._processors.values():
+            processor.accept_callback_starts = False
         pids_to_kill = [p.pid for p in self._processors.values()]
         if pids_to_kill:
             kill_child_processes_by_pids(pids_to_kill)
+        # Stopping one process can drain another's socket after the initial shutdown check.
+        self._acknowledge_observed_callbacks_on_shutdown()
         # Claims the server releases after this Job ends are delivered again, repeating their callbacks.
         try:
-            self.work_source.flush(deadline=math.inf)
-        except Exception as error:
-            if self.api_client is not None and self.api_client.restart_required:
-                self.log.warning(
-                    "Unable to acknowledge requested work for the retired Dag processor Job",
-                    error_type=type(error).__name__,
-                    error=str(error),
-                )
-            else:
-                self.log.exception("Unable to acknowledge requested work before exiting")
+            deadline = time.monotonic() + get_job_heartbeat_timeout() if self.api_client is not None else None
+            self.work_source.flush(deadline=deadline)
+        except DagProcessorRegistrationRetired as error:
+            cause = error.__cause__ or error
+            self.log.warning(
+                "Unable to acknowledge requested work for the retired Dag processor Job",
+                error_type=type(cause).__name__,
+                error=str(cause),
+            )
+        except Exception:
+            self.log.exception("Unable to acknowledge requested work before exiting")
 
 
 def emit_metrics(*, parse_time: float, dag_file_stats: Sequence[DagFileStat]):

@@ -22,26 +22,30 @@ import logging
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import select
+
 from airflow.cli.commands.daemon_utils import run_command_with_daemon_option
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import (
-    _load_bundle_config_snapshot,
+    get_configured_bundle_names,
     get_configured_bundle_team_names,
 )
 from airflow.dag_processing.health import check_processor_health
-from airflow.dag_processing.manager import DagFileProcessorManager
+from airflow.dag_processing.manager import DagBundleLoadError, DagFileProcessorManager
 from airflow.exceptions import AirflowConfigException
 from airflow.executors.base_executor import get_execution_api_server_url
 from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
 from airflow.jobs.job import Job, run_job
+from airflow.models.dagbundle import DagBundleModel
 from airflow.utils import cli as cli_utils
 from airflow.utils.memray_utils import MemrayTraceComponents, enable_memray_trace
 from airflow.utils.net import get_hostname
 from airflow.utils.process_utils import set_component_mp_start_method
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
+from airflow.utils.session import create_session
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +88,7 @@ def _create_dag_processor_job_runner(args: Any) -> Iterator[DagProcessorJobRunne
             token_file=token_file,
             hostname=get_hostname(),
             unixname=job.unixname,
-            bundle_names=args.bundle_name or sorted(_load_bundle_config_snapshot().names),
+            bundle_names=args.bundle_name or sorted(get_configured_bundle_names()),
         ) as client:
             yield DagProcessorJobRunner(
                 job=job,
@@ -109,10 +113,14 @@ def _create_dag_processor_job_runner(args: Any) -> Iterator[DagProcessorJobRunne
 def _run_dag_processor_job(args: Any) -> None:
     # Construct the manager and its connection pool after the daemon or hot-reload fork.
     with _create_dag_processor_job_runner(args) as job_runner:
-        if (client := job_runner.processor.api_client) is None:
-            run_job(job=job_runner.job, execute_callable=job_runner._execute)
-        else:
-            job_runner.run_with_api(client)
+        try:
+            if (client := job_runner.processor.api_client) is None:
+                run_job(job=job_runner.job, execute_callable=job_runner._execute)
+            else:
+                job_runner.run_with_api(client)
+        except DagBundleLoadError as error:
+            # Bundle construction already logged why; exit with the same kind of message as the CLI's own check.
+            raise SystemExit(str(error)) from None
 
 
 def _get_execution_api_token_file() -> str:
@@ -127,24 +135,16 @@ def _get_execution_api_token_file() -> str:
 @providers_configuration_loaded
 def dag_processor(args):
     """Start Airflow Dag Processor Job."""
-    if getattr(args, "check_health", False) or getattr(args, "check_ready", False):
+    if args.check_health or args.check_ready:
         if not conf.getboolean("dag_processor", "use_execution_api"):
             raise SystemExit("Local health probes require Dag processor API mode")
-        return check_processor_health(readiness=getattr(args, "check_ready", False))
+        return check_processor_health(readiness=args.check_ready)
     if not conf.getboolean("dag_processor", "use_execution_api"):
-        return _run_with_action_log(_start_dag_processor, args)
+        return cli_utils.action_cli(_start_dag_processor, event_name="dag_processor")(args)
     _get_execution_api_token_file()
-    if getattr(args, "verbose", False):
+    if args.verbose:
         cli_utils.set_verbose_logging()
     return _start_dag_processor(args)
-
-
-def _run_with_action_log(func: Callable[[Any], Any], args: Any) -> Any:
-    # The action log names its event after the decorated function; keep the command's own name.
-    def dag_processor(args):
-        return func(args)
-
-    return cli_utils.action_cli(dag_processor)(args)
 
 
 @cli_utils.action_cli
@@ -152,17 +152,17 @@ def _run_with_action_log(func: Callable[[Any], Any], args: Any) -> Any:
 def dag_processor_sync_bundles(args) -> None:
     """Provision the bundle catalog from a trusted host with database access."""
     DagFileProcessorManager(max_runs=0).sync_bundles(deactivate_missing=not args.keep_unconfigured_bundles)
+    with create_session() as session:
+        provisioned = set(session.scalars(select(DagBundleModel.name).where(DagBundleModel.active.is_(True))))
+    # The sync logs and skips a new bundle it cannot construct; processors then refuse to start without it.
+    if missing := get_configured_bundle_names() - provisioned:
+        raise SystemExit(f"Could not provision Dag bundles: {', '.join(sorted(missing))}")
 
 
 def _start_dag_processor(args):
     set_component_mp_start_method("dag_processor")
     if args.bundle_name:
-        if conf.getboolean("dag_processor", "use_execution_api"):
-            # Bundle constructors can read secrets; defer them until the API client is registered.
-            if unknown := set(args.bundle_name) - _load_bundle_config_snapshot().names:
-                raise SystemExit(f"Bundles not found: {', '.join(sorted(unknown))}")
-        else:
-            cli_utils.validate_dag_bundle_arg(args.bundle_name)
+        cli_utils.validate_dag_bundle_arg(args.bundle_name, known_bundles=get_configured_bundle_names())
     if cli_utils.should_enable_hot_reload(args):
         from airflow.cli.hot_reload import run_with_reloader
 

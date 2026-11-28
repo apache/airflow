@@ -103,14 +103,6 @@ if TYPE_CHECKING:
     from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult, ResponseSent
     from airflow.typing_compat import Self
 
-_CALLBACK_TARGETS_MISSING_EXIT_CODE = 75
-"""
-Exit status of a callback process that ran no callback because none of their Dags or tasks loaded after an
-Execution API request failed.
-
-The supervisor logs every non-zero exit as abnormal, so a Dag that was removed still exits with status 0.
-"""
-
 
 class DagFileParseRequest(BaseModel):
     """
@@ -154,14 +146,25 @@ class DagFileParsingResult(BaseModel):
 
 
 class DagCallbacksStarted(BaseModel):
-    """Notify the manager that a callback batch is about to start, awaiting acknowledgment before execution."""
+    """Ask the manager for permission to start one request's callbacks, awaiting its answer before execution."""
 
+    request_index: int = Field(ge=0)
+    """Position of the request in the parse request's ``callback_requests``."""
     type: Literal["DagCallbacksStarted"] = "DagCallbacksStarted"
+
+
+class DagCallbacksNotFound(BaseModel):
+    """The import found nothing to run for one request, and no failed Execution API request could hide it."""
+
+    request_index: int = Field(ge=0)
+    """Position of the request in the parse request's ``callback_requests``."""
+    type: Literal["DagCallbacksNotFound"] = "DagCallbacksNotFound"
 
 
 ToManagerMessage = (
     DagFileParsingResult
     | DagCallbacksStarted
+    | DagCallbacksNotFound
     | GetConnection
     | GetVariable
     | GetVariableKeys
@@ -247,6 +250,10 @@ def _parse_file_entrypoint():
 
 
 def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileParsingResult | None:
+    if msg.callback_requests and msg.callbacks_require_ack:
+        _parse_claimed_callbacks(msg, log)
+        return None
+
     # TODO: Set known_pool names on DagBag!
 
     stability_check_result = check_dag_file_stability(os.fspath(msg.file))
@@ -264,24 +271,9 @@ def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileP
             import_errors=stability_check_error_dict,
         )
 
-    bag = BundleDagBag(
-        dag_folder=msg.file,
-        bundle_path=msg.bundle_path,
-        bundle_name=msg.bundle_name,
-        load_op_links=False,
-    )
-
+    bag = _load_dag_bag(msg)
     if msg.callback_requests:
-        targets_loaded = any(_is_callback_target_loaded(bag, request) for request in msg.callback_requests)
-        if targets_loaded and msg.callbacks_require_ack:
-            # Wait for the manager to record this before any callback can produce side effects.
-            cast("CommsDecoder[ToDagProcessor, ToManager]", task_runner.SUPERVISOR_COMMS).send(
-                DagCallbacksStarted()
-            )
-        # If the request is for callback, we shouldn't serialize the Dags
         _execute_callbacks(bag, msg.callback_requests, log, team_name=msg.team_name)
-        if msg.callbacks_require_ack and not targets_loaded and _has_api_request_failed():
-            sys.exit(_CALLBACK_TARGETS_MISSING_EXIT_CODE)
         return None
 
     serialized_dags, serialization_import_errors = _serialize_dags(bag, log)
@@ -304,6 +296,58 @@ def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileP
         dag_source_codes=bag.dag_source_codes,
     )
     return result
+
+
+def _load_dag_bag(msg: DagFileParseRequest) -> BundleDagBag:
+    return BundleDagBag(
+        dag_folder=msg.file,
+        bundle_path=msg.bundle_path,
+        bundle_name=msg.bundle_name,
+        load_op_links=False,
+    )
+
+
+def _parse_claimed_callbacks(msg: DagFileParseRequest, log: FilteringBoundLogger) -> None:
+    comms = cast("CommsDecoder[ToDagProcessor, ToManager]", task_runner.SUPERVISOR_COMMS)
+    started: set[int] = set()
+
+    def confirm_start(index: int) -> None:
+        if comms.has_pending_requests:
+            # An interrupted request's unread reply could be mistaken for permission to start.
+            sys.exit(os.EX_TEMPFAIL)
+        permission = comms.send(DagCallbacksStarted(request_index=index))
+        if not isinstance(permission, OKResponse) or not permission.ok:
+            sys.exit(os.EX_TEMPFAIL)
+        started.add(index)
+
+    # The manager dispatches claimed callbacks by checkout. Cleanup may have evicted it while queued.
+    version = msg.callback_requests[0].bundle_version
+    lock = BundleVersionLock(bundle_name=msg.bundle_name, bundle_version=version)
+    try:
+        lock.acquire()
+        if version is not None and (
+            not msg.bundle_path.is_dir()
+            or (lock.lock_file is not None and os.fstat(lock.lock_file.fileno()).st_nlink == 0)
+        ):
+            # Cleanup can unlink the tracking file while this child waits for its shared lock.
+            sys.exit(os.EX_TEMPFAIL)
+        bag = _load_dag_bag(msg)
+        failed = _execute_callbacks(
+            bag, msg.callback_requests, log, team_name=msg.team_name, before_execute=confirm_start
+        )
+        # A request that neither started nor failed ran nothing. A failed API request can hide its target, so
+        # it is retried instead of being reported. A failed import is reported: the file fails the same way
+        # until it changes, and retrying would hold the claim and the bundle's callback capacity meanwhile.
+        settled = started.copy()
+        if not _has_api_request_failed():
+            for index in range(len(msg.callback_requests)):
+                if index not in started and index not in failed:
+                    comms.send(DagCallbacksNotFound(request_index=index))
+                    settled.add(index)
+        if len(settled) < len(msg.callback_requests) and _has_api_request_failed():
+            sys.exit(os.EX_TEMPFAIL)
+    finally:
+        lock.release()
 
 
 def _serialize_dags(
@@ -332,6 +376,10 @@ def _serialize_dags(
     return serialized_dags, serialization_import_errors
 
 
+class _CallbackTargetNotFound(ValueError):
+    """The requested Dag or task is absent or cannot run a Python callback."""
+
+
 def _get_dag_with_task(
     dagbag: DagBag, dag_id: str, task_id: str | None = None
 ) -> tuple[DAG, BaseOperator | MappedOperator | None]:
@@ -345,21 +393,23 @@ def _get_dag_with_task(
     :raises ValueError: If DAG or task is not found
     """
     if dag_id not in dagbag.dags:
-        raise ValueError(
+        raise _CallbackTargetNotFound(
             f"DAG '{dag_id}' not found in DagBag. "
             f"This typically indicates a race condition where the DAG was removed or failed to parse."
         )
 
     dag = dagbag.dags[dag_id]
     if isinstance(dag, LangSDKSerializedDAG):
-        raise ValueError(f"DAG '{dag_id}' is a native Lang-SDK Dag, whose callbacks do not run in Python.")
+        raise _CallbackTargetNotFound(
+            f"DAG '{dag_id}' is a native Lang-SDK Dag, whose callbacks do not run in Python."
+        )
 
     if task_id is not None:
         try:
             task = dag.get_task(task_id)
             return dag, task
         except TaskNotFound:
-            raise ValueError(
+            raise _CallbackTargetNotFound(
                 f"Task '{task_id}' not found in DAG '{dag_id}'. "
                 f"This typically indicates a race condition where the task was removed or the DAG structure changed."
             ) from None
@@ -374,26 +424,24 @@ def _has_api_request_failed() -> bool:
     )
 
 
-def _is_callback_target_loaded(dagbag: DagBag, request: CallbackRequest) -> bool:
-    if isinstance(request, DagCallbackRequest):
-        dag_id, task_id = request.dag_id, None
-    else:
-        dag_id, task_id = request.ti.dag_id, request.ti.task_id
-    try:
-        _get_dag_with_task(dagbag, dag_id, task_id)
-    except ValueError:
-        return False
-    return True
-
-
 def _execute_callbacks(
     dagbag: DagBag,
     callback_requests: list[CallbackRequest],
     log: FilteringBoundLogger,
     *,
     team_name: str | None = None,
-) -> None:
-    for request in callback_requests:
+    before_execute: Callable[[int], None] | None = None,
+) -> list[int]:
+    """
+    Run each request's callbacks, calling ``before_execute`` with the request's position before they run.
+
+    With ``before_execute``, the caller holds the bundle version lock.
+
+    :return: Positions of the requests that raised an error other than a missing target.
+    """
+    failed: list[int] = []
+    for index, request in enumerate(callback_requests):
+        start_request = None if before_execute is None else functools.partial(before_execute, index)
         if isinstance(request, (TaskCallbackRequest, EmailRequest)):
             log_extra = {
                 "dag_id": request.ti.dag_id,
@@ -410,22 +458,33 @@ def _execute_callbacks(
         # was scheduled) must not abort the remaining requests in this batch --
         # they were already popped from the manager's queue and would be lost.
         try:
-            with BundleVersionLock(
-                bundle_name=request.bundle_name,
-                bundle_version=request.bundle_version,
+            with (
+                contextlib.nullcontext()
+                if before_execute is not None
+                else BundleVersionLock(bundle_name=request.bundle_name, bundle_version=request.bundle_version)
             ):
                 if isinstance(request, TaskCallbackRequest):
-                    _execute_task_callbacks(dagbag, request, log)
+                    _execute_task_callbacks(dagbag, request, log, before_execute=start_request)
                 elif isinstance(request, DagCallbackRequest):
-                    _execute_dag_callbacks(dagbag, request, log, team_name=team_name)
+                    _execute_dag_callbacks(
+                        dagbag, request, log, team_name=team_name, before_execute=start_request
+                    )
                 elif isinstance(request, EmailRequest):
-                    _execute_email_callbacks(dagbag, request, log)
-        except Exception:
+                    _execute_email_callbacks(dagbag, request, log, before_execute=start_request)
+        except Exception as error:
             log.exception("Failed to execute callback request", request=request_json, **log_extra)
+            if not isinstance(error, _CallbackTargetNotFound):
+                failed.append(index)
+    return failed
 
 
 def _execute_dag_callbacks(
-    dagbag: DagBag, request: DagCallbackRequest, log: FilteringBoundLogger, *, team_name: str | None = None
+    dagbag: DagBag,
+    request: DagCallbackRequest,
+    log: FilteringBoundLogger,
+    *,
+    team_name: str | None = None,
+    before_execute: Callable[[], None] | None = None,
 ) -> None:
     from airflow.sdk.api.datamodels._generated import TIRunContext
     from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
@@ -470,6 +529,8 @@ def _execute_dag_callbacks(
 
     context["callback"] = CallbackMeta(source=CallbackSource.DAG)
 
+    if before_execute is not None:
+        before_execute()
     for callback in callbacks:
         log.info(
             "Executing on_%s dag callback",
@@ -486,7 +547,13 @@ def _execute_dag_callbacks(
             )
 
 
-def _execute_task_callbacks(dagbag: DagBag, request: TaskCallbackRequest, log: FilteringBoundLogger) -> None:
+def _execute_task_callbacks(
+    dagbag: DagBag,
+    request: TaskCallbackRequest,
+    log: FilteringBoundLogger,
+    *,
+    before_execute: Callable[[], None] | None = None,
+) -> None:
     from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
 
     if not request.is_failure_callback:
@@ -544,6 +611,8 @@ def _execute_task_callbacks(dagbag: DagBag, request: TaskCallbackRequest, log: F
             return callback.__class__.__name__
         return callback
 
+    if before_execute is not None:
+        before_execute()
     for idx, callback in enumerate(callbacks):
         callback_repr = get_callback_representation(callback)
         log.info(
@@ -563,7 +632,13 @@ def _execute_task_callbacks(dagbag: DagBag, request: TaskCallbackRequest, log: F
             )
 
 
-def _execute_email_callbacks(dagbag: DagBag, request: EmailRequest, log: FilteringBoundLogger) -> None:
+def _execute_email_callbacks(
+    dagbag: DagBag,
+    request: EmailRequest,
+    log: FilteringBoundLogger,
+    *,
+    before_execute: Callable[[], None] | None = None,
+) -> None:
     """Execute email notification for task failure/retry."""
     dag, task = _get_dag_with_task(dagbag, request.ti.dag_id, request.ti.task_id)
 
@@ -613,9 +688,11 @@ def _execute_email_callbacks(dagbag: DagBag, request: EmailRequest, log: Filteri
         run_id=request.ti.run_id,
     )
 
+    context = runtime_ti.get_template_context()
+    error = Exception(request.msg) if request.msg else None
+    if before_execute is not None:
+        before_execute()
     try:
-        context = runtime_ti.get_template_context()
-        error = Exception(request.msg) if request.msg else None
         _send_error_email_notification(task, runtime_ti, context, error, log)
     except Exception:
         log.exception(
@@ -668,7 +745,11 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     parse_source: DagParseSource = attrs.field(factory=DagParseSource)
     dispatch_sequence: int = 0
     had_callbacks: bool = False  # Track if this process was started with callbacks to prevent stale DAG detection false positives
-    callbacks_started: bool = False
+    started_callbacks: set[int] = attrs.field(factory=set)
+    """Positions of the callback requests the manager allowed to start."""
+    missing_callbacks: set[int] = attrs.field(factory=set)
+    """Positions of the callback requests the child confirmed had no callback to run."""
+    accept_callback_starts: bool = True
 
     client: Client | None = None
     """
@@ -715,7 +796,15 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     def _handle_callbacks_started(
         self, msg: DagCallbacksStarted, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
-        self.callbacks_started = True
+        if not self.accept_callback_starts:
+            return OKResponse(ok=False), {}
+        self.started_callbacks.add(msg.request_index)
+        return OKResponse(ok=True), {}
+
+    def _handle_callbacks_not_found(
+        self, msg: DagCallbacksNotFound, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult:
+        self.missing_callbacks.add(msg.request_index)
         return OKResponse(ok=True), {}
 
     def _handle_previous_successful_dag_run(
@@ -724,6 +813,7 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
         # The run is looked up by task instance, and a parse process is not one, so the answer is always empty.
         return PrevSuccessfulDagRunResult(), {"exclude_unset": True}
 
+    _local_request_types: ClassVar[tuple[type[BaseModel], ...]] = (DagCallbacksStarted, DagCallbacksNotFound)
     _client_request_types: ClassVar[tuple[type[BaseModel], ...]] = (
         DeleteVariable,
         GetConnection,
@@ -751,13 +841,14 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
             [
                 register_request_method(DagFileParsingResult, _handle_parsing_result),
                 register_request_method(DagCallbacksStarted, _handle_callbacks_started),
+                register_request_method(DagCallbacksNotFound, _handle_callbacks_not_found),
                 register_request_method(GetPrevSuccessfulDagRun, _handle_previous_successful_dag_run),
             ]
         ),
     }
 
     def _handle_request(self, msg, log: FilteringBoundLogger, req_id: int) -> None:
-        if isinstance(msg, DagCallbacksStarted):
+        if isinstance(msg, self._local_request_types):
             super()._handle_request(msg, log, req_id)
             return
         if self.client is None and isinstance(msg, self._client_request_types):
@@ -769,8 +860,7 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
                 ),
             )
             return
-        # The HTTP client pulls in the Execution API versions. A DagProcessorAPIClient can only exist once
-        # its module is loaded, so the database-backed mode never has to import it.
+        # Standalone Dag bags can use this process without loading the Execution API version registry.
         api_client_module = sys.modules.get("airflow.dag_processing.api_client")
         if api_client_module is None or not isinstance(self.client, api_client_module.DagProcessorAPIClient):
             super()._handle_request(msg, log, req_id)
@@ -815,14 +905,14 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
         return not self._open_sockets
 
     @property
-    def exited_cleanly(self) -> bool:
-        """Whether the process has exited with status 0."""
-        return self._check_subprocess_exit() == 0
+    def callback_retry_requested(self) -> bool:
+        """
+        Whether the process exited with the status that asks for its callbacks to be retried.
 
-    @property
-    def callback_targets_missing(self) -> bool:
-        """Whether the process ran no callback because none of their Dags or tasks loaded after an API failure."""
-        return self._check_subprocess_exit() == _CALLBACK_TARGETS_MISSING_EXIT_CODE
+        The process uses it when an Execution API request failed or was interrupted and a callback did not
+        start. A callback can exit with the same status after its start was granted.
+        """
+        return self._check_subprocess_exit() == os.EX_TEMPFAIL
 
     def wait(self) -> int:
         raise NotImplementedError(f"Don't call wait on {type(self).__name__} objects")

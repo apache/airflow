@@ -22,8 +22,10 @@ New bodies in this version:
 
 - ``HITLDetailResponseResult``: the supervisor's reply when a running task reads its own
   Human-in-the-loop response.
-- ``DagCallbacksStarted``: a parsed callback batch notifies the manager before execution
-  and waits for acknowledgment, allowing timeouts before the start is recorded to be retried safely.
+- ``DagCallbacksStarted``: before running one callback request of its batch, a parse process asks
+  the manager for permission and waits for the answer, so requests that never started can be retried safely.
+- ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
+  for one callback request of its batch.
 """
 
 from __future__ import annotations

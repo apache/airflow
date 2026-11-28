@@ -180,7 +180,8 @@ def test_processor_without_database_network_or_server_credentials(
             "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": "/tmp/processor.jwt",
             "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_THRESHOLD": "5",
             "AIRFLOW__SCHEDULER__JOB_HEARTBEAT_SEC": "1",
-            "CONNECTION_CHECK_MAX_COUNT": "0",
+            # Taken from the example so dropping it there, which makes startup contact the database, fails here.
+            "CONNECTION_CHECK_MAX_COUNT": processor_environment["CONNECTION_CHECK_MAX_COUNT"],
             "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
                 [
                     {

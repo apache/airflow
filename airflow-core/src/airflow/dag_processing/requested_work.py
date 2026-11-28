@@ -56,13 +56,17 @@ class RequestedWorkSource:
         """Claim callbacks for the configured bundles."""
         return []
 
-    def attempt_finished(self, attempt_id: UUID, *, had_callbacks: bool) -> None:
+    def attempt_finished(self, attempt_id: UUID) -> None:
         """
-        Finish claims for this attempt's work kind.
+        Finish the priority claims assigned to this attempt.
 
-        Callback completion must not release priority claims. Ordinary parses finish only after
-        publication reaches a terminal outcome or the parse fails without producing a result.
+        Callbacks finish through ``callbacks_settled`` and ``callbacks_interrupted`` instead. Ordinary
+        parses finish only after publication reaches a terminal outcome or the parse fails without
+        producing a result.
         """
+
+    def callbacks_settled(self, attempt_id: UUID, positions: Collection[int]) -> None:
+        """Finish the attempt's callbacks at these positions, which started or had nothing to run."""
 
     def callbacks_interrupted(self, attempt_id: UUID) -> bool:
         """Retry interrupted callbacks and return whether any were retained for another attempt."""
@@ -122,8 +126,14 @@ class RequestedWorkSource:
         """Reconcile claims with accepted inventory and return physical files needing priority parses."""
         return []
 
-    def bundle_unusable(self, bundle_name: str, *, active_attempts: Collection[UUID]) -> None:
-        """Finish requests for an unusable bundle unless their attempts are still active."""
+    def bundle_unusable(
+        self, bundle_name: str, *, active_attempts: Collection[UUID], acknowledge: bool = True
+    ) -> None:
+        """
+        Finish requests for an unusable bundle unless their attempts are still active.
+
+        Without acknowledgment the requests stay claimed by this Job, and are offered again once it ends.
+        """
 
 
 class DatabaseRequestedWorkSource(RequestedWorkSource):

@@ -1971,6 +1971,45 @@ def test_retired_callback_claim_in_inactive_bundle_remains_eligible_for_cleanup(
 
 
 @pytest.mark.parametrize("kind", ["callbacks", "priority"])
+@pytest.mark.parametrize("previous_receipt", [False, True])
+def test_drain_replay_before_original_claim_leaves_queued_work_unclaimed(
+    client, session, job, create_requested_work, kind, previous_receipt
+):
+    url = f"/execution/jobs/{job.id}/requested-work/{kind}/claim"
+    if previous_receipt:
+        assert (
+            client.post(
+                url, json={"claim_id": str(uuid7()), "claim_sequence": 1, "bundle_names": ["bundle"]}
+            ).json()
+            == []
+        )
+    queued = create_requested_work(kind)
+    original = {"claim_id": str(uuid7()), "claim_sequence": 2, "bundle_names": ["bundle"]}
+    for request in ({**original, "replay_only": True}, original):
+        response = client.post(url, json=request)
+        assert response.status_code == 200, response.json()
+        assert response.json() == []
+    session.refresh(queued)
+    assert queued.processor_job_id is None
+    fresh = client.post(url, json={**original, "claim_id": str(uuid7()), "claim_sequence": 3})
+    assert [item["id"] for item in fresh.json()] == [str(queued.id)]
+
+
+@pytest.mark.parametrize("kind", ["callbacks", "priority"])
+def test_drain_replay_after_original_claim_returns_its_work(client, job, create_requested_work, kind):
+    queued = create_requested_work(kind)
+    url = f"/execution/jobs/{job.id}/requested-work/{kind}/claim"
+    original = {"claim_id": str(uuid7()), "claim_sequence": 1, "bundle_names": ["bundle"]}
+
+    claimed = client.post(url, json=original)
+    replayed = client.post(url, json={**original, "replay_only": True})
+
+    assert [item["id"] for item in claimed.json()] == [str(queued.id)]
+    assert replayed.status_code == 200, replayed.json()
+    assert replayed.json() == claimed.json()
+
+
+@pytest.mark.parametrize("kind", ["callbacks", "priority"])
 @pytest.mark.parametrize("initially_empty", [False, True])
 @pytest.mark.parametrize("superseded", [False, True])
 def test_completed_claim_replay_cannot_take_new_work(
@@ -2029,6 +2068,52 @@ def test_claim_sequences_are_tracked_per_kind(client, job, create_requested_work
         assert response.status_code == 200, response.json()
         assert [item["id"] for item in response.json()] == [str(work[kind].id)]
         assert client.post(f"{base}/{kind}/claim", json=claims[kind]).json() == response.json()
+
+
+@pytest.mark.parametrize(
+    "unreadable_data",
+    [
+        pytest.param({"req_class": "RetiredCallbackTypeForReview", "req_data": "{}"}, id="unknown-class"),
+        pytest.param({"req_class": "DagCallbackRequest", "req_data": "{"}, id="invalid-json"),
+        pytest.param({"req_class": "DagCallbackRequest"}, id="missing-data"),
+        pytest.param({"req_class": None, "req_data": "{}"}, id="invalid-class-name"),
+        pytest.param(
+            {
+                "req_class": "BaseCallbackRequest",
+                "req_data": '{"filepath":"older.py","bundle_name":"bundle","bundle_version":null}',
+            },
+            id="unsupported-callback-model",
+        ),
+    ],
+)
+def test_unreadable_callback_is_preserved_without_blocking_healthy_peer(
+    client, session, job, create_requested_work, unreadable_data
+):
+    unreadable = create_requested_work("callbacks", priority=5)
+    healthy = create_requested_work("callbacks", filename="healthy.py", priority=1)
+    healthy_id = healthy.id
+    unreadable.data = unreadable_data
+    session.commit()
+
+    base = f"/execution/jobs/{job.id}/requested-work/callbacks"
+    claim_id = uuid7()
+    claim = {"claim_id": str(claim_id), "claim_sequence": 1, "bundle_names": ["bundle"], "limit": 2}
+    response = client.post(f"{base}/claim", json=claim)
+    assert response.status_code == 200, response.text
+    [delivered] = response.json()
+    assert delivered["id"] == str(healthy_id)
+    assert delivered["callback"]["filepath"] == "healthy.py"
+    replay = client.post(f"{base}/claim", json={**claim, "replay_only": True})
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == [delivered]
+
+    ack = client.post(f"{base}/{healthy_id}/ack", json={"claim_id": str(claim_id)})
+    assert ack.status_code == 204, ack.text
+    session.expire_all()
+    assert session.get(DagProcessorCallback, healthy_id) is None
+    assert unreadable.processor_job_id == job.id
+    assert unreadable.processor_claim_id == claim_id
+    assert unreadable.data == unreadable_data
 
 
 def test_callback_claim_replay_preserves_priority_order(client, session, job, create_requested_work):

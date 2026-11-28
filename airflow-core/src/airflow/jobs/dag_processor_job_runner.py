@@ -26,7 +26,6 @@ from airflow._shared.observability.metrics import stats
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels.job import TerminalJobState
 from airflow.configuration import conf
-from airflow.dag_processing.api_requested_work import get_status_code
 from airflow.dag_processing.health import write_processor_health
 from airflow.dag_processing.timeouts import get_job_heartbeat_timeout
 from airflow.jobs.base_job_runner import BaseJobRunner
@@ -74,7 +73,7 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
 
     def run_with_api(self, client: DagProcessorAPIClient) -> int | None:
         """Mirror ``run_job`` metrics and listener ordering while the API owns Job persistence."""
-        get_job_heartbeat_timeout()
+        self._api_heartbeat_timeout = get_job_heartbeat_timeout()
         self.job.id = self._register_api_job(client)
         self.job.state = JobState.RUNNING
         self.job.start_date = self.job.latest_heartbeat = timezone.utcnow()
@@ -133,7 +132,7 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
 
     def _get_heartbeat_delay_message(self) -> str:
         elapsed = monotonic() - self._last_api_heartbeat
-        timeout = conf.getint("dag_processor", "job_heartbeat_timeout")
+        timeout = self._api_heartbeat_timeout
         return (
             f"Last successful API heartbeat was {elapsed:.1f}s ago "
             f"([dag_processor] job_heartbeat_timeout={timeout}s)."
@@ -141,7 +140,11 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
 
     def _heartbeat_api(self, client: DagProcessorAPIClient) -> None:
         # Client imports stay local: its versioned routes import this runner.
-        from airflow.dag_processing.api_client import DagProcessorRegistrationRetired, is_transient_api_error
+        from airflow.dag_processing.api_client import (
+            DagProcessorRegistrationRetired,
+            get_status_code,
+            is_transient_api_error,
+        )
 
         write_processor_health(self._last_api_heartbeat)
         if client.restart_required:
@@ -163,7 +166,7 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
                 raise
             stats.incr("job_heartbeat_failure", 1, 1)
             elapsed = monotonic() - self._last_api_heartbeat
-            timeout = conf.getint("dag_processor", "job_heartbeat_timeout")
+            timeout = self._api_heartbeat_timeout
             error_type = type(error).__name__
             status_code = get_status_code(error)
             if elapsed >= timeout:
@@ -185,6 +188,7 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
                 f"The API requested a Dag processor restart. {self._get_heartbeat_delay_message()}"
             )
         self._last_api_heartbeat = monotonic()
+        write_processor_health(self._last_api_heartbeat)
         self.job.latest_heartbeat = timezone.utcnow()
         self.heartbeat_callback()
 

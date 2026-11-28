@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import functools
+import runpy
 import signal
+import sys
 from contextvars import ContextVar
 from unittest import mock
 
@@ -341,7 +343,8 @@ def test_health_write_failure_does_not_prevent_the_api_heartbeat(write_text, run
     runner.processor.run.side_effect = run
     runner.run_with_api(client)
 
-    write_text.assert_called_once()
+    # Once before the heartbeat, and again to record its success.
+    assert write_text.call_count == 2
     client.heartbeat.assert_called_once_with()
     client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
 
@@ -439,7 +442,8 @@ def test_heartbeat_failure_is_bounded(incr, runner, client, clock, failure, capl
         runner.processor.heartbeat()
         client.heartbeat.assert_called_once_with()
         clock.return_value = 10
-        runner.processor.heartbeat()
+        with conf_vars({("dag_processor", "job_heartbeat_timeout"): "60"}):
+            runner.processor.heartbeat()
 
     runner.processor.run.side_effect = run
     with pytest.raises(httpx2.HTTPStatusError if fatal else DagProcessorHeartbeatTimeout) as raised:
@@ -512,12 +516,21 @@ def test_api_outage_fails_readiness_until_heartbeat_recovers(health_clock, runne
         check_processor_health()
         with pytest.raises(SystemExit, match="api heartbeat age 120.0s"):
             check_processor_health(readiness=True)
-        for tick in (125, 126):
-            clock.return_value = tick
-            runner.processor.heartbeat()
-        check_processor_health(readiness=True)
+        clock.return_value = 125
+        runner.processor.heartbeat()
 
     runner.processor.run.side_effect = run
     runner.run_with_api(client)
     assert client.heartbeat.call_count == 2
     client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
+    # Checked after the run: the Job treats the SystemExit of a failed check as a clean exit.
+    check_processor_health(readiness=True)
+
+
+def test_runner_does_not_import_api_client(monkeypatch):
+    monkeypatch.setitem(sys.modules, "airflow.dag_processing.api_client", None)
+    # A cached module would hide an import made through it.
+    monkeypatch.delitem(sys.modules, "airflow.dag_processing.api_requested_work")
+    namespace = runpy.run_path(sys.modules[DagProcessorJobRunner.__module__].__file__)
+
+    assert namespace["DagProcessorJobRunner"].__name__ == "DagProcessorJobRunner"

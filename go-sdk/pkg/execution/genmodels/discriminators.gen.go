@@ -36,6 +36,7 @@ const (
 	TypeCreateHITLDetailPayload     = "CreateHITLDetailPayload"
 	TypeDRCount                     = "DRCount"
 	TypeDagCallbackRequest          = "DagCallbackRequest"
+	TypeDagCallbacksNotFound        = "DagCallbacksNotFound"
 	TypeDagCallbacksStarted         = "DagCallbacksStarted"
 	TypeDagFileParseRequest         = "DagFileParseRequest"
 	TypeDagFileParsingResult        = "DagFileParsingResult"
@@ -160,6 +161,9 @@ func EnsureType(m any) any {
 		return b
 	case DagCallbackRequest:
 		b.Type = TypeDagCallbackRequest
+		return b
+	case DagCallbacksNotFound:
+		b.Type = TypeDagCallbacksNotFound
 		return b
 	case DagCallbacksStarted:
 		b.Type = TypeDagCallbacksStarted

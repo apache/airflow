@@ -379,9 +379,22 @@ type DagCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
-// Notify the manager that a callback batch is about to start, awaiting
-// acknowledgment before execution.
+// The import found nothing to run for one request, and no failed Execution API
+// request could hide it.
+type DagCallbacksNotFound struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// Ask the manager for permission to start one request's callbacks, awaiting its
+// answer before execution.
 type DagCallbacksStarted struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }

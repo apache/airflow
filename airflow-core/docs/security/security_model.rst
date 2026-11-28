@@ -73,13 +73,19 @@ In Airflow 3, the level of database isolation depends on the component:
 * **Workers**: Task code on workers communicates with the API server exclusively through the
   Execution API. Workers do not receive database credentials and genuinely cannot access the
   metadata database directly.
-* **Dag File Processor and Triggerer**: Airflow implements software guards that prevent
-  accidental direct database access from Dag author code. However, because Dag parsing and
-  trigger execution processes run as the same Unix user as their parent processes (which do
-  have database credentials), a deliberately malicious Dag author can potentially retrieve
-  credentials from the parent process and gain direct database access. See
-  :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
-  deployment hardening measures.
+* **Dag File Processor**: With ``[dag_processor] use_execution_api`` enabled, the processor and the
+  processes that parse Dag files reach the API server with a session token limited to the processor's
+  Dag bundles, and do not receive database credentials. Dag code runs as the same Unix user as the
+  processor, so it can read that token and any other credential available to the processor, and act
+  with the processor's bundle permissions. Without that option, the processor uses the metadata
+  database directly and has the same limitation as the Triggerer.
+* **Triggerer**: Airflow implements software guards that prevent accidental direct database access
+  from trigger code. However, because trigger execution processes run as the same Unix user as
+  their parent process (which does have database credentials), a deliberately malicious Dag author
+  can potentially retrieve credentials from the parent process and gain direct database access.
+
+See :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
+deployment hardening measures.
 
 Authenticated UI users
 .......................
@@ -508,6 +514,9 @@ potentially still executes with direct database access in the Dag File Processor
    This mode removes the processor's need for database credentials, the Fernet key and signing keys,
    but does not remove them: Deployment Managers must take them out of the processor's environment
    and block its database network path. The Triggerer still needs database access.
+   The API server cannot revoke a session token. A token read by Dag code stays valid until it
+   expires, and it can register a new Job with the processor's bundle grants, so keep
+   ``airflow dag-processor-token --valid-for`` short and run the provisioner with ``--rotate``.
    See :doc:`/security/jwt_token_authentication`.
 
 **Dag File Processor and Triggerer are shared across teams**

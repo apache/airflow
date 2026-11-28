@@ -31,8 +31,6 @@ if TYPE_CHECKING:
 
 
 def create_manager(*, api_client: DagProcessorAPIClient | None, **kwargs: Any) -> DagFileProcessorManager:
-    if api_client is not None:
-        kwargs["work_source"] = ExecutionAPIWorkSource(api_client)
     return DagFileProcessorManager(api_client=api_client, **kwargs)
 
 

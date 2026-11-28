@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import runpy
 from contextvars import Context
 from unittest import mock
@@ -32,6 +33,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     DagParseResultBody,
 )
 from airflow.api_fastapi.execution_api.datamodels.job import DagParseTokenBody, JobState, TerminalJobState
+from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.dag_processing import api_client
 from airflow.dag_processing.api_client import (
     DagParseContext,
@@ -40,13 +42,16 @@ from airflow.dag_processing.api_client import (
     DagProcessorRegistrationRetired,
     DagProcessorSecretsComms,
 )
+from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
+from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.sdk.api.client import API_RETRIES, Client
 from airflow.sdk.api.datamodels import _generated
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.execution_time.comms import GetVariable, GetXCom, MaskSecret, VariableResult
 from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
 
-from unit.dag_processing.requested_work_helpers import make_work
+from tests_common.test_utils.config import conf_vars
+from unit.dag_processing.requested_work_helpers import create_manager, get_api_work_source, make_work
 
 
 @pytest.fixture
@@ -525,6 +530,51 @@ def test_retired_registration_signals_restart_without_blocking_valid_requests(
         with pytest.raises(DagProcessorRegistrationRetired):
             client.get("resource")
     assert len(requests) == 4 + complete
+
+
+@pytest.mark.parametrize(
+    "first_ack",
+    [204, 409, 503, RuntimeError("client closed")],
+    ids=["success", "stale_claim", "retryable", "unexpected"],
+)
+def test_shutdown_acknowledges_work_after_registration_retirement(
+    make_client, clock, make_registration_response, first_ack, caplog
+):
+    client, requests = make_client(
+        make_registration_response(),
+        httpx2.Response(409, json={"detail": {"reason": "registration_retired"}}),
+        httpx2.Response(first_ack) if isinstance(first_ack, int) else first_ack,
+        httpx2.Response(204),
+    )
+    client.register_job()
+    clock.return_value = 240
+    manager = create_manager(max_runs=1, api_client=client)
+    source = get_api_work_source(manager)
+    first, second = make_work("bundle-a"), make_work("bundle-a")
+    source._pending_work_acks.extend([("callbacks", first), ("callbacks", second)])
+
+    manager.end()
+
+    if isinstance(first_ack, RuntimeError):
+        assert {
+            "event": "Unable to acknowledge requested work for the retired Dag processor Job",
+            "log_level": "warning",
+            "error_type": "RuntimeError",
+            "error": "client closed",
+        } in caplog
+    assert client.restart_required
+    if first_ack in (204, 409):
+        assert not source.has_outstanding_work()
+        expected = [first, second]
+    elif first_ack == 503:
+        assert source._pending_work_acks == [("callbacks", first)]
+        expected = [first, second]
+    else:
+        assert source._pending_work_acks == [("callbacks", first), ("callbacks", second)]
+        expected = [first]
+    assert [request.url.path for request in requests[2:]] == [
+        f"/execution/jobs/1/requested-work/callbacks/{work.id}/ack" for work in expected
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1231,6 +1281,219 @@ def test_catalog_read_waits_for_a_slow_response_and_retries_only_when_asked(
     assert timeout["connect"] <= 1
     assert timeout["pool"] <= 1
     assert timeout["read"] == client.timeout.read > 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "invalid_identity"),
+    [
+        ("callbacks", {"id": "not-a-uuid"}),
+        ("callbacks", {"claim_id": str(uuid7())}),
+        ("priority", {"claim_id": str(uuid7())}),
+    ],
+)
+def test_unacknowledgeable_work_replays_original_claim(
+    make_client, make_registration_response, kind, invalid_identity
+):
+    item = make_work("bundle-a").model_dump(mode="json")
+    if kind == "priority":
+        item["id"] = "priority-key"
+
+    def batch(request, **overrides):
+        work = {**item, "claim_id": json.loads(request.content)["claim_id"], **overrides}
+        return httpx2.Response(200, json=[work])
+
+    client, requests = make_client(
+        make_registration_response(), lambda request: batch(request, **invalid_identity), batch
+    )
+    client.register_job()
+
+    with pytest.raises(httpx2.DecodingError):
+        client.claim_work(kind, ["bundle-a"], 1)
+    [retried] = client.claim_work(kind, ["bundle-b"], 2)
+    assert requests[1].content == requests[2].content
+    assert retried.id == item["id"]
+    assert str(retried.claim_id) == json.loads(requests[1].content)["claim_id"]
+
+
+@pytest.mark.parametrize("draining", [False, True])
+def test_repeatedly_unreadable_claim_ends_job_without_abandoning_ownership(
+    make_client, make_registration_response, caplog, draining
+):
+    undecodable = [httpx2.Response(200, json=[{"id": "not-a-uuid"}]) for _ in range(3)]
+    client, requests = make_client(make_registration_response(), *undecodable, httpx2.Response(200, json=[]))
+    client.register_job()
+
+    for _ in range(2):
+        with pytest.raises(httpx2.DecodingError):
+            client.claim_work("callbacks", ["bundle-a"], 1)
+    if draining:
+        with pytest.raises(RuntimeError, match="ending the Dag processor Job"):
+            client.replay_pending_claim("callbacks")
+    else:
+        with pytest.raises(RuntimeError, match="ending the Dag processor Job"):
+            client.claim_work("callbacks", ["bundle-a"], 1)
+
+    first, second, last = (json.loads(request.content) for request in requests[1:])
+    assert first == second
+    assert last == ({**first, "replay_only": True} if draining else first)
+    assert set(client.pending_claim_kinds) == {"callbacks"}
+    assert {
+        "event": "Repeated requested-work claim responses cannot be decoded",
+        "log_level": "error",
+        "attempts": 3,
+        "error_type": "ValidationError",
+    } in caplog
+
+
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_validation_rejection_closes_only_a_definitively_unclaimed_request(
+    make_client, make_registration_response, lost_response
+):
+    responses = [httpx2.ReadError("lost response")] if lost_response else []
+    client, requests = make_client(
+        make_registration_response(), *responses, httpx2.Response(422), httpx2.Response(200, json=[])
+    )
+    client.register_job()
+    if lost_response:
+        with pytest.raises(httpx2.ReadError):
+            client.claim_work("callbacks", ["old"], 1)
+        with pytest.raises(RuntimeError, match="previously sent"):
+            client.claim_work("callbacks", ["new"], 1)
+        assert requests[1].content == requests[2].content
+        assert set(client.pending_claim_kinds) == {"callbacks"}
+    else:
+        with pytest.raises(httpx2.HTTPStatusError):
+            client.claim_work("callbacks", ["old"], 1)
+        assert client.claim_work("callbacks", ["new"], 1) == []
+        assert json.loads(requests[-1].content)["bundle_names"] == ["new"]
+
+
+@pytest.mark.parametrize(("status_code", "budget", "attempts"), [(503, 60, 3), (200, 60, 2), (503, 0, 1)])
+@conf_vars({("workers", "execution_api_retries"): "1"})
+@mock.patch("airflow.dag_processing.api_client.get_job_heartbeat_timeout", autospec=True)
+def test_pending_claim_replay_fails_closed_after_its_time_budget(
+    get_job_heartbeat_timeout, make_client, clock, make_registration_response, status_code, budget, attempts
+):
+    get_job_heartbeat_timeout.return_value = budget
+    client, requests = make_client(
+        make_registration_response(),
+        httpx2.ReadError("Lost response"),
+        *(httpx2.Response(status_code, json=[{}]) for _ in range(attempts)),
+    )
+    client.register_job()
+    with pytest.raises(httpx2.ReadError):
+        client.claim_work("callbacks", ["bundle-a"], 1)
+    for _ in range(attempts - 1):
+        with pytest.raises(httpx2.HTTPError):
+            client.replay_pending_claim("callbacks")
+    clock.return_value = budget
+    with pytest.raises(RuntimeError, match=f"Unable to resolve callbacks claim .* after {attempts} replay"):
+        client.replay_pending_claim("callbacks")
+    original, *replays = [json.loads(request.content) for request in requests[1:]]
+    assert replays == [{**original, "replay_only": True}] * attempts
+
+
+@conf_vars({("workers", "execution_api_retries"): "1"})
+def test_pending_claim_replay_fails_on_a_refused_replay_within_its_time_budget(
+    make_client, make_registration_response
+):
+    client, requests = make_client(
+        make_registration_response(),
+        httpx2.ReadError("Lost response"),
+        httpx2.Response(422, json=[{}]),
+    )
+    client.register_job()
+    with pytest.raises(httpx2.ReadError):
+        client.claim_work("callbacks", ["bundle-a"], 1)
+    with pytest.raises(RuntimeError, match="Unable to resolve callbacks claim .* after 1 replay"):
+        client.replay_pending_claim("callbacks")
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("kind", ["callbacks", "priority"])
+def test_claims_rotate_through_more_bundles_than_one_claim_can_name(
+    make_client, make_registration_response, kind
+):
+    names = [f"bundle-{index}" for index in range(1001)]
+    client, requests = make_client(
+        make_registration_response(),
+        httpx2.Response(503),
+        httpx2.Response(200, json=[]),
+        httpx2.Response(200, json=[]),
+    )
+    client.register_job()
+
+    with pytest.raises(httpx2.HTTPError):
+        client.claim_work(kind, names, 1)
+    assert client.claim_work(kind, names, 1) == []
+    assert client.claim_work(kind, names, 1) == []
+
+    first, replay, second = (json.loads(request.content) for request in requests[1:])
+    assert first == replay
+    assert first["bundle_names"] == names[:1000]
+    assert second["bundle_names"] == [names[1000], *names[:999]]
+
+
+@pytest.mark.parametrize("problem", ["missing_run_id", "null_callback"])
+def test_malformed_callback_is_withheld_without_losing_its_peer(
+    make_client, make_registration_response, tmp_path, caplog, problem
+):
+    bundle = LocalDagBundle(name="bundle-a", path=str(tmp_path))
+    bundle.is_initialized = True
+    callback = DagCallbackRequest(
+        filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id="dag", run_id="run"
+    )
+    bad = make_work(bundle.name)
+    good = make_work(bundle.name, callback=callback)
+    bad_callback = callback.model_dump(mode="json")
+    if problem == "missing_run_id":
+        del bad_callback["run_id"]
+    else:
+        bad_callback = None
+
+    def mixed_batch(request):
+        claim_id = json.loads(request.content)["claim_id"]
+        return httpx2.Response(
+            200,
+            json=[
+                {**bad.model_dump(mode="json"), "claim_id": claim_id, "callback": bad_callback},
+                {**good.model_dump(mode="json"), "claim_id": claim_id},
+            ],
+        )
+
+    client, requests = make_client(
+        make_registration_response(),
+        httpx2.Response(200, json=[{"id": bad.id, "callback": bad_callback}]),
+        mixed_batch,
+        httpx2.Response(204),
+        httpx2.Response(200, json=[]),
+    )
+    client.register_job()
+    source = ExecutionAPIWorkSource(client)
+    assert source.fetch_callbacks([bundle], limit=2) == []
+    [request] = source.fetch_callbacks([bundle], limit=3)
+    assert requests[1].content == requests[2].content
+    claim = json.loads(requests[1].content)
+    assert request == callback
+    assert {
+        "event": "Withholding a callback this processor cannot decode until its Job ends",
+        "work_id": bad.id,
+    } in caplog
+
+    source.flush(deadline=math.inf)
+    assert len(requests) == 3
+    assert source.has_callback_claim(request)
+    attempt = uuid7()
+    source.callback_queued(request)
+    source.callbacks_started(attempt, [request])
+    source.callbacks_settled(attempt, [0])
+    source.flush(deadline=math.inf)
+    [ack] = requests[3:]
+    assert ack.url.path == f"/execution/jobs/1/requested-work/callbacks/{good.id}/ack"
+    assert json.loads(ack.content) == {"claim_id": claim["claim_id"]}
+    assert not source.has_outstanding_work()
+    assert source.fetch_callbacks([bundle], limit=2) == []
+    assert json.loads(requests[-1].content)["claim_sequence"] == claim["claim_sequence"] + 1
 
 
 def test_work_claims_and_acknowledgments_wait_for_a_slow_response(make_client, make_registration_response):

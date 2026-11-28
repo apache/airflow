@@ -513,6 +513,8 @@ See :doc:`/security/security_model` for the full security implications, deployme
 guidance, and the planned strategic and tactical improvements.
 
 
+.. _dag-processor-api-credentials:
+
 Dag processor HTTP client credentials
 -------------------------------------
 
@@ -539,7 +541,9 @@ separate token file for each processor::
 entries for bundles that are no longer configured. On a host that configures only some of the
 deployment's bundles, pass ``--keep-unconfigured-bundles`` so the other bundles' entries stay
 active. It always uses the metadata database, even when ``use_execution_api`` is enabled, and
-exits without starting a processor.
+exits without starting a processor. It exits with an error naming any configured bundle it could
+not provision, for example because the bundle could not be constructed; processors refuse to start
+without it.
 
 The token command writes the token atomically. A new file is readable only by its owner, and replacing
 an existing file keeps its mode and group, so grant the processor read access once. ACLs are not
@@ -646,31 +650,23 @@ both modes.
 Callback and priority requests remain stored while claimed. A lost claim response or
 acknowledgment can be retried. Claims use increasing sequences per Job and work type; the
 client waits for a claim response before sending the next sequence for that type.
+A processor finishing a ``--num-runs`` run replays unanswered claims without taking new work.
+If it cannot resolve a claim within ``[dag_processor] job_heartbeat_timeout``, the Job fails.
 Retrying an empty claim remains empty, even if work arrives
 afterward, and retrying an older claim cannot consume newly requested work. Requests from a
 retired Job become available to another processor. A callback acknowledgment confirms
 delivery, not successful execution of user code. As with other at-least-once delivery, a crash
-after a callback's side effect and before acknowledgment can repeat that side effect. Before the
-processor's Job ends, a graceful shutdown acknowledges callbacks whose processes have already exited
-cleanly; callbacks that are still running or that the shutdown signal stopped are delivered again.
-When a callback's bundle
-version cannot be prepared, the processor retries with backoff for up to
-``[dag_processor] job_heartbeat_timeout``
-and then acknowledges the request without running the callback. The same retry applies after an
-Execution API request fails, or is still waiting for its response when ``[core] dagbag_import_timeout``
-interrupts the import, but only when none of the callbacks processed together for a file
-found its Dag or task, so none of them ran. When one of them did, a callback whose Dag or task did
-not load is acknowledged without running. Callbacks for the same bundle version and version
-metadata share one preparation attempt per manager loop, including a failed attempt.
+after a callback's side effect and before acknowledgment can repeat that side effect. A file's
+callbacks run together in one child process. After preparing each callback's context, the child
+requests permission from the manager immediately before calling user code. The manager
+acknowledges a claim when it observes that its callback started or that the child confirmed the
+target was absent. This also applies during graceful shutdown. A file that fails to import
+confirms its targets absent, as when the processor reads callbacks from the database, unless an
+Execution API request failed and could have hidden them.
 
-After importing the file, an API-mode callback process waits for the manager's permission before
-starting its callback batch. If ``[dag_processor] dag_file_processor_timeout`` kills the process
-before that permission was granted, its callbacks are retried with the same bounded backoff.
-Repeated timeouts retain the original ``job_heartbeat_timeout`` retry deadline; after it expires,
-the callbacks are acknowledged without running. Once permission has been granted, a processor
-timeout is terminal and acknowledges the batch because some callbacks may already have produced
-side effects. This is deliberately more conservative than graceful shutdown, which redelivers
-unfinished batches and can repeat their side effects.
+If preparation fails or the child exits before either outcome, the manager retries that callback
+with backoff for up to ``[dag_processor] job_heartbeat_timeout``. Once that deadline expires,
+the claim stays unacknowledged until the Job ends and another processor can reclaim it.
 
 Priority requests are assigned
 to an import started after their requested refresh. Only that import's publication or terminal
@@ -679,10 +675,12 @@ the requested refresh can also acknowledge a request if it confirms the definiti
 A new request for a file already being imported remains pending for a subsequent import,
 even if the earlier import has not yet been acknowledged.
 
-The manager retains a bounded queue of pending publications. Each loop it sends queued
-publications and acknowledgments for up to a second, stopping at the first failure that may
-be transient. Connecting is limited to a second, but a publication, inventory, work claim or
-acknowledgment waits up to ``[workers] execution_api_timeout`` for its response. The API server
+The manager retains a bounded queue of pending publications. Each loop allows one second for
+publications and one second for acknowledgments. A transient publication failure that will
+be retried ends the publication pass. A transient acknowledgment failure moves that claim to
+the back of the queue, so the processor can acknowledge other work within the same time budget.
+Connecting is limited to a second, but a publication, inventory, work claim or acknowledgment
+waits up to ``[workers] execution_api_timeout`` for its response. The API server
 commits each of them before it responds, so a request that gave up sooner would be sent again
 and take just as long. Retries keep the same payload and identity while
 heartbeats and subprocess supervision continue between attempts. Pending results
@@ -701,16 +699,22 @@ unless the request specifies a timeout. Required parsing-token exchanges and exp
 Job-token renewals use the same timeout. Each makes one attempt without retry sleeps in
 the manager loop; optional early token renewal caps each HTTP timeout phase at one second.
 
-Heartbeats use ``[scheduler] job_heartbeat_sec`` and are also sent between bundle
-operations and before each callback's bundle is prepared. Transient API failures are
-retried on the next heartbeat interval. Once a Job has gone
+Heartbeats are sent at most once every ``[scheduler] job_heartbeat_sec``. Besides each loop, the
+processor sends one if it is due before each bundle is initialized, refreshed and listed, before
+each bundle's importers are warmed, and before each callback's bundle is prepared. A check made
+just before a heartbeat is due sends nothing, so the Job can go up to one interval plus the stretch
+that follows without a heartbeat. Transient API failures are retried on the next heartbeat interval.
+Once a Job has gone
 ``[dag_processor] job_heartbeat_timeout`` without a recorded heartbeat, the scheduler's next cleanup (every
 ``[scheduler] parsing_cleanup_interval``) ends it and releases its claimed work, and a processor
-that could not reach the API for that long stops. Set the timeout above the longest single
-bundle initialization, refresh, or listing, and set it for the scheduler as well as the
-processor: the scheduler's value decides when the Job ends. The processor does not update its
-local health file during one of those operations either, so ``health_check_threshold`` and the
-liveness probe's failure budget must also cover it. Likewise, the API server reads
+that could not reach the API for that long stops. Set the timeout above ``job_heartbeat_sec``
+plus the longest stretch between those checks: constructing all configured bundles at startup,
+initializing, refreshing and listing one bundle, warming one bundle's importers, or preparing one
+callback's bundle version. Set it for the scheduler as well as the
+processor: the scheduler's value decides when the Job ends. The processor's local health file
+records when the processor last checked its heartbeat, which liveness reads, and when an API heartbeat
+last succeeded, which readiness also reads, so ``health_check_threshold`` and the probes' failure
+budgets must cover the same time. Likewise, the API server reads
 ``[dag_processor] health_check_threshold`` to decide whether a session's previous Job is still
 alive, so keep it the same for the API server and the processor. A restart request, replaced Job, or retired
 registration also stops parsing and terminates its children. The deployment's process
@@ -723,7 +727,9 @@ failures after a successful run are reported to the caller.
 
 Use ``airflow dag-processor --check-health`` for local liveness and ``--check-ready`` for
 local liveness plus a recent API heartbeat. Both read ``[dag_processor] health_check_file``
-without querying the database. Give each processor its own writable health file. A paused
+without querying the database. If multiple processors share an ``AIRFLOW_HOME``, configure a distinct
+writable health file for each processor and point its probe at the same file. With the default path,
+a healthy sibling can overwrite the heartbeat of a stalled processor. A paused
 manager fails liveness even while the API remains healthy; a transient API outage affects
 readiness without immediately failing liveness. While the API is slow, each request can wait up
 to ``[workers] execution_api_timeout``. While the manager answers its parsing processes' requests,

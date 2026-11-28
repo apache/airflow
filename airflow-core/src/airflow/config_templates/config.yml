@@ -3411,7 +3411,9 @@ dag_processor:
     health_check_file:
       description: |
         Local heartbeat file written by a Dag processor using the Execution API.
-        Use a separate writable file for each processor. ``airflow dag-processor --check-health``
+        Processors that share an ``AIRFLOW_HOME`` must each use a distinct writable path, and each
+        probe must use the same path as its processor. With the shared default, a healthy processor
+        can mask another processor's failure. ``airflow dag-processor --check-health``
         checks its loop heartbeat; ``--check-ready`` also checks the last successful API heartbeat.
       version_added: 3.5.0
       type: string
@@ -3534,6 +3536,11 @@ dag_processor:
     max_callbacks_per_loop:
       description: |
         The maximum number of callbacks that are fetched during a single loop.
+        With ``[dag_processor] use_execution_api`` enabled, this instead caps how many new callbacks a
+        processor claims while it holds others: claimed callbacks that are queued, running, or awaiting
+        acknowledgment count toward it. Callbacks waiting to retry do not count, so a callback that
+        resumes after its retry wait can run alongside a full batch. A bundle stops claiming new
+        callbacks while this many of its callbacks wait to retry.
       version_added: ~
       type: integer
       example: ~
@@ -3604,18 +3611,16 @@ dag_processor:
         This must be at least ``[dag_processor] health_check_threshold``. That shorter health
         threshold also allows a new registration with the same session credential to replace
         an unhealthy Job, without waiting for this timeout or scheduler cleanup.
-        Processors do not heartbeat while initializing, refreshing,
-        or listing a single bundle, so set this above the longest of those operations; the local
-        health check must also tolerate them, through ``health_check_threshold`` and the probe's
-        failure budget. It also bounds how long a processor retries claimed callbacks that have not
-        run before acknowledging them without running them. A callback is retried when its bundle
-        version could not be prepared, or when an Execution API request failed, or was still waiting
-        for its response when ``[core] dagbag_import_timeout`` interrupted the import, and none of the
-        callbacks processed together for its file found its Dag or task. When one of them did, a
-        callback whose Dag or task did not load is acknowledged without running.
-        A processor timeout before the manager permits callback execution also retries the batch
-        within this deadline. A timeout after permission was granted is terminal and acknowledges
-        the batch, because callbacks may already have produced side effects.
+        Processors heartbeat at most once every ``[scheduler] job_heartbeat_sec``, checking whether one
+        is due before constructing all configured bundles at startup, before warming each bundle's
+        importers, before initializing, refreshing and listing each bundle, and before preparing each
+        callback's bundle version. Set this above ``job_heartbeat_sec`` plus the longest of those
+        stretches; the local health check must also tolerate that time, through
+        ``health_check_threshold`` and the probe's failure budget.
+        A processor retries a callback that could not start for up to this interval. If retries
+        expire, the claim stays with the Job. Another processor can reclaim it once the Job ends.
+        Once the child receives permission to start the callback, the manager acknowledges the
+        claim even if the child is interrupted, since the callback may have produced side effects.
         A callback that ran before its acknowledgment was recorded can run again after the Job
         times out or is replaced, repeating its side effects. Callbacks should tolerate repeated execution.
         The API server validates this value against ``health_check_threshold``, the scheduler reads

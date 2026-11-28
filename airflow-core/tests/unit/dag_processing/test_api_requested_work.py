@@ -129,10 +129,10 @@ def test_callback_lifecycle_preserves_equal_payload_claim_identity(api_source, c
     assert source.fetch_callbacks([bundle], limit=2) == []
     client.claim_work.assert_called_once()
 
-    source.attempt_finished(uuid7(), had_callbacks=True)
+    source.callbacks_settled(uuid7(), [0, 1, 2])
     assert source.has_callback_attempt(attempt_id)
-    source.attempt_finished(attempt_id, had_callbacks=True)
-    source.attempt_finished(attempt_id, had_callbacks=True)
+    source.callbacks_settled(attempt_id, [0, 1, 2])
+    source.callbacks_settled(attempt_id, [0, 1, 2])
     assert not source.has_callback_attempt(attempt_id)
     assert source.has_outstanding_work()
     source.flush()
@@ -152,15 +152,15 @@ def test_callback_finish_does_not_acknowledge_priority_claim_for_same_attempt(ap
     source.callbacks_started(attempt_id, [request])
     source.parse_started(file, attempt_id)
 
-    source.attempt_finished(attempt_id, had_callbacks=True)
-    source.attempt_finished(attempt_id, had_callbacks=True)
+    source.callbacks_settled(attempt_id, [0])
+    source.callbacks_settled(attempt_id, [0])
     source.flush()
 
     client.acknowledge_work.assert_called_once_with("callbacks", callback_work)
     assert not source.has_callback_attempt(attempt_id)
     assert source.has_priority_request(file)
     assert source.has_outstanding_work()
-    source.attempt_finished(attempt_id, had_callbacks=False)
+    source.attempt_finished(attempt_id)
     source.flush()
     assert client.acknowledge_work.call_args_list == [
         mock.call("callbacks", callback_work),
@@ -184,8 +184,8 @@ def test_priority_finish_keeps_newer_claim_for_same_file(api_source):
 
     client.claim_work.return_value = [second]
     assert _claim_priority(source, bundle, inventory_sequence=9, active_attempts={attempt_id}) == [file]
-    source.attempt_finished(attempt_id, had_callbacks=False)
-    source.attempt_finished(attempt_id, had_callbacks=False)
+    source.attempt_finished(attempt_id)
+    source.attempt_finished(attempt_id)
     source.flush()
 
     client.acknowledge_work.assert_called_once_with("priority", first)
@@ -194,7 +194,7 @@ def test_priority_finish_keeps_newer_claim_for_same_file(api_source):
     assert not source.is_priority_ready(file, 8)
     second_attempt = uuid7()
     source.parse_started(file, second_attempt)
-    source.attempt_finished(second_attempt, had_callbacks=False)
+    source.attempt_finished(second_attempt)
     assert source.has_outstanding_work()
     source.flush()
     assert client.acknowledge_work.call_args_list == [mock.call("priority", item) for item in (first, second)]
@@ -205,7 +205,7 @@ def test_priority_finish_keeps_newer_claim_for_same_file(api_source):
     "failure",
     [httpx2.ConnectError("unavailable"), *(make_status_error(status) for status in (408, 429, 503))],
 )
-def test_flush_retries_mixed_kinds_in_fifo_order(api_source, caplog, failure):
+def test_flush_attempts_independent_claims_before_retrying_transient_errors(api_source, caplog, failure):
     source, client, bundle = api_source
     request, callback_work = _claim_callback(source, client, bundle)
     source.callback_discarded(request)
@@ -217,7 +217,10 @@ def test_flush_retries_mixed_kinds_in_fifo_order(api_source, caplog, failure):
 
     source.flush()
 
-    client.acknowledge_work.assert_called_once_with("callbacks", callback_work)
+    assert client.acknowledge_work.call_args_list == [
+        mock.call("callbacks", callback_work),
+        mock.call("priority", priority_work),
+    ]
     assert {
         "event": "Unable to acknowledge requested work; retaining the claim",
         "error_type": type(failure).__name__,
@@ -227,8 +230,8 @@ def test_flush_retries_mixed_kinds_in_fifo_order(api_source, caplog, failure):
     source.flush()
     assert client.acknowledge_work.call_args_list == [
         mock.call("callbacks", callback_work),
-        mock.call("callbacks", callback_work),
         mock.call("priority", priority_work),
+        mock.call("callbacks", callback_work),
     ]
     assert not source.has_outstanding_work()
 
@@ -269,8 +272,10 @@ def test_flush_preserves_pending_work_after_deadline(monotonic, api_source):
 
 
 @mock.patch("airflow.dag_processing.api_requested_work.time.monotonic", autospec=True, return_value=10)
-@conf_vars({("dag_processor", "job_heartbeat_timeout"): "3"})
-def test_callback_preparation_defers_then_expires_without_duplicate_ack(monotonic, api_source):
+@conf_vars(
+    {("dag_processor", "job_heartbeat_timeout"): "3", ("dag_processor", "health_check_threshold"): "3"}
+)
+def test_callback_preparation_expiry_withholds_claim_once(monotonic, api_source):
     source, client, bundle = api_source
     request, work = _claim_callback(source, client, bundle)
     assert source.is_callback_preparation_ready(request)
@@ -289,17 +294,19 @@ def test_callback_preparation_defers_then_expires_without_duplicate_ack(monotoni
     source.callback_deferred(request)
     source.callback_discarded(request)
     assert not source.has_callback_claim(request)
+    client.claim_work.return_value = []
     assert source.fetch_callbacks([bundle], limit=1) == []
-    assert source.has_outstanding_work()
+    assert not source.has_outstanding_work()
     source.flush()
 
-    client.acknowledge_work.assert_called_once_with("callbacks", work)
-    assert not source.has_outstanding_work()
+    client.acknowledge_work.assert_not_called()
 
 
 @pytest.mark.parametrize("outcome", ["finished", "expired"])
 @mock.patch("airflow.dag_processing.api_requested_work.time.monotonic", autospec=True, return_value=10)
-@conf_vars({("dag_processor", "job_heartbeat_timeout"): "3"})
+@conf_vars(
+    {("dag_processor", "job_heartbeat_timeout"): "3", ("dag_processor", "health_check_threshold"): "3"}
+)
 def test_interrupted_callback_retries_until_its_first_failure_expires(monotonic, api_source, outcome):
     source, client, bundle = api_source
     request, work = _claim_callback(source, client, bundle)
@@ -324,13 +331,41 @@ def test_interrupted_callback_retries_until_its_first_failure_expires(monotonic,
     client.acknowledge_work.assert_not_called()
 
     if outcome == "finished":
-        source.attempt_finished(second_attempt, had_callbacks=True)
+        source.callbacks_settled(second_attempt, [0])
     else:
         monotonic.return_value = 13
         assert not source.callbacks_interrupted(second_attempt)
     source.flush()
 
-    client.acknowledge_work.assert_called_once_with("callbacks", work)
+    if outcome == "finished":
+        client.acknowledge_work.assert_called_once_with("callbacks", work)
+    else:
+        client.acknowledge_work.assert_not_called()
+    assert source.fetch_callbacks([bundle], limit=1) == []
+    assert not source.has_outstanding_work()
+    assert not source._interrupted_callback_retries
+
+
+@mock.patch("airflow.dag_processing.api_requested_work.time.monotonic", autospec=True, return_value=10)
+@conf_vars(
+    {("dag_processor", "job_heartbeat_timeout"): "3", ("dag_processor", "health_check_threshold"): "3"}
+)
+def test_interrupted_callback_keeps_the_expiry_of_its_failed_preparation(monotonic, api_source):
+    source, client, bundle = api_source
+    request, _ = _claim_callback(source, client, bundle)
+    client.claim_work.return_value = []
+    source.callback_deferred(request)
+    monotonic.return_value = 12
+    assert source.is_callback_preparation_ready(request)
+    source.callback_queued(request)
+    attempt = uuid7()
+    source.callbacks_started(attempt, [request])
+
+    monotonic.return_value = 13
+    assert not source.callbacks_interrupted(attempt)
+    source.flush()
+
+    client.acknowledge_work.assert_not_called()
     assert source.fetch_callbacks([bundle], limit=1) == []
     assert not source.has_outstanding_work()
     assert not source._interrupted_callback_retries
@@ -378,7 +413,7 @@ def test_unusable_bundle_keeps_active_claim_until_attempt_finishes(api_source):
     client.acknowledge_work.assert_called_once_with("priority", work[1])
     assert source.has_priority_request(first)
     assert not source.has_priority_request(second)
-    source.attempt_finished(attempt_id, had_callbacks=False)
+    source.attempt_finished(attempt_id)
     source.flush()
     assert client.acknowledge_work.call_args_list == [
         mock.call("priority", work[1]),
@@ -411,10 +446,46 @@ def test_priority_capacity_retains_unavailable_claims_without_blocking_healthy_b
     assert source.has_outstanding_work()
 
 
+@pytest.mark.parametrize("supports_versioning", [False, True])
+def test_callbacks_are_claimed_only_for_initialized_bundles(api_source, supports_versioning):
+    source, client, bundle = api_source
+    bundle.supports_versioning = supports_versioning
+    bundle.is_initialized = False
+    source.fetch_callbacks([bundle], limit=2)
+    client.claim_work.assert_called_with("callbacks", [], 2)
+
+    bundle.is_initialized = True
+    source.fetch_callbacks([bundle], limit=2)
+    client.claim_work.assert_called_with("callbacks", [bundle.name], 2)
+
+
+def test_claims_held_for_a_bundle_that_is_not_offered_take_no_capacity(api_source):
+    source, client, bundle = api_source
+    healthy = LocalDagBundle(name="healthy", path=str(bundle.path), refresh_interval=0)
+    healthy.is_initialized = True
+    client.claim_work.return_value = [
+        make_work(
+            bundle.name,
+            callback=DagCallbackRequest(
+                filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id="dag", run_id="run"
+            ),
+        )
+    ]
+    [held] = source.fetch_callbacks([bundle, healthy], limit=1)
+    source.callback_queued(held)
+    client.claim_work.return_value = []
+
+    source.fetch_callbacks([healthy], limit=1)
+
+    client.claim_work.assert_called_with("callbacks", [healthy.name], 1)
+    assert source.has_callback_claim(held)
+
+
 @pytest.mark.parametrize(("deferred", "eligible"), [(1, ["testing", "healthy"]), (2, ["healthy"])])
 def test_deferred_callbacks_do_not_take_other_bundles_capacity(api_source, deferred, eligible):
     source, client, bundle = api_source
     healthy = LocalDagBundle(name="healthy", path=str(bundle.path), refresh_interval=0)
+    healthy.is_initialized = True
     client.claim_work.return_value = [
         make_work(
             bundle.name,
@@ -480,15 +551,3 @@ def test_unreadable_priority_path_keeps_its_claim_for_the_next_inventory(find_en
     client.acknowledge_work.assert_called_once_with("priority", unreadable)
     assert not source.has_priority_request(files[0])
     assert source.has_priority_request(files[1])
-
-
-def test_callback_claim_without_a_request_is_rejected(api_source):
-    source, client, bundle = api_source
-    client.claim_work.return_value = [make_work(bundle.name)]
-
-    with pytest.raises(ValueError, match="Callback claim returned no request"):
-        source.fetch_callbacks([bundle], limit=1)
-
-    client.claim_work.return_value = []
-    assert source.fetch_callbacks([bundle], limit=1) == []
-    assert not source.has_outstanding_work()

@@ -21,6 +21,8 @@ import os
 import socket
 import subprocess
 import threading
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -29,6 +31,7 @@ import httpx2
 import jwt
 import pytest
 import uvicorn
+from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.engine import make_url
 from tenacity import wait_none
@@ -39,6 +42,7 @@ from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
 from airflow.api_fastapi.execution_api.app import lifespan
 from airflow.api_fastapi.execution_api.datamodels.dag_parsing import DagParseResultBody
 from airflow.api_fastapi.execution_api.datamodels.job import DagParseTokenBody, JobState, TerminalJobState
+from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.configuration import conf
 from airflow.dag_processing.api_client import (
     DagParseContext,
@@ -46,9 +50,12 @@ from airflow.dag_processing.api_client import (
     DagProcessorRegistrationRetired,
 )
 from airflow.dag_processing.bundles.local import LocalDagBundle
+from airflow.dag_processing.manager import DagFileProcessorManager
 from airflow.jobs.job import Job
+from airflow.models.callback import DagProcessorCallback
 from airflow.models.dag import DagModel
 from airflow.models.dag_processor_publication_receipt import DagProcessorPublicationReceipt
+from airflow.models.dagbag import DagPriorityParsingRequest
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.team import Team
@@ -58,6 +65,7 @@ from airflow.sdk.api.client import Client
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
+    clear_db_callbacks,
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_jobs,
@@ -227,14 +235,15 @@ def test_rotation_stop_and_completion_over_http(
 
 
 class LostAcknowledgmentTransport(httpx2.BaseTransport):
-    def __init__(self):
+    def __init__(self, *paths):
         self.transport = httpx2.HTTPTransport()
         self.lost = set()
+        self.paths = paths
 
     def handle_request(self, request):
         response = self.transport.handle_request(request)
         if (
-            request.url.path.endswith(("/jobs", "/complete", "/parse-token", "/parse-results"))
+            request.url.path.endswith(self.paths)
             and request.url.path not in self.lost
             and response.is_success
         ):
@@ -248,9 +257,65 @@ class LostAcknowledgmentTransport(httpx2.BaseTransport):
         self.transport.close()
 
 
+@pytest.mark.parametrize("kind", ["callbacks", "priority"])
+def test_finite_processor_resolves_lost_claim_before_exit(
+    api_url, api_requests, provision_token, session, tmp_path, kind
+):
+    bundle = LocalDagBundle(name="bundle-a", path=str(tmp_path))
+    bundle.initialize()
+    session.merge(DagBundleModel(name=bundle.name))
+    callback = DagCallbackRequest(
+        filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id="dag", run_id="run"
+    )
+    row = (
+        DagProcessorCallback(priority_weight=1, callback=callback)
+        if kind == "callbacks"
+        else DagPriorityParsingRequest(bundle_name=bundle.name, relative_fileloc=callback.filepath)
+    )
+    session.add(row)
+    session.commit()
+    key = row.id
+    with DagProcessorAPIClient(
+        base_url=api_url,
+        token_file=provision_token(),
+        hostname="processor-1",
+        transport=LostAcknowledgmentTransport("/claim"),
+    ) as processor:
+        job_id = processor.register_job()
+        manager = DagFileProcessorManager(api_client=processor, max_runs=1)
+        manager._dag_bundles = [bundle]
+        poll = manager.fetch_callbacks if kind == "callbacks" else manager.claim_priority_files
+        assert poll() == []
+        session.refresh(row)
+        assert row.processor_job_id == job_id
+        manager._num_run += 1
+        assert not manager.max_runs_reached()
+
+        [item] = poll()
+        attempt_id = uuid7()
+        if kind == "callbacks":
+            assert item == callback
+            manager.work_source.callback_queued(item)
+            manager.work_source.callbacks_started(attempt_id, [item])
+        else:
+            assert str(item.rel_path) == callback.filepath
+            manager.work_source.parse_started(item, attempt_id)
+        if kind == "callbacks":
+            manager.work_source.callbacks_settled(attempt_id, [0])
+        else:
+            manager.work_source.attempt_finished(attempt_id)
+        manager.work_source.flush()
+        assert manager.fetch_callbacks() == manager.claim_priority_files() == []
+        assert manager.max_runs_reached()
+        session.expire_all()
+        assert session.get(type(row), key) is None
+        claims = [path for path, _ in api_requests if path.endswith("/claim")]
+        assert claims == [f"/execution/jobs/{job_id}/requested-work/{kind}/claim"] * 2
+
+
 def test_lost_registration_and_completion_responses_over_http(api_url, provision_token, session, monkeypatch):
     monkeypatch.setattr(Client._request_with_retry.retry, "wait", wait_none())
-    transport = LostAcknowledgmentTransport()
+    transport = LostAcknowledgmentTransport("/jobs", "/complete", "/parse-token", "/parse-results")
     session.merge(DagBundleModel(name="bundle-a"))
     session.commit()
     with DagProcessorAPIClient(
@@ -297,6 +362,55 @@ def test_lost_registration_and_completion_responses_over_http(api_url, provision
             f"/execution/jobs/{job_id}/complete",
             f"/execution/jobs/{job_id}/parse-results",
         }
+
+
+@mock.patch(
+    "airflow.api_fastapi.execution_api.routes.dag_parsing._claim_work",
+    autospec=True,
+    side_effect=HTTPException(status_code=503),
+)
+def test_finite_processor_command_fails_if_a_claim_cannot_be_resolved(
+    claim_work, api_url, provision_token, session, tmp_path
+):
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    session.merge(DagBundleModel(name="bundle-a"))
+    session.commit()
+    env = {
+        **os.environ,
+        "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": api_url,
+        "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
+        "AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API": "True",
+        "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": str(provision_token()),
+        "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_FILE": str(tmp_path / "health"),
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
+            [
+                {
+                    "name": "bundle-a",
+                    "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                    "kwargs": {"path": str(dags)},
+                }
+            ]
+        ),
+        "AIRFLOW__DAG_PROCESSOR__JOB_HEARTBEAT_TIMEOUT": "3",
+        "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_THRESHOLD": "3",
+    }
+    result = subprocess.run(
+        ["airflow", "dag-processor", "--num-runs", "1", "--bundle-name", "bundle-a"],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert session.scalar(select(Job.state).where(Job.job_type == "DagProcessorJob")) == JobState.FAILED
+    last = claim_work.call_args.args[2]
+    attempts = [call.args[2] for call in claim_work.call_args_list if call.args[2].claim_id == last.claim_id]
+    original, *replays = [attempt.replay_only for attempt in attempts]
+    assert original is False
+    assert replays
+    assert all(replays)
 
 
 @mock.patch("airflow.dag_processing.api_client.monotonic", autospec=True, return_value=0)
@@ -410,6 +524,107 @@ def test_replaced_job_signals_restart(clock, api_url, provision_token, session):
 
         assert replaced.restart_required
         assert replacement.heartbeat() == JobState.RUNNING
+
+
+def test_replacement_processor_recovers_callback_interrupted_before_start(
+    tmp_path, api_url, provision_token, session
+):
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    pause, entered, effects = (tmp_path / name for name in ("pause", "entered", "effects"))
+    dag_file = dags / "interrupted.py"
+    # Only an explicit callback request may import this file, so the marker identifies its child.
+    (dags / ".airflowignore").write_text(dag_file.name + "\n")
+    dag_file.write_text(
+        "from airflow.sdk import DAG\nfrom pathlib import Path\nimport time\n"
+        f"if Path({str(pause)!r}).exists():\n"
+        f"    Path({str(entered)!r}).touch()\n"
+        f"    while Path({str(pause)!r}).exists(): time.sleep(0.05)\n"
+        "def record(context):\n"
+        f"    with Path({str(effects)!r}).open('a') as stream: print(context['run_id'], file=stream)\n"
+        "dag = DAG('interrupted', schedule=None, on_failure_callback=record)\n"
+    )
+    env = {
+        **os.environ,
+        "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": api_url,
+        "AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX": "glob",
+        "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
+        "AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API": "True",
+        "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": str(provision_token()),
+        "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_FILE": str(tmp_path / "health"),
+        "AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL": "3600",
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
+            [
+                {
+                    "name": "bundle-a",
+                    "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                    "kwargs": {"path": str(dags), "refresh_interval": 3600},
+                }
+            ]
+        ),
+    }
+
+    @contextmanager
+    def run_processor():
+        with subprocess.Popen(["airflow", "dag-processor", "--bundle-name", "bundle-a"], env=env) as process:
+            try:
+                yield process
+            finally:
+                process.terminate()
+                assert process.wait(timeout=30) == 0
+
+    def wait_for(process, condition):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            session.rollback()
+            if condition():
+                return
+            assert process.poll() is None
+            time.sleep(0.1)
+        pytest.fail("Timed out waiting for the processor")
+
+    try:
+        session.merge(DagBundleModel(name="bundle-a"))
+        pause.touch()
+        callback = DagProcessorCallback(
+            priority_weight=1,
+            callback=DagCallbackRequest(
+                filepath=dag_file.name,
+                bundle_name="bundle-a",
+                bundle_version=None,
+                dag_id="interrupted",
+                run_id="before-restart",
+            ),
+        )
+        session.add(callback)
+        session.commit()
+        callback_id = callback.id
+        with run_processor() as first:
+            wait_for(first, entered.exists)
+            owner = session.scalar(
+                select(DagProcessorCallback.processor_job_id).where(DagProcessorCallback.id == callback_id)
+            )
+            assert owner is not None
+            assert not effects.exists()
+        session.rollback()
+        assert session.get(Job, owner).end_date is not None
+        assert session.get(DagProcessorCallback, callback_id) is not None
+        pause.unlink()
+        with run_processor() as second:
+            wait_for(
+                second,
+                lambda: (
+                    session.scalar(
+                        select(DagProcessorCallback.id).where(DagProcessorCallback.id == callback_id)
+                    )
+                    is None
+                ),
+            )
+        assert effects.read_text().splitlines() == ["before-restart"]
+    finally:
+        clear_db_callbacks()
+        clear_db_dags()
+        clear_db_dag_bundles()
 
 
 class SecretReadingLocalBundle(LocalDagBundle):

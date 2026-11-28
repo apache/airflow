@@ -68,7 +68,7 @@ def set_verbose_logging() -> None:
         handler.setLevel(logging.DEBUG)
 
 
-def action_cli(func=None, check_db=True):
+def action_cli(func=None, check_db=True, *, event_name: str | None = None):
     def action_logging(f: T) -> T:
         """
         Decorate function to execute function at the same time submitting action_logging but in CLI context.
@@ -103,7 +103,7 @@ def action_cli(func=None, check_db=True):
             :param kwargs: A passthrough keyword argument
             """
             _check_cli_args(args)
-            metrics = _build_metrics(f.__name__, args[0])
+            metrics = _build_metrics(event_name or f.__name__, args[0])
             cli_action_loggers.on_pre_execution(**metrics)
             if getattr(args[0], "verbose", False):
                 set_verbose_logging()
@@ -800,13 +800,15 @@ def suppress_logs_and_warning(f: T) -> T:
     return cast("T", _wrapper)
 
 
-def validate_dag_bundle_arg(bundle_names: list[str]) -> None:
+def validate_dag_bundle_arg(
+    bundle_names: list[str], *, known_bundles: set[str] | frozenset[str] | None = None
+) -> None:
     """Make sure only known bundles are passed as arguments."""
-    known_bundles = {b.name for b in DagBundlesManager().get_all_dag_bundles()}
-
-    unknown_bundles: set[str] = set(bundle_names) - known_bundles
+    if known_bundles is None:
+        known_bundles = {bundle.name for bundle in DagBundlesManager().get_all_dag_bundles()}
+    unknown_bundles = set(bundle_names) - known_bundles
     if unknown_bundles:
-        raise SystemExit(f"Bundles not found: {', '.join(unknown_bundles)}")
+        raise SystemExit(f"Bundles not found: {', '.join(sorted(unknown_bundles))}")
 
 
 def should_enable_hot_reload(args) -> bool:

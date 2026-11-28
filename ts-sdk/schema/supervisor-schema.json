@@ -917,9 +917,35 @@
       "title": "DagCallbackRequest",
       "type": "object"
     },
-    "DagCallbacksStarted": {
-      "description": "Notify the manager that a callback batch is about to start, awaiting acknowledgment before execution.",
+    "DagCallbacksNotFound": {
+      "description": "The import found nothing to run for one request, and no failed Execution API request could hide it.",
       "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksNotFound",
+          "default": "DagCallbacksNotFound",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksNotFound",
+      "type": "object"
+    },
+    "DagCallbacksStarted": {
+      "description": "Ask the manager for permission to start one request's callbacks, awaiting its answer before execution.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
         "type": {
           "const": "DagCallbacksStarted",
           "default": "DagCallbacksStarted",
@@ -927,6 +953,9 @@
           "type": "string"
         }
       },
+      "required": [
+        "request_index"
+      ],
       "title": "DagCallbacksStarted",
       "type": "object"
     },
