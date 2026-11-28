@@ -19,7 +19,7 @@
 Add asset deadline support to deadline and deadline_alert tables.
 
 Revision ID: a4f19e82c301
-Revises: d8c6f3a129b0
+Revises: feb8b1e719ee
 Create Date: 2026-11-13 10:00:00.000000
 """
 
@@ -31,7 +31,7 @@ from alembic import op
 from airflow.migrations.utils import disable_sqlite_fkeys
 
 revision = "a4f19e82c301"
-down_revision = "d8c6f3a129b0"
+down_revision = "feb8b1e719ee"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"
@@ -39,7 +39,7 @@ airflow_version = "3.5.0"
 
 def upgrade():
     """Add asset_id, partition_key, cron, is_producer, on_resolve, and resolved_at columns for Asset Deadlines."""
-    with disable_sqlite_fkeys():
+    with disable_sqlite_fkeys(op):
         with op.batch_alter_table("deadline_alert", schema=None) as batch_op:
             batch_op.alter_column("serialized_dag_id", existing_type=sa.Uuid(), nullable=True)
             batch_op.alter_column("reference", existing_type=sa.JSON(), nullable=True)
@@ -76,7 +76,7 @@ def upgrade():
 
 def downgrade():
     """Remove asset deadline columns from deadline and deadline_alert tables."""
-    with disable_sqlite_fkeys():
+    with disable_sqlite_fkeys(op):
         with op.batch_alter_table("deadline", schema=None) as batch_op:
             batch_op.drop_index("deadline_asset_id_partition_idx")
             batch_op.drop_constraint(batch_op.f("deadline_asset_id_fkey"), type_="foreignkey")

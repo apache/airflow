@@ -308,7 +308,9 @@ class Deadline(Base):
         return list(keys) if keys else [None]
 
     @classmethod
-    def _enqueue_resolution_callback(cls, *, session: Session, deadline: Deadline, resolved_at: datetime) -> None:
+    def _enqueue_resolution_callback(
+        cls, *, session: Session, deadline: Deadline, resolved_at: datetime
+    ) -> None:
         from airflow.serialization.decoders import _decode_deadline_callback
 
         if deadline.deadline_alert is None or not deadline.deadline_alert.on_resolve_callback_def:
@@ -348,7 +350,9 @@ class Deadline(Base):
             session.delete(deadline)
             stats.incr(
                 "deadline_alerts.deadline_not_missed",
-                tags=prune_dict({"asset_id": str(asset_event.asset_id), "partition_key": asset_event.partition_key}),
+                tags=prune_dict(
+                    {"asset_id": str(asset_event.asset_id), "partition_key": asset_event.partition_key}
+                ),
             )
             deleted_count += 1
 
@@ -357,7 +361,9 @@ class Deadline(Base):
         ).all()
         for late_dl in late_deadlines:
             late_dl.resolved_at = asset_event.timestamp
-            cls._enqueue_resolution_callback(session=session, deadline=late_dl, resolved_at=asset_event.timestamp)
+            cls._enqueue_resolution_callback(
+                session=session, deadline=late_dl, resolved_at=asset_event.timestamp
+            )
 
         session.flush()
         cls.schedule_asset_deadlines(session=session, asset_id=asset_event.asset_id)
@@ -372,7 +378,9 @@ class Deadline(Base):
         now: datetime | None = None,
     ) -> int:
         import json
+
         from croniter import croniter
+
         from airflow.models.asset import AssetEvent, AssetModel
         from airflow.models.dagrun import DagRun
         from airflow.models.deadline_alert import DeadlineAlert
@@ -470,12 +478,16 @@ class Deadline(Base):
                         AssetEvent.timestamp <= deadline_time,
                     )
                     if alert.cron:
-                        prev_dt = timezone.coerce_datetime(croniter(alert.cron, deadline_time).get_prev(datetime))
+                        prev_dt = timezone.coerce_datetime(
+                            croniter(alert.cron, deadline_time).get_prev(datetime)
+                        )
                         satisfied_query = satisfied_query.where(AssetEvent.timestamp > prev_dt)
                     else:
                         satisfied_query = satisfied_query.where(AssetEvent.timestamp >= alert.created_at)
                         if latest_event is not None:
-                            satisfied_query = satisfied_query.where(AssetEvent.timestamp > latest_event.timestamp)
+                            satisfied_query = satisfied_query.where(
+                                AssetEvent.timestamp > latest_event.timestamp
+                            )
                     if part_key is not None:
                         satisfied_query = satisfied_query.where(AssetEvent.partition_key == part_key)
                     if session.scalar(satisfied_query.limit(1)) is not None:
