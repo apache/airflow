@@ -24,11 +24,12 @@ from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import NoResultFound
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from airflow.api.common.trigger_dag import trigger_dag
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_dag_for_run, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
+from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.execution_api.datamodels.dagrun import DagRunStateResponse, TriggerDAGRunPayload
@@ -40,8 +41,8 @@ from airflow.api_fastapi.execution_api.security import (
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
 )
-from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.exceptions import DagNotPartitionedError, DagRunAlreadyExists, InvalidPartitionKeyError
+from airflow.models.asset import AssetEvent
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun as DagRunModel
 from airflow.models.taskinstance import TaskInstance
@@ -75,9 +76,18 @@ def get_previous_dagrun_compat(
     "/{dag_id}/{run_id}",
     responses={status.HTTP_404_NOT_FOUND: {"description": "Dag run not found"}},
 )
-def get_dag_run(dag_id: str, run_id: str, session: SessionDep) -> DagRun:
+async def get_dag_run(dag_id: str, run_id: str, *, session: AsyncSessionDep) -> DagRun:
     """Get detail of a Dag run."""
-    dr = get_dag_run_for_context(dag_id, run_id, joinedload(DagRunModel.dag_run_note), session=session)
+    dr = await session.scalar(
+        select(DagRunModel)
+        .where(DagRunModel.dag_id == dag_id, DagRunModel.run_id == run_id)
+        .options(
+            joinedload(DagRunModel.dag_run_note),
+            selectinload(DagRunModel.consumed_asset_events).selectinload(AssetEvent.asset),
+            selectinload(DagRunModel.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+            *eager_load_teams(DagRunModel.dag_model),
+        )
+    )
     if dr is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
