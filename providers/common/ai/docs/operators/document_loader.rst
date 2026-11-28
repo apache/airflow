@@ -123,7 +123,7 @@ for being longer than about 1,000,000 characters still counts toward the
 10,000,000.
 
 A ``.docx`` file is a zip archive, and its parts are checked before it is parsed.
-Loading fails with ``ValueError`` when the XML parts that python-docx parses
+Loading fails with ``ValueError`` when the XML parts that ``python-docx`` parses
 total more than 50 MB uncompressed, or all its parts more than 512 MB. Both
 limits are on the uncompressed size, which can be far larger or smaller than the
 ``.docx`` file itself; 50 MB of XML holds about 1.5 million characters in a file
