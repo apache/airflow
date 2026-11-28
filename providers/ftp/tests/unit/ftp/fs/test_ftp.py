@@ -82,6 +82,37 @@ class TestFtpFilesystem:
 
         mock_ftp_fs.assert_called_once_with(host="manual-host", username="manual-user")
 
+    @pytest.mark.parametrize(
+        ("conn_uri", "conn_id", "storage_options", "match"),
+        [
+            pytest.param(None, None, None, "needs a connection id", id="no-connection"),
+            pytest.param(
+                "ftp://testuser:testpass@", TEST_CONN_ID, None, "has no host", id="connection-without-host"
+            ),
+        ],
+    )
+    @mock.patch(FS_CLASS, autospec=True)
+    def test_get_fs_without_host_raises(
+        self, mock_ftp_fs, ftp_connection, conn_uri, conn_id, storage_options, match
+    ):
+        if conn_uri:
+            ftp_connection(conn_uri)
+
+        with pytest.raises(ValueError, match=match):
+            get_fs(conn_id=conn_id, storage_options=storage_options)
+
+        mock_ftp_fs.assert_not_called()
+
+    @mock.patch(FS_CLASS, autospec=True)
+    def test_get_fs_host_from_storage_options_for_connection_without_host(self, mock_ftp_fs, ftp_connection):
+        ftp_connection("ftp://testuser:testpass@")
+
+        get_fs(conn_id=TEST_CONN_ID, storage_options={"host": "manual-host"})
+
+        mock_ftp_fs.assert_called_once_with(
+            passive=True, host="manual-host", port=21, username="testuser", password="testpass"
+        )
+
     @mock.patch(FS_CLASS, autospec=True)
     def test_get_fs_storage_options_override_connection(self, mock_ftp_fs, ftp_connection):
         ftp_connection("ftp://testuser:testpass@testhost")
@@ -103,7 +134,7 @@ class TestFtpFilesystem:
     def test_passive_extra_is_applied_on_every_connect(self, mock_connect, ftp_connection, query, passive):
         ftp_connection(f"ftp://testuser:testpass@testhost{query}")
 
-        fs = get_fs(conn_id=TEST_CONN_ID, storage_options={"skip_instance_cache": True})
+        fs = get_fs(conn_id=TEST_CONN_ID)
         fs.ftp.set_pasv.assert_called_once_with(passive)
 
         # A read that is cut short reconnects through ``_connect``.
@@ -117,10 +148,16 @@ class TestFtpFilesystem:
         [
             pytest.param("ls", ("/data",), id="ls"),
             pytest.param("_open", ("/data/file.csv",), id="open"),
+            pytest.param("get_file", ("/data/file.csv", "/tmp/file.csv"), id="get_file"),
+            pytest.param("cat_file", ("/data/file.csv",), id="cat_file"),
+            pytest.param("_rm", ("/data/file.csv",), id="rm"),
+            pytest.param("mkdir", ("/data/new",), id="mkdir"),
+            pytest.param("rmdir", ("/data/old",), id="rmdir"),
+            pytest.param("mv", ("/data/a.csv", "/data/b.csv"), id="mv"),
         ],
     )
-    def test_reconnects_when_the_server_closed_the_connection(self, mock_connect, method, args):
-        fs = _AirflowFTPFileSystem(host="testhost", skip_instance_cache=True)
+    def test_reconnects_when_the_server_dropped_the_connection(self, mock_connect, method, args):
+        fs = _AirflowFTPFileSystem(host="testhost")
         fs.ftp.voidcmd.side_effect = ftplib.error_temp("421 Timeout.")
 
         with mock.patch.object(FTPFileSystem, method, autospec=True) as parent_method:
@@ -129,12 +166,59 @@ class TestFtpFilesystem:
         assert mock_connect.call_count == 2
         parent_method.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ftplib.error_temp("421 Timeout."), id="timeout-reply"),
+            pytest.param(BrokenPipeError(32, "Broken pipe"), id="broken-pipe"),
+            pytest.param(EOFError(), id="eof"),
+        ],
+    )
+    @mock.patch.object(FTPFileSystem, "ls", autospec=True)
+    def test_reconnects_on_any_dropped_connection_error(self, _mock_parent_ls, mock_connect, error):
+        fs = _AirflowFTPFileSystem(host="testhost")
+        fs.ftp.voidcmd.side_effect = error
+
+        fs.ls("/data")
+
+        assert mock_connect.call_count == 2
+
+    @mock.patch.object(FTPFileSystem, "ls", autospec=True)
+    def test_reconnects_after_a_failed_reconnect(self, _mock_parent_ls, mock_connect):
+        """A reconnect that failed leaves an unconnected ``ftplib.FTP`` with no socket behind."""
+        fs = _AirflowFTPFileSystem(host="testhost")
+        fs.ftp.sock = None
+
+        fs.ls("/data")
+
+        fs.ftp.voidcmd.assert_not_called()
+        assert mock_connect.call_count == 2
+
     @pytest.mark.parametrize("method", ["ls", "_open"])
     def test_keeps_a_live_connection(self, mock_connect, method):
-        fs = _AirflowFTPFileSystem(host="testhost", skip_instance_cache=True)
+        fs = _AirflowFTPFileSystem(host="testhost")
 
         with mock.patch.object(FTPFileSystem, method, autospec=True):
             getattr(fs, method)("/data")
 
         fs.ftp.voidcmd.assert_called_once_with("NOOP")
         assert mock_connect.call_count == 1
+
+    def test_ls_does_not_check_the_connection_on_a_cache_hit(self, mock_connect):
+        fs = _AirflowFTPFileSystem(host="testhost")
+        fs.dircache["/data"] = [("file.csv", {"name": "/data/file.csv", "size": 1, "type": "file"})]
+
+        assert fs.ls("/data", detail=False) == ["file.csv"]
+
+        fs.ftp.voidcmd.assert_not_called()
+
+    @pytest.mark.parametrize(("value", "passive"), [(False, False), ("false", False), (True, True)])
+    @mock.patch(FS_CLASS, autospec=True)
+    def test_get_fs_passive_from_storage_options(self, mock_ftp_fs, ftp_connection, value, passive):
+        ftp_connection("ftp://testuser:testpass@testhost")
+
+        get_fs(conn_id=TEST_CONN_ID, storage_options={"passive": value})
+
+        mock_ftp_fs.assert_called_once_with(
+            passive=passive, host="testhost", port=21, username="testuser", password="testpass"
+        )

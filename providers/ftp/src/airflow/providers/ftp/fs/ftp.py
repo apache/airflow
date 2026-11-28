@@ -32,12 +32,14 @@ schemes = ["ftp"]
 
 class _AirflowFTPFileSystem(FTPFileSystem):
     """
-    ``FTPFileSystem`` that honors the ``passive`` extra and survives a closed control connection.
+    ``FTPFileSystem`` that honors the ``passive`` extra and recovers from a dropped control connection.
 
     fsspec has no option for passive mode, so it is applied on every ``_connect``. The filesystem
-    is cached for the life of the process, while fsspec reconnects only after a failed read, and
-    ``ls`` on a connection the server has closed returns an empty list instead of failing. So
-    ``ls`` and ``_open`` check the connection first and reconnect when it is gone.
+    is cached for the life of the process, while fsspec reconnects only when aborting a cut-short
+    read fails, so calls on a connection the server has dropped fail or return wrong results. The
+    methods below therefore check the connection before they send a command and reconnect when it
+    is gone, including after a reconnect that failed and left an unconnected ``ftplib.FTP`` behind.
+    Reads and writes on a file that is already open are not covered.
     """
 
     def __init__(self, *args: Any, passive: bool = True, **kwargs: Any) -> None:
@@ -49,23 +51,54 @@ class _AirflowFTPFileSystem(FTPFileSystem):
         self.ftp.set_pasv(self.passive)
 
     def _ensure_connected(self) -> None:
-        try:
-            self.ftp.voidcmd("NOOP")
-        except ftplib.all_errors:
-            self._connect()
+        if self.ftp.sock is not None:
+            try:
+                self.ftp.voidcmd("NOOP")
+                return
+            except ftplib.all_errors:
+                pass
+        self._connect()
 
     def ls(self, path, detail=True, **kwargs):
-        self._ensure_connected()
+        if self._strip_protocol(path) not in self.dircache:
+            self._ensure_connected()
         return super().ls(path, detail=detail, **kwargs)
 
     def _open(self, path, mode="rb", **kwargs):
         self._ensure_connected()
         return super()._open(path, mode=mode, **kwargs)
 
+    def get_file(self, rpath, lpath, **kwargs):
+        self._ensure_connected()
+        return super().get_file(rpath, lpath, **kwargs)
+
+    def cat_file(self, path, start=None, end=None, **kwargs):
+        self._ensure_connected()
+        return super().cat_file(path, start=start, end=end, **kwargs)
+
+    def _rm(self, path):
+        self._ensure_connected()
+        return super()._rm(path)
+
+    def mkdir(self, path, create_parents=True, **kwargs):
+        self._ensure_connected()
+        return super().mkdir(path, create_parents=create_parents, **kwargs)
+
+    def rmdir(self, path):
+        self._ensure_connected()
+        return super().rmdir(path)
+
+    def mv(self, path1, path2, **kwargs):
+        self._ensure_connected()
+        return super().mv(path1, path2, **kwargs)
+
 
 def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -> AbstractFileSystem:
     if conn_id is None:
-        return _AirflowFTPFileSystem(**(storage_options or {}))
+        manual_options = storage_options or {}
+        if not manual_options.get("host"):
+            raise ValueError("An FTP path needs a connection id, for example ftp://my_conn@/path/to/file.")
+        return _AirflowFTPFileSystem(**manual_options)
 
     conn = BaseHook.get_connection(conn_id)
     extras = conn.extra_dejson
@@ -80,4 +113,8 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         options["encoding"] = encoding
 
     options.update(storage_options or {})
-    return _AirflowFTPFileSystem(passive=_get_passive_mode(extras), **options)
+    if not options["host"]:
+        raise ValueError(f"FTP connection {conn_id!r} has no host to connect to.")
+    passive = _get_passive_mode(options) if "passive" in options else _get_passive_mode(extras)
+    options.pop("passive", None)
+    return _AirflowFTPFileSystem(passive=passive, **options)
