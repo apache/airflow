@@ -47,18 +47,13 @@ class TestAirbyteSyncTrigger:
     def end_time(self):
         return time.time() + 60 * 60 * 24 * 7
 
-    @pytest.fixture
-    def execution_deadline(self):
-        return time.time() + 60 * 60 * 24 * 7
-
-    def test_serialization(self, end_time, execution_deadline):
+    def test_serialization(self, end_time):
         """Assert TestAirbyteSyncTrigger correctly serializes its arguments and classpath."""
         trigger = AirbyteSyncTrigger(
             conn_id=self.CONN_ID,
             poll_interval=self.POLL_INTERVAL,
             end_time=end_time,
             job_id=self.JOB_ID,
-            execution_deadline=execution_deadline,
         )
         classpath, kwargs = trigger.serialize()
         assert classpath == "airflow.providers.airbyte.triggers.airbyte.AirbyteSyncTrigger"
@@ -67,8 +62,40 @@ class TestAirbyteSyncTrigger:
             "conn_id": self.CONN_ID,
             "end_time": end_time,
             "poll_interval": self.POLL_INTERVAL,
-            "execution_deadline": execution_deadline,
         }
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
+    async def test_on_timeout_cancels_job(self, mock_cancel_job, end_time):
+        """Test that on_timeout cancels the associated Airbyte job."""
+        trigger = AirbyteSyncTrigger(
+            conn_id=self.CONN_ID,
+            poll_interval=self.POLL_INTERVAL,
+            end_time=end_time,
+            job_id=self.JOB_ID,
+        )
+
+        await trigger.on_timeout()
+
+        mock_cancel_job.assert_called_once_with(job_id=self.JOB_ID)
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
+    async def test_on_timeout_handles_cancel_failure(self, mock_cancel_job, end_time, caplog):
+        """Test that cancellation failures during timeout cleanup are logged."""
+        mock_cancel_job.side_effect = RuntimeError("Cancellation failed")
+
+        trigger = AirbyteSyncTrigger(
+            conn_id=self.CONN_ID,
+            poll_interval=self.POLL_INTERVAL,
+            end_time=end_time,
+            job_id=self.JOB_ID,
+        )
+
+        await trigger.on_timeout()
+
+        mock_cancel_job.assert_called_once_with(job_id=self.JOB_ID)
+        assert "Failed to cancel Airbyte job" in caplog.text
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
@@ -229,66 +256,6 @@ class TestAirbyteSyncTrigger:
         assert expected_result in events
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_run_execution_timeout(self, mock_get_job_status, end_time):
-        """Assert that run timeout after execution_deadline has elapsed"""
-        mock_get_job_status.side_effect = JobStatusEnum.RUNNING
-        execution_deadline = time.time() - 1
-
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            execution_deadline=execution_deadline,
-            job_id=self.JOB_ID,
-        )
-
-        events = [e async for e in trigger.run()]
-
-        expected_result = TriggerEvent(
-            {
-                "status": "timeout",
-                "message": f"Job run {self.JOB_ID} has reached execution timeout.",
-                "job_id": self.JOB_ID,
-            }
-        )
-
-        assert len(events) == 1
-        assert expected_result in events
-
-    @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_execution_timeout_takes_precedence_over_success_status(
-        self,
-        mock_get_job_status,
-        end_time,
-    ):
-        """Execution timeout should take precedence over terminal job states."""
-
-        mock_get_job_status.return_value = JobStatusEnum.SUCCEEDED
-
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            execution_deadline=time.time() - 1,
-            job_id=self.JOB_ID,
-        )
-
-        events = [e async for e in trigger.run()]
-
-        expected_result = TriggerEvent(
-            {
-                "status": "timeout",
-                "message": f"Job run {self.JOB_ID} has reached execution timeout.",
-                "job_id": self.JOB_ID,
-            }
-        )
-
-        assert len(events) == 1
-        assert expected_result in events
-
-    @pytest.mark.asyncio
     @mock.patch("airflow.providers.airbyte.triggers.airbyte.time")
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
     async def test_airbyte_job_run_trigger_uses_wall_clock_end_time(
@@ -296,7 +263,6 @@ class TestAirbyteSyncTrigger:
         mock_get_job_status,
         mock_time,
         end_time,
-        execution_deadline,
     ):
         """Assert serialized deadlines are compared to wall-clock time."""
 
@@ -308,7 +274,6 @@ class TestAirbyteSyncTrigger:
             conn_id=self.CONN_ID,
             poll_interval=self.POLL_INTERVAL,
             end_time=end_time,
-            execution_deadline=execution_deadline,
             job_id=self.JOB_ID,
         )
 
