@@ -40,8 +40,9 @@ def build_scripted_model(sla_quote: str) -> FunctionModel:
     """Answer each step as a model would, reading the tools' results; the SLA step quotes ``sla_quote``."""
 
     def respond(messages, info: AgentInfo) -> ModelResponse:
-        prompt = next(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))
-        returns = [p.content for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+        prompt = next(str(p.content) for m in messages for p in m.parts if isinstance(p, UserPromptPart))
+        returns = [str(p.content) for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+        instructions = info.instructions or ""
 
         def listed_account_ids() -> list[str]:
             return [c["account_id"] for c in json.loads(prompt.split("\n", 1)[1])["customers"]]
@@ -49,9 +50,11 @@ def build_scripted_model(sla_quote: str) -> FunctionModel:
         def answer(output: dict) -> ModelResponse:
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)])
 
-        if "Salesforce" in info.instructions:
+        if "Salesforce" in instructions:
             if not returns:
-                start, end = re.search(r"from (\S+) to (\S+),", prompt).groups()
+                match = re.search(r"from (\S+) to (\S+),", prompt)
+                assert match is not None
+                start, end = match.groups()
                 sql = (
                     "SELECT a.Id, a.Name, o.CloseDate, o.Amount FROM Opportunity o JOIN Account a"
                     f" ON a.Id = o.AccountId WHERE o.Type = 'Renewal' AND o.CloseDate BETWEEN '{start}' AND '{end}'"
@@ -61,7 +64,7 @@ def build_scripted_model(sla_quote: str) -> FunctionModel:
             keys = ("account_id", "name", "renewal_date", "amount")
             return answer({"customers": [dict(zip(keys, row)) for row in rows]})
 
-        if "support_incidents" in info.instructions:
+        if "support_incidents" in instructions:
             if not returns:
                 ids = ", ".join(f"'{a}'" for a in listed_account_ids())
                 sql = f"SELECT id, account_id, severity FROM support_incidents WHERE account_id IN ({ids})"
@@ -73,7 +76,7 @@ def build_scripted_model(sla_quote: str) -> FunctionModel:
                 customer["worst_severity"] = min(customer["worst_severity"], severity)
             return answer({"customers": [{"account_id": a, **c} for a, c in found.items()]})
 
-        if "contracts" in info.instructions:
+        if "contracts" in instructions:
             account_ids = listed_account_ids()
             if not returns:
                 return ModelResponse(
@@ -91,7 +94,7 @@ def build_scripted_model(sla_quote: str) -> FunctionModel:
             ]
             return answer({"commitments": commitments})
 
-        if "rank customers" in info.instructions:
+        if "rank customers" in instructions:
             return answer(
                 {
                     "customers": [
