@@ -56,6 +56,7 @@ from airflow_breeze.global_constants import (
     FAB_AUTH_MANAGER,
     FLOWER_HOST_PORT,
     GREMLIN_HOST_PORT,
+    KEYCLOAK_AUTH_MANAGER,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
     MOUNT_PROVIDERS_AND_TESTS,
@@ -89,6 +90,7 @@ from airflow_breeze.utils.path_utils import (
     GENERATED_DOCKER_COMPOSE_ENV_PATH,
     GENERATED_DOCKER_ENV_PATH,
     GENERATED_DOCKER_LOCK_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_CI_TESTS_PATH,
@@ -321,6 +323,9 @@ class ShellParams:
         auth_manager_paths = {
             SIMPLE_AUTH_MANAGER: "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager",
             FAB_AUTH_MANAGER: "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager",
+            KEYCLOAK_AUTH_MANAGER: (
+                "airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakAuthManager"
+            ),
         }
         return auth_manager_paths[self.auth_manager]
 
@@ -392,16 +397,21 @@ class ShellParams:
                     self.airflow_extras = (
                         ",".join(current_extras.split(",") + ["celery"]) if current_extras else "celery"
                     )
-        if self.auth_manager == FAB_AUTH_MANAGER:
-            if self.use_airflow_version:
-                current_extras = self.airflow_extras
-                if "fab" not in current_extras.split(","):
-                    console_print(
-                        "[warning]Adding `fab` extras as it is implicitly needed by FAB auth manager"
-                    )
-                    self.airflow_extras = (
-                        ",".join(current_extras.split(",") + ["fab"]) if current_extras else "fab"
-                    )
+        auth_manager_extra = {FAB_AUTH_MANAGER: "fab", KEYCLOAK_AUTH_MANAGER: "keycloak"}.get(
+            self.auth_manager
+        )
+        if auth_manager_extra and self.use_airflow_version:
+            current_extras = self.airflow_extras
+            if auth_manager_extra not in current_extras.split(","):
+                console_print(
+                    f"[warning]Adding `{auth_manager_extra}` extras as it is implicitly needed by "
+                    f"{self.auth_manager}"
+                )
+                self.airflow_extras = (
+                    ",".join(current_extras.split(",") + [auth_manager_extra])
+                    if current_extras
+                    else auth_manager_extra
+                )
 
         compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH)
         self.add_docker_in_docker(compose_file_list)
@@ -492,6 +502,15 @@ class ShellParams:
                 "[warning]Adding `kerberos` integration as it is implicitly needed by trino",
             )
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH)
+        if self.auth_manager == KEYCLOAK_AUTH_MANAGER:
+            if KEYCLOAK_INTEGRATION not in integrations:
+                console_print(
+                    "[warning]Adding `keycloak` integration as it is implicitly needed by KeycloakAuthManager",
+                )
+                compose_file_list.append(
+                    SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{KEYCLOAK_INTEGRATION}.yml"
+                )
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH)
         return os.pathsep.join([os.fspath(f) for f in compose_file_list])
 
     @cached_property
@@ -911,13 +930,13 @@ services:
         if self.providers_constraints_reference == "default":
             self.providers_constraints_reference = self.default_constraints_branch
 
-        if (
-            self.backend
-            and self.integration
-            and KEYCLOAK_INTEGRATION in self.integration
-            and not self.backend == POSTGRES_BACKEND
-        ):
-            console_print("[error]When using the Keycloak integration the backend must be Postgres![/]\n")
+        uses_keycloak = (
+            self.integration and KEYCLOAK_INTEGRATION in self.integration
+        ) or self.auth_manager == KEYCLOAK_AUTH_MANAGER
+        if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
+            console_print(
+                "[error]When using the Keycloak integration or KeycloakAuthManager the backend must be Postgres![/]\n"
+            )
             sys.exit(2)
 
     def __eq__(self, other) -> bool:

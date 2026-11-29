@@ -39,6 +39,48 @@ echo "Configuring admin console access without ssl/https"
 # Get credentials to make the below update to the realm settings
 ./kcadm.sh config credentials --server http://localhost:"$http_port" --realm master --user admin --password admin
 ./kcadm.sh update realms/master -s sslRequired=NONE --server http://localhost:"$http_port"
+
+# The realm lives in the Breeze Postgres database, so it is only created on the first start
+# after the database volume is created.
+if ./kcadm.sh get "realms/${AIRFLOW_REALM}" > /dev/null 2>&1; then
+  echo "Realm ${AIRFLOW_REALM} already exists, leaving it unchanged"
+else
+  echo "Creating realm ${AIRFLOW_REALM} and client ${AIRFLOW_CLIENT_ID}"
+  ./kcadm.sh create realms -s realm="${AIRFLOW_REALM}" -s enabled=true -s sslRequired=NONE
+  airflow_url="http://localhost:${AIRFLOW_HOST_PORT}"
+  # The loopback redirect URIs are for the browser login of command-line clients, see
+  # providers/keycloak/docs/auth-manager/token.rst. The permissions of
+  # ``airflow keycloak-auth-manager create-all`` overlap (for example ReadOnly and User both cover
+  # Dags), so a role only gets access when one of them grants it: AFFIRMATIVE, not the
+  # UNANIMOUS default.
+  ./kcadm.sh create clients -r "${AIRFLOW_REALM}" -f - <<EOF
+{
+  "clientId": "${AIRFLOW_CLIENT_ID}",
+  "protocol": "openid-connect",
+  "publicClient": false,
+  "secret": "${AIRFLOW_CLIENT_SECRET}",
+  "standardFlowEnabled": true,
+  "directAccessGrantsEnabled": true,
+  "implicitFlowEnabled": false,
+  "serviceAccountsEnabled": true,
+  "authorizationServicesEnabled": true,
+  "frontchannelLogout": true,
+  "rootUrl": "${airflow_url}",
+  "baseUrl": "${airflow_url}",
+  "redirectUris": ["${airflow_url}/*", "http://127.0.0.1/callback", "http://[::1]/callback"],
+  "webOrigins": ["${airflow_url}"],
+  "attributes": {
+    "post.logout.redirect.uris": "${airflow_url}/*",
+    "oauth2.device.authorization.grant.enabled": "true"
+  },
+  "authorizationSettings": {
+    "allowRemoteResourceManagement": true,
+    "policyEnforcementMode": "ENFORCING",
+    "decisionStrategy": "AFFIRMATIVE"
+  }
+}
+EOF
+fi
 echo "Configuring complete!"
 
 # Keep the container running

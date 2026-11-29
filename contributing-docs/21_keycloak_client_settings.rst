@@ -17,36 +17,36 @@
 
 Setting up Keycloak Client for Breeze
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-To fully integrate Keycloak into local Airflow development with Breeze, you need to configure a Keycloak client.
-You can start by using the ``breeze start-airflow --integration keycloak`` command,
-which launches Airflow with Keycloak support and starts a Keycloak instance with default settings.
+Run ``breeze start-airflow --backend postgres --auth-manager KeycloakAuthManager`` to develop Airflow with the
+Keycloak auth manager. Keycloak only works with the Postgres backend.
 
-Next, create a Keycloak client for Airflow in the Keycloak admin console, accessible at ``http://localhost:48080/``.
-During client creation, the relevant configuration section is called ``Login Settings``;
-after the client is created, this section appears as ``Access Settings``.
+The ``--auth-manager KeycloakAuthManager`` option turns on the ``keycloak`` integration, so you do not need
+to pass ``--integration keycloak`` as well. The integration starts Keycloak in a separate container, with its
+admin console at ``http://localhost:48080/`` (user ``admin``, password ``admin``), and creates the ``airflow``
+realm with an ``airflow`` client, whose secret is ``airflow-client-secret``. The client has client
+authentication, authorization and the device authorization grant turned on, and accepts redirects to
+``http://localhost:28080/*`` and to the loopback callbacks used by command-line clients. Its authorization
+decision strategy is ``Affirmative``, because the permissions that ``create-all`` creates overlap and a role
+must only need one of them to grant access.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 25 75 75
+The auth manager option then configures Airflow to use that realm and client, with the browser and device
+code logins of command-line clients turned on (``cli_authorization_code_enabled`` and
+``cli_device_code_enabled``). If you pass
+``--integration keycloak`` with another auth manager, Breeze starts and sets up Keycloak, but Airflow keeps
+the auth manager you chose.
 
-   * - Field
-     - Local (Breeze) Value
-     - Local (Breeze) Templated Value
-   * - Root URL
-     - http://localhost:28080
-     - ${authBaseUrl}
-   * - Home URL
-     - http://localhost:28080
-     - <Not Usable>
-   * - Valid Redirect URIs
-     - http://localhost:28080/*
-     - <Not Usable>
-   * - Valid Post Logout Redirect URIs
-     - http://localhost:28080/*
-     - <Not Usable>
-   * - Web Origins
-     - http://localhost:28080
-     - ${authBaseUrl}
+Keycloak stores the realm in the Breeze Postgres database. Breeze creates the realm only when it does not
+exist yet, so the changes you make in the admin console are kept until you run ``breeze down``, which removes
+the database volume unless you pass ``--preserve-volumes``.
 
-After you configure the client, the settings will persist as long as the Docker volumes are not removed.
-To obtain the client credentials, open the ``Credentials`` tab of the client you created.
+Breeze does not create the Airflow scopes, resources, roles and permissions, nor any user. To create them,
+run this command inside Breeze:
+
+.. code-block:: bash
+
+  airflow keycloak-auth-manager create-all --username admin --password admin
+
+Then create a user in the ``airflow`` realm in the admin console, and assign them one of the client roles
+of the ``airflow`` client, such as ``Admin``. See
+`Manage permissions <https://airflow.apache.org/docs/apache-airflow-providers-keycloak/stable/auth-manager/manage/permissions.html>`__
+for the options of ``create-all``, for example to set up multi-team Airflow.
