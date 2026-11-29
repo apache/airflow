@@ -76,33 +76,22 @@ def test_run_flow(hook):
     hook.conn.start_flow.assert_called_once_with(flowName=FLOW_NAME)
 
 
-def test_run_flow_paginated(hook):
-    page1 = {
-        "flowExecutions": [{"executionId": "other_id", "executionStatus": "Successful"}],
-        "nextToken": "token123",
-    }
-    page2 = {
-        "flowExecutions": [
-            {
-                "executionId": EXECUTION_ID,
-                "executionResult": {"recordsProcessed": 5},
-                "executionStatus": "Successful",
-            }
-        ]
-    }
-    hook.conn.describe_flow_execution_records.side_effect = [page1, page2]
+def test_run_flow_logs_execution_seen_by_waiter(hook):
+    # The real run_complete waiter and the description lookup send the same request, so once
+    # the waiter sees the execution succeed, the lookup finds its record on the same page.
+    in_progress = {"flowExecutions": [{"executionId": EXECUTION_ID, "executionStatus": "InProgress"}]}
+    successful = {"flowExecutions": [{"executionId": EXECUTION_ID, "executionStatus": "Successful"}]}
+    hook.conn.describe_flow_execution_records.side_effect = [in_progress, successful, successful]
 
-    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter"):
+    with mock.patch.object(hook.log, "warning") as mock_warning:
         res = hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
 
     assert res == EXECUTION_ID
-    assert hook.conn.describe_flow_execution_records.call_count == 2
-    hook.conn.describe_flow_execution_records.assert_has_calls(
-        [
-            mock.call(flowName=FLOW_NAME, maxResults=100),
-            mock.call(flowName=FLOW_NAME, maxResults=100, nextToken="token123"),
-        ]
+    assert (
+        hook.conn.describe_flow_execution_records.call_args_list
+        == [mock.call(flowName=FLOW_NAME, maxResults=100)] * 3
     )
+    mock_warning.assert_not_called()
 
 
 def test_run_flow_execution_not_found(hook):
@@ -115,24 +104,6 @@ def test_run_flow_execution_not_found(hook):
             res = hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
 
     assert res == EXECUTION_ID
-    mock_warning.assert_called_once_with(
-        "Execution %s for flow %s was not found in execution records.", EXECUTION_ID, FLOW_NAME
-    )
-
-
-def test_run_flow_repeating_token(hook):
-    page = {
-        "flowExecutions": [{"executionId": "other_id", "executionStatus": "Successful"}],
-        "nextToken": "same_token",
-    }
-    hook.conn.describe_flow_execution_records.return_value = page
-
-    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter"):
-        with mock.patch.object(hook.log, "warning") as mock_warning:
-            res = hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
-
-    assert res == EXECUTION_ID
-    assert hook.conn.describe_flow_execution_records.call_count == 2
     mock_warning.assert_called_once_with(
         "Execution %s for flow %s was not found in execution records.", EXECUTION_ID, FLOW_NAME
     )

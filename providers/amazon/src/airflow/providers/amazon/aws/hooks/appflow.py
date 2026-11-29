@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
@@ -81,17 +81,13 @@ class AppflowHook(AwsGenericHook["AppflowClient"]):
         return execution_id
 
     def _log_execution_description(self, flow_name: str, execution_id: str) -> None:
-        args: dict[str, Any] = {"flowName": flow_name, "maxResults": 100}
-        while True:
-            response_desc = self.conn.describe_flow_execution_records(**args)
-            for fe in response_desc.get("flowExecutions", []):
-                if fe.get("executionId") == execution_id:
-                    self.log.info("Run complete, execution details: %s", fe)
-                    return
-            next_token = response_desc.get("nextToken")
-            if not next_token or next_token == args.get("nextToken"):
-                break
-            args["nextToken"] = next_token
+        # Same request as the run_complete waiter, which only succeeds once it sees this
+        # execution in that single page, so there is no need to follow nextToken here.
+        response_desc = self.conn.describe_flow_execution_records(flowName=flow_name, maxResults=100)
+        for fe in response_desc.get("flowExecutions", []):
+            if fe.get("executionId") == execution_id:
+                self.log.info("Run complete, execution details: %s", fe)
+                return
         self.log.warning(
             "Execution %s for flow %s was not found in execution records.", execution_id, flow_name
         )
