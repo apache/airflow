@@ -593,6 +593,7 @@ class TestTaskDisplayNamePrefixPatternParam:
 class TestRangeFilter:
     """RangeFilter and NullableDatetimeRangeFilter must preserve falsy zero bounds (0 / 0.0)."""
 
+    # NullableDatetimeRangeFilter receives parsed datetimes (not 0/0.0) in practice; included for symmetric to_orm coverage.
     @pytest.mark.parametrize("filter_cls", [RangeFilter, NullableDatetimeRangeFilter])
     @pytest.mark.parametrize(
         ("bound_name", "bound_value", "expected_op"),
@@ -623,6 +624,7 @@ class TestRangeFilter:
             (int_range_filter_factory, {"upper_bound_lt": 0}, [1]),
             (float_range_filter_factory, {"lower_bound_gte": 0.0}, [2, 3]),
             (float_range_filter_factory, {"upper_bound_lte": 0.0}, [1, 2]),
+            (float_range_filter_factory, {"lower_bound_gte": 0.0, "upper_bound_lte": 0.0}, [2]),
         ],
     )
     def test_factories_filter_sqlite_rows_on_zero_bounds(self, factory, bound_kwargs, expected_ids):
@@ -650,6 +652,7 @@ class TestRangeFilter:
                     {"id": 1, "metric": -2.0},
                     {"id": 2, "metric": 0.0},
                     {"id": 3, "metric": 5.0},
+                    # NULL durations are excluded by any numeric bound.
                     {"id": 4, "metric": None},
                 ],
             )
