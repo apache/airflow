@@ -8337,6 +8337,7 @@ source = { editable = "providers/samba" }
 dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "fsspec" },
     { name = "smbprotocol" },
 ]
 
@@ -8366,9 +8367,10 @@ requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-google", marker = "extra == 'google'", editable = "providers/google" },
+    { name = "fsspec", specifier = ">=2024.6.0" },
     { name = "krb5", marker = "extra == 'kerberos'", specifier = ">=0.8.0" },
-    { name = "smbprotocol", specifier = ">=1.5.0" },
-    { name = "smbprotocol", extras = ["kerberos"], marker = "extra == 'kerberos'", specifier = ">=1.5.0" },
+    { name = "smbprotocol", specifier = ">=1.16.0" },
+    { name = "smbprotocol", extras = ["kerberos"], marker = "extra == 'kerberos'", specifier = ">=1.16.0" },
 ]
 provides-extras = ["google", "kerberos"]
 

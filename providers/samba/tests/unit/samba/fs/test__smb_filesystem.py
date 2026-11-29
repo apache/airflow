@@ -1,0 +1,144 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import stat
+from unittest import mock
+
+import pytest
+import smbclient
+from smbclient._os import SMBStatResult
+
+from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem, _SMBFileOpener
+
+SMBCLIENT_FUNCTIONS = (
+    "copyfile",
+    "listdir",
+    "makedirs",
+    "open_file",
+    "remove",
+    "rename",
+    "replace",
+    "rmdir",
+    "stat",
+)
+
+
+def make_stat(mode: int) -> SMBStatResult:
+    return SMBStatResult._make([0] * len(SMBStatResult._fields))._replace(st_mode=mode)
+
+
+@pytest.fixture
+def mock_smbclient():
+    """Replace the smbclient calls that fsspec and the filesystem make, with a regular file for ``stat``."""
+    with mock.patch.multiple(
+        smbclient, autospec=True, **dict.fromkeys(SMBCLIENT_FUNCTIONS, mock.DEFAULT)
+    ) as m:
+        m["stat"].return_value = make_stat(stat.S_IFREG)
+        yield m
+
+
+def make_fs() -> _IsolatedSMBFileSystem:
+    return _IsolatedSMBFileSystem(
+        host="testhost",
+        username="testuser",
+        password="testpass",
+        encrypt=True,
+        timeout=30,
+        skip_instance_cache=True,
+    )
+
+
+def assert_sends_session(call: mock._Call, fs: _IsolatedSMBFileSystem) -> None:
+    assert call.kwargs["username"] == "testuser"
+    assert call.kwargs["password"] == "testpass"
+    assert call.kwargs["port"] == 445
+    assert call.kwargs["encrypt"] is True
+    assert call.kwargs["connection_timeout"] == 30
+    assert call.kwargs["auth_protocol"] == "negotiate"
+    assert call.kwargs["connection_cache"] is fs._connection_cache
+
+
+class TestAirflowSMBFileSystem:
+    @mock.patch.object(smbclient, "register_session", autospec=True)
+    def test_does_not_connect_on_construction(self, mock_register_session):
+        make_fs()
+
+        mock_register_session.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "args", "smbclient_function"),
+        [
+            pytest.param("ls", ("/share/dir", False), "listdir", id="ls"),
+            pytest.param("info", ("/share/a.csv",), "stat", id="info"),
+            pytest.param("created", ("/share/a.csv",), "stat", id="created"),
+            pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
+            pytest.param("mkdir", ("/share/new",), "makedirs", id="mkdir"),
+            pytest.param("makedirs", ("/share/new",), "makedirs", id="makedirs"),
+            pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
+            pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
+            pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
+            pytest.param(
+                "_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"
+            ),
+            pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
+            pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "rename", id="mv"),
+        ],
+    )
+    def test_sends_its_session_with_every_call(self, mock_smbclient, method, args, smbclient_function):
+        fs = make_fs()
+
+        getattr(fs, method)(*args)
+
+        assert_sends_session(mock_smbclient[smbclient_function].call_args, fs)
+
+    @pytest.mark.parametrize(
+        ("finish", "smbclient_function"),
+        [pytest.param("commit", "replace", id="commit"), pytest.param("discard", "remove", id="discard")],
+    )
+    def test_sends_its_session_when_finishing_a_write_without_autocommit(
+        self, mock_smbclient, finish, smbclient_function
+    ):
+        fs = make_fs()
+        opener = fs._open("/share/a.csv", "wb", autocommit=False)
+
+        getattr(opener, finish)()
+
+        assert isinstance(opener, _SMBFileOpener)
+        assert_sends_session(mock_smbclient[smbclient_function].call_args, fs)
+
+    def test_copy_within_the_connection_copies_on_the_server(self, mock_smbclient):
+        fs = make_fs()
+
+        fs.copy("/share/a.csv", "/share/b.csv", recursive=False)
+
+        mock_smbclient["copyfile"].assert_called_once()
+        call = mock_smbclient["copyfile"].call_args
+        assert call.args == (r"\\testhost\share\a.csv", r"\\testhost\share\b.csv")
+        assert "recursive" not in call.kwargs
+        assert_sends_session(call, fs)
+
+    def test_copy_creates_folders_instead_of_copying_them(self, mock_smbclient):
+        mock_smbclient["stat"].return_value = make_stat(stat.S_IFDIR)
+        fs = make_fs()
+
+        fs.cp_file("/share/dir", "/share/dir_copy")
+
+        mock_smbclient["copyfile"].assert_not_called()
+        assert mock_smbclient["makedirs"].call_args.args == (r"\\testhost\share\dir_copy",)
+        assert_sends_session(mock_smbclient["makedirs"].call_args, fs)
