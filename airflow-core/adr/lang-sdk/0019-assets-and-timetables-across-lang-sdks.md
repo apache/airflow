@@ -46,9 +46,9 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    and task `inlets` and `outlets`.
 3. **A Lang SDK runtime sends `task_outlets` as a Python task does**, built from its own task
    definitions, aliases included, beside `outlet_events`, with normalized URIs (decision 5). The
-   Execution API does not change. A stub TaskHandler sends no outlets for now, so it records no
-   asset event: its outlets are declared on the Python `@task.stub`, and the run context does not
-   carry them to the runtime. A run-context field can add them later.
+   Execution API does not change. A stub TaskHandler's inlets and outlets are declared on the
+   Python `@task.stub`, so the runtime gets them from the Python sidecar (decision 5) and sends
+   them the same way.
 4. **The Dag processor validates; each SDK validates on a best-effort basis at build time.** The
    Lang SDK Dag processor runs a registered list of post-parse steps on each Dag a runtime returns.
    Each step is a small object with one method. Steps that fix the raw Dag run before
@@ -80,7 +80,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    normalized URI or an error. The runtime sends it on its first asset access for every declared
    inlet and outlet in one batch, and again for a URI built at run time. It caches each result,
    then keys triggering events, outlet events, `task_outlets`, inlet event queries and asset state
-   store calls on the normalized URI. Provider code runs in neither the supervisor nor the API
+   store calls on the normalized URI. For a stub TaskHandler, the sidecar imports the Python Dag
+   file, as [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) does for a mapped stub task, and
+   returns the task's declared inlets and outlets with normalized URIs, which the runtime uses as
+   its declared assets. Provider code runs in neither the supervisor nor the API
    server. An error throws in user code, so the task fails and retries apply, as in Python. A
    sidecar crash or timeout fails the task the same way.
 6. **Python references keep the existing envelopes for now.** Each SDK has a `python` module with
@@ -128,12 +131,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     when the alias is among the task's outlets. On `add()` the runtime resolves the destination: it
     normalizes a URI (decision 5), and fetches a ref with the existing `GetAssetByName` or
     `GetAssetByUri` message, since the event needs the asset's name, URI and `extra`. A missing
-    asset throws, as in Python. Three cases throw: an alias event on a non-alias accessor, an outlet
-    event for an asset that is not among the task's outlets, and any outlet event from a stub
-    TaskHandler. Python drops these events silently today. A separate Python change makes them
-    raise, and the SDKs land after it.
-12. **Not supported for now**: an `@asset`-style asset-producing Dag, outlets on a stub
-    TaskHandler, and a trigger written in a Lang SDK. An asset watcher takes a `triggerRef` only.
+    asset throws, as in Python. Two cases throw: an alias event on a non-alias accessor, and an
+    outlet event for an asset that is not among the task's outlets. Python drops these events
+    silently today. A separate Python change makes them raise, and the SDKs land after it.
+12. **Not supported for now**: an `@asset`-style asset-producing Dag and a trigger written in a
+    Lang SDK. An asset watcher takes a `triggerRef` only.
 
 ## Flows
 
@@ -166,6 +168,9 @@ sequenceDiagram
     participant HP as Python sidecar
     RT->>SV: NormalizeAssetUris with declared inlets and outlets
     SV->>HP: raw URIs
+    opt a stub TaskHandler
+        HP->>HP: import the Python Dag file, read the task's inlets and outlets
+    end
     HP-->>SV: normalized URIs or errors
     SV-->>RT: normalized URIs or errors
     RT->>RT: cache, or throw in user code on an error
@@ -242,5 +247,7 @@ parsing flow writes.
 - A new Lang SDK post-parse feature adds a step to a list instead of editing the Dag processor.
 - Each new built-in timetable or mapper needs a builder in each SDK; the golden fixtures fail CI
   until it has one.
+- A stub TaskHandler that uses assets pays for a Python Dag file import in the sidecar, as a Python
+  task does, so the docs remind users to keep that file light to import.
 - A worker needs the same providers as the Dag processor to normalize a URI the same way, as a
   Python task already does.
