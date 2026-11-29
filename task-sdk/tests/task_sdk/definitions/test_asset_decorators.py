@@ -395,7 +395,7 @@ class Test_AssetMainOperator:
             python_callable=example_asset_func_with_valid_arg_as_inlet_asset,
             definition_name="example_asset_func",
         )
-        outlet_events = OutletEventAccessors()
+        outlet_events = OutletEventAccessors(get_outlets=None)
         context = {"k": "v", "outlet_events": outlet_events}
         kwargs = op.determine_kwargs(context=context)
         assert kwargs["self"] == Asset(
@@ -459,7 +459,7 @@ class Test_AssetMainOperator:
         ]
         fixed_callable = func_fixer(python_callable)
         definition = asset(schedule=None)(fixed_callable)
-        outlet_events = OutletEventAccessors()
+        outlet_events = OutletEventAccessors(get_outlets=None)
         context = {"outlet_events": outlet_events}
 
         op = _AssetMainOperator(
@@ -495,7 +495,7 @@ class Test_AssetMainOperator:
             AssetResult(name="custom_name", uri="s3://bucket/object1", group="Asset")
         ]
 
-        kwargs = op.determine_kwargs(context={"outlet_events": OutletEventAccessors()})
+        kwargs = op.determine_kwargs(context={"outlet_events": OutletEventAccessors(get_outlets=None)})
         assert list(kwargs) == ["self"]
         assert kwargs["self"] == Asset(name="custom_name", uri="s3://bucket/object1", group="Asset")
 
@@ -509,7 +509,7 @@ class TestOutletEventsKwarg:
         self, mock_supervisor_comms, example_asset_func_with_outlet_events
     ):
         definition = asset(schedule=None)(example_asset_func_with_outlet_events)
-        outlet_events = OutletEventAccessors()
+        outlet_events = OutletEventAccessors(get_outlets=None)
         context = {"outlet_events": outlet_events}
 
         mock_supervisor_comms.send.side_effect = [

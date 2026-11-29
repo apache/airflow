@@ -87,6 +87,9 @@ class AssetUniqueKey(AttrsInstance):
     def to_asset(self) -> Asset:
         return Asset(name=self.name, uri=self.uri)
 
+    def __str__(self) -> str:
+        return f"Asset(name={self.name!r}, uri={self.uri!r})"
+
     @staticmethod
     def from_profile(profile: AssetProfile) -> AssetUniqueKey:
         if profile.name and profile.uri:
@@ -116,6 +119,9 @@ class AssetAliasUniqueKey:
 
     def to_asset_alias(self) -> AssetAlias:
         return AssetAlias(name=self.name)
+
+    def __str__(self) -> str:
+        return f"AssetAlias(name={self.name!r})"
 
 
 BaseAssetUniqueKey = AssetUniqueKey | AssetAliasUniqueKey
