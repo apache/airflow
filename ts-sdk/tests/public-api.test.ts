@@ -22,6 +22,7 @@ import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
 import type {
   ArgNameMap,
   ConnectionResult,
+  DagRun,
   DagSpec,
   GetXComOpts,
   JsonValue,
@@ -459,6 +460,12 @@ describe("public API", () => {
       readonly tryNumber: number;
       readonly mapIndex: number;
       readonly conf: Readonly<Record<string, JsonValue>>;
+      readonly dagRun: DagRun;
+      readonly signal: AbortSignal;
+    }>();
+    expectTypeOf<DagRun>().toEqualTypeOf<{
+      readonly dagId: string;
+      readonly runId: string;
       readonly logicalDate: Date | null;
       readonly dataIntervalStart: Date | null;
       readonly dataIntervalEnd: Date | null;
@@ -470,7 +477,7 @@ describe("public API", () => {
         | "operator_triggered"
         | "asset_triggered"
         | "asset_materialization";
-      readonly signal: AbortSignal;
+      readonly conf: Readonly<Record<string, JsonValue>>;
     }>();
     expectTypeOf<GetXComOpts>().toEqualTypeOf<{
       key?: string;

@@ -134,7 +134,12 @@ function makeStartupDetails(
     bundle_info: { name: "test", version: null },
     start_date: "2026-04-23T00:00:00Z",
     ti_context: {
-      dag_run: { run_after: "2026-04-23T00:00:00Z", run_type: "manual" },
+      dag_run: {
+        dag_id: dagId,
+        run_id: runId,
+        run_after: "2026-04-23T00:00:00Z",
+        run_type: "manual",
+      },
       ...tiContext,
     },
     sentry_integration: "",
@@ -293,11 +298,16 @@ describe("coordinator runtime integration", () => {
       tryNumber: 1,
       mapIndex: -1,
       conf: {},
-      logicalDate: null,
-      dataIntervalStart: null,
-      dataIntervalEnd: null,
-      runAfter: new Date("2026-04-23T00:00:00Z"),
-      runType: "manual",
+      dagRun: {
+        dagId: "test_dag",
+        runId: "r1",
+        logicalDate: null,
+        dataIntervalStart: null,
+        dataIntervalEnd: null,
+        runAfter: new Date("2026-04-23T00:00:00Z"),
+        runType: "manual",
+        conf: {},
+      },
     });
     expect(result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task succeeded")).toBe(
       true,
@@ -343,8 +353,7 @@ describe("coordinator runtime integration", () => {
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(observedCtx).toMatchObject({
-      runAfter: new Date("2026-01-02T03:04:05Z"),
-      runType: "scheduled",
+      dagRun: { runAfter: new Date("2026-01-02T03:04:05Z"), runType: "scheduled" },
     });
   });
 
@@ -380,9 +389,11 @@ describe("coordinator runtime integration", () => {
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(observedCtx).toMatchObject({
-      logicalDate: new Date("2026-01-02T00:00:00Z"),
-      dataIntervalStart: new Date("2026-01-01T00:00:00Z"),
-      dataIntervalEnd: new Date("2026-01-02T00:00:00Z"),
+      dagRun: {
+        logicalDate: new Date("2026-01-02T00:00:00Z"),
+        dataIntervalStart: new Date("2026-01-01T00:00:00Z"),
+        dataIntervalEnd: new Date("2026-01-02T00:00:00Z"),
+      },
     });
   });
 

@@ -29,6 +29,26 @@ import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
 
+/** The Dag run that the current task instance belongs to. */
+export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
+  /** Identifier of the Dag being run. */
+  readonly dagId: string;
+  /** Identifier of the Dag run. */
+  readonly runId: string;
+  /** Logical date of the Dag run, or `null` when the run has none. */
+  readonly logicalDate: Date | null;
+  /** Start of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalStart: Date | null;
+  /** End of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalEnd: Date | null;
+  /** Earliest time the Dag run can start, set even when the run has no logical date. */
+  readonly runAfter: Date;
+  /** How the Dag run was created, such as `"scheduled"` or `"manual"`. */
+  readonly runType: DagRunType;
+  /** `conf` of the Dag run, or `{}` when the run has none. */
+  readonly conf: TConf;
+}
+
 /** Runtime metadata for the current task invocation. */
 export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   /** Identifier of the Dag containing this task. */
@@ -43,16 +63,8 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly mapIndex: number;
   /** `conf` of the Dag run, or `{}` when the run has none. */
   readonly conf: TConf;
-  /** Logical date of the Dag run, or `null` when the run has none. */
-  readonly logicalDate: Date | null;
-  /** Start of the Dag run data interval, or `null` when the run has none. */
-  readonly dataIntervalStart: Date | null;
-  /** End of the Dag run data interval, or `null` when the run has none. */
-  readonly dataIntervalEnd: Date | null;
-  /** Earliest time the Dag run can start, set even when the run has no logical date. */
-  readonly runAfter: Date;
-  /** How the Dag run was created, such as `"scheduled"` or `"manual"`. */
-  readonly runType: DagRunType;
+  /** The Dag run that this task instance belongs to. */
+  readonly dagRun: DagRun<TConf>;
   /**
    * AbortSignal that fires when Airflow terminates the task subprocess
    * with SIGTERM or SIGINT.
