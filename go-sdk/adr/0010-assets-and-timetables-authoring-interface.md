@@ -104,7 +104,7 @@ type TaskSpec struct { Inlets, Outlets []AssetLike ; /* ... */ }
 func (c Context) OutletEvents(asset AssetLike) *OutletEventAccessor
 func (c Context) TriggeringAssetEvents(asset AssetLike) []sdk.TriggeringAssetEvent
 type OutletEventAccessor struct{ /* unexported */ }
-// Every method returns an error when the asset is not an outlet or the task is a stub TaskHandler.
+// Every method returns an error when the asset is not an outlet.
 func (a *OutletEventAccessor) SetExtra(extra AssetExtra) error
 func (a *OutletEventAccessor) AddPartitions(keys ...string) error            // error on an alias
 func (a *OutletEventAccessor) Add(asset AssetLike, extra AssetExtra) error  // error on a non-alias accessor or an alias argument
@@ -458,8 +458,8 @@ func load(actx airflow.Context) error {
 - Every existing `Schedule: "..."` must become `Schedule: schedule.Literal("...")`. The schema that
   `internal/genspec` injects for `schedule`, its test and the field's doc comment change with it.
 - Every fake `sdk.Client`, such as in tests, gains the `AssetClient` methods.
-- The accessor returns an error for an asset outside the task's outlets, in a stub TaskHandler, and
-  for `Add` on a non-alias accessor. These land after the Python change that makes the same cases
+- The accessor returns an error for an asset outside the task's outlets, and for `Add` on a non-alias
+  accessor. These land after the Python change that makes the same cases
   raise.
 - `Add` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
