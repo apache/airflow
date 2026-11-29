@@ -31,8 +31,10 @@ import {
   MdCode,
   MdComputer,
   MdDateRange,
+  MdErrorOutline,
   MdHistory,
   MdHourglassEmpty,
+  MdLoop,
   MdPause,
   MdPendingActions,
   MdPlayArrow,
@@ -43,21 +45,29 @@ import {
 import { PiQueue } from "react-icons/pi";
 
 import { useTeamsServiceListTeams } from "openapi/queries";
+import { $TriggerKind, $TriggerStatus } from "openapi/requests/schemas.gen";
 import type { DagRunState, DagRunType, TaskInstanceState } from "openapi/requests/types.gen";
 
 import type { FilterConfig } from "src/components/FilterBar";
+import { LoopFilter } from "src/components/FilterBar/filters/LoopFilter";
 import { RunStateFilter } from "src/components/FilterBar/filters/RunStateFilter";
 import { TagsFilter } from "src/components/FilterBar/filters/TagsFilter";
 import { TimeRangeFilter } from "src/components/FilterBar/filters/TimeRangeFilter";
 import { TimetableTypeFilter } from "src/components/FilterBar/filters/TimetableTypeFilter";
-import { WeekdayFilter } from "src/components/FilterBar/filters/WeekdayFilter";
+import { loopFromSearchParams, loopToSearchParams } from "src/components/FilterBar/filters/loopParams";
+import {
+  pausedStateFromSearchParams,
+  pausedStateToSearchParams,
+} from "src/components/FilterBar/filters/pausedStateParams";
 import {
   runStateFromSearchParams,
   runStateToSearchParams,
 } from "src/components/FilterBar/filters/runStateParams";
+import { WeekdayFilter } from "src/components/FilterBar/filters/WeekdayFilter";
 import type { FilterValue } from "src/components/FilterBar/types";
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 import { StateBadge } from "src/components/StateBadge";
+import { TriggerStatusBadge } from "src/components/TriggerStatusBadge";
 
 import { DagIcon } from "src/assets/DagIcon";
 import { TaskIcon } from "src/assets/TaskIcon";
@@ -114,6 +124,7 @@ export const useFilterConfigs = () => {
     "admin",
     "dag",
     "dags",
+    "dashboard",
     "hitl",
   ]);
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
@@ -128,6 +139,15 @@ export const useFilterConfigs = () => {
   }));
 
   const filterConfigMap = {
+    [SearchParamsKeys.ACTIVE]: {
+      icon: <MdPlayArrow />,
+      label: translate("components:backfill.status"),
+      options: [
+        { label: translate("components:backfill.running"), value: "true" },
+        { label: translate("components:backfill.completed"), value: "false" },
+      ],
+      type: FilterTypes.SELECT,
+    },
     [SearchParamsKeys.ASSET_EVENT_DATE_RANGE]: {
       endKey: SearchParamsKeys.END_DATE,
       icon: <MdDateRange />,
@@ -231,7 +251,7 @@ export const useFilterConfigs = () => {
     [SearchParamsKeys.EVENT_DATE_RANGE]: {
       endKey: SearchParamsKeys.BEFORE,
       icon: <MdDateRange />,
-      label: translate("common:logicalDate"),
+      label: translate("browse:auditLog.columns.when"),
       startKey: SearchParamsKeys.AFTER,
       type: FilterTypes.DATERANGE,
     },
@@ -274,6 +294,15 @@ export const useFilterConfigs = () => {
     [SearchParamsKeys.HAS_EVENTS]: {
       icon: <MdCheckCircle />,
       label: translate("assets:filters.hasEvents"),
+      options: [
+        { label: translate("common:yes"), value: "true" },
+        { label: translate("common:no"), value: "false" },
+      ],
+      type: FilterTypes.SELECT,
+    },
+    [SearchParamsKeys.HAS_IMPORT_ERRORS]: {
+      icon: <MdErrorOutline />,
+      label: translate("dags:filters.hasImportErrors"),
       options: [
         { label: translate("common:yes"), value: "true" },
         { label: translate("common:no"), value: "false" },
@@ -323,6 +352,15 @@ export const useFilterConfigs = () => {
       label: translate("common:logicalDate"),
       startKey: SearchParamsKeys.LOGICAL_DATE_GTE,
       type: FilterTypes.DATERANGE,
+    },
+    [SearchParamsKeys.LOOP]: {
+      EditorComponent: LoopFilter,
+      fromSearchParams: loopFromSearchParams,
+      icon: <MdLoop />,
+      label: translate("common:filters.loop"),
+      placeholder: translate("common:filters.loopPlaceholder"),
+      toSearchParams: loopToSearchParams,
+      type: FilterTypes.SELECT,
     },
     [SearchParamsKeys.MAP_INDEX]: {
       icon: <LuBrackets />,
@@ -378,6 +416,12 @@ export const useFilterConfigs = () => {
       placeholder: translate("common:table.ownerPlaceholder"),
       type: FilterTypes.MULTISELECT,
     },
+    [SearchParamsKeys.PARTITION_KEY]: {
+      hotkeyDisabled: true,
+      icon: <MdSearch />,
+      label: translate("common:dagRun.partitionKey"),
+      type: FilterTypes.TEXT,
+    },
     [SearchParamsKeys.PARTITION_KEY_PATTERN]: {
       hotkeyDisabled: true,
       icon: <MdSearch />,
@@ -385,14 +429,39 @@ export const useFilterConfigs = () => {
       supportsAdvancedSearch: true,
       type: FilterTypes.TEXT,
     },
+    [SearchParamsKeys.PARTITION_STATUS]: {
+      icon: <MdCheckCircle />,
+      label: translate("common:state"),
+      options: [
+        {
+          label: (
+            <StateBadge state="success">{translate("assets:partitions.status.materialized")}</StateBadge>
+          ),
+          value: "materialized",
+        },
+        {
+          label: <StateBadge state="running">{translate("assets:partitions.status.in_progress")}</StateBadge>,
+          value: "in_progress",
+        },
+        {
+          label: <StateBadge state="failed">{translate("common:states.failed")}</StateBadge>,
+          value: "failed",
+        },
+      ],
+      type: FilterTypes.MULTISELECT,
+    },
     [SearchParamsKeys.PAUSED]: {
+      fromSearchParams: pausedStateFromSearchParams,
       icon: <MdPause />,
       label: translate("dags:filters.pausedState"),
       options: [
-        { label: translate("dags:filters.paused.active"), value: "false" },
-        { label: translate("dags:filters.paused.paused"), value: "true" },
+        { label: translate("dags:filters.paused.active"), value: "not_paused" },
+        { label: translate("dashboard:stats.activeDags"), value: "active" },
+        { label: translate("dags:draining.label"), value: "draining" },
+        { label: translate("dags:filters.paused.paused"), value: "paused" },
       ],
       placeholder: translate("dags:filters.pausedPlaceholder"),
+      toSearchParams: pausedStateToSearchParams,
       type: FilterTypes.SELECT,
     },
     [SearchParamsKeys.POOL_NAME_PATTERN]: {
@@ -491,16 +560,17 @@ export const useFilterConfigs = () => {
       })),
       type: FilterTypes.SELECT,
     },
-    [SearchParamsKeys.SCHEDULING_STATE]: {
-      icon: <MdSchedule />,
-      label: translate("dags:schedulingState.label"),
-      options: [
-        { label: translate("dags:schedulingState.active"), value: "active" },
-        { label: translate("dags:schedulingState.draining"), value: "draining" },
-        { label: translate("dags:schedulingState.paused"), value: "paused" },
-      ],
-      placeholder: translate("dags:schedulingState.placeholder"),
-      type: FilterTypes.SELECT,
+    [SearchParamsKeys.SOURCE_MAP_INDEX]: {
+      icon: <LuBrackets />,
+      label: translate("common:mapIndex"),
+      min: -1,
+      type: FilterTypes.NUMBER,
+    },
+    [SearchParamsKeys.SOURCE_RUN_ID]: {
+      hotkeyDisabled: true,
+      icon: <FiBarChart />,
+      label: translate("common:runId"),
+      type: FilterTypes.TEXT,
     },
     [SearchParamsKeys.SHOW_SCHEDULED_ONLY]: {
       fromSearchParams: (params: URLSearchParams) =>
@@ -582,6 +652,7 @@ export const useFilterConfigs = () => {
       label: translate("common:dagDetails.tags"),
       matchModeKey: SearchParamsKeys.TAGS_MATCH_MODE,
       placeholder: translate("common:table.tagPlaceholder"),
+      supportsAdvancedSearch: true,
       type: FilterTypes.MULTISELECT,
     },
     [SearchParamsKeys.TASK_ID]: {
@@ -625,6 +696,30 @@ export const useFilterConfigs = () => {
       label: translate("common:table.to"),
       startKey: SearchParamsKeys.TO_DATE_GTE,
       type: FilterTypes.DATERANGE,
+    },
+    [SearchParamsKeys.TRIGGER_KIND]: {
+      icon: <MdBuild />,
+      label: translate("browse:triggers.columns.kind"),
+      options: $TriggerKind.enum.map((kind) => ({
+        label: translate(`browse:triggers.kind.${kind}`),
+        value: kind,
+      })),
+      type: FilterTypes.MULTISELECT,
+    },
+    [SearchParamsKeys.TRIGGER_STATUS]: {
+      icon: <MdCheckCircle />,
+      label: translate("browse:triggers.columns.status"),
+      options: $TriggerStatus.enum.map((status) => ({
+        label: <TriggerStatusBadge status={status} />,
+        value: status,
+      })),
+      type: FilterTypes.MULTISELECT,
+    },
+    [SearchParamsKeys.TRIGGERER_HOSTNAME]: {
+      hotkeyDisabled: true,
+      icon: <MdComputer />,
+      label: translate("browse:triggers.filters.triggererHostname"),
+      type: FilterTypes.TEXT,
     },
     [SearchParamsKeys.TRIGGERING_USER_NAME_PATTERN]: {
       hotkeyDisabled: true,

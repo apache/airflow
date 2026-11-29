@@ -18,13 +18,15 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as queries from "openapi/queries";
 
 import { TIMEZONE_KEY } from "src/constants/localStorage";
 import i18n from "src/i18n/config";
-import { AppWrapper } from "src/utils/AppWrapper";
+import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+
+beforeAll(() => preloadAppRoutes(["/dag_runs"]));
 
 describe("DagRuns recurring start filters", () => {
   afterEach(() => {
