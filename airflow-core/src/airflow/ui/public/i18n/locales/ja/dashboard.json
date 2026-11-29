@@ -7,7 +7,7 @@
   },
   "deadlines": {
     "pending": {
-      "empty": "直近に追った期限はありません",
+      "empty": "直近に迫った期限はありません",
       "title": "まもなく期限切れ"
     },
     "recentlyMissed": {

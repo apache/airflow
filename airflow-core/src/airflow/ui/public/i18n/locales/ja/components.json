@@ -61,7 +61,7 @@
     "types": {
       "asset conflict": "アセットの競合",
       "duplicate dag id": "Dag ID の重複",
-      "non-existent pool": "存在しないプール",
+      "non-existent pool": "存在しない Pool",
       "runtime varying value": "実行時に変化する値",
       "task group cycle": "タスクグループの循環"
     },
