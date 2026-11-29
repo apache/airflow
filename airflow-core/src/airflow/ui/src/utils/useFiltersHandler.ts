@@ -111,7 +111,6 @@ export type FilterableSearchParamsKeys =
   | SearchParamsKeys.RUN_ID_PATTERN
   | SearchParamsKeys.RUN_STATE
   | SearchParamsKeys.RUN_TYPE
-  | SearchParamsKeys.SCHEDULING_STATE
   | SearchParamsKeys.SHOW_SCHEDULED_ONLY
   | SearchParamsKeys.SOURCE_MAP_INDEX
   | SearchParamsKeys.SOURCE_RUN_ID

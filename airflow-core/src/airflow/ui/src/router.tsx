@@ -27,7 +27,6 @@ import { ConfigService } from "openapi/requests/services.gen";
 import { BaseLayout } from "src/layouts/BaseLayout";
 
 import { ErrorPage } from "src/pages/Error";
-import { TimeSchedule } from "src/pages/TimeSchedule";
 
 import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule } from "src/utils/routeModule";
@@ -102,6 +101,7 @@ const loadRenderedTemplates = lazyRoute(
 );
 const loadTaskInstances = lazyRoute(() => import("src/pages/TaskInstances"), "TaskInstances");
 const loadTaskStateStore = lazyRoute(() => import("src/pages/TaskStateStore"), "TaskStateStore");
+const loadTimeSchedule = lazyRoute(() => import("src/pages/TimeSchedule"), "TimeSchedule");
 const loadTrigger = lazyRoute(() => import("src/pages/Trigger"), "Trigger");
 const loadTriggerDetails = lazyRoute(() => import("src/pages/Trigger"), "Details");
 const loadTriggerUsedBy = lazyRoute(() => import("src/pages/Trigger"), "UsedBy");
@@ -196,7 +196,7 @@ export const routerConfig = [
         path: "task_instances",
       },
       {
-        element: <TimeSchedule />,
+        lazy: loadTimeSchedule,
         path: "time-schedule",
       },
       {
