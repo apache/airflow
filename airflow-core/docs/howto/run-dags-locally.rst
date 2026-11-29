@@ -198,6 +198,16 @@ This mode does not initialize a metadata database, create Dag run or task-instan
 Execution API client. It does not create project history in ``.airflow/``. The default ``airflow run``
 behavior is unchanged; ``--no-history`` still uses a temporary metadata database.
 
+It needs no project either. Without a ``pyproject.toml`` above the Dag file, the file's folder is the project,
+so in a folder that holds only a Dag file, ``uvx`` runs one of its tasks and leaves nothing behind:
+
+.. code-block:: bash
+
+    uvx --from apache-airflow-core airflow run dag.py --no-db --task numbers
+
+Give ``uvx`` the providers the task needs with ``--with``, before ``airflow``:
+``uvx --from apache-airflow-core --with apache-airflow-providers-sqlite airflow run dag.py --no-db --task load``.
+
 Supply every upstream result the task needs using the existing ``--input TASK_ID=JSON`` syntax.
 Upstream tasks never execute and earlier runs' outputs are not consulted. Missing argument inputs are
 reported before execution; a missing dynamic ``xcom_pull`` fails when it is used. JSON ``null`` is an
