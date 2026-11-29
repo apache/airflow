@@ -196,6 +196,7 @@
     },
     "save": "儲存"
   },
+  "moreTabs": "更多",
   "nav": {
     "admin": "管理者",
     "assets": "資源",
@@ -259,6 +260,7 @@
     "asset_triggered": "資源觸發",
     "backfill": "回填",
     "manual": "手動觸發",
+    "operator_triggered": "任務操作器觸發",
     "scheduled": "已排程"
   },
   "scroll": {
