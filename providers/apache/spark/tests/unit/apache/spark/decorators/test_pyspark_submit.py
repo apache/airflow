@@ -32,6 +32,7 @@ else:
     from airflow.decorators import task  # type: ignore[attr-defined,no-redef]
 from airflow.models import Connection
 from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
+from airflow.providers.common.compat.sdk import DAG
 
 pytestmark = pytest.mark.need_serialized_dag
 
@@ -159,13 +160,13 @@ class TestPySparkSubmitDecorator:
         assert submitted == {}
 
     @pytest.mark.parametrize("argument", ["application", "application_args"])
-    def test_application_arguments_raise(self, argument, dag_maker):
+    def test_application_arguments_raise(self, argument):
         @task.pyspark_submit(conn_id="spark_yarn", **{argument: "x"})
         def f(spark):
             pass
 
         with pytest.raises(ValueError, match=f"does not accept '{argument}'"):
-            with dag_maker():
+            with DAG(dag_id="pyspark_submit_dag"):
                 f()
 
     def test_multiple_outputs_raises(self):
@@ -180,22 +181,22 @@ class TestPySparkSubmitDecorator:
             ((1,), {}, "spark"),
         ],
     )
-    def test_passing_injected_arguments_raises(self, args, kwargs, key, dag_maker):
+    def test_passing_injected_arguments_raises(self, args, kwargs, key):
         @task.pyspark_submit(conn_id="spark_yarn")
         def f(spark, sc=None):
             pass
 
         with pytest.raises(ValueError, match=f"injects '{key}'"):
-            with dag_maker():
+            with DAG(dag_id="pyspark_submit_dag"):
                 f(*args, **kwargs)
 
-    def test_airflow_context_parameter_raises(self, dag_maker):
+    def test_airflow_context_parameter_raises(self):
         @task.pyspark_submit(conn_id="spark_yarn")
         def f(spark, ds):
             pass
 
         with pytest.raises(ValueError, match="Pass 'ds' when calling the function"):
-            with dag_maker():
+            with DAG(dag_id="pyspark_submit_dag"):
                 f()
 
     @pytest.mark.db_test
@@ -227,12 +228,12 @@ class TestPySparkSubmitDecorator:
         session = self.run_script(submitted["script"])
         session.table.assert_called_once_with("sales")
 
-    def test_missing_argument_after_spark_raises(self, dag_maker):
+    def test_missing_argument_after_spark_raises(self):
         @task.pyspark_submit(conn_id="spark_yarn")
         def f(spark, path):
             pass
 
-        with dag_maker():
+        with DAG(dag_id="pyspark_submit_dag"):
             f(path="a")
             with pytest.raises(ValueError, match="Pass 'path' when calling the function"):
                 f()
