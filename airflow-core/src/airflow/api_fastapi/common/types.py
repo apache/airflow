@@ -74,13 +74,24 @@ class TimeDelta(BaseModel):
 TimeDeltaWithValidation = Annotated[TimeDelta, BeforeValidator(_validate_timedelta_field)]
 
 
-DecodedJsonValue = Annotated[JsonValue, WrapValidator(lambda value, _handler: value), SerializeAsAny()]
+def _validate_decoded_json_value(value, _handler):
+    # A body that is not JSON reaches the endpoint as raw bytes, which are never a decoded JSON
+    # value. Reject them here so the request fails validation with 422 instead of reaching the
+    # database, where serializing bytes fails with a 500.
+    if isinstance(value, (bytes, bytearray)):
+        raise ValueError("A decoded JSON value cannot be raw bytes; send the value as a JSON body")
+    return value
+
+
+DecodedJsonValue = Annotated[JsonValue, WrapValidator(_validate_decoded_json_value), SerializeAsAny()]
 """
 A ``JsonValue`` that is already decoded JSON, such as a request body or a value read from a JSON store.
 
 Pydantic validates and serializes ``JsonValue`` with a Python callback for every element, which takes
 tens of milliseconds for a value of a few hundred kilobytes. Decoded JSON cannot fail that check, so this
-type passes the value through unchanged while publishing the same schema as ``JsonValue``.
+type passes the value through unchanged while publishing the same schema as ``JsonValue``. The one
+exception is raw bytes, which are not decoded JSON: a non-JSON body arrives as bytes, and those are
+rejected so they never reach the database.
 """
 
 

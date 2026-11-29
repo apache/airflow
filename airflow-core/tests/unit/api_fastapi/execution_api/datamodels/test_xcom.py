@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from pydantic import JsonValue, RootModel, create_model
+from pydantic import JsonValue, RootModel, ValidationError, create_model
 
 from airflow.api_fastapi.execution_api.datamodels.xcom import (
     XComResponse,
@@ -32,6 +32,13 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import (
 @pytest.mark.parametrize("value", [[1, "two", None], {"a": [1.5, {"b": True}]}])
 def test_xcom_response_validation_returns_decoded_value_unchanged(value):
     assert XComResponse.model_validate({"key": "return_value", "value": value}).value is value
+
+
+def test_xcom_response_validation_rejects_raw_bytes():
+    # A non-JSON request body arrives as bytes; those are not decoded JSON and must fail
+    # validation instead of passing through to the database.
+    with pytest.raises(ValidationError, match="cannot be raw bytes"):
+        XComResponse.model_validate({"key": "return_value", "value": b"hello"})
 
 
 @pytest.mark.parametrize("value", [[1, "two", None], {"a": [1.5, {"b": True}]}])
