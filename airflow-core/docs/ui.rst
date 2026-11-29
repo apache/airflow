@@ -785,12 +785,12 @@ From the **Home** page, select the **Time Schedule** card beside the Stats secti
 across the environment. Dag runs are grouped by time of day, making schedule patterns and congested periods easier to
 identify.
 
-.. image:: img/ui-dark/home_stats.png
+.. image:: img/ui-dark/home_card.png
   :alt: Airflow Home Page showing link to Time Schedule (dark mode)
 
 |
 
-.. image:: img/ui-light/home_stats.png
+.. image:: img/ui-light/home_card.png
   :alt: Airflow Home Page showing link to Time Schedule (light mode)
 
 Day View
