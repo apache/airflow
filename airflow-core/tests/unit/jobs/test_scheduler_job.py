@@ -12063,6 +12063,53 @@ class TestSchedulerJob:
         self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalar(select(func.count()).select_from(Trigger)) == 0
 
+    @pytest.mark.need_serialized_dag(False)
+    def test_delete_unreferenced_triggers_keeps_trigger_held_by_archived_attempt(self, dag_maker, session):
+        self.job_runner = SchedulerJobRunner(job=Job())
+        trigger = Trigger(classpath="airflow.providers.standard.triggers.file.FileDeleteTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        trigger_id = trigger.id
+
+        with dag_maker(dag_id="dag", session=session):
+            EmptyOperator(task_id="task")
+        (ti,) = dag_maker.create_dagrun().task_instances
+        ti_id = ti.id
+        ti_table = TaskInstance.__table__
+        session.execute(
+            update(ti_table).where(ti_table.c.id == ti_id).values(working_set=None, trigger_id=trigger_id)
+        )
+        session.flush()
+
+        self.job_runner._remove_unreferenced_triggers(session=session)
+
+        assert session.scalar(select(func.count()).select_from(Trigger).where(Trigger.id == trigger_id)) == 1
+        assert session.scalar(select(func.count()).select_from(ti_table).where(ti_table.c.id == ti_id)) == 1
+
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.need_serialized_dag(False)
+    def test_delete_unreferenced_triggers_reads_only_task_instances_holding_a_trigger(self, session):
+        self.job_runner = SchedulerJobRunner(job=Job())
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("DELETE"):
+                statements.append(statement)
+
+        sa_event.listen(session.bind, "before_cursor_execute", capture)
+        try:
+            self.job_runner._remove_unreferenced_triggers(session=session)
+        finally:
+            sa_event.remove(session.bind, "before_cursor_execute", capture)
+        plan = [
+            row[-1]
+            for statement in statements
+            for row in session.execute(text(f"EXPLAIN QUERY PLAN {statement}")).all()
+        ]
+
+        assert statements
+        assert "SEARCH task_instance USING COVERING INDEX ti_trigger_id (trigger_id>?)" in plan, plan
+
     @patch("airflow.serialization.serialized_objects.SerializedDAG.create_dagrun")
     def test_misconfigured_dags_doesnt_crash_scheduler(self, mock_create, session, dag_maker, caplog):
         """Test that if dagrun creation throws an exception, the scheduler doesn't crash"""
