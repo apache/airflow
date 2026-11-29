@@ -50,7 +50,10 @@ from airflow.sdk.exceptions import (
     AirflowNotFoundException,
     AirflowRuntimeError,
     AirflowSecretsBackendAccessDenied,
+    ConflictingOutletError,
     ErrorType,
+    InvalidOutletError,
+    UndeclaredOutletError,
 )
 from airflow.sdk.execution_time.comms import (
     AssetEventDagRunReferenceResult,
@@ -558,32 +561,22 @@ class TestOutletEventAccessor:
         ],
         ids=["asset", "asset name ref", "asset uri ref"],
     )
-    @pytest.mark.parametrize(
-        ("key", "asset_alias_events"),
-        (
-            (AssetUniqueKey.from_asset(Asset("test_uri")), []),
-            (
-                AssetAliasUniqueKey.from_asset_alias(AssetAlias("test_alias")),
-                [
-                    AssetAliasEvent(
-                        source_alias_name="test_alias",
-                        dest_asset_key=AssetUniqueKey(name="name", uri="uri"),
-                        dest_asset_extra={"extra": "from asset itself"},
-                        extra={"extra": "from event"},
-                    )
-                ],
-            ),
-        ),
-        ids=["inactive asset", "active asset"],
-    )
-    def test_add(self, add_args, key, asset_alias_events, mock_supervisor_comms):
+    def test_add(self, add_args, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = AssetResponse(
             name="name", uri="uri", group="", extra={"extra": "from asset itself"}
         )
 
+        key = AssetAliasUniqueKey.from_asset_alias(AssetAlias("test_alias"))
         outlet_event_accessor = OutletEventAccessor(key=key, extra={})
         outlet_event_accessor.add(*add_args)
-        assert outlet_event_accessor.asset_alias_events == asset_alias_events
+        assert outlet_event_accessor.asset_alias_events == [
+            AssetAliasEvent(
+                source_alias_name="test_alias",
+                dest_asset_key=AssetUniqueKey(name="name", uri="uri"),
+                dest_asset_extra={"extra": "from asset itself"},
+                extra={"extra": "from event"},
+            )
+        ]
 
     @pytest.mark.parametrize(
         "add_args",
@@ -594,32 +587,34 @@ class TestOutletEventAccessor:
         ],
         ids=["asset", "asset name ref", "asset uri ref"],
     )
-    @pytest.mark.parametrize(
-        ("key", "asset_alias_events"),
-        (
-            (AssetUniqueKey.from_asset(Asset("test_uri")), []),
-            (
-                AssetAliasUniqueKey.from_asset_alias(AssetAlias("test_alias")),
-                [
-                    AssetAliasEvent(
-                        source_alias_name="test_alias",
-                        dest_asset_key=AssetUniqueKey(name="name", uri="uri"),
-                        dest_asset_extra={"extra": "from asset itself"},
-                        extra={"extra": "from event"},
-                    )
-                ],
-            ),
-        ),
-        ids=["inactive asset", "active asset"],
-    )
-    def test_add_with_db(self, add_args, key, asset_alias_events, mock_supervisor_comms):
+    def test_add_with_db(self, add_args, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = AssetResponse(
             name="name", uri="uri", group="", extra={"extra": "from asset itself"}
         )
 
+        key = AssetAliasUniqueKey.from_asset_alias(AssetAlias("test_alias"))
         outlet_event_accessor = OutletEventAccessor(key=key)
         outlet_event_accessor.add(*add_args)
-        assert outlet_event_accessor.asset_alias_events == asset_alias_events
+        assert outlet_event_accessor.asset_alias_events == [
+            AssetAliasEvent(
+                source_alias_name="test_alias",
+                dest_asset_key=AssetUniqueKey(name="name", uri="uri"),
+                dest_asset_extra={"extra": "from asset itself"},
+                extra={"extra": "from event"},
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "asset",
+        [Asset("name", "uri"), Asset.ref(name="name"), Asset.ref(uri="uri")],
+        ids=["asset", "asset name ref", "asset uri ref"],
+    )
+    def test_add_on_asset_raises(self, asset, mock_supervisor_comms):
+        outlet_event_accessor = OutletEventAccessor(key=AssetUniqueKey.from_asset(Asset("test_uri")))
+        with pytest.raises(TypeError, match=r"add\(\) is only supported on asset alias outlet events"):
+            outlet_event_accessor.add(asset, {"extra": "from event"})
+        assert outlet_event_accessor.asset_alias_events == []
+        mock_supervisor_comms.send.assert_not_called()
 
 
 class TestOutletEventAccessorPartitionKeys:
@@ -882,7 +877,7 @@ class TestOutletEventAccessors:
         ),
     )
     def test__get_item__dict_key_not_exists(self, access_key, internal_key):
-        outlet_event_accessors = OutletEventAccessors()
+        outlet_event_accessors = OutletEventAccessors(get_outlets=None)
         assert len(outlet_event_accessors) == 0
         outlet_event_accessor = outlet_event_accessors[access_key]
         assert len(outlet_event_accessors) == 1
@@ -900,7 +895,7 @@ class TestOutletEventAccessors:
     def test__get_item__asset_ref(self, access_key, asset, mock_supervisor_comms):
         """Test accessing OutletEventAccessors with AssetRef resolves to correct Asset."""
         internal_key = AssetUniqueKey.from_asset(asset)
-        outlet_event_accessors = OutletEventAccessors()
+        outlet_event_accessors = OutletEventAccessors(get_outlets=None)
         assert len(outlet_event_accessors) == 0
 
         # Asset from the API Server via the supervisor
@@ -925,13 +920,194 @@ class TestOutletEventAccessors:
     )
     @mock.patch("airflow.sdk.execution_time.context.OutletEventAccessors.__getitem__")
     def test_for_asset(self, mocked__getitem__, name, uri, expected_key):
-        outlet_event_accessors = OutletEventAccessors()
+        outlet_event_accessors = OutletEventAccessors(get_outlets=None)
         outlet_event_accessors.for_asset(name=name, uri=uri)
         assert mocked__getitem__.call_args[0][0] == expected_key
 
+    @pytest.mark.parametrize(
+        ("outlets", "access_key"),
+        (
+            pytest.param(
+                [Asset(name="a", uri="s3://bucket/a")], Asset(name="a", uri="s3://bucket/a"), id="asset"
+            ),
+            pytest.param([AssetAlias("alias")], AssetAlias("alias"), id="alias"),
+        ),
+    )
+    def test__get_item__declared_outlet(self, outlets, access_key):
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: outlets)
+        outlet_event_accessors[access_key].extra["k"] = "v"
+        assert list(outlet_event_accessors) == [access_key]
+
+    @pytest.mark.parametrize(
+        "outlet",
+        (
+            pytest.param(Asset.ref(name="declared_ref"), id="name-ref"),
+            pytest.param(Asset.ref(uri="s3://bucket/declared_ref"), id="uri-ref"),
+        ),
+    )
+    def test__get_item__declared_ref_outlet(self, outlet, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = AssetResult(
+            name="declared_ref", uri="s3://bucket/declared_ref", group="asset"
+        )
+        access_key = Asset(name="declared_ref", uri="s3://bucket/declared_ref")
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [outlet])
+        outlet_event_accessors[access_key].extra["k"] = "v"
+        assert list(outlet_event_accessors) == [access_key]
+
+    @pytest.mark.parametrize(
+        ("outlet", "access_key", "shared"),
+        (
+            pytest.param(
+                Asset.ref(name="mismatch_ref"),
+                Asset(name="mismatch_ref", uri="s3://bucket/wrong"),
+                "name",
+                id="name-ref-other-uri",
+            ),
+            pytest.param(
+                Asset.ref(uri="s3://bucket/mismatch_ref"),
+                Asset(name="wrong", uri="s3://bucket/mismatch_ref"),
+                "URI",
+                id="uri-ref-other-name",
+            ),
+        ),
+    )
+    def test__get_item__ref_outlet_resolving_to_other_asset_raises(
+        self, outlet, access_key, shared, mock_supervisor_comms
+    ):
+        mock_supervisor_comms.send.return_value = AssetResult(
+            name="mismatch_ref", uri="s3://bucket/mismatch_ref", group="asset"
+        )
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [outlet])
+        with pytest.raises(ConflictingOutletError) as exc_info:
+            outlet_event_accessors[access_key]
+        assert str(exc_info.value) == (
+            f"{AssetUniqueKey.from_asset(access_key)} is not an outlet of this task but has the same "
+            f"{shared} as outlet Asset(name='mismatch_ref', uri='s3://bucket/mismatch_ref')."
+        )
+
+    def test__get_item__unknown_ref_outlet_raises(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.ASSET_NOT_FOUND)
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [Asset.ref(name="unknown_ref")])
+        with pytest.raises(UndeclaredOutletError, match="add it to the task's outlets"):
+            outlet_event_accessors[Asset(name="unknown_ref", uri="s3://bucket/unknown_ref")]
+
+    @pytest.mark.parametrize(
+        ("outlets", "access_key"),
+        (
+            pytest.param([], Asset(name="a", uri="s3://bucket/a"), id="no-outlets"),
+            pytest.param(
+                [Asset(name="b", uri="s3://bucket/b")], Asset(name="a", uri="s3://bucket/a"), id="other-asset"
+            ),
+            pytest.param([Asset.ref(name="b")], Asset(name="a", uri="s3://bucket/a"), id="other-name-ref"),
+            pytest.param([AssetAlias("alias")], Asset(name="alias", uri="alias"), id="alias-not-asset"),
+            pytest.param([Asset(name="alias", uri="alias")], AssetAlias("alias"), id="asset-not-alias"),
+            pytest.param([AssetAlias("other")], AssetAlias("alias"), id="other-alias"),
+        ),
+    )
+    def test__get_item__undeclared_outlet_raises(self, outlets, access_key):
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: outlets)
+        with pytest.raises(KeyError, match="is not an outlet of this task"):
+            outlet_event_accessors[access_key]
+        assert outlet_event_accessors.get(access_key) is None
+        assert access_key not in outlet_event_accessors
+        assert len(outlet_event_accessors) == 0
+
+    @pytest.mark.parametrize(
+        ("access_key", "expected_label"),
+        (
+            pytest.param(
+                Asset(name="a", uri="s3://bucket/a"), "Asset(name='a', uri='s3://bucket/a')", id="asset"
+            ),
+            pytest.param(
+                Asset(name='it\'s "q"\n', uri="s3://bucket/q"),
+                "Asset(name='it\\'s \"q\"\\n', uri='s3://bucket/q')",
+                id="asset-with-quotes-and-newline",
+            ),
+            pytest.param(AssetAlias("alias"), "AssetAlias(name='alias')", id="alias"),
+        ),
+    )
+    def test__get_item__undeclared_outlet_message(self, access_key, expected_label):
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [])
+        with pytest.raises(UndeclaredOutletError) as exc_info:
+            outlet_event_accessors[access_key]
+        expected = f"{expected_label} is not an outlet of this task; add it to the task's outlets."
+        assert exc_info.value.args == (expected,)
+        assert str(exc_info.value) == expected
+
+    @pytest.mark.parametrize(
+        ("outlets", "shared"),
+        (
+            pytest.param(
+                [Asset(name="a", uri="s3://bucket/other")],
+                "name as outlet Asset(name='a', uri='s3://bucket/other')",
+                id="same-name",
+            ),
+            pytest.param(
+                [Asset(name="other", uri="s3://bucket/a")],
+                "URI as outlet Asset(name='other', uri='s3://bucket/a')",
+                id="same-uri",
+            ),
+            pytest.param(
+                [AssetAlias("a"), Asset(name="other", uri="s3://bucket/a")],
+                "URI as outlet Asset(name='other', uri='s3://bucket/a')",
+                id="skips-non-asset-outlets",
+            ),
+        ),
+    )
+    def test__get_item__conflicting_outlet_raises(self, outlets, shared):
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: outlets)
+        with pytest.raises(ConflictingOutletError) as exc_info:
+            outlet_event_accessors[Asset(name="a", uri="s3://bucket/a")]
+        assert isinstance(exc_info.value, InvalidOutletError)
+        assert isinstance(exc_info.value, KeyError)
+        assert str(exc_info.value) == (
+            f"Asset(name='a', uri='s3://bucket/a') is not an outlet of this task but has the same {shared}."
+        )
+
+    @pytest.mark.parametrize(
+        "access_key",
+        (
+            pytest.param(Asset.ref(name="undeclared_ref_name"), id="name-ref"),
+            pytest.param(Asset.ref(uri="s3://bucket/undeclared_ref_uri"), id="uri-ref"),
+        ),
+    )
+    def test__get_item__undeclared_asset_ref_raises(self, access_key, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = AssetResult(
+            name="undeclared_ref_name", uri="s3://bucket/undeclared_ref_uri", group="asset"
+        )
+        outlet_event_accessors = OutletEventAccessors(
+            get_outlets=lambda: [Asset(name="other", uri="s3://bucket/other")]
+        )
+        with pytest.raises(UndeclaredOutletError, match="is not an outlet of this task"):
+            outlet_event_accessors[access_key]
+        assert len(outlet_event_accessors) == 0
+
+    @pytest.mark.parametrize(
+        "for_asset_kwargs",
+        (
+            pytest.param({"name": "undeclared_for_asset_name"}, id="name"),
+            pytest.param({"uri": "s3://bucket/undeclared_for_asset_uri"}, id="uri"),
+        ),
+    )
+    def test_for_asset_undeclared_ref_raises(self, for_asset_kwargs, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = AssetResult(
+            name="undeclared_for_asset_name", uri="s3://bucket/undeclared_for_asset_uri", group="asset"
+        )
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [])
+        with pytest.raises(UndeclaredOutletError, match="is not an outlet of this task"):
+            outlet_event_accessors.for_asset(**for_asset_kwargs)
+
+    def test__get_item__outlet_added_at_runtime(self):
+        outlets: list[Asset] = []
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: outlets)
+        with pytest.raises(KeyError):
+            outlet_event_accessors[Asset("a")]
+        outlets.append(Asset("a"))
+        assert outlet_event_accessors[Asset("a")].key == AssetUniqueKey.from_asset(Asset("a"))
+
     @mock.patch("airflow.sdk.execution_time.context.OutletEventAccessors.__getitem__")
     def test_for_asset_alias(self, mocked__getitem__):
-        outlet_event_accessors = OutletEventAccessors()
+        outlet_event_accessors = OutletEventAccessors(get_outlets=None)
         outlet_event_accessors.for_asset_alias(name="name")
         assert mocked__getitem__.call_args[0][0] == TEST_ASSET_ALIAS
 

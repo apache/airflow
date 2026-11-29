@@ -80,6 +80,21 @@ class AirflowRuntimeError(Exception):
         super().__init__(f"{error.error.value}: {error.detail}")
 
 
+class InvalidOutletError(KeyError):
+    """Raise when ``outlet_events`` is asked for an asset or asset alias the task cannot emit events for."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+class UndeclaredOutletError(InvalidOutletError):
+    """Raise when the asset or asset alias is not in the task's outlets."""
+
+
+class ConflictingOutletError(InvalidOutletError):
+    """Raise when the asset is not in the task's outlets but shares its name or URI with an asset that is."""
+
+
 class AirflowTimetableInvalid(AirflowException):
     """Raise when a DAG has an invalid timetable."""
 
