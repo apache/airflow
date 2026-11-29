@@ -52,8 +52,35 @@ class TestHPA:
             show_only=["templates/workers/worker-hpa.yaml"],
         )
 
-        assert jmespath.search("spec.minReplicas", docs[0]) == 0
+        assert jmespath.search("spec.minReplicas", docs[0]) == 1
         assert jmespath.search("spec.maxReplicas", docs[0]) == 5
+
+    def test_zero_min_replicas_can_be_explicitly_configured(self):
+        docs = render_chart(
+            values={
+                "workers": {
+                    "celery": {
+                        "hpa": {
+                            "enabled": True,
+                            "minReplicaCount": 0,
+                            "metrics": [
+                                {
+                                    "type": "Object",
+                                    "object": {
+                                        "describedObject": {"apiVersion": "v1", "kind": "Service", "name": "queue"},
+                                        "metric": {"name": "queue_depth"},
+                                        "target": {"type": "Value", "value": "1"},
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                }
+            },
+            show_only=["templates/workers/worker-hpa.yaml"],
+        )
+
+        assert jmespath.search("spec.minReplicas", docs[0]) == 0
 
     def test_min_max_replicas(self):
         docs = render_chart(

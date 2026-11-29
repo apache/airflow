@@ -795,8 +795,10 @@ workers:
     hpa:
       enabled: false
 
-      # Minimum number of Airflow Celery workers created by HPA
-      minReplicaCount: 0
+      # Minimum number of Airflow Celery workers created by HPA. Set this to 0
+      # only when the metrics include an Object or External metric, as required
+      # by the Kubernetes autoscaling/v2 API for scale-to-zero HPAs.
+      minReplicaCount: 1
 
       # Maximum number of Airflow Celery workers created by HPA
       maxReplicaCount: 5
