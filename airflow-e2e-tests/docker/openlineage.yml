@@ -23,9 +23,14 @@
 # OpenLineageTestOperator validates them, so a run ending "success" means the lineage matched.
 ---
 # yamllint disable rule:line-length
-x-ol-common-env: &ol-common-env
+x-ol-bundle-env: &ol-bundle-env
   # These DAGs are the only ones the harness drives; keep the stock example DAGs out of the way.
   AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+  # prepare_dags.py copies the versioned bundle class into the Dags folder.
+  AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST: '[{"name": "dags-folder", "classpath": "e2e_versioned_bundle.MockVersionedLocalDagBundle", "kwargs": {}}]'
+
+x-ol-common-env: &ol-common-env
+  <<: *ol-bundle-env
   # The OpenLineage system-test DAGs (and the custom VariableTransport / OpenLineageTestOperator
   # they import) live under <dags>/system/openlineage; the dags folder is added to PYTHONPATH so
   # both DAG parsing and the dotted-path transport class resolve in every component.
@@ -141,10 +146,6 @@ x-ol-common-env: &ol-common-env
   # own log and frees its slot, instead of every Dag run of the batch timing out. Tasks that set one keep theirs.
   AIRFLOW__CORE__DEFAULT_TASK_EXECUTION_TIMEOUT: '240'
   AIRFLOW__CORE__TASK_SUCCESS_OVERTIME: '70'
-  # Serve the dags folder through a versioned bundle so example_openlineage_versioned_dag gets a
-  # non-null dag_bundle_version. MockVersionedLocalDagBundle still serves from /opt/airflow/dags
-  # (keeping PYTHONPATH valid); it is copied into the dags folder by prepare_dags.py.
-  AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST: '[{"name": "dags-folder", "classpath": "e2e_versioned_bundle.MockVersionedLocalDagBundle", "kwargs": {}}]'
   # The breeze PROD image installs every provider from source, including informatica, whose listener
   # fires on every task and errors without its connection — suppressing OL events. A curated
   # deployment (e.g. Astro) does not ship it; disable its listener to match.
@@ -197,6 +198,13 @@ x-ol-cheap-healthcheck: &ol-cheap-healthcheck
   start_interval: 1s
 
 services:
+  airflow-init:
+    environment:
+      <<: *ol-bundle-env
+      PYTHONPATH: '/opt/airflow/dags'
+  airflow-dag-processor-token:
+    environment:
+      <<: *ol-bundle-env
   airflow-apiserver:
     <<: *ol-common
     healthcheck:

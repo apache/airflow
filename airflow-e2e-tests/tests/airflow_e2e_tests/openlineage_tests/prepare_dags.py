@@ -56,7 +56,7 @@ MIN_AIRFLOW_VERSION_FOR_DAG: dict[str, tuple[int, int]] = {
 }
 
 
-def _target_airflow_version() -> tuple[int, int] | None:
+def get_target_airflow_version() -> tuple[int, int] | None:
     """(major, minor) of the compat-targeted Airflow version, or None for the default/prod run."""
     raw = os.environ.get("E2E_TARGET_AIRFLOW_VERSION", "").strip()
     if not raw:
@@ -94,7 +94,7 @@ def prepare_dags(dest: Path) -> Path:
     # dag-processor does not choke on it.
     (openlineage_dir / "conftest.py").unlink(missing_ok=True)
 
-    target_version = _target_airflow_version()
+    target_version = get_target_airflow_version()
     if target_version is not None:
         for dag_file_name, min_version in MIN_AIRFLOW_VERSION_FOR_DAG.items():
             if target_version < min_version:

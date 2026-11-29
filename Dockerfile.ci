@@ -1787,6 +1787,20 @@ SSH_CONFIG
         if [[ ${SKIP_ASSETS_COMPILATION:="false"} == "false" ]]; then
             wait_for_asset_compilation
         fi
+        if [[ ${STANDALONE_DAG_PROCESSOR:-false} == "true" ]] && airflow dag-processor-token --help >/dev/null 2>&1; then
+            airflow dag-processor-sync-bundles
+            local configured_token_file
+            # An unset optional key makes "airflow config get-value" log a warning to stdout.
+            configured_token_file=$(python -c '
+from airflow.configuration import conf
+print(conf.get("dag_processor", "execution_api_token_file", fallback="") or "")
+' | tail -n 1)
+            if [[ -z ${configured_token_file} ]]; then
+                export AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE="${AIRFLOW_HOME}/breeze_dag_processor.jwt"
+                airflow dag-processor-token --token-file "${AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE}"
+                export BREEZE_ROTATE_DAG_PROCESSOR_TOKEN=true
+            fi
+        fi
         if [[ ${TERMINAL_MULTIPLEXER:="mprocs"} == "mprocs" ]]; then
             # shellcheck source=scripts/in_container/bin/run_mprocs
             exec run_mprocs

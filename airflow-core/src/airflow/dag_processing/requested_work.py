@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from airflow.callbacks.callback_requests import DagCallbackRequest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Collection, Sequence
     from uuid import UUID
 
     from airflow.callbacks.callback_requests import CallbackRequest
@@ -140,29 +140,3 @@ class RequestedWorkSource:
 
         Without acknowledgment the requests stay claimed by this Job, and are offered again once it ends.
         """
-
-
-class DatabaseRequestedWorkSource(RequestedWorkSource):
-    """Use the manager's existing transactional database claim operations."""
-
-    def __init__(
-        self,
-        claim_priority_files: Callable[[], list[DagFileInfo]],
-        fetch_callbacks: Callable[[], list[CallbackRequest]],
-    ) -> None:
-        self._claim_priority_files = claim_priority_files
-        self._fetch_callbacks = fetch_callbacks
-
-    def claim_priority_files(
-        self,
-        bundles: Collection[BaseDagBundle],
-        *,
-        capacity: int,
-        unavailable_bundles: Collection[str],
-        active_attempts: Collection[UUID],
-        inventory_sequence: int,
-    ) -> list[DagFileInfo]:
-        return self._claim_priority_files()
-
-    def fetch_callbacks(self, bundles: Collection[BaseDagBundle], *, limit: int) -> list[CallbackRequest]:
-        return self._fetch_callbacks()

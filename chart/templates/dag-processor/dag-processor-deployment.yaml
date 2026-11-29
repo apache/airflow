@@ -21,6 +21,39 @@
 ## Airflow Dag Processor Deployment
 #################################
 {{- if .Values.dagProcessor.enabled }}
+{{- $apiOnly := semverCompare ">=3.5.0-0" .Values.airflowVersion }}
+{{- $signer := .Values.dagProcessor.tokenProvisioner }}
+{{- $usesJwtSecretEnv := and $apiOnly $signer.enabled .Values.enableBuiltInSecretEnvVars.AIRFLOW__API_AUTH__JWT_SECRET }}
+{{- $sessionFile := "/var/run/airflow/dag-processor/processor.jwt" }}
+{{- if and $apiOnly (not $signer.enabled) (not (get (.Values.config.dag_processor | default dict) "execution_api_token_file")) }}
+{{- fail "Set config.dag_processor.execution_api_token_file and mount a rotating per-pod token when dagProcessor.tokenProvisioner.enabled is false." }}
+{{- end }}
+{{- if and $usesJwtSecretEnv (not .Values.apiServer.enabled) (not .Values.jwtSecretName) }}
+{{- fail "Set jwtSecretName to the API server's JWT signing Secret when dagProcessor.tokenProvisioner.enabled is true and apiServer.enabled is false." }}
+{{- end }}
+{{- if $apiOnly }}
+{{- $processorEnv := list "AIRFLOW__CORE__LOAD_EXAMPLES" }}
+{{- range .Values.dagProcessor.env }}
+{{- $processorEnv = append $processorEnv .name }}
+{{- end }}
+{{- $signerEnv := list }}
+{{- range $signer.env }}
+{{- $signerEnv = append $signerEnv .name }}
+{{- end }}
+{{- $bundleConfig := include "dag_processor_bundle_config_pattern" . }}
+{{- $unreceivedBundleConfig := include "unreceived_global_env_names" (list . $processorEnv $bundleConfig "") }}
+{{- if $signer.enabled }}
+{{- $unreceivedBundleConfig = or $unreceivedBundleConfig (include "unreceived_global_env_names" (list . $signerEnv $bundleConfig "")) }}
+{{- end }}
+{{- with $unreceivedBundleConfig }}
+{{- fail (printf "%s is set in env, secret or extraEnv, which the Airflow 3.5+ Dag processor and its token provisioner do not receive. Configure bundles with dagProcessor.dagBundleConfigList, or also set it in dagProcessor.env and dagProcessor.tokenProvisioner.env." .) }}
+{{- end }}
+{{- if $signer.enabled }}
+{{- with include "unreceived_global_env_names" (list . $signerEnv (include "dag_processor_signer_config_pattern" .) "") }}
+{{- fail (printf "%s is set in env, secret or extraEnv, which the Dag processor token provisioner does not receive. Also set it in dagProcessor.tokenProvisioner.env so issued tokens match the API server." .) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $nodeSelector := or .Values.dagProcessor.nodeSelector .Values.nodeSelector }}
 {{- $affinity := or .Values.dagProcessor.affinity .Values.affinity }}
 {{- $tolerations := or .Values.dagProcessor.tolerations .Values.tolerations }}
@@ -71,8 +104,13 @@ spec:
           {{- mustMerge .Values.dagProcessor.labels .Values.labels | toYaml | nindent 8 }}
         {{- end }}
       annotations:
+        {{- if and $usesJwtSecretEnv (not .Values.jwtSecretName) }}
+        checksum/jwt-secret: {{ include (print $.Template.BasePath "/secrets/jwt-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if not $apiOnly }}
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/pgbouncer-config-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-config-secret.yaml") . | sha256sum }}
+        {{- end }}
         checksum/airflow-config: {{ include (print $.Template.BasePath "/configmaps/configmap.yaml") . | sha256sum }}
         checksum/extra-configmaps: {{ include (print $.Template.BasePath "/configmaps/extra-configmaps.yaml") . | sha256sum }}
         checksum/extra-secrets: {{ include (print $.Template.BasePath "/secrets/extra-secrets.yaml") . | sha256sum }}
@@ -120,7 +158,43 @@ spec:
       hostAliases: {{- toYaml .Values.dagProcessor.hostAliases | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- if .Values.dagProcessor.waitForMigrations.enabled }}
+        {{- if and $apiOnly $signer.enabled }}
+        - name: provision-dag-processor-token
+          restartPolicy: Always
+          image: {{ $signer.image | default (include "airflow_image_for_migrations" .) }}
+          imagePullPolicy: {{ .Values.images.airflow.pullPolicy }}
+          {{- if $containerSecurityContext }}
+          securityContext: {{ $containerSecurityContext | nindent 12 }}
+          {{- end }}
+          command: ["airflow"]
+          args: ["dag-processor-token", "--token-file", {{ $sessionFile | quote }}, "--valid-for", {{ $signer.validForSeconds | quote }}, "--rotate"]
+          startupProbe:
+            exec:
+              command: ["test", "-s", {{ $sessionFile | quote }}]
+            periodSeconds: 2
+            failureThreshold: 60
+          env:
+            - name: AIRFLOW_HOME
+              value: {{ .Values.airflowHome | quote }}
+            - name: AIRFLOW_CONFIG
+              value: {{ include "airflow_config_path" . }}
+            {{- include "jwt_secret_environment" . | indent 10 }}
+            {{- include "dag_processor_example_environment" . | indent 10 }}
+            {{- with $signer.env }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
+          resources: {{- toYaml $signer.resources | nindent 12 }}
+          volumeMounts:
+            - name: processor-session
+              mountPath: {{ dir $sessionFile }}
+            - name: config
+              mountPath: {{ include "airflow_config_path" . }}
+              subPath: airflow.cfg
+              readOnly: true
+            {{- with $signer.volumeMounts }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
+        {{- else if and (not $apiOnly) .Values.dagProcessor.waitForMigrations.enabled }}
         - name: wait-for-airflow-migrations
           resources: {{- toYaml .Values.dagProcessor.resources | nindent 12 }}
           image: {{ template "airflow_image_for_migrations" . }}
@@ -129,7 +203,7 @@ spec:
           securityContext: {{ $containerSecurityContextWaitForMigrations | nindent 12 }}
           {{- end }}
           volumeMounts:
-            {{- if .Values.volumeMounts }}
+            {{- if and (not $apiOnly) .Values.volumeMounts }}
               {{- tpl (toYaml .Values.volumeMounts) . | nindent 12 }}
             {{- end }}
             {{- if .Values.dagProcessor.extraVolumeMounts }}
@@ -170,7 +244,12 @@ spec:
           {{- end }}
           resources: {{- toYaml .Values.dagProcessor.resources | nindent 12 }}
           volumeMounts:
-            {{- if .Values.volumeMounts }}
+            {{- if and $apiOnly $signer.enabled }}
+            - name: processor-session
+              mountPath: {{ dir $sessionFile }}
+              readOnly: true
+            {{- end }}
+            {{- if and (not $apiOnly) .Values.volumeMounts }}
               {{- tpl (toYaml .Values.volumeMounts) . | nindent 12 }}
             {{- end }}
             {{- if .Values.dagProcessor.extraVolumeMounts }}
@@ -185,12 +264,34 @@ spec:
             {{- if or .Values.dags.persistence.enabled .Values.dags.gitSync.enabled }}
               {{- include "airflow_dags_mount" . | nindent 12 }}
             {{- end }}
+          {{- if not $apiOnly }}
           envFrom: {{- include "custom_airflow_environment_from" . | default "\n  []" | indent 10 }}
+          {{- end }}
           env:
+            {{- if $apiOnly }}
+            {{- include "airflow_home_environment" . | indent 10 }}
+            {{- include "airflow_otel_environment" . | indent 10 }}
+            {{- include "dag_processor_example_environment" . | indent 10 }}
+            {{- include "no_metadata_db_environment" . | indent 10 }}
+            - name: CONNECTION_CHECK_MAX_COUNT
+              value: "0"
+            {{- if $signer.enabled }}
+            - name: AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE
+              value: {{ $sessionFile | quote }}
+            {{- end }}
+            {{- else }}
             {{- include "custom_airflow_environment" . | indent 10 }}
             {{- include "standard_airflow_environment" . | indent 10 }}
             {{- include "metadata_db_environment" . | indent 10 }}
+            {{- end }}
             {{- include "container_extra_envs" (list . .Values.dagProcessor.env) | indent 10 }}
+          {{- if $apiOnly }}
+          readinessProbe:
+            timeoutSeconds: {{ .Values.dagProcessor.livenessProbe.timeoutSeconds }}
+            periodSeconds: {{ .Values.dagProcessor.livenessProbe.periodSeconds }}
+            exec:
+              command: ["airflow", "dag-processor", "--check-ready"]
+          {{- end }}
           livenessProbe:
             initialDelaySeconds: {{ .Values.dagProcessor.livenessProbe.initialDelaySeconds }}
             timeoutSeconds: {{ .Values.dagProcessor.livenessProbe.timeoutSeconds }}
@@ -255,7 +356,7 @@ spec:
               {{- if .Values.logs.persistence.subPath }}
               subPath: {{ .Values.logs.persistence.subPath }}
               {{- end }}
-            {{- if .Values.volumeMounts }}
+            {{- if and (not $apiOnly) .Values.volumeMounts }}
               {{- tpl (toYaml .Values.volumeMounts) . | nindent 12 }}
             {{- end }}
             {{- if .Values.dagProcessor.extraVolumeMounts }}
@@ -266,6 +367,11 @@ spec:
           {{- tpl (toYaml .Values.dagProcessor.extraContainers) . | nindent 8 }}
         {{- end }}
       volumes:
+        {{- if and $apiOnly $signer.enabled }}
+        - name: processor-session
+          emptyDir:
+            medium: Memory
+        {{- end }}
         - name: config
           configMap:
             name: {{ template "airflow_config" . }}

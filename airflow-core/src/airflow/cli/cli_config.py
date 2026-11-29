@@ -2368,7 +2368,7 @@ core_commands: list[CLICommand] = [
         description=(
             "Synchronize configured bundles with the metadata database and exit without starting a "
             "processor. Run on a trusted host with database access and the Fernet key used to sign "
-            "bundle URLs, regardless of whether use_execution_api is enabled."
+            "bundle URLs before starting processors."
         ),
         func=lazy_load_command("airflow.cli.commands.dag_processor_command.dag_processor_sync_bundles"),
         args=(ARG_KEEP_UNCONFIGURED_BUNDLES, ARG_VERBOSE),

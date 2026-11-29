@@ -285,6 +285,17 @@ Some caveats:
   :ref:`config:workers__execution_api_retry_wait_max`. If the listing is too large to send, or the
   server rejects it as too large, the processor waits for the bundle's ``refresh_interval`` before
   refreshing and listing it again.
+  If the server rejects a listing because another Dag processor updated the bundle first, the
+  processor lists the bundle again without waiting for its ``refresh_interval``, and a processor
+  started with ``--num-runs`` waits for that listing. A bundle whose first listing fails has no
+  listed files to wait for, so a processor started with ``--num-runs`` can finish before the
+  listing is retried.
+* The processor claims new callbacks for a bundle after initialization and a healthy refresh.
+  Callbacks for other healthy bundles can still run while that bundle recovers. A callback
+  that the processor already claimed for a specific version uses that version's checkout.
+  The API keeps a claimed request until the processor acknowledges its outcome. When a Job
+  retires, its outstanding claims become available to a replacement processor. A callback that
+  performed a side effect before a crash can run again. See :ref:`callback delivery <dag-processor-api-callback-delivery>`.
 * A new version does not mean the new Dags are running, because bundles are refreshed before their
   Dags are parsed.
 * The version and the import-error count together cannot confirm that a particular commit parsed,

@@ -2164,20 +2164,22 @@ readonly CONNECTION_CHECK_SLEEP_TIME
 create_system_user_if_missing
 set_pythonpath_for_root_user
 if [[ "${CONNECTION_CHECK_MAX_COUNT}" -gt "0" ]] \
-    && [[ ${AIRFLOW_COMMAND_TO_RUN} =~ ^(scheduler|dag-processor|triggerer|api-server)$ ]]; then
+    && [[ ${AIRFLOW_COMMAND_TO_RUN} =~ ^(scheduler|triggerer|api-server)$ ]]; then
     wait_for_airflow_db
 fi
 
-if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] || [[ -n "${_AIRFLOW_DB_MIGRATE=}" ]] ; then
-    migrate_db
-fi
+if [[ ${AIRFLOW_COMMAND_TO_RUN} != "dag-processor" ]]; then
+    if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] || [[ -n "${_AIRFLOW_DB_MIGRATE=}" ]] ; then
+        migrate_db
+    fi
 
-if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] ; then
-    >&2 echo "WARNING: Environment variable '_AIRFLOW_DB_UPGRADE' is deprecated please use '_AIRFLOW_DB_MIGRATE' instead"
-fi
+    if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] ; then
+        >&2 echo "WARNING: Environment variable '_AIRFLOW_DB_UPGRADE' is deprecated please use '_AIRFLOW_DB_MIGRATE' instead"
+    fi
 
-if [[ -n "${_AIRFLOW_WWW_USER_CREATE=}" ]] ; then
-    create_www_user
+    if [[ -n "${_AIRFLOW_WWW_USER_CREATE=}" ]] ; then
+        create_www_user
+    fi
 fi
 
 if [[ -n "${_PIP_ADDITIONAL_REQUIREMENTS=}" ]] ; then

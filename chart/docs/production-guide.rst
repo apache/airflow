@@ -367,13 +367,20 @@ existing encrypted values unreadable. To rotate the key without losing access to
 JWT Secret
 ----------
 
-You should set a static JWT Secret key when deploying with Airflow chart as it will increase environment
-stability. It can be achieved by using ``jwtSecretName`` field in the ``values.yaml`` file.
+Set ``jwtSecretName`` in ``values.yaml`` to use a Secret that you manage. For Airflow 3.5 and
+later, Helm reuses the existing chart-generated key when it can look up the Secret during an upgrade.
+Offline renderers such as ``helm template`` need a stable key supplied by the deployment to keep
+sessions valid across upgrades.
+
+In clusters that enforce NetworkPolicy, you can restrict Dag processor egress to the API server
+and DNS. The `example NetworkPolicy <https://github.com/apache/airflow/blob/main/airflow-core/docs/security/dag-processor-api/network-policy.yaml>`_
+assumes a release and namespace named ``airflow``. Adapt the selectors and add destinations for
+your configured Dag bundles and telemetry.
 
 .. note::
 
-   For increase security of production setup, consider creating custom JWT Secret rollover procedure which will
-   not cause failures in dag runs due to mismatch in tokens.
+   Coordinate signing-key rotation across issuers and validators so that tokens used by running
+   tasks and Dag processors remain valid during a rollout.
 
 Eviction configuration
 ----------------------

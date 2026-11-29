@@ -161,6 +161,12 @@ def generate_mprocs_config() -> str:
 
         procs["edge_worker"] = {"shell": edge_cmd, "autorestart": True, "scrollback": 100000}
 
+    if get_env_bool("BREEZE_ROTATE_DAG_PROCESSOR_TOKEN"):
+        procs["dag_processor_token"] = {
+            "shell": 'airflow dag-processor-token --token-file "$AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE" --rotate',
+            "autorestart": True,
+        }
+
     # Dag Processor (conditional)
     if get_env_bool("STANDALONE_DAG_PROCESSOR"):
         if get_env_bool("BREEZE_DEBUG_DAG_PROCESSOR"):

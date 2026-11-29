@@ -381,14 +381,13 @@ def test_missing_catalog_bundle_warns_once_until_it_reappears(
     find_files.assert_called_once_with(manager, bundle)
 
 
-@mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
 @mock.patch.object(
     DagFileProcessorManager,
     "_find_files_in_bundle",
     autospec=True,
     return_value=DagBundleDiscoveryResult(files=set()),
 )
-def test_unchanged_versioned_bundle_refresh_publishes_an_inventory(find_files, update_bundle_state, tmp_path):
+def test_unchanged_versioned_bundle_refresh_publishes_an_inventory(find_files, tmp_path):
     bundle = _create_bundle(tmp_path, "testing")
     bundle.supports_versioning = True
     bundle.get_current_version.return_value = BundleVersion(version="v1")
@@ -410,7 +409,6 @@ def test_unchanged_versioned_bundle_refresh_publishes_an_inventory(find_files, u
     manager._refresh_dag_bundles({})
 
     bundle.refresh.assert_called_once_with()
-    update_bundle_state.assert_not_called()
     body = client.publish_inventory.call_args.args[1]
     assert body.version == "v1"
     assert body.expected_revision == state.revision

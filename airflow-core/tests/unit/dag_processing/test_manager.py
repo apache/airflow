@@ -17,23 +17,17 @@
 # under the License.
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
 import random
 import re
-import runpy
 import selectors
-import shutil
 import signal
-import sys
 import textwrap
 import time
 import zipfile
-from collections import Counter, OrderedDict, defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from socket import socket, socketpair
@@ -46,8 +40,7 @@ import msgspec
 import pytest
 import structlog
 import time_machine
-from sqlalchemy import event, func, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import select
 from statsd import StatsClient
 from uuid6 import uuid7
 
@@ -64,6 +57,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 )
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
+from airflow.configuration import conf
 from airflow.dag_processing.api_client import (
     DagProcessorAPIClient,
     DagProcessorRegistrationRetired,
@@ -73,10 +67,7 @@ from airflow.dag_processing.api_requested_work import DeferredCallback, Priority
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion, DagBundleRefreshError
 from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.dag_processing.bundles.manager import DagBundlesManager, _load_bundle_config_snapshot
-from airflow.dag_processing.collection import update_dag_parsing_results_in_db
-from airflow.dag_processing.dagbag import DagBag
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
-from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.dag_processing.manager import (
     _BUSY_QUEUE_RESCAN_INTERVAL_SECONDS,
     BundleState,
@@ -90,43 +81,20 @@ from airflow.dag_processing.manager import (
     _compute_retry_delay,
 )
 from airflow.dag_processing.processor import (
-    DagFileParseRequest,
     DagFileParsingResult,
     DagFileProcessorProcess,
     DagParseSource,
-    _parse_file,
 )
-from airflow.dag_processing.requested_work import RequestedWorkSource
-from airflow.jobs.job import Job, JobState
-from airflow.models import DagModel, DbCallbackRequest
-from airflow.models.asset import TaskOutletAssetReference
-from airflow.models.dag_version import DagVersion
-from airflow.models.dagbag import DagPriorityParsingRequest
-from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagcode import DagCode
-from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.team import Team
-from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG as SdkDAG, BaseOperator, Connection, SecretCache
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.importers import DagDefinition, DagImporterRegistry, DagImportError, DagSourceCode
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.utils.net import get_hostname
-from airflow.utils.session import create_session
 
-from tests_common.test_utils.compat import ParseImportError
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import (
-    clear_db_assets,
-    clear_db_callbacks,
     clear_db_dag_bundles,
-    clear_db_dag_parsing_requests,
-    clear_db_dags,
-    clear_db_import_errors,
-    clear_db_jobs,
-    clear_db_runs,
-    clear_db_serialized_dags,
     clear_db_teams,
 )
 from unit.dag_processing.fake_lang_sdk import (
@@ -142,8 +110,6 @@ from unit.dag_processing.requested_work_helpers import (
     make_work,
 )
 from unit.models import TEST_DAGS_FOLDER
-
-pytestmark = pytest.mark.db_test
 
 logger = logging.getLogger(__name__)
 TEST_DAG_FOLDER = Path(__file__).parents[1].resolve() / "dags"
@@ -262,86 +228,6 @@ def _create_zip_bundle_with_keywordless_dag(zip_path: Path) -> None:
         )
 
 
-def _make_serialized_dags(
-    dag_file: Path, dag_ids: list[str], rel_path: str, *, n_tasks: int = 1
-) -> list[LazyDeserializedDAG]:
-    """
-    Serialized Dags filed under ``rel_path``, backed by a real file.
-
-    DagCode reads the source off disk; without a real file the Dags fail to serialize and the
-    measured statements stop resembling a real parse.
-    """
-    dag_file.parent.mkdir(parents=True, exist_ok=True)
-    dag_file.write_text("# statement budget fixture\n")
-
-    dags = []
-    for dag_id in dag_ids:
-        dag = SdkDAG(dag_id=dag_id, schedule="@daily")
-        for task in range(n_tasks):
-            EmptyOperator(task_id=f"task{task}", dag=dag)
-        dag.fileloc = str(dag_file)
-        dag.relative_fileloc = rel_path
-        dags.append(LazyDeserializedDAG.from_dag(dag))
-    return dags
-
-
-def _classify_statement(statement: str) -> tuple[str, str]:
-    """Reduce a statement to (operation, table) so a budget failure says what changed, not just how much."""
-    collapsed = " ".join(statement.split()).lower()
-    operation = collapsed.split(" ", 1)[0]
-    patterns = {
-        "select": r"\bfrom\s+([a-z_][a-z0-9_]*)",
-        "delete": r"\bfrom\s+([a-z_][a-z0-9_]*)",
-        "insert": r"\binto\s+([a-z_][a-z0-9_]*)",
-        "update": r"\bupdate\s+([a-z_][a-z0-9_]*)",
-    }
-    match = re.search(patterns[operation], collapsed) if operation in patterns else None
-    return operation, (match.group(1) if match else "?")
-
-
-@contextmanager
-def _count_statements(session):
-    """
-    Count emitted statements, grouped by operation and table.
-
-    ``CountQueries`` groups by call site instead; a budget that moves needs to name the table that
-    gained a round trip. Counting on the bind rather than the session catches the sessions the
-    manager opens for itself.
-    """
-    counts: Counter[tuple[str, str]] = Counter()
-
-    def _capture(conn, cursor, statement, parameters, context, executemany):
-        counts[_classify_statement(statement)] += 1
-
-    bind = session.get_bind()
-    event.listen(bind, "before_cursor_execute", _capture)
-    try:
-        yield counts
-    finally:
-        event.remove(bind, "before_cursor_execute", _capture)
-
-
-def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
-    return "\n".join(f"  {n:>3}  {op.upper():<6} {table}" for (op, table), n in sorted(counts.items()))
-
-
-# Per persistence call, and per Dag in the file. A call leaves the serialized Dag alone while the
-# content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
-# lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
-# per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded.
-FIXED_PER_CALL = 9
-UNCHANGED_PER_DAG = 3
-REWRITE_PER_DAG = 5
-# A file that failed to parse and so defines no Dags. Two of the five are import_error SELECTs: the
-# bounded lookup, and the listener re-reading the row the update beside it already had.
-IMPORT_ERROR_PER_CALL = 5
-
-SWEEP_FILES = 4
-# Calls the manager takes for that sweep: one per file today, 1 if a sweep is ever batched.
-SWEEP_CALLS = 4
-
-
 def _get_initialized_bundles() -> list[BaseDagBundle]:
     """Return the configured bundles as the processor holds them after its first refresh."""
     bundles = list(DagBundlesManager().get_all_dag_bundles())
@@ -389,26 +275,6 @@ class TestDagFileProcessorManager:
         with conf_vars({("core", "load_examples"): "False"}):
             yield
 
-    def setup_method(self):
-        clear_db_teams()
-        clear_db_assets()
-        clear_db_runs()
-        clear_db_serialized_dags()
-        clear_db_dags()
-        clear_db_callbacks()
-        clear_db_import_errors()
-        clear_db_dag_bundles()
-
-    def teardown_class(self):
-        clear_db_teams()
-        clear_db_assets()
-        clear_db_runs()
-        clear_db_serialized_dags()
-        clear_db_dags()
-        clear_db_callbacks()
-        clear_db_import_errors()
-        clear_db_dag_bundles()
-
     def mock_processor(self, start_time: float | None = None) -> tuple[DagFileProcessorProcess, socket]:
         proc = MagicMock()
         logger_filehandle = MagicMock()
@@ -445,75 +311,12 @@ class TestDagFileProcessorManager:
 
         create.side_effect = start
 
-    @pytest.fixture
-    def clear_parse_import_errors(self):
-        clear_db_import_errors()
-
-    @pytest.mark.usefixtures("clear_parse_import_errors")
-    @conf_vars({("core", "load_examples"): "False"})
-    def test_remove_file_clears_import_error(self, tmp_path, configure_testing_dag_bundle):
-        path_to_parse = tmp_path / "temp_dag.py"
-
-        # Generate original import error
-        path_to_parse.write_text("an invalid airflow DAG")
-
-        with configure_testing_dag_bundle(path_to_parse):
-            manager = DagFileProcessorManager(
-                max_runs=1,
-                processor_timeout=365 * 86_400,
-            )
-
-            manager.run()
-
-            with create_session() as session:
-                import_errors = session.scalars(select(ParseImportError)).all()
-                assert len(import_errors) == 1
-
-                path_to_parse.unlink()
-
-            # Rerun the parser once the dag file has been removed
-            manager.run()
-
-            with create_session() as session:
-                import_errors = session.scalars(select(ParseImportError)).all()
-
-                assert len(import_errors) == 0
-                session.rollback()
-
-    @pytest.mark.usefixtures("clear_parse_import_errors")
-    def test_clear_orphaned_import_errors_keeps_zip_inner_file_errors(self, session, tmp_path):
-        zip_path = tmp_path / "test_zip.zip"
-        _create_zip_bundle_with_valid_and_broken_dags(zip_path)
-
-        session.add(
-            ParseImportError(
-                filename="test_zip.zip/broken_dag.py",
-                bundle_name="testing",
-                timestamp=timezone.utcnow(),
-                stacktrace="zip import error",
-            )
-        )
-        session.flush()
-
-        bundle = _make_bundle(tmp_path)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.clear_orphaned_import_errors(
-            bundle_name="testing",
-            observed_filelocs=manager._get_observed_filelocs(manager._find_files_in_bundle(bundle).files),
-            session=session,
-        )
-        session.flush()
-
-        import_errors = session.scalars(select(ParseImportError)).all()
-        assert len(import_errors) == 1
-        assert import_errors[0].filename == "test_zip.zip/broken_dag.py"
-
     def test_find_files_in_bundle_parses_zip_once_and_observes_its_members(self, tmp_path):
         zip_path = tmp_path / "test_zip.zip"
         _create_zip_bundle_with_valid_and_broken_dags(zip_path)
         bundle = _make_bundle(tmp_path)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         found_files = manager._find_files_in_bundle(bundle)
 
         assert found_files.files == {
@@ -536,7 +339,7 @@ class TestDagFileProcessorManager:
             (mock.sentinel.importer, DagImportError(source_reference=source_reference, message="boom"))
         ]
         bundle = _make_bundle(tmp_path)
-        found_files = DagFileProcessorManager(max_runs=1)._find_files_in_bundle(bundle)
+        found_files = create_manager(max_runs=1)._find_files_in_bundle(bundle)
 
         assert [file.definition_locs for file in found_files.files] == [frozenset({"broken.dag"})]
         assert found_files.failed_sources == frozenset({"broken.dag"})
@@ -558,7 +361,7 @@ class TestDagFileProcessorManager:
     ):
         mock_get_registry.return_value.list_dag_definitions.return_value = [(mock.sentinel.importer, item)]
 
-        found_files = DagFileProcessorManager(max_runs=1)._find_files_in_bundle(_make_bundle(tmp_path))
+        found_files = create_manager(max_runs=1)._find_files_in_bundle(_make_bundle(tmp_path))
 
         assert found_files.files == set()
         assert {
@@ -578,7 +381,7 @@ class TestDagFileProcessorManager:
         item = MagicMock(spec=DagDefinition, **{"get_relative_loc.return_value": loc})
         mock_get_registry.return_value.list_dag_definitions.return_value = [(mock.sentinel.importer, item)]
 
-        found_files = DagFileProcessorManager(max_runs=1)._find_files_in_bundle(_make_bundle(bundle_path))
+        found_files = create_manager(max_runs=1)._find_files_in_bundle(_make_bundle(bundle_path))
 
         assert found_files.files == set()
         assert {
@@ -598,7 +401,7 @@ class TestDagFileProcessorManager:
         (tmp_path / "custom.dag").write_text("from airflow.sdk import DAG\n")
         bundle = _make_bundle(tmp_path)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         found_files = manager._find_files_in_bundle(bundle)
 
         assert [file.definition_locs for file in found_files.files] == [frozenset({"custom.dag"})]
@@ -614,29 +417,9 @@ class TestDagFileProcessorManager:
         with zipfile.ZipFile(tmp_path / "ignored.zip", "w") as zf:
             zf.writestr("dag.py", dag_source)
 
-        found_files = DagFileProcessorManager(max_runs=1)._find_files_in_bundle(_make_bundle(tmp_path))
+        found_files = create_manager(max_runs=1)._find_files_in_bundle(_make_bundle(tmp_path))
 
         assert {file.rel_path for file in found_files.files} == {Path("kept.py")}
-
-    def test_sync_bundles_deactivates_missing_when_owning_all_bundles(self):
-        """A processor with no bundle filter owns the full config and may deactivate missing bundles."""
-        manager = DagFileProcessorManager(max_runs=1)
-        with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundles_manager:
-            manager.sync_bundles()
-        mock_bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=True)
-
-    def test_sync_bundles_does_not_deactivate_missing_when_filtered(self):
-        """A processor started with ``--bundle-name`` owns a subset and must not deactivate others."""
-        manager = DagFileProcessorManager(max_runs=1, bundle_names_to_parse=["only-mine"])
-        with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundles_manager:
-            manager.sync_bundles()
-        mock_bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=False)
-
-    @mock.patch("airflow.dag_processing.manager.DagBundlesManager", autospec=True)
-    def test_sync_bundles_keeps_missing_bundles_when_asked_without_a_filter(self, mock_bundles_manager):
-        """Catalog provisioning from a host that configures only some bundles keeps the others active."""
-        DagFileProcessorManager(max_runs=0).sync_bundles(deactivate_missing=False)
-        mock_bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=False)
 
     @pytest.mark.parametrize(
         "safe_mode",
@@ -651,7 +434,7 @@ class TestDagFileProcessorManager:
         bundle = _make_bundle(tmp_path)
 
         with conf_vars({("core", "dag_discovery_safe_mode"): str(safe_mode)}):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
 
         expected = {Path("with_keywords.py")}
         if not safe_mode:
@@ -679,7 +462,7 @@ class TestDagFileProcessorManager:
         bundle = _make_bundle(tmp_path)
 
         with conf_vars({("core", "dag_discovery_safe_mode"): str(safe_mode)}):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
         observed_filelocs = manager._get_observed_filelocs(manager._find_files_in_bundle(bundle).files)
 
         expected = {"test_zip.zip", "test_zip.zip/with_keywords.py"}
@@ -687,94 +470,10 @@ class TestDagFileProcessorManager:
             expected.add("test_zip.zip/no_keywords.py")
         assert observed_filelocs == expected
 
-    @pytest.mark.usefixtures("clear_parse_import_errors")
-    def test_refresh_dag_bundles_keeps_zip_inner_file_errors(self, session, tmp_path, configure_dag_bundles):
-        bundle_path = tmp_path / "bundleone"
-        bundle_path.mkdir()
-        zip_path = bundle_path / "test_zip.zip"
-        _create_zip_bundle_with_valid_and_broken_dags(zip_path)
-
-        session.add(
-            ParseImportError(
-                filename="test_zip.zip/broken_dag.py",
-                bundle_name="bundleone",
-                timestamp=timezone.utcnow(),
-                stacktrace="zip import error",
-            )
-        )
-        session.flush()
-
-        with configure_dag_bundles({"bundleone": bundle_path}):
-            DagBundlesManager().sync_bundles_to_db()
-            manager = DagFileProcessorManager(max_runs=1)
-            manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
-            manager._refresh_dag_bundles({})
-
-        import_errors = session.scalars(select(ParseImportError)).all()
-        assert len(import_errors) == 1
-        assert import_errors[0].filename == "test_zip.zip/broken_dag.py"
-
-    def test_refresh_dag_bundles_calls_legacy_deactivate_deleted_dags_override(
-        self, tmp_path, configure_dag_bundles
-    ):
-        bundle_path = tmp_path / "bundleone"
-        bundle_path.mkdir()
-        dag_path = bundle_path / "test_dag.py"
-        dag_path.write_text("from airflow.sdk import DAG\n")
-
-        class BackwardCompatibleManager(DagFileProcessorManager):
-            seen_bundle_name: str | None = None
-            seen_present: set[DagFileInfo] | None = None
-
-            def deactivate_deleted_dags(self, bundle_name: str, present: set[DagFileInfo]) -> None:
-                self.seen_bundle_name = bundle_name
-                self.seen_present = present
-
-        with configure_dag_bundles({"bundleone": bundle_path}):
-            DagBundlesManager().sync_bundles_to_db()
-            manager = BackwardCompatibleManager(max_runs=1)
-            manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
-            manager._refresh_dag_bundles({})
-
-        assert manager.seen_bundle_name == "bundleone"
-        assert manager.seen_present == {
-            DagFileInfo(
-                bundle_name="bundleone",
-                rel_path=Path("test_dag.py"),
-                bundle_path=bundle_path,
-            )
-        }
-
-    def test_refresh_dag_bundles_calls_legacy_clear_orphaned_import_errors_override(
-        self, tmp_path, configure_dag_bundles
-    ):
-        bundle_path = tmp_path / "bundleone"
-        bundle_path.mkdir()
-        (bundle_path / "test_dag.py").write_text("from airflow.sdk import DAG\n")
-
-        class BackwardCompatibleManager(DagFileProcessorManager):
-            seen_bundle_name: str | None = None
-            seen_observed_filelocs: set[str] | None = None
-
-            def clear_orphaned_import_errors(
-                self, bundle_name: str, observed_filelocs: set[str], *, session=None
-            ) -> None:
-                self.seen_bundle_name = bundle_name
-                self.seen_observed_filelocs = observed_filelocs
-
-        with configure_dag_bundles({"bundleone": bundle_path}):
-            DagBundlesManager().sync_bundles_to_db()
-            manager = BackwardCompatibleManager(max_runs=1)
-            manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
-            manager._refresh_dag_bundles({})
-
-        assert manager.seen_bundle_name == "bundleone"
-        assert manager.seen_observed_filelocs == {"test_dag.py"}
-
     @conf_vars({("core", "load_examples"): "False"})
     def test_max_runs_when_no_files(self, tmp_path):
         with conf_vars({("core", "dags_folder"): str(tmp_path)}):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager.run()
 
         # TODO: AIP-66 no asserts?
@@ -784,7 +483,7 @@ class TestDagFileProcessorManager:
         A priority request waits while an existing processor uses its file, without blocking other files.
         """
         with configure_testing_dag_bundle("/tmp"):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
 
         file_1 = DagFileInfo(bundle_name="testing", rel_path=Path("file_1.py"), bundle_path=TEST_DAGS_FOLDER)
@@ -824,7 +523,7 @@ class TestDagFileProcessorManager:
 
     def test_handle_removed_files_when_processor_file_path_not_in_new_file_paths(self):
         """Ensure processors and file stats are removed when the file path is not in the new file paths"""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle_name = "testing"
         file = DagFileInfo(
             bundle_name=bundle_name, rel_path=Path("missing_file.txt"), bundle_path=TEST_DAGS_FOLDER
@@ -839,7 +538,7 @@ class TestDagFileProcessorManager:
 
     def test_handle_removed_files_when_processor_file_path_is_present(self):
         """handle_removed_files should not purge files that are still present."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle_name = "testing"
         file = DagFileInfo(bundle_name=bundle_name, rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
         mock_processor = MagicMock()
@@ -850,7 +549,7 @@ class TestDagFileProcessorManager:
         assert manager._processors == {file: mock_processor}
 
     def test_handle_removed_files_uses_public_extension_points(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle_name = "testing"
         file = DagFileInfo(bundle_name=bundle_name, rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
 
@@ -866,7 +565,7 @@ class TestDagFileProcessorManager:
         remove_stats.assert_called_once_with(present={file})
 
     def test_purge_removed_files_keeps_versioned_callback_file_when_unversioned_file_is_present(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
         present_file = _get_file_infos(["callbacks.py"])[0]
 
@@ -877,7 +576,7 @@ class TestDagFileProcessorManager:
         assert manager._file_queue == OrderedDict.fromkeys([versioned_file])
 
     def test_purge_removed_files_drops_versioned_callback_file_when_truly_absent(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
 
         manager._file_queue = OrderedDict.fromkeys([versioned_file])
@@ -889,7 +588,7 @@ class TestDagFileProcessorManager:
     def test_terminate_orphan_processes_keeps_versioned_callback_processor_when_unversioned_file_is_present(
         self,
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
         present_file = _get_file_infos(["callbacks.py"])[0]
         processor = MagicMock()
@@ -902,7 +601,7 @@ class TestDagFileProcessorManager:
         processor.kill.assert_not_called()
 
     def test_terminate_orphan_processes_kills_processor_when_file_is_truly_absent(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks with spaces.py")
         processor = MagicMock()
 
@@ -920,7 +619,7 @@ class TestDagFileProcessorManager:
 
     def test_terminate_orphan_processes_tolerates_stale_file_handle_on_close(self):
         """A stale NFS file handle on close (e.g. OpenShift) must not crash the manager."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
         processor, _ = self.mock_processor()
         processor.logger_filehandle.close.side_effect = OSError(116, "Stale file handle")
@@ -936,7 +635,7 @@ class TestDagFileProcessorManager:
         assert manager._processors == {}
 
     def test_remove_orphaned_file_stats_keeps_versioned_callback_stats_when_unversioned_file_is_present(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
         present_file = _get_file_infos(["callbacks.py"])[0]
 
@@ -947,7 +646,7 @@ class TestDagFileProcessorManager:
         assert manager._file_stats == {versioned_file: DagFileStat()}
 
     def test_remove_orphaned_file_stats_drops_versioned_callback_stats_when_truly_absent(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("callbacks.py")
 
         manager._file_stats[versioned_file] = DagFileStat()
@@ -995,7 +694,7 @@ class TestDagFileProcessorManager:
     )
     @mock.patch.object(DagFileProcessorProcess, "kill", autospec=True)
     def test_callback_attempt_never_records_a_parse(self, mock_kill, parsed_before, timed_out):
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=1)
+        manager = create_manager(max_runs=1, processor_timeout=1)
         file = _get_file_infos(["file_1.py"])[0]
         scan_stat = DagFileStat(
             num_dags=2, last_finish_time=timezone.datetime(2026, 1, 1), last_duration=1.0, run_count=1
@@ -1026,7 +725,7 @@ class TestDagFileProcessorManager:
         dag_files = _get_file_infos(file_names)
         ordered_dag_files = _get_file_infos(sorted(file_names))
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         known_files = {"some-bundle": set(dag_files)}
         assert manager._file_queue == OrderedDict()
         manager.prepare_file_queue(known_files=known_files)
@@ -1037,7 +736,7 @@ class TestDagFileProcessorManager:
         """Test files are randomly sorted and seeded by host name"""
         f_infos = _get_file_infos(["file_3.py", "file_2.py", "file_4.py", "file_1.py"])
         known_files = {"anything": f_infos}
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         assert manager._file_queue == OrderedDict()
         manager.prepare_file_queue(known_files=known_files)  # using list over test for reproducibility
@@ -1062,7 +761,7 @@ class TestDagFileProcessorManager:
         filenames = encode_mtime_in_filename(paths_with_mtime)
         dag_files = _get_file_infos(filenames)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         assert manager._file_queue == OrderedDict()
         manager.prepare_file_queue(known_files={"any": set(dag_files)})
@@ -1083,7 +782,7 @@ class TestDagFileProcessorManager:
         file_and_mtime = [("file_3.py", 2.0), ("file_2.py", 3.0), ("file_4.py", FileNotFoundError)]
         filenames = encode_mtime_in_filename(file_and_mtime)
         file_infos = _get_file_infos(filenames)
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._priority_files = set(file_infos)
         manager.prepare_file_queue(known_files={"any": set(file_infos)})
         ordered_files = _get_file_infos(["file_2-ss=3.0.py", "file_3-ss=2.0.py"])
@@ -1099,7 +798,7 @@ class TestDagFileProcessorManager:
         )
         busy.absolute_path.touch()
         known_files = {"testing": {busy, missing}}
-        manager = DagFileProcessorManager(max_runs=2)
+        manager = create_manager(max_runs=2)
         manager.handle_removed_files(known_files)
         manager._num_run = 2
         # The other file's last parse stays in flight while the missing file is found absent and returns.
@@ -1134,7 +833,7 @@ class TestDagFileProcessorManager:
         from random import Random
 
         Random("file_2.py").random()
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         manager.prepare_file_queue(known_files={"any": set(dag_files)})
         assert set(manager._file_queue) == set(dag_files)
@@ -1161,7 +860,7 @@ class TestDagFileProcessorManager:
         3. Skips files that have already been processed (in _file_stats).
         4. Does not re-add files already in the queue.
         """
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file_1 = DagFileInfo(bundle_name="testing", rel_path=Path("file_1.py"), bundle_path=TEST_DAGS_FOLDER)
         file_2 = DagFileInfo(bundle_name="testing", rel_path=Path("file_2.py"), bundle_path=TEST_DAGS_FOLDER)
         file_3 = DagFileInfo(bundle_name="testing", rel_path=Path("file_3.py"), bundle_path=TEST_DAGS_FOLDER)
@@ -1189,7 +888,7 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == [file_2, file_1]
 
     def test_add_new_files_to_queue_keeps_requested_work_first(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         callback, requested, queued, new, new_requested = _get_file_infos(
             ["callback.py", "requested.py", "queued.py", "new.py", "new_requested.py"]
         )
@@ -1203,7 +902,7 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == [callback, requested, new_requested, new, queued]
 
     def test_add_new_files_to_queue_skips_versioned_files_already_represented(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         queued_versioned_file = _get_versioned_file_info("file_1.py")
         processed_versioned_file = _get_versioned_file_info("file_3.py")
         parsed_versioned_file = _get_versioned_file_info("file_4.py")
@@ -1243,7 +942,7 @@ class TestDagFileProcessorManager:
         # dag_files[0] -> file_1 (mtime 100)
         # dag_files[1] -> file_2 (mtime 200)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         # Populate queue with unsorted files
         # Queue: [file_1 (100), file_2 (200)]
@@ -1262,7 +961,7 @@ class TestDagFileProcessorManager:
         file_a = DagFileInfo(bundle_name="testing", rel_path=Path("a.py"), bundle_path=TEST_DAGS_FOLDER)
         file_b = DagFileInfo(bundle_name="testing", rel_path=Path("b.py"), bundle_path=TEST_DAGS_FOLDER)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         # Populate queue in non-alphabetical order
         manager._file_queue = OrderedDict.fromkeys([file_b, file_a])
@@ -1292,7 +991,7 @@ class TestDagFileProcessorManager:
         # dag_files[2] -> regular_1 (mtime 100)
         # dag_files[3] -> regular_2 (mtime 200)
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         # Queue order: callback_1, callback_2, regular_1, regular_2
         manager._file_queue = OrderedDict.fromkeys([dag_files[0], dag_files[1], dag_files[2], dag_files[3]])
@@ -1314,7 +1013,7 @@ class TestDagFileProcessorManager:
         callback, requested, regular = _get_file_infos(
             encode_mtime_in_filename([("callback.py", 50.0), ("requested.py", 100.0), ("regular.py", 200.0)])
         )
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._file_queue = OrderedDict.fromkeys([callback, requested, regular])
         manager._callback_to_execute[callback] = [mock.create_autospec(DagCallbackRequest, instance=True)]
         manager._priority_files.add(requested)
@@ -1337,7 +1036,7 @@ class TestDagFileProcessorManager:
         known_files = {"does-not-matter": {dag_file}}
         mock_getmtime.side_effect = [initial_file_1_mtime]
 
-        manager = DagFileProcessorManager(max_runs=3)
+        manager = create_manager(max_runs=3)
 
         # let's say the DAG was just parsed 10 seconds before the Freezed time
         last_finish_time = freezed_base_time - timedelta(seconds=10)
@@ -1369,7 +1068,7 @@ class TestDagFileProcessorManager:
 
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
     def test_prepare_file_queue_skips_file_when_versioned_processor_is_in_progress(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("file_1.py")
         known_file = _get_file_infos(["file_1.py"])[0]
 
@@ -1382,7 +1081,7 @@ class TestDagFileProcessorManager:
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
     def test_prepare_file_queue_ignores_versioned_stat_at_run_limit(self):
         """A callback's versioned stat doesn't stand for a parse, so it doesn't count towards the run limit."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         versioned_file = _get_versioned_file_info("file_1.py")
         known_file = _get_file_infos(["file_1.py"])[0]
 
@@ -1395,7 +1094,7 @@ class TestDagFileProcessorManager:
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
     def test_prepare_file_queue_ignores_recent_versioned_stat(self):
         """A callback's versioned stat doesn't stand for a parse, so a recent one doesn't hold the file back."""
-        manager = DagFileProcessorManager(max_runs=3)
+        manager = create_manager(max_runs=3)
         versioned_file = _get_versioned_file_info("file_1.py")
         known_file = _get_file_infos(["file_1.py"])[0]
 
@@ -1419,7 +1118,7 @@ class TestDagFileProcessorManager:
         known_files = {"testing": {known_file}}
         last_finish_time = freezed_base_time - timedelta(seconds=10)
 
-        manager = DagFileProcessorManager(max_runs=3)
+        manager = create_manager(max_runs=3)
         manager._file_stats = {
             versioned_file: DagFileStat(1, 0, last_finish_time, 1.0, 1, 1),
         }
@@ -1447,7 +1146,7 @@ class TestDagFileProcessorManager:
         versioned_file = _get_versioned_file_info("file_1.py")
         scan_stat = DagFileStat(1, 0, freezed_base_time - timedelta(seconds=5), 1.0, 1, 1)
 
-        manager = DagFileProcessorManager(max_runs=3)
+        manager = create_manager(max_runs=3)
         processor, _ = self.mock_processor(start_time=time.monotonic() - 1)
         processor.had_callbacks = True
         processor.parsing_result = None
@@ -1471,17 +1170,18 @@ class TestDagFileProcessorManager:
         known_file = _get_file_infos(["file_1.py"])[0]
         versioned_file = _get_versioned_file_info("file_1.py")
 
-        manager = DagFileProcessorManager(max_runs=3, processor_timeout=5)
+        manager = create_manager(max_runs=3, processor_timeout=5)
         manager._file_stats[known_file] = DagFileStat(
             1, 0, freezed_base_time - timedelta(seconds=60), 1.0, 1, 1
         )
         processor, _ = self.mock_processor(start_time=time.monotonic() - manager.processor_timeout - 1)
+        processor.had_callbacks = True
         manager._processors = {versioned_file: processor}
 
         with time_machine.travel(freezed_base_time):
             manager._kill_timed_out_processors()
             mock_kill.assert_called_once_with(processor, signal.SIGKILL)
-            assert manager._file_stats[versioned_file].last_finish_time is not None
+            assert manager._file_stats[versioned_file].last_finish_time is None
             manager.prepare_file_queue(known_files={"testing": {known_file}})
 
         assert known_file in manager._file_queue
@@ -1495,18 +1195,19 @@ class TestDagFileProcessorManager:
         known_file = _get_file_infos(["file_1.py"])[0]
         versioned_file = _get_versioned_file_info("file_1.py")
 
-        manager = DagFileProcessorManager(max_runs=3, processor_timeout=5)
+        manager = create_manager(max_runs=3, processor_timeout=5)
         manager._file_stats[known_file] = DagFileStat(
             1, 0, freezed_base_time - timedelta(seconds=10), 1.0, 1, 1
         )
         processor, _ = self.mock_processor(start_time=time.monotonic() - manager.processor_timeout - 1)
+        processor.had_callbacks = True
         manager._processors = {versioned_file: processor}
         mock_getmtime.return_value = (freezed_base_time - timedelta(seconds=7)).timestamp()
 
         with time_machine.travel(freezed_base_time - timedelta(seconds=5)):
             manager._kill_timed_out_processors()
         mock_kill.assert_called_once_with(processor, signal.SIGKILL)
-        assert manager._file_stats[versioned_file].last_finish_time is not None
+        assert manager._file_stats[versioned_file].last_finish_time is None
         with time_machine.travel(freezed_base_time):
             manager.prepare_file_queue(known_files={"testing": {known_file}})
 
@@ -1516,68 +1217,22 @@ class TestDagFileProcessorManager:
     @mock.patch.object(DagFileProcessorProcess, "kill", autospec=True)
     @mock.patch("airflow.dag_processing.manager.stats.gauge")
     def test_timed_out_callback_is_not_reported_as_an_import_error(self, mock_gauge, mock_kill):
-        """The ``import_errors=1`` a timeout leaves on a callback's entry must not reach the gauge."""
+        """Only ordinary parses contribute to the import-error gauge."""
         known_file = _get_file_infos(["file_1.py"])[0]
         versioned_file = _get_versioned_file_info("file_1.py")
 
-        manager = DagFileProcessorManager(max_runs=3, processor_timeout=5)
+        manager = create_manager(max_runs=3, processor_timeout=5)
         manager._file_stats[known_file] = DagFileStat(1, 2, timezone.datetime(2020, 1, 5), 1.0, 1, 1)
         processor, _ = self.mock_processor(start_time=time.monotonic() - manager.processor_timeout - 1)
+        processor.had_callbacks = True
         manager._processors = {versioned_file: processor}
 
         manager._kill_timed_out_processors()
-        assert manager._file_stats[versioned_file].import_errors == 1
+        assert manager._file_stats[versioned_file].import_errors == 0
         manager._parsing_start_time = time.perf_counter()
         manager._refill_file_queue(known_files={"testing": {known_file}})
 
         mock_gauge.assert_any_call("dag_processing.import_errors", 2)
-
-    def test_file_paths_in_queue_sorted_by_priority(self):
-        from airflow.models.dagbag import DagPriorityParsingRequest
-
-        parsing_request = DagPriorityParsingRequest(relative_fileloc="file_1.py", bundle_name="dags-folder")
-        with create_session() as session:
-            session.add(parsing_request)
-            session.commit()
-
-        file1 = DagFileInfo(
-            bundle_name="dags-folder", rel_path=Path("file_1.py"), bundle_path=TEST_DAGS_FOLDER
-        )
-        file2 = DagFileInfo(
-            bundle_name="dags-folder", rel_path=Path("file_2.py"), bundle_path=TEST_DAGS_FOLDER
-        )
-
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
-        manager._file_queue = OrderedDict.fromkeys([file2, file1])
-        manager._queue_requested_files_for_parsing()
-        assert manager._file_queue == OrderedDict.fromkeys([file1, file2])
-        assert manager._force_refresh_bundles == {"dags-folder"}
-        with create_session() as session2:
-            parsing_request_after = session2.get(DagPriorityParsingRequest, parsing_request.id)
-        assert parsing_request_after is None
-
-    def test_parsing_requests_only_bundles_being_parsed(self, testing_dag_bundle):
-        """Ensure the manager only handles parsing requests for bundles being parsed in this manager"""
-        from airflow.models.dagbag import DagPriorityParsingRequest
-
-        with create_session() as session:
-            session.add(DagPriorityParsingRequest(relative_fileloc="file_1.py", bundle_name="dags-folder"))
-            session.add(DagPriorityParsingRequest(relative_fileloc="file_x.py", bundle_name="testing"))
-            session.commit()
-
-        file1 = DagFileInfo(
-            bundle_name="dags-folder", rel_path=Path("file_1.py"), bundle_path=TEST_DAGS_FOLDER
-        )
-
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
-        manager._queue_requested_files_for_parsing()
-        assert manager._file_queue == OrderedDict.fromkeys([file1])
-        with create_session() as session2:
-            parsing_request_after = session2.scalars(select(DagPriorityParsingRequest)).all()
-        assert len(parsing_request_after) == 1
-        assert parsing_request_after[0].relative_fileloc == "file_x.py"
 
     def test_queue_requested_files_for_parsing_uses_public_claim_hook(self):
         file1 = DagFileInfo(
@@ -1591,7 +1246,7 @@ class TestDagFileProcessorManager:
             def claim_priority_files(self) -> list[DagFileInfo]:
                 return [file1]
 
-        manager = ApiBackedManager(max_runs=1)
+        manager = ApiBackedManager(max_runs=1, api_client=create_manager(max_runs=1).api_client)
         manager._file_queue = OrderedDict.fromkeys([file2])
 
         manager._queue_requested_files_for_parsing()
@@ -1601,7 +1256,7 @@ class TestDagFileProcessorManager:
 
     def test_request_bundle_refresh_marks_bundles_for_refresh(self):
         """`request_bundle_refresh` adds the bundles to the force-refresh set."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         assert manager._force_refresh_bundles == set()
 
         manager.request_bundle_refresh(["bundleone", "bundletwo"])
@@ -1611,352 +1266,37 @@ class TestDagFileProcessorManager:
 
     def test_request_bundle_refresh_accepts_single_bundle_name(self):
         """`request_bundle_refresh` treats a string as one bundle name, not an iterable."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
 
         manager.request_bundle_refresh("bundleone")
 
         assert manager._force_refresh_bundles == {"bundleone"}
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_scan_stale_dags(self, session):
-        """
-        Ensure that DAGs are marked inactive when the file is parsed but the
-        DagModel.last_parsed_time is not updated.
-        """
-        manager = DagFileProcessorManager(
-            max_runs=1,
-            processor_timeout=10 * 60,
-        )
-        bundle = MagicMock()
-        bundle.name = "testing"
-        manager._dag_bundles = [bundle]
-
-        test_dag_path = DagFileInfo(
-            bundle_name="testing",
-            rel_path=Path("test_example_bash_operator.py"),
-            bundle_path=TEST_DAGS_FOLDER,
-        )
-        dagbag = DagBag(
-            test_dag_path.absolute_path,
-            bundle_path=test_dag_path.bundle_path,
-        )
-
-        # Add stale DAG to the DB
-        dag = dagbag.get_dag("test_example_bash_operator")
-        sync_dag_to_db(dag, session=session)
-
-        # Add DAG to the file_parsing_stats
-        stat = DagFileStat(
-            num_dags=1,
-            import_errors=0,
-            last_finish_time=timezone.utcnow() + timedelta(hours=1),
-            last_duration=1,
-            run_count=1,
-            last_num_of_db_queries=1,
-        )
-        manager._file_stats[test_dag_path] = stat
-
-        active_dag_count = session.scalar(
-            select(func.count(DagModel.dag_id)).where(
-                ~DagModel.is_stale,
-                DagModel.relative_fileloc == str(test_dag_path.rel_path),
-                DagModel.bundle_name == test_dag_path.bundle_name,
-            )
-        )
-        assert active_dag_count == 1
-
-        manager._scan_stale_dags()
-
-        active_dag_count = session.scalar(
-            select(func.count(DagModel.dag_id)).where(
-                ~DagModel.is_stale,
-                DagModel.relative_fileloc == str(test_dag_path.rel_path),
-                DagModel.bundle_name == test_dag_path.bundle_name,
-            )
-        )
-        assert active_dag_count == 0
-
-        serialized_dag_count = session.scalar(
-            select(func.count(SerializedDagModel.dag_id)).where(SerializedDagModel.dag_id == dag.dag_id)
-        )
-        # Deactivating the DagModel should not delete the SerializedDagModel
-        # SerializedDagModel gives history about Dags
-        assert serialized_dag_count == 1
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_scan_stale_dags_deactivates_zip_packaged_dags(self, session, test_zip_path):
-        """
-        Ensure that zip-packaged DAGs are marked inactive when the file is parsed but the
-        DagModel.last_parsed_time is not updated, testing fallback to the parent path when
-        comparing DAG.relative_fileloc to last_parsed entries.
-        """
-        manager = DagFileProcessorManager(
-            max_runs=1,
-            processor_timeout=10 * 60,
-        )
-        bundle = MagicMock()
-        bundle.name = "testing"
-        manager._dag_bundles = [bundle]
-
-        test_dag_path = DagFileInfo(
-            rel_path=Path("test_zip.zip"),
-            bundle_path=Path(test_zip_path).parent,
-            bundle_name="testing",
-        )
-        dagbag = DagBag(
-            test_dag_path.absolute_path,
-            bundle_path=test_dag_path.bundle_path,
-        )
-
-        # Add stale DAG to the DB
-        dag = dagbag.get_dag("test_zip_dag")
-        sync_dag_to_db(dag, session=session)
-
-        # Add DAG to the file_parsing_stats
-        stat = DagFileStat(
-            num_dags=1,
-            import_errors=0,
-            last_finish_time=timezone.utcnow() + timedelta(hours=1),
-            last_duration=1,
-            run_count=1,
-            last_num_of_db_queries=1,
-        )
-        manager._file_stats[test_dag_path] = stat
-
-        active_dag_count = session.scalar(
-            select(func.count(DagModel.dag_id)).where(
-                DagModel.dag_id == "test_zip_dag",
-                ~DagModel.is_stale,
-                DagModel.relative_fileloc == str(test_dag_path.rel_path / "test_zip.py"),
-            )
-        )
-        assert active_dag_count == 1
-
-        manager._scan_stale_dags()
-
-        active_dag_count = session.scalar(
-            select(func.count(DagModel.dag_id)).where(
-                DagModel.dag_id == "test_zip_dag",
-                ~DagModel.is_stale,
-                DagModel.relative_fileloc == str(test_dag_path.rel_path / "test_zip.py"),
-            )
-        )
-        assert active_dag_count == 0
-
-        serialized_dag_count = session.scalar(
-            select(func.count(SerializedDagModel.dag_id)).where(SerializedDagModel.dag_id == dag.dag_id)
-        )
-        # Deactivating the DagModel should not delete the SerializedDagModel
-        # SerializedDagModel gives history about Dags
-        assert serialized_dag_count == 1
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_deactivate_stale_dags_leaves_inactive_bundles_to_scheduler(self, session):
-        """Only scheduler maintenance deactivates Dags whose bundle is no longer active."""
-        session.add(DagBundleModel(name="gone-bundle"))
-        session.flush()
-        session.execute(
-            DagBundleModel.__table__.update().where(DagBundleModel.name == "gone-bundle").values(active=False)
-        )
-        session.add(
-            DagModel(
-                dag_id="dag_in_inactive_bundle",
-                bundle_name="gone-bundle",
-                relative_fileloc="some_file.py",
-                last_parsed_time=timezone.utcnow(),
-                is_stale=False,
-            )
-        )
-        session.add(
-            DagModel(
-                dag_id="dag_in_active_bundle",
-                bundle_name="testing",
-                relative_fileloc="other_file.py",
-                last_parsed_time=timezone.utcnow(),
-                is_stale=False,
-            )
-        )
-        session.flush()
-
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=10 * 60)
-        manager.deactivate_stale_dags(last_parsed={})
-
-        is_stale_by_dag = dict(
-            session.execute(
-                select(DagModel.dag_id, DagModel.is_stale).where(
-                    DagModel.dag_id.in_(["dag_in_inactive_bundle", "dag_in_active_bundle"])
-                )
-            ).all()
-        )
-        assert is_stale_by_dag == {"dag_in_inactive_bundle": False, "dag_in_active_bundle": False}
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_deactivate_stale_dags_matches_dags_nested_in_a_container(self, session):
-        session.add(
-            DagModel(
-                dag_id="nested_dag",
-                bundle_name="testing",
-                relative_fileloc="dags.zip/sub/nested_dag.py",
-                last_parsed_time=timezone.utcnow(),
-                is_stale=False,
-            )
-        )
-        session.flush()
-
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=10 * 60)
-        manager.deactivate_stale_dags(
-            last_parsed={
-                DagFileInfo(rel_path=Path("dags.zip"), bundle_name="testing"): timezone.utcnow()
-                + timedelta(hours=1)
-            }
-        )
-
-        assert session.scalar(select(DagModel.is_stale).where(DagModel.dag_id == "nested_dag"))
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_deactivate_stale_dags_tolerates_null_relative_fileloc(self, session):
-        """An active Dag with ``relative_fileloc=None`` must not crash the stale scan.
-
-        Upgrade leftover: the 0082 migration writes ``bundle_name`` without
-        ``relative_fileloc``, and the startup repair leaves a row untouched when its
-        ``fileloc`` is not under any configured bundle's path. The scanner must skip the
-        file-based check for such rows rather than calling ``Path(None)``.
-        """
-        session.add(
-            DagModel(
-                dag_id="dag_null_relfileloc",
-                bundle_name="testing",
-                fileloc="/not/under/any/bundle.py",
-                relative_fileloc=None,
-                last_parsed_time=timezone.utcnow(),
-                is_stale=False,
-            )
-        )
-        session.flush()
-
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=10 * 60)
-        manager.deactivate_stale_dags(last_parsed={})
-
-        is_stale = session.scalar(select(DagModel.is_stale).where(DagModel.dag_id == "dag_null_relfileloc"))
-        assert is_stale is False
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_deactivate_stale_dags_logs_stuck_legacy_row_count(self, session):
-        """Skipped NULL-``relative_fileloc`` rows are counted and surfaced via a single INFO log.
-
-        Operators need visibility into how many legacy migration rows the
-        startup repair could not route, because every such row keeps raising
-        ``Requested bundle is not configured.`` at trigger time until the
-        operator restores a matching bundle. The log line is the only
-        operator-facing signal, so this test asserts it is emitted with the
-        expected count. (Allowed exception to the "don't assert on log
-        output" convention: the log line *is* the behaviour under test.)
-        """
-        for dag_id in ("legacy_a", "legacy_b", "legacy_c"):
-            session.add(
-                DagModel(
-                    dag_id=dag_id,
-                    bundle_name="testing",
-                    fileloc=f"/not/under/any/{dag_id}.py",
-                    relative_fileloc=None,
-                    last_parsed_time=timezone.utcnow(),
-                    is_stale=False,
-                )
-            )
-        session.flush()
-
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=10 * 60)
-        with mock.patch.object(manager.log, "info") as mock_info:
-            manager.deactivate_stale_dags(last_parsed={})
-
-        legacy_log_calls = [
-            call for call in mock_info.call_args_list if "legacy Dag" in (call.args[0] if call.args else "")
-        ]
-        assert len(legacy_log_calls) == 1
-        assert legacy_log_calls[0].args[1] == 3
-
-    @mock.patch("airflow.dag_processing.manager.is_lock_not_available_error")
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_deactivate_stale_dags_handles_lock_timeout(self, mock_is_lock_not_available, session, caplog):
-        """Dags deactivation should gracefully handle database lock timeouts."""
-        from sqlalchemy.exc import OperationalError
-
-        session.add(DagBundleModel(name="dag-bundle"))
-        session.flush()
-        session.add(
-            DagModel(
-                dag_id="stale_dag",
-                bundle_name="dag-bundle",
-                relative_fileloc="some_file.py",
-                last_parsed_time=timezone.utcnow(),
-                is_stale=False,
-            )
-        )
-        session.flush()
-
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=10 * 60)
-
-        # Mock session.execute to raise OperationalError only when updating DagModel
-        original_execute = session.execute
-
-        def mock_execute(*args, **kwargs):
-            if hasattr(args[0], "table") and getattr(args[0].table, "name", "") == "dag":
-                raise OperationalError("Lock wait timeout exceeded", params={}, orig=Exception())
-            return original_execute(*args, **kwargs)
-
-        mock_is_lock_not_available.return_value = True
-
-        with mock.patch.object(session, "execute", side_effect=mock_execute):
-            manager.deactivate_stale_dags(
-                last_parsed={
-                    DagFileInfo(rel_path=Path("some_file.py"), bundle_name="dag-bundle"): timezone.utcnow()
-                    + timedelta(hours=1)
-                }
-            )
-
-        assert {
-            "event": (
-                "Lock not available when deactivating stale DAGs. "
-                "Skipping this iteration to prevent processor hang."
-            ),
-            "log_level": "warning",
-        } in caplog
-
-    @mock.patch("airflow.dag_processing.manager.is_lock_not_available_error")
-    @mock.patch("airflow.models.dag.DagModel.deactivate_deleted_dags")
-    def test_deactivate_deleted_dags_handles_lock_timeout(
-        self, mock_deactivate_deleted_dags, mock_is_lock_not_available, caplog
-    ):
-        """Dags deactivation of deleted dags should gracefully handle database lock timeouts."""
-        mock_deactivate_deleted_dags.side_effect = OperationalError(
-            "Lock wait timeout exceeded", params={}, orig=Exception()
-        )
-        mock_is_lock_not_available.return_value = True
-
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.deactivate_deleted_dags(bundle_name="testing_bundle", present=set())
-
-        assert "Lock not available when deactivating deleted DAGs for bundle testing_bundle" in caplog.text
-
     @mock.patch("airflow.dag_processing.manager.BundleUsageTrackingManager")
     def test_cleanup_stale_bundle_versions_interval(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
+        manager._dag_bundles = [self._make_refresh_bundle(supports_versioning=True)]
         manager.stale_bundle_cleanup_interval = 10
 
         manager._last_stale_bundle_cleanup_time = time.monotonic() - 20
         manager._cleanup_stale_bundle_versions()
-        mock_bundle_manager.return_value.remove_stale_bundle_versions.assert_called_once()
+        mock_bundle_manager.return_value.remove_stale_bundle_versions_for_bundle.assert_called_once_with(
+            "mock_bundle"
+        )
 
-        mock_bundle_manager.return_value.remove_stale_bundle_versions.reset_mock()
+        mock_bundle_manager.return_value.remove_stale_bundle_versions_for_bundle.reset_mock()
         manager._last_stale_bundle_cleanup_time = time.monotonic()
         manager._cleanup_stale_bundle_versions()
-        mock_bundle_manager.return_value.remove_stale_bundle_versions.assert_not_called()
+        mock_bundle_manager.return_value.remove_stale_bundle_versions_for_bundle.assert_not_called()
 
     @mock.patch("airflow.dag_processing.manager.BundleUsageTrackingManager")
     def test_cleanup_stale_bundle_versions(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
+        manager._dag_bundles = [self._make_refresh_bundle(supports_versioning=True)]
         manager.cleanup_stale_bundle_versions()
-        mock_bundle_manager.return_value.remove_stale_bundle_versions.assert_called_once_with()
+        mock_bundle_manager.return_value.remove_stale_bundle_versions_for_bundle.assert_called_once_with(
+            "mock_bundle"
+        )
 
     @pytest.mark.parametrize(
         ("log_target", "expected_subprocess_logs_to_stdout"),
@@ -1974,7 +1314,7 @@ class TestDagFileProcessorManager:
         mock_get_logger.return_value = [mock_logger, mock_filehandle]
 
         with conf_vars({("logging", "dag_processor_log_target"): log_target}):
-            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60)
+            manager = create_manager(max_runs=1, processor_timeout=60)
             dag_file = DagFileInfo(
                 bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=Path("/tmp")
             )
@@ -1993,13 +1333,13 @@ class TestDagFileProcessorManager:
             fake_coordinator(),
             mock.patch.object(LangSDKDagFileProcessorProcess, "start", autospec=True) as mock_start,
         ):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             source = DagParseSource(bundle_version="v1", refresh_generation=2)
             manager._create_process(dag_file, source=source, team_name=None)
 
         kwargs = mock_start.call_args.kwargs
         assert (kwargs["path"], kwargs["dag_file_rel_path"]) == (tmp_path / "dags.native", "dags.native")
-        assert kwargs["client"] is manager.client
+        assert kwargs["client"] is manager.api_client
         assert kwargs["parse_source"] is source
 
     @pytest.mark.parametrize("rel_path", ["my_dag.py", "dags.fake"])
@@ -2013,7 +1353,7 @@ class TestDagFileProcessorManager:
             mock.patch.object(DagFileProcessorProcess, "start", autospec=True) as mock_start,
             mock.patch.object(LangSDKDagFileProcessorProcess, "start", autospec=True) as mock_lang_sdk_start,
         ):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             source = DagParseSource(bundle_version="v1", refresh_generation=2)
             manager._create_process(dag_file, source=source, team_name=None)
 
@@ -2027,7 +1367,7 @@ class TestDagFileProcessorManager:
         self, get_logger, start, tmp_path
     ):
         get_logger.return_value = (mock.sentinel.logger, mock.sentinel.logger_filehandle)
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = DagFileInfo(
             bundle_name="testing", rel_path=Path("dag.py"), bundle_path=tmp_path, bundle_version="v1"
         )
@@ -2085,7 +1425,7 @@ class TestDagFileProcessorManager:
             fake_coordinator(),
             caplog.at_level(logging.WARNING, logger="airflow.dag_processing.manager"),
         ):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager._add_callbacks_to_queue([request_])
 
         mock_prepare_callback_bundle.assert_not_called()
@@ -2099,7 +1439,7 @@ class TestDagFileProcessorManager:
             filepath="dag.py", dag_id="dag", run_id="run", bundle_name="testing", bundle_version=None
         )
         with caplog.at_level(logging.DEBUG, logger="airflow.dag_processing.manager"):
-            DagFileProcessorManager(max_runs=1)._add_callbacks_to_queue([request])
+            create_manager(max_runs=1)._add_callbacks_to_queue([request])
 
         assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("Queuing")] == [
             "Queuing DagCallbackRequest for dag.py (dag_id=dag run_id=run)"
@@ -2128,16 +1468,15 @@ class TestDagFileProcessorManager:
         write_native_file(tmp_path / "good.native")
 
         with fake_coordinator(), configure_testing_dag_bundle(tmp_path):
-            DagFileProcessorManager(max_runs=1, processor_timeout=60).run()
+            manager = create_manager(max_runs=1, processor_timeout=60)
+            manager.run()
 
-        with create_session() as session:
-            serialized_dag = session.scalar(
-                select(SerializedDagModel).where(SerializedDagModel.dag_id == "native_dag")
-            )
-            dag_code = session.scalar(select(DagCode).where(DagCode.dag_id == "native_dag"))
-
-        assert serialized_dag.data["dag"]["tasks"][0]["__var"]["task_id"] == "extract"
-        assert dag_code.source_code == (tmp_path / "good.native").read_text()
+        body = manager.api_client.publish_parse_result.call_args.args[0]
+        assert body.serialized_dags[0]["dag"]["tasks"][0]["__var"]["task_id"] == "extract"
+        assert (
+            body.source_codes[body.dag_source_indexes["native_dag"]].source_code
+            == (tmp_path / "good.native").read_text()
+        )
 
     @mock.patch.object(FakeCoordinator, "parse_dag", autospec=True)
     @mock.patch.object(
@@ -2161,17 +1500,19 @@ class TestDagFileProcessorManager:
         )
 
         with fake_coordinator(), configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60)
+            manager = create_manager(max_runs=1, processor_timeout=60)
             manager.run()
 
-        with create_session() as session:
-            dag_ids = session.scalars(select(SerializedDagModel.dag_id)).all()
-            import_errors = session.scalars(select(ParseImportError)).all()
-
-        assert dag_ids == ["python_dag"]
-        [import_error] = import_errors
-        assert import_error.filename == "garbage.native"
-        assert import_error.stacktrace.startswith("The Lang-SDK runtime sent an invalid frame: ")
+        bodies = {
+            call.args[0].relative_fileloc: call.args[0]
+            for call in manager.api_client.publish_parse_result.call_args_list
+        }
+        assert bodies["python_dag.py"].serialized_dags[0]["dag"]["dag_id"] == "python_dag"
+        assert (
+            bodies["garbage.native"]
+            .import_errors["garbage.native"]
+            .startswith("The Lang-SDK runtime sent an invalid frame: ")
+        )
         assert manager.selector.get_map() == {}
 
     @mock.patch("airflow.settings.get_dagbag_import_timeout", autospec=True, return_value=1)
@@ -2189,14 +1530,11 @@ class TestDagFileProcessorManager:
         slow = write_native_file(tmp_path / "slow.native")
 
         with fake_coordinator(), configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60)
+            manager = create_manager(max_runs=1, processor_timeout=60)
             manager.run()
 
-        with create_session() as session:
-            [import_error] = session.scalars(select(ParseImportError)).all()
-
-        assert import_error.filename == "slow.native"
-        assert import_error.stacktrace == (
+        body = manager.api_client.publish_parse_result.call_args.args[0]
+        assert body.import_errors["slow.native"] == (
             f"The Lang-SDK runtime did not parse {slow} within 1.0s, "
             "the limit set by [core] dagbag_import_timeout or the get_dagbag_import_timeout policy"
         )
@@ -2225,20 +1563,20 @@ class TestDagFileProcessorManager:
         )
 
         with fake_coordinator(), configure_testing_dag_bundle(tmp_path):
-            DagFileProcessorManager(max_runs=1, processor_timeout=60).run()
+            manager = create_manager(max_runs=1, processor_timeout=60)
+            manager.run()
 
-        with create_session() as session:
-            dag_ids = session.scalars(select(SerializedDagModel.dag_id)).all()
-            [import_error] = session.scalars(select(ParseImportError)).all()
-
-        assert dag_ids == ["python_dag"]
-        assert (import_error.filename, import_error.stacktrace) == (
-            "broken.native",
-            "Cannot start the Lang-SDK runtime: RuntimeError: policy bug",
-        )
+        bodies = {
+            call.args[0].relative_fileloc: call.args[0]
+            for call in manager.api_client.publish_parse_result.call_args_list
+        }
+        assert bodies["python_dag.py"].serialized_dags[0]["dag"]["dag_id"] == "python_dag"
+        assert bodies["broken.native"].import_errors == {
+            "broken.native": "Cannot start the Lang-SDK runtime: RuntimeError: policy bug"
+        }
 
     def test_terminate_orphan_processes_kills_then_closes_processor(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         processor, _ = self.mock_processor()
         file_info = DagFileInfo(
             bundle_name="testing", rel_path=Path("removed.py"), bundle_path=TEST_DAGS_FOLDER
@@ -2256,7 +1594,7 @@ class TestDagFileProcessorManager:
         assert call_order == ["kill", "close"]
 
     def test_terminate_orphan_processes_does_not_dispatch_request_frames_after_kill(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         processor, _ = self.mock_processor()
         request_sock, request_peer = socketpair()
         real_selector = selectors.DefaultSelector()
@@ -2287,7 +1625,7 @@ class TestDagFileProcessorManager:
             request_peer.close()
 
     def test_kill_timed_out_processors_kills_then_closes_processor(self):
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=5)
+        manager = create_manager(max_runs=1, processor_timeout=5)
         start_time = time.monotonic() - manager.processor_timeout - 1
         processor, _ = self.mock_processor(start_time=start_time)
         file_info = DagFileInfo(bundle_name="testing", rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
@@ -2304,7 +1642,7 @@ class TestDagFileProcessorManager:
         assert call_order == ["kill", "close"]
 
     def test_kill_timed_out_processors_tags_same_file_in_different_bundles(self):
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=5)
+        manager = create_manager(max_runs=1, processor_timeout=5)
         # Set start_time to ensure timeout occurs: start_time = current_time - (timeout + 1) = always (timeout + 1) seconds
         start_time = time.monotonic() - manager.processor_timeout - 1
         processor_a, _ = self.mock_processor(start_time=start_time)
@@ -2355,7 +1693,7 @@ class TestDagFileProcessorManager:
 
     def test_kill_timed_out_processors_tolerates_stale_file_handle_on_close(self):
         """A stale NFS file handle on close (e.g. OpenShift) must not crash the manager."""
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=5)
+        manager = create_manager(max_runs=1, processor_timeout=5)
         start_time = time.monotonic() - manager.processor_timeout - 1
         processor, _ = self.mock_processor(start_time=start_time)
         processor.logger_filehandle.close.side_effect = OSError(116, "Stale file handle")
@@ -2374,7 +1712,7 @@ class TestDagFileProcessorManager:
         assert len(manager._processors) == 0
 
     def test_kill_timed_out_processors_no_kill(self):
-        manager = DagFileProcessorManager(
+        manager = create_manager(
             max_runs=1,
             processor_timeout=5,
         )
@@ -2391,7 +1729,7 @@ class TestDagFileProcessorManager:
         mock_kill.assert_not_called()
 
     def test_terminate_normalizes_file_path_stats_tag(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         dag_file = DagFileInfo(
             bundle_name="testing", rel_path=Path("folder/abc txt.py"), bundle_path=TEST_DAGS_FOLDER
         )
@@ -2407,10 +1745,9 @@ class TestDagFileProcessorManager:
         )
         processor.kill.assert_called_once_with(signal.SIGTERM, escalation_delay=5.0)
 
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    def test_persistence_uses_the_source_captured_at_dispatch(self, create, persist, session):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_persistence_uses_the_source_captured_at_dispatch(self, create):
+        manager = create_manager(max_runs=1)
         source = DagParseSource(bundle_version="v1", version_data={"files": {"dag.py": "original"}})
         manager._bundle_parse_sources["testing"] = source
         file = DagFileInfo(bundle_name="testing", rel_path=Path("dag.py"), bundle_path=TEST_DAGS_FOLDER)
@@ -2427,25 +1764,23 @@ class TestDagFileProcessorManager:
             bundle_version="v2", version_data={"files": {"dag.py": "changed"}}
         )
         manager._bundle_versions["testing"] = "v2"
-        manager.handle_parsing_result(dispatched, processor, session=session)
-
-        assert dispatched == file
-        persist.assert_called_once_with(
-            manager,
-            bundle_name="testing",
-            bundle_version="v1",
-            version_data={"files": {"dag.py": "original"}},
-            parsing_result=processor.parsing_result,
-            run_duration=mock.ANY,
-            relative_fileloc="dag.py",
-            session=session,
+        manager.handle_parsing_result(
+            dispatched,
+            processor,
         )
 
+        assert dispatched == file
+        manager._publish_pending_results()
+        body = manager.api_client.publish_parse_result.call_args.args[0]
+        assert body.bundle_name == "testing"
+        assert body.bundle_version == "v1"
+        assert body.version_data == {"files": {"dag.py": "original"}}
+        assert body.relative_fileloc == "dag.py"
+
     @pytest.mark.parametrize("current_version", [None, "v1", "v2"])
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    def test_forced_refresh_waits_for_in_flight_imports(self, create, persist, current_version):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_forced_refresh_waits_for_in_flight_imports(self, create, current_version):
+        manager = create_manager(max_runs=1)
         bundle = self._make_refresh_bundle(
             supports_versioning=current_version is not None, current_version=current_version
         )
@@ -2467,7 +1802,8 @@ class TestDagFileProcessorManager:
         assert manager._bundles_waiting_for_refresh == {bundle.name}
 
         manager._collect_results()
-        persist.assert_called_once()
+        manager._publish_pending_results()
+        manager.api_client.publish_parse_result.assert_called_once()
         assert not manager._file_queue
 
         self._refresh_with_mocked_state(
@@ -2477,12 +1813,11 @@ class TestDagFileProcessorManager:
 
     @pytest.mark.parametrize("has_result", [False, True], ids=["crashed", "result"])
     @mock.patch("airflow.dag_processing.manager.stats.incr", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_reinitialized_bundle_discards_only_affected_results_without_advancing_freshness(
-        self, create, persist, incr, has_result
+        self, create, incr, has_result
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._num_run = 1
         manager._parallelism = 2
         bundle = self._make_refresh_bundle()
@@ -2513,14 +1848,15 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == [file]
         assert manager._processors == {}
         assert not manager.max_runs_reached()
-        persist.assert_called_once()
-        assert persist.call_args.kwargs["bundle_name"] == "other"
+        manager._publish_pending_results()
+        manager.api_client.publish_parse_result.assert_called_once()
+        assert manager.api_client.publish_parse_result.call_args.args[0].bundle_name == "other"
         incr.assert_any_call("dag_processing.results_discarded_on_refresh", tags={"bundle_name": bundle.name})
         assert bundle.name not in manager._bundle_parse_sources
 
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_unavailable_bundle_does_not_block_ready_bundles_or_pinned_callbacks(self, create):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._parallelism = 2
         blocked = DagFileInfo(bundle_name="blocked", rel_path=Path("dag.py"))
         healthy = DagFileInfo(bundle_name="healthy", rel_path=Path("dag.py"))
@@ -2539,7 +1875,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_callbacks_run_while_their_bundle_has_no_parse_source(self, create):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = DagFileInfo(bundle_name="unrefreshable", rel_path=Path("dag.py"))
         manager._callback_to_execute[file] = [mock.create_autospec(DagCallbackRequest, instance=True)]
         manager._file_queue[file] = None
@@ -2552,7 +1888,7 @@ class TestDagFileProcessorManager:
 
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
     def test_files_awaiting_a_bundle_source_do_not_stop_other_bundles_refilling(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         blocked = DagFileInfo(bundle_name="blocked", rel_path=Path("dag.py"))
         removed = DagFileInfo(bundle_name="blocked", rel_path=Path("removed.py"))
         healthy = DagFileInfo(bundle_name="healthy", rel_path=Path("dag.py"))
@@ -2574,7 +1910,7 @@ class TestDagFileProcessorManager:
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_prepare_file_queue_respects_finite_and_unlimited_max_runs(self, max_runs, finished):
-        manager = DagFileProcessorManager(max_runs=max_runs)
+        manager = create_manager(max_runs=max_runs)
         manager._num_run = 1
         file = _get_file_infos(["dag.py"])[0]
         # A reparse request or a timed-out callback run can push run_count past max_runs.
@@ -2587,8 +1923,18 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == ([] if finished else [file])
         assert manager.max_runs_reached() is finished
 
+    def test_max_runs_ignores_a_version_pinned_callback_stat(self):
+        manager = create_manager(max_runs=1)
+        manager._num_run = 1
+        file = _get_file_infos(["dag.py"])[0]
+        manager.handle_removed_files({file.bundle_name: {file}})
+        manager._file_stats[file] = DagFileStat(run_count=1)
+        manager._file_stats[_get_versioned_file_info("dag.py")] = DagFileStat(run_count=0)
+
+        assert manager.max_runs_reached()
+
     def test_max_runs_waits_for_a_regular_parse_of_every_listed_file(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._num_run = 1
         listed, unlisted = _get_file_infos(["listed.py", "unlisted.py"])
         manager.handle_removed_files({listed.bundle_name: {listed}})
@@ -2603,7 +1949,7 @@ class TestDagFileProcessorManager:
         assert manager.max_runs_reached()
 
     def test_max_runs_waits_for_an_active_regular_parse_after_counts_reach_the_limit(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._num_run = 1
         file = _get_file_infos(["dag.py"])[0]
         manager._file_stats[file] = DagFileStat(run_count=1)
@@ -2636,7 +1982,6 @@ class TestDagFileProcessorManager:
         manager._pending_inventories.clear()
         assert manager.max_runs_reached()
 
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     @conf_vars(
         {
@@ -2644,8 +1989,8 @@ class TestDagFileProcessorManager:
             ("dag_processor", "min_file_process_interval"): "0",
         }
     )
-    def test_max_runs_finishes_after_an_extra_priority_parse(self, create, persist):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_max_runs_finishes_after_an_extra_priority_parse(self, create):
+        manager = create_manager(max_runs=1)
         manager._num_run = 1
         file = _get_file_infos(["dag.py"])[0]
         manager._file_stats[file] = DagFileStat(run_count=1)
@@ -2661,6 +2006,7 @@ class TestDagFileProcessorManager:
         manager._start_new_processes()
         assert not manager.max_runs_reached()
         manager._collect_results()
+        manager._publish_pending_results()
         assert manager._file_stats[file].run_count == 2
 
         manager.prepare_file_queue(known_files={file.bundle_name: {file}})
@@ -2672,7 +2018,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_forced_refresh_blocks_dispatch_with_a_valid_source(self, create):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = _get_file_infos(["dag.py"])[0]
         manager._bundle_parse_sources[file.bundle_name] = DagParseSource()
         manager._force_refresh_bundles.add(file.bundle_name)
@@ -2687,11 +2033,10 @@ class TestDagFileProcessorManager:
     @pytest.mark.parametrize("force", [False, True], ids=["periodic", "forced"])
     @mock.patch("airflow.dag_processing.manager.emit_metrics", autospec=True)
     @mock.patch("airflow.dag_processing.manager.time.perf_counter", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     @conf_vars({("dag_processor", "file_parsing_sort_mode"): "alphabetical"})
-    def test_parse_time_spans_refresh_drain_until_dispatch(self, create, persist, perf_counter, emit, force):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_parse_time_spans_refresh_drain_until_dispatch(self, create, perf_counter, emit, force):
+        manager = create_manager(max_runs=1)
         manager._parallelism = 2
         blocked = DagFileInfo(bundle_name="blocked", rel_path=Path("blocked.py"))
         healthy = DagFileInfo(bundle_name="healthy", rel_path=Path("healthy.py"))
@@ -2754,7 +2099,6 @@ class TestDagFileProcessorManager:
     )
     @mock.patch("airflow.dag_processing.manager.emit_metrics", autospec=True)
     @mock.patch("airflow.dag_processing.manager.time.perf_counter", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     @conf_vars(
         {
@@ -2763,9 +2107,9 @@ class TestDagFileProcessorManager:
         }
     )
     def test_paused_bundle_does_not_suppress_healthy_bundle_metrics(
-        self, create, persist, perf_counter, emit, failure_method, source_unchanged, force
+        self, create, perf_counter, emit, failure_method, source_unchanged, force
     ):
-        manager = DagFileProcessorManager(max_runs=-1, bundle_refresh_check_interval=0)
+        manager = create_manager(max_runs=-1, bundle_refresh_check_interval=0)
         manager._parallelism = 2
         bundle = self._make_refresh_bundle()
         if failure_method == "initialize":
@@ -2801,6 +2145,7 @@ class TestDagFileProcessorManager:
         manager._refill_file_queue(known_files)
         manager._start_new_processes()
         manager._collect_results()
+        manager._publish_pending_results()
         assert list(manager._files_awaiting_source) == [blocked]
         emit.reset_mock()
 
@@ -2813,11 +2158,11 @@ class TestDagFileProcessorManager:
             if current_time == 20:
                 manager._start_new_processes()
                 manager._collect_results()
+                manager._publish_pending_results()
         assert emit.call_count == 2
 
     @mock.patch("airflow.dag_processing.manager.emit_metrics", autospec=True)
     @mock.patch("airflow.dag_processing.manager.time.perf_counter", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     @conf_vars(
         {
@@ -2825,10 +2170,8 @@ class TestDagFileProcessorManager:
             ("dag_processor", "min_file_process_interval"): "0",
         }
     )
-    def test_parse_time_emits_when_processors_finish_in_alternating_cycles(
-        self, create, persist, perf_counter, emit
-    ):
-        manager = DagFileProcessorManager(max_runs=-1)
+    def test_parse_time_emits_when_processors_finish_in_alternating_cycles(self, create, perf_counter, emit):
+        manager = create_manager(max_runs=-1)
         manager._parallelism = 2
         first, second = _get_file_infos(["first.py", "second.py"])
         manager._bundle_parse_sources[first.bundle_name] = DagParseSource()
@@ -2848,6 +2191,7 @@ class TestDagFileProcessorManager:
         for count, completed in enumerate((first, second, first), start=1):
             manager._processors[completed].is_ready = True
             manager._collect_results()
+            manager._publish_pending_results()
             assert len(manager._processors) == 1
             perf_counter.return_value = 10 * (count + 1)
 
@@ -2860,7 +2204,7 @@ class TestDagFileProcessorManager:
             assert len(manager._processors) == 2
 
     def test_callbacks_awaiting_source_are_readmitted_before_regular_files(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         callback, parked, queued = _get_file_infos(["callback.py", "parked.py", "queued.py"])
         manager._callback_to_execute[callback] = [mock.create_autospec(DagCallbackRequest, instance=True)]
         manager._files_awaiting_source = dict.fromkeys([parked, callback])
@@ -2875,7 +2219,7 @@ class TestDagFileProcessorManager:
     @pytest.mark.parametrize("repeat_request", [False, True])
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_readmission_preserves_callbacks_and_priority_requests(self, create, repeat_request):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._parallelism = 5
         parked_priority, parked_regular, callback, new_priority, queued_regular = _get_file_infos(
             ["old_request.py", "parked.py", "callback.py", "new_request.py", "queued.py"]
@@ -2920,7 +2264,7 @@ class TestDagFileProcessorManager:
     @mock.patch("airflow.dag_processing.manager.stats.gauge", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_files_awaiting_source_gauge_tracks_parking_and_removal(self, create, gauge, recover):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = _get_file_infos(["dag.py"])[0]
         manager._add_files_to_queue([file], mode="frontprio")
 
@@ -2959,7 +2303,7 @@ class TestDagFileProcessorManager:
         gauge.side_effect = SafeStatsdLogger(
             client, influxdb_tags_enabled=tags_enabled, statsd_influxdb_enabled=tags_enabled
         ).gauge
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         files = [
             DagFileInfo(bundle_name=name, rel_path=Path(f"dag{index}.py"))
             for name, count in (("first", 3), ("second", 2))
@@ -2983,13 +2327,13 @@ class TestDagFileProcessorManager:
         client.gauge.assert_any_call(recovered_metric, 0, 1, False)
 
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names",
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
         autospec=True,
         return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.gauge", autospec=True)
     def test_files_awaiting_source_gauge_tags_team_name_in_multi_team_mode(self, gauge, get_team_names):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._multi_team = True
         manager._files_awaiting_source = {DagFileInfo(bundle_name="testing", rel_path=Path("dag.py")): None}
 
@@ -3007,9 +2351,8 @@ class TestDagFileProcessorManager:
             mock.call("dag_processing.files_awaiting_source_by_bundle", 0, tags=tags),
         ]
 
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
-    def test_refresh_does_not_requeue_completed_callbacks(self, persist):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_refresh_does_not_requeue_completed_callbacks(self):
+        manager = create_manager(max_runs=1)
         file = DagFileInfo(bundle_name="testing", rel_path=Path("dag.py"))
         processor, _ = self.mock_processor()
         processor.had_callbacks = True
@@ -3018,94 +2361,21 @@ class TestDagFileProcessorManager:
 
         manager.handle_parsing_result(file, processor)
 
-        persist.assert_not_called()
+        manager.api_client.publish_parse_result.assert_not_called()
         assert not manager._file_queue
         assert manager._file_stats[file].last_finish_time is None
 
-    @pytest.mark.parametrize("failure", ["state", "discovery"])
-    @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "handle_removed_files", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
-    def test_dispatch_uses_refreshed_source_even_when_metadata_update_fails(
-        self, get_state, update_state, find_files, deactivate, clear, removed, create, failure, tmp_path
-    ):
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle(
-            supports_versioning=True,
-            current_version=BundleVersion(version="v2", data={"files": {"dag.py": "new"}}),
-        )
-        bundle.path = tmp_path
-        (tmp_path / "dag.py").touch()
-        manager._dag_bundles = [bundle]
-        manager._bundle_versions[bundle.name] = "v1"
-        file = DagFileInfo(bundle_name=bundle.name, rel_path=Path("dag.py"), bundle_path=bundle.path)
-        manager._file_queue[file] = None
-        get_state.return_value = BundleState(last_refreshed=None, version="v1")
-        find_files.return_value = DagBundleDiscoveryResult(files={file}, failed_sources=frozenset())
-        if failure == "state":
-            update_state.side_effect = OSError("Database unavailable")
-        else:
-            find_files.side_effect = OSError("Listing failed")
-        self._configure_mock_processes(create)
-
-        manager._refresh_dag_bundles({bundle.name: {file}})
-        manager._start_new_processes()
-
-        assert manager._bundle_versions[bundle.name] == "v1"
-        assert create.return_value.parse_source == DagParseSource(
-            bundle_version="v2", version_data={"files": {"dag.py": "new"}}, refresh_generation=1
-        )
-
-    @mock.patch.object(DagFileProcessorManager, "handle_removed_files", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
-    def test_refresh_preserves_import_errors_under_failed_discovery_sources(
-        self, get_state, update_state, find_files, deactivate, clear, removed
-    ):
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle()
-        manager._dag_bundles = [bundle]
-        archive = DagFileInfo(
-            bundle_name=bundle.name,
-            rel_path=Path("archive.zip"),
-            bundle_path=bundle.path,
-            definition_locs=frozenset({"archive.zip"}),
-        )
-        get_state.return_value = BundleState(last_refreshed=None, version=None)
-        find_files.return_value = DagBundleDiscoveryResult(
-            files={archive}, failed_sources=frozenset({"archive.zip"})
-        )
-        failed_sources_seen = {}
-        deactivate.side_effect = lambda self, bundle_name, present: failed_sources_seen.setdefault(
-            "deactivate", self._bundle_failed_sources.get(bundle_name)
-        )
-        clear.side_effect = lambda self, bundle_name, observed_filelocs: failed_sources_seen.setdefault(
-            "clear", self._bundle_failed_sources.get(bundle_name)
-        )
-
-        manager._refresh_dag_bundles({})
-
-        assert failed_sources_seen == {
-            "deactivate": frozenset({"archive.zip"}),
-            "clear": frozenset({"archive.zip"}),
-        }
-        clear.assert_called_once_with(manager, bundle_name=bundle.name, observed_filelocs={"archive.zip"})
-
+    @pytest.mark.parametrize("callback", [False, True], ids=["parse", "unversioned-callback"])
     @pytest.mark.parametrize(
         "failure",
         [OSError("Partial refresh"), DagBundleRefreshError("Partial refresh", source_unchanged=False)],
         ids=["unspecified-source-state", "changed-source"],
     )
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    def test_failed_refresh_blocks_dispatch_until_the_source_recovers(self, create, failure, caplog):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+    def test_failed_refresh_blocks_dispatch_until_the_source_recovers(
+        self, create, failure, callback, caplog
+    ):
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=0)
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         bundle.refresh_interval = 300
         manager._bundle_versions[bundle.name] = "v1"
@@ -3143,15 +2413,11 @@ class TestDagFileProcessorManager:
 
     @pytest.mark.parametrize("force", [False, True], ids=["periodic", "forced"])
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
     @mock.patch.object(LocalDagBundle, "refresh", autospec=True)
     def test_local_refresh_discovers_files_without_draining_active_imports(
-        self, refresh, get_state, update_state, deactivate, clear, create, force, tmp_path
+        self, refresh, create, force, tmp_path
     ):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=0)
         manager._parallelism = 2
         bundle = LocalDagBundle(name="testing", path=str(tmp_path), refresh_interval=0)
         bundle.is_initialized = True
@@ -3171,7 +2437,6 @@ class TestDagFileProcessorManager:
         processor.parse_source = source
         manager._processors[active] = processor
         known_files = {bundle.name: {active}}
-        get_state.return_value = BundleState(last_refreshed=None, version=None)
         if force:
             manager._force_refresh_bundles.add(bundle.name)
         self._configure_mock_processes(create, self.mock_processor()[0])
@@ -3182,12 +2447,14 @@ class TestDagFileProcessorManager:
         refresh.assert_called_once_with(bundle)
         assert known_files == {bundle.name: {active, new}}
         assert manager._bundle_refresh_generations[bundle.name] == 7
-        assert manager._bundle_parse_sources[bundle.name] == source
+        updated = manager._bundle_parse_sources[bundle.name]
+        assert updated.refresh_generation == source.refresh_generation
+        assert updated.bundle_revision is not None
         assert processor.parse_source is source
         assert not manager._bundles_waiting_for_refresh
         assert not manager._force_refresh_bundles
         assert set(manager._processors) == {active, new}
-        create.assert_called_once_with(manager, new, source=source, team_name=None)
+        create.assert_called_once_with(manager, new, source=updated, team_name=None)
 
     @pytest.mark.parametrize("force", [False, True], ids=["periodic", "forced"])
     @pytest.mark.parametrize("has_source", [False, True], ids=["no-checkout", "usable-checkout"])
@@ -3196,7 +2463,7 @@ class TestDagFileProcessorManager:
     def test_refresh_failure_preserves_dispatch_only_with_a_guaranteed_unchanged_source(
         self, create, force, has_source, refresh_changes_source
     ):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=0)
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         bundle.refresh_changes_source = refresh_changes_source
         source = DagParseSource(bundle_version="v1", version_data={"revision": "original"})
@@ -3240,7 +2507,7 @@ class TestDagFileProcessorManager:
     def test_unchanged_source_failure_waits_for_refresh_interval_without_draining(
         self, monotonic, create, caplog
     ):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=30)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=30)
         manager._parallelism = 3
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         bundle.refresh_interval = 300
@@ -3309,78 +2576,25 @@ class TestDagFileProcessorManager:
         assert not manager._bundles_needing_refresh
         assert not manager._bundle_refresh_retry_at
 
-    @pytest.mark.parametrize("failure", ["listing", "state", "unchanged-version-state"])
-    @mock.patch.object(DagFileProcessorManager, "handle_removed_files", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
-    @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
-    @time_machine.travel(DEFAULT_DATE, tick=False)
-    def test_failure_after_refresh_waits_for_refresh_interval_without_draining(
-        self, monotonic, get_state, update_state, find_files, deactivate, clear, removed, failure
-    ):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=5)
-        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
-        bundle.refresh_interval = 300
-        manager._dag_bundles = [bundle]
-        cached_version = "v2" if failure == "unchanged-version-state" else "v1"
-        manager._bundle_versions[bundle.name] = cached_version
-        manager._bundle_parse_sources[bundle.name] = DagParseSource(bundle_version=cached_version)
-        get_state.return_value = BundleState(last_refreshed=None, version=cached_version)
-        active = DagFileInfo(bundle_name=bundle.name, rel_path=Path("active.py"))
-        known_files = {bundle.name: {active}}
-        find_files.return_value = DagBundleDiscoveryResult(files={active}, failed_sources=frozenset())
-        if failure == "listing":
-            find_files.side_effect = RuntimeError("Detected recursive loop")
-        else:
-            update_state.side_effect = OSError("Database unavailable")
-        monotonic.return_value = 30
-
-        manager._refresh_dag_bundles(known_files)
-        assert bundle.refresh.call_count == 1
-
-        manager._processors[active] = mock.create_autospec(DagFileProcessorProcess, instance=True)
-        monotonic.return_value = 40
-        manager._refresh_dag_bundles(known_files)
-
-        assert bundle.refresh.call_count == 1
-        assert not manager._bundles_waiting_for_refresh
-
-        monotonic.return_value = 330
-        manager._refresh_dag_bundles(known_files)
-
-        assert bundle.refresh.call_count == 1
-        assert manager._bundles_waiting_for_refresh == {bundle.name}
-
     @pytest.mark.parametrize(
         ("refresh_changes_source", "listed_before"),
         [(True, False), (False, True)],
         ids=["nothing-listed-yet", "read-only-bundle"],
     )
     @mock.patch.object(DagFileProcessorManager, "handle_removed_files", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_failed_listing_without_a_drain_retries_at_the_next_check(
         self,
         monotonic,
-        get_state,
-        update_state,
         find_files,
-        deactivate,
-        clear,
         removed,
         refresh_changes_source,
         listed_before,
         tmp_path,
     ):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=5)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=5)
         bundle = self._make_refresh_bundle()
         bundle.refresh_changes_source = refresh_changes_source
         bundle.refresh_interval = 300
@@ -3389,7 +2603,6 @@ class TestDagFileProcessorManager:
         manager._dag_bundles = [bundle]
         file = DagFileInfo(bundle_name=bundle.name, rel_path=Path("dag.py"), bundle_path=tmp_path)
         known_files = {bundle.name: {file}} if listed_before else {}
-        get_state.return_value = BundleState(last_refreshed=None, version=None)
         find_files.side_effect = [
             OSError("Listing failed"),
             DagBundleDiscoveryResult(files={file}, failed_sources=frozenset()),
@@ -3417,7 +2630,7 @@ class TestDagFileProcessorManager:
             ) -> bool:
                 return True
 
-        manager = AlwaysSkipRefreshManager(max_runs=1)
+        manager = AlwaysSkipRefreshManager(max_runs=1, api_client=create_manager(max_runs=1).api_client)
         bundle = self._make_refresh_bundle()
 
         self._refresh_with_mocked_state(
@@ -3425,11 +2638,13 @@ class TestDagFileProcessorManager:
         )
 
         bundle.refresh.assert_called_once()
-        assert manager._bundle_parse_sources[bundle.name] == DagParseSource(refresh_generation=1)
+        source = manager._bundle_parse_sources[bundle.name]
+        assert source.refresh_generation == 1
+        assert source.bundle_revision is not None
 
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_start_new_processes_drops_a_regular_duplicate_of_a_running_file(self, create):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = DagFileInfo(bundle_name="testing", rel_path=Path("dag.py"))
         manager._bundle_parse_sources["testing"] = DagParseSource()
         manager._processors[file] = mock.create_autospec(DagFileProcessorProcess, instance=True)
@@ -3444,7 +2659,7 @@ class TestDagFileProcessorManager:
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_forced_refresh_bypasses_unchanged_source_retry_cooldown(self, monotonic):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=30)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=30)
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         bundle.refresh_interval = 300
         manager._bundle_parse_sources[bundle.name] = DagParseSource(bundle_version="v1")
@@ -3465,12 +2680,7 @@ class TestDagFileProcessorManager:
     @pytest.mark.parametrize("callback_during_outage", [False, True], ids=["parse-only", "callback-first"])
     @mock.patch.object(DagFileProcessorManager, "claim_priority_files", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "update_bundle_state", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_find_files_in_bundle", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "deactivate_deleted_dags", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "clear_orphaned_import_errors", autospec=True)
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
     @conf_vars(
         {
@@ -3482,19 +2692,14 @@ class TestDagFileProcessorManager:
     def test_unchanged_source_failure_preserves_priority_until_refresh_recovers(
         self,
         monotonic,
-        clear,
-        deactivate,
         find_files,
-        update,
-        get_state,
-        persist,
         create,
         claim,
         max_runs,
         callback_during_outage,
         tmp_path,
     ):
-        manager = DagFileProcessorManager(max_runs=max_runs, bundle_refresh_check_interval=30)
+        manager = create_manager(max_runs=max_runs, bundle_refresh_check_interval=30)
         manager._num_run = 1
         manager._parallelism = 1
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
@@ -3513,9 +2718,10 @@ class TestDagFileProcessorManager:
         known_files = {bundle.name: {requested, regular}}
         claim.return_value = [requested]
         find_files.return_value = DagBundleDiscoveryResult(files=known_files[bundle.name])
-        get_state.return_value = BundleState(last_refreshed=DEFAULT_DATE, version="v1")
         processors = [mock.create_autospec(DagFileProcessorProcess, instance=True) for _ in range(2)]
         for processor, file in zip(processors, (regular, requested)):
+            processor.id = uuid7()
+            processor.api_request_error = None
             processor.had_callbacks = False
             processor.start_time = 90
             processor.parsing_result = DagFileParsingResult(fileloc=str(file.rel_path), serialized_dags=[])
@@ -3532,6 +2738,7 @@ class TestDagFileProcessorManager:
         assert manager._priority_files == {requested}
         assert processors[0].parse_source.bundle_version == "v1"
         manager.handle_parsing_result(regular, processors[0])
+        manager._publish_pending_results()
         manager._processors.clear()
         monotonic.return_value = 110
         manager._refresh_dag_bundles(known_files)
@@ -3576,15 +2783,15 @@ class TestDagFileProcessorManager:
         assert not manager._files_awaiting_source
         assert not manager._priority_files
         manager.handle_parsing_result(requested, processors[1])
+        manager._publish_pending_results()
         manager._processors.clear()
-        assert persist.call_args.kwargs["bundle_version"] == "v2"
+        assert manager.api_client.publish_parse_result.call_args.args[0].bundle_version == "v2"
         assert manager.max_runs_reached() == (max_runs == 1)
 
-    @pytest.mark.parametrize("api_mode", [False, True])
     @pytest.mark.parametrize("busy", ["processor", "publication"])
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    def test_priority_request_waits_for_an_active_processor_of_the_same_file(self, create, api_mode, busy):
-        client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
+    def test_priority_request_waits_for_an_active_processor_of_the_same_file(self, create, busy):
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         manager = create_manager(max_runs=1, api_client=client)
         manager._num_run = 1
         manager._parallelism = 2
@@ -3596,20 +2803,16 @@ class TestDagFileProcessorManager:
         else:
             manager._pending_publications[file] = mock.create_autospec(PendingDagPublication, instance=True)
         manager._add_files_to_queue([file], mode="frontprio")
-        if api_mode:
-            work = make_work(bundle_name=file.bundle_name, relative_fileloc=str(file.rel_path))
-            get_api_work_source(manager)._priority_claims[work.id, work.claim_id] = PriorityParseClaim(
-                work=work, inventory_sequence=0
-            )
-
+        work = make_work(bundle_name=file.bundle_name, relative_fileloc=str(file.rel_path))
+        get_api_work_source(manager)._priority_claims[work.id, work.claim_id] = PriorityParseClaim(
+            work=work, inventory_sequence=0
+        )
         manager._start_new_processes()
-
         create.assert_not_called()
         assert manager._priority_files == {file}
         assert list(manager._file_queue) == [file]
         assert not manager._files_awaiting_source
         assert not manager.max_runs_reached()
-
         manager._processors.clear()
         manager._pending_publications.clear()
         processor = mock.create_autospec(DagFileProcessorProcess, instance=True)
@@ -3617,30 +2820,22 @@ class TestDagFileProcessorManager:
         processor.had_callbacks = False
         self._configure_mock_processes(create, processor)
         manager._start_new_processes()
-
         create.assert_called_once_with(
             manager, file, source=manager._bundle_parse_sources[file.bundle_name], team_name=None
         )
         assert not manager._files_awaiting_source
         assert not manager._priority_files
         assert not manager._file_queue
-        if api_mode:
-            assert (
-                get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id
-                == processor.id
-            )
+        assert (
+            get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id == processor.id
+        )
 
-    @pytest.mark.parametrize("api_mode", [False, True])
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
-    def test_periodic_refresh_drains_imports_before_admitting_more(
-        self, persist, create, monotonic, api_mode
-    ):
+    def test_periodic_refresh_drains_imports_before_admitting_more(self, create, monotonic):
         monotonic.return_value = 300
-        client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
-        if client is not None:
-            client.publish_inventory.return_value.revision = uuid7()
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+        client.publish_inventory.return_value.revision = uuid7()
         manager = create_manager(max_runs=1, bundle_refresh_check_interval=300, api_client=client)
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
         bundle.refresh_interval = 300
@@ -3656,29 +2851,22 @@ class TestDagFileProcessorManager:
         manager._processors[active] = processor
         manager._file_queue[queued] = None
         self._configure_mock_processes(create)
-
         self._refresh_with_mocked_state(manager, [bundle], BundleState(last_refreshed=None, version="v1"))
         manager._start_new_processes()
         bundle.refresh.assert_not_called()
         create.assert_not_called()
         assert manager._bundles_last_refreshed == 300
         assert manager._bundles_waiting_for_refresh == {bundle.name}
-
         manager._collect_results()
-        if api_mode:
-            persist.assert_not_called()
-            self._refresh_with_mocked_state(manager, [bundle], BundleState(last_refreshed=None, version="v1"))
-            bundle.refresh.assert_not_called()
-            manager._publish_pending_results()
-            assert client.publish_parse_result.call_args.args[0].bundle_version == "v1"
-        else:
-            persist.assert_called_once()
-            assert persist.call_args.kwargs["bundle_version"] == "v1"
+        manager.api_client.publish_parse_result.assert_not_called()
+        self._refresh_with_mocked_state(manager, [bundle], BundleState(last_refreshed=None, version="v1"))
+        bundle.refresh.assert_not_called()
+        manager._publish_pending_results()
+        assert client.publish_parse_result.call_args.args[0].bundle_version == "v1"
         self._refresh_with_mocked_state(
             manager, [bundle], BundleState(last_refreshed=timezone.utcnow(), version="v1")
         )
         manager._start_new_processes()
-
         bundle.refresh.assert_called_once_with()
         create.assert_called_once_with(
             manager, queued, source=manager._bundle_parse_sources[bundle.name], team_name=None
@@ -3689,7 +2877,7 @@ class TestDagFileProcessorManager:
     @pytest.mark.parametrize("force", [False, True], ids=["periodic", "forced"])
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_refresh_drains_unversioned_callbacks_before_admitting_more(self, create, force):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=0)
         manager._parallelism = 4
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
         bundle.refresh_interval = 300
@@ -3749,155 +2937,9 @@ class TestDagFileProcessorManager:
         assert not manager._files_awaiting_source
         assert not manager._bundles_waiting_for_refresh
 
-    @pytest.mark.parametrize(
-        ("claimed", "dispatched"), [(False, True), (True, False)], ids=["unclaimed", "claimed"]
-    )
-    def test_unversioned_callback_waits_for_a_failed_refresh_only_when_claimed(self, claimed, dispatched):
-        work_source = mock.create_autospec(RequestedWorkSource, instance=True)
-        work_source.has_callback_claim.return_value = claimed
-        manager = DagFileProcessorManager(max_runs=1, work_source=work_source)
-        file = DagFileInfo(bundle_name="testing", rel_path=Path("callback.py"))
-        manager._callback_to_execute[file] = [mock.create_autospec(DagCallbackRequest, instance=True)]
-        # A failed refresh that may have changed the source leaves the bundle without a parse source.
-        manager._bundles_needing_refresh.add("testing")
-
-        source = manager._get_dispatch_source(file)
-
-        assert source == (DagParseSource.for_callback(None) if dispatched else None)
-
-    def test_handle_parsing_result_provides_its_own_session_when_caller_omits(self):
-        """DB-mode persistence gets a session when the caller does not supply one."""
-        manager = DagFileProcessorManager(max_runs=1)
-        file = DagFileInfo(bundle_name="testing", rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
-        manager._file_stats[file] = DagFileStat()
-        manager._bundle_versions["testing"] = "v1"
-
-        processor, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        processor.had_callbacks = False
-        processor.parsing_result = DagFileParsingResult(fileloc="abc.txt", serialized_dags=[])
-
-        with mock.patch.object(manager, "persist_parsing_result") as mock_persist:
-            manager.handle_parsing_result(file, processor)
-
-        mock_persist.assert_called_once()
-        assert mock_persist.call_args.kwargs["session"] is not None
-
-    def test_handle_parsing_result_throttles_retry_when_first_persist_fails(self, session):
-        """Persist errors should throttle retries without claiming persistence succeeded."""
-        manager = DagFileProcessorManager(max_runs=1)
-        file = DagFileInfo(bundle_name="testing", rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
-        original_stat = DagFileStat()
-        manager._file_stats[file] = original_stat
-        manager._bundle_versions["testing"] = "v1"
-        manager._file_process_interval = 60
-
-        processor, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        processor.had_callbacks = False
-        processor.parsing_result = DagFileParsingResult(fileloc="abc.txt", serialized_dags=[])
-
-        with mock.patch.object(manager, "persist_parsing_result", side_effect=RuntimeError("boom")):
-            manager.handle_parsing_result(file, processor, session=session)
-
-        assert manager._file_stats[file] is not original_stat
-        assert manager._file_stats[file].num_dags == 0
-        assert manager._file_stats[file].import_errors == 0
-        assert manager._file_stats[file].run_count == 1
-        assert manager._file_stats[file].last_finish_time is None
-        assert manager._file_stats[file].last_attempt_time is not None
-        assert manager._file_stats[file].last_duration is not None
-        assert manager.processed_recently(timezone.utcnow(), file) is True
-
-    def test_handle_parsing_result_updates_stats_after_successful_persist(self, session):
-        manager = DagFileProcessorManager(max_runs=1)
-        file = DagFileInfo(bundle_name="testing", rel_path=Path("abc.txt"), bundle_path=TEST_DAGS_FOLDER)
-        original_stat = DagFileStat(
-            num_dags=1,
-            import_errors=0,
-            last_finish_time=timezone.utcnow() - timedelta(hours=2),
-            last_duration=1.0,
-            run_count=3,
-            last_num_of_db_queries=0,
-        )
-        manager._file_stats[file] = original_stat
-        manager._bundle_versions["testing"] = "v1"
-
-        processor, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        processor.parse_source = DagParseSource(bundle_version="v1")
-        processor.had_callbacks = False
-        processor.parsing_result = DagFileParsingResult(fileloc="abc.txt", serialized_dags=[])
-
-        with mock.patch.object(manager, "persist_parsing_result") as mock_persist:
-            manager.handle_parsing_result(file, processor, session=session)
-
-        mock_persist.assert_called_once_with(
-            bundle_name="testing",
-            bundle_version="v1",
-            version_data=None,
-            parsing_result=processor.parsing_result,
-            run_duration=mock.ANY,
-            relative_fileloc="abc.txt",
-            session=session,
-        )
-        assert manager._file_stats[file] is not original_stat
-        assert manager._file_stats[file].run_count == 4
-        assert manager._file_stats[file].last_finish_time is not None
-        assert manager._file_stats[file].last_finish_time > original_stat.last_finish_time
-        assert manager._file_stats[file].num_dags == 0
-
-    @pytest.mark.parametrize("failure", ["persist", "commit"])
-    @mock.patch("sqlalchemy.orm.Session.commit", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
-    def test_collect_results_processes_remaining_files_when_one_persist_fails(
-        self, mock_persist, mock_commit, session, failure
-    ):
-        manager = DagFileProcessorManager(max_runs=1)
-        file_a = DagFileInfo(bundle_name="testing", rel_path=Path("a.py"), bundle_path=TEST_DAGS_FOLDER)
-        file_b = DagFileInfo(bundle_name="testing", rel_path=Path("b.py"), bundle_path=TEST_DAGS_FOLDER)
-        base_stat = DagFileStat(
-            num_dags=0,
-            import_errors=0,
-            last_finish_time=timezone.utcnow() - timedelta(hours=1),
-            last_duration=1.0,
-            run_count=1,
-            last_num_of_db_queries=0,
-        )
-        manager._file_stats[file_a] = base_stat
-        manager._file_stats[file_b] = copy.copy(base_stat)
-        manager._bundle_versions["testing"] = "v1"
-
-        proc_a, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        proc_a.had_callbacks = False
-        proc_a.parsing_result = DagFileParsingResult(fileloc="a.py", serialized_dags=[])
-        proc_b, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        proc_b.had_callbacks = False
-        proc_b.parsing_result = DagFileParsingResult(fileloc="b.py", serialized_dags=[])
-
-        manager._processors = {file_a: proc_a, file_b: proc_b}
-        stat_a_before = manager._file_stats[file_a]
-        stat_b_before = manager._file_stats[file_b]
-
-        if failure == "persist":
-            mock_persist.side_effect = [RuntimeError("persist failed"), None]
-        else:
-            mock_commit.side_effect = [RuntimeError("commit failed"), None]
-
-        manager._collect_results()
-
-        assert mock_persist.call_count == 2
-        assert mock_commit.call_count == (1 if failure == "persist" else 2)
-        assert manager._file_stats[file_a] is not stat_a_before
-        assert manager._file_stats[file_a].num_dags == stat_a_before.num_dags
-        assert manager._file_stats[file_a].import_errors == stat_a_before.import_errors
-        assert manager._file_stats[file_a].run_count == stat_a_before.run_count + 1
-        assert manager._file_stats[file_a].last_finish_time == stat_a_before.last_finish_time
-        assert manager._file_stats[file_a].last_attempt_time is not None
-        assert manager._file_stats[file_b] is not stat_b_before
-        assert manager._file_stats[file_b].run_count == 2
-        assert len(manager._processors) == 0
-
     def test_collect_results_tolerates_stale_file_handle_on_close(self):
         """A stale NFS file handle on close (e.g. OpenShift) must not crash the manager."""
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = DagFileInfo(bundle_name="testing", rel_path=Path("a.py"), bundle_path=TEST_DAGS_FOLDER)
         manager._file_stats[file] = DagFileStat()
         manager._bundle_versions["testing"] = "v1"
@@ -3908,8 +2950,7 @@ class TestDagFileProcessorManager:
         proc.logger_filehandle.close.side_effect = OSError(116, "Stale file handle")
         manager._processors = {file: proc}
 
-        with mock.patch.object(manager, "persist_parsing_result"):
-            manager._collect_results()
+        manager._collect_results()
 
         assert len(manager._processors) == 0
 
@@ -3964,25 +3005,20 @@ class TestDagFileProcessorManager:
             ),
         ],
     )
-    @pytest.mark.parametrize(("api_mode", "has_claim"), [(False, False), (True, False), (True, True)])
+    @pytest.mark.parametrize("has_claim", [True, False])
     @conf_vars({("dag_processor", "parsing_pre_import_modules"): "False", ("core", "multi_team"): "True"})
-    def test_serialize_callback_requests(self, mocker, callbacks, path, expected_body, api_mode, has_claim):
+    def test_serialize_callback_requests(self, mocker, callbacks, path, expected_body, has_claim):
         from airflow.sdk.execution_time.comms import _ResponseFrame
 
         processor, read_socket = self.mock_processor()
-        client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         manager = create_manager(max_runs=1, api_client=client)
-        if client is None:
-            lookup = mocker.patch.object(
-                DagBundleModel, "get_team_names", autospec=True, return_value={"testing": "team_alpha"}
+        lookup = client.get_bundles
+        lookup.return_value = [
+            DagBundleStateResponse(
+                name="testing", version=None, last_refreshed=None, revision=None, team_name="team_alpha"
             )
-        else:
-            lookup = client.get_bundles
-            lookup.return_value = [
-                DagBundleStateResponse(
-                    name="testing", version=None, last_refreshed=None, revision=None, team_name="team_alpha"
-                )
-            ]
+        ]
         bundle_path = Path("/opt/airflow/dags")
         file = DagFileInfo(
             bundle_name="testing", rel_path=Path(path).relative_to(bundle_path), bundle_path=bundle_path
@@ -4014,11 +3050,10 @@ class TestDagFileProcessorManager:
             read_socket.settimeout(0.1)
             frame_len = int.from_bytes(read_socket.recv(4), "big")
             frame = msgspec.msgpack.Decoder(_ResponseFrame).decode(read_socket.recv(frame_len))
-
         lookup.assert_called_once()
         assert frame.body == {
             **expected_body,
-            "callbacks_require_ack": has_claim and bool(callbacks),
+            "callbacks_require_ack": bool(callbacks),
             "team_name": "team_alpha",
         }
 
@@ -4031,19 +3066,19 @@ class TestDagFileProcessorManager:
         dag_id = "exit_test_dag"
         dag_directory = TEST_DAG_FOLDER.parent / "dags_with_system_exit"
 
-        # Delete the one valid DAG/SerializedDAG, and check that it gets re-created
-        clear_db_dags()
-        clear_db_serialized_dags()
-
         with configure_testing_dag_bundle(dag_directory):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager.run()
 
         # Three files in folder should be processed
         assert sum(stat.run_count for stat in manager._file_stats.values()) == 3
 
-        with create_session() as session:
-            assert session.get(DagModel, dag_id) is not None
+        dag_ids = [
+            document["dag"]["dag_id"]
+            for call in manager.api_client.publish_parse_result.call_args_list
+            for document in call.args[0].serialized_dags
+        ]
+        assert dag_ids == [dag_id]
 
     @conf_vars({("core", "load_examples"): "False"})
     @mock.patch("airflow.dag_processing.manager.stats.timing")
@@ -4061,7 +3096,7 @@ class TestDagFileProcessorManager:
         path_to_parse.write_text(dag_code)
 
         with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager.run()
 
         bundle_name = "testing"
@@ -4081,7 +3116,7 @@ class TestDagFileProcessorManager:
     def test_log_file_processing_stats_normalizes_metric_name(self, mock_get_backend):
         backend = mock.MagicMock()
         mock_get_backend.return_value = backend
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         dag_file = DagFileInfo(
             bundle_name="testing",
             rel_path=Path("test_of sprak_opertaor.py"),
@@ -4110,675 +3145,30 @@ class TestDagFileProcessorManager:
             },
         )
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_refresh_dags_dir_doesnt_delete_zipped_dags(
-        self, tmp_path, session, configure_testing_dag_bundle, test_zip_path
-    ):
-        """Test DagFileProcessorManager._refresh_dag_dir method"""
-        dagbag = DagBag(dag_folder=tmp_path)
-        dagbag.process_file(test_zip_path)
-        dag = dagbag.get_dag("test_zip_dag")
-        sync_dag_to_db(dag)
-
-        with configure_testing_dag_bundle(test_zip_path):
-            manager = DagFileProcessorManager(max_runs=1)
-            manager.run()
-
-        # Assert dag not deleted in SDM
-        assert SerializedDagModel.has_dag("test_zip_dag")
-        # assert code not deleted
-        assert DagCode.has_dag(dag.dag_id)
-        # assert dag still active
-        assert session.get(DagModel, dag.dag_id).is_stale is False
-
-    @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_refresh_dags_dir_deactivates_deleted_zipped_dags(
-        self, session, tmp_path, configure_testing_dag_bundle, test_zip_path
-    ):
-        """Test DagFileProcessorManager._refresh_dag_dir method"""
-        dag_id = "test_zip_dag"
-        filename = "test_zip.zip"
-        source_location = test_zip_path
-        bundle_path = Path(tmp_path, "test_refresh_dags_dir_deactivates_deleted_zipped_dags")
-        bundle_path.mkdir(exist_ok=True)
-        zip_dag_path = bundle_path / filename
-        shutil.copy(source_location, zip_dag_path)
-
-        with configure_testing_dag_bundle(bundle_path):
-            session.commit()
-            manager = DagFileProcessorManager(max_runs=1)
-            manager.run()
-
-            assert SerializedDagModel.has_dag(dag_id)
-            assert DagCode.has_dag(dag_id)
-            assert DagVersion.get_latest_version(dag_id)
-            dag = session.scalar(select(DagModel).where(DagModel.dag_id == dag_id))
-            assert dag.is_stale is False
-
-            os.remove(zip_dag_path)
-
-            manager.run()
-
-            assert SerializedDagModel.has_dag(dag_id)
-            assert DagCode.has_dag(dag_id)
-            assert DagVersion.get_latest_version(dag_id)
-            dag = session.scalar(select(DagModel).where(DagModel.dag_id == dag_id))
-            assert dag.is_stale is True
-
-    def test_deactivate_deleted_dags(self, dag_maker, session):
-        with dag_maker("test_dag1") as dag1:
-            dag1.relative_fileloc = "test_dag1.py"
-        with dag_maker("test_dag2") as dag2:
-            dag2.relative_fileloc = "test_dag2.py"
-        dag_maker.sync_dagbag_to_db()
-
-        active_files = [
-            DagFileInfo(
-                bundle_name="dag_maker",
-                rel_path=Path("test_dag1.py"),
-                bundle_path=TEST_DAGS_FOLDER,
-            ),
-            # Mimic that the test_dag2.py file is deleted
-        ]
-
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.deactivate_deleted_dags("dag_maker", set(active_files))
-
-        # The DAG from test_dag1.py is still active
-        assert session.get(DagModel, "test_dag1").is_stale is False
-        # and the DAG from test_dag2.py is deactivated
-        assert session.get(DagModel, "test_dag2").is_stale is True
-
-    @pytest.mark.parametrize("failed_source", ["archive.zip", "archive.zip/nested"])
-    def test_failed_discovery_preserves_dags_and_import_errors(
-        self, session, testing_dag_bundle, failed_source
-    ):
-        locations = (
-            f"{failed_source}/dag.py",
-            f"{failed_source}/nested/dag.py",
-            f"{failed_source}2/dag.py",
-            "gone.py",
-        )
-        for index, location in enumerate(locations):
-            session.add(
-                DagModel(
-                    dag_id=f"discovered_{index}",
-                    bundle_name="testing",
-                    relative_fileloc=location,
-                    is_stale=False,
-                )
-            )
-            session.add(
-                ParseImportError(
-                    filename=location,
-                    bundle_name="testing",
-                    timestamp=DEFAULT_DATE,
-                    stacktrace="discovery failed",
-                )
-            )
-        session.commit()
-        file = DagFileInfo(bundle_name="testing", rel_path=Path("archive.zip"))
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._bundle_failed_sources["testing"] = frozenset({failed_source})
-
-        manager.deactivate_deleted_dags("testing", {file})
-        manager.clear_orphaned_import_errors("testing", {"archive.zip"}, session=session)
-        session.flush()
-        session.expire_all()
-
-        assert dict(session.execute(select(DagModel.dag_id, DagModel.is_stale)).all()) == {
-            "discovered_0": False,
-            "discovered_1": False,
-            "discovered_2": True,
-            "discovered_3": True,
-        }
-        assert set(session.scalars(select(ParseImportError.filename))) == set(locations[:2])
-
-    def test_deactivate_deleted_dags_keeps_dags_of_observed_definitions(self, dag_maker, session):
-        with dag_maker("zipped_dag") as dag:
-            dag.relative_fileloc = "dags.zip/zipped_dag.py"
-        dag_maker.sync_dagbag_to_db()
-
-        DagFileProcessorManager(max_runs=1).deactivate_deleted_dags(
-            "dag_maker",
-            {
-                DagFileInfo(
-                    bundle_name="dag_maker",
-                    rel_path=Path("dags.zip"),
-                    bundle_path=TEST_DAGS_FOLDER,
-                    definition_locs=frozenset({"dags.zip/zipped_dag.py"}),
-                )
-            },
-        )
-
-        assert session.get(DagModel, "zipped_dag").is_stale is False
-
-    @mock.patch("airflow.dag_processing.manager.update_dag_parsing_results_in_db", autospec=True)
-    def test_persist_parsing_result_passes_parsed_definitions_and_source_codes(self, mock_update):
-        source_codes = {"a": DagSourceCode(source_code="src", language="python")}
-        parsing_result = DagFileParsingResult(
-            fileloc="/bundle/dags.zip",
-            serialized_dags=[],
-            parsed_definitions=["dags.zip/a.py"],
-            dag_source_codes=source_codes,
-        )
-
-        DagFileProcessorManager(max_runs=1).persist_parsing_result(
-            bundle_name="testing",
-            bundle_version=None,
-            version_data=None,
-            parsing_result=parsing_result,
-            run_duration=1.0,
-            relative_fileloc="dags.zip",
-            session=mock.sentinel.session,
-        )
-
-        kwargs = mock_update.call_args.kwargs
-        assert kwargs["files_parsed"] == {("testing", "dags.zip"), ("testing", "dags.zip/a.py")}
-        assert kwargs["dag_source_codes"] == source_codes
-
-    @pytest.mark.parametrize(
-        ("rel_filelocs", "expected_return", "expected_dag1_stale", "expected_dag2_stale"),
-        [
-            pytest.param(
-                {"test_dag1.py"},  # Only dag1 present, dag2 deleted
-                True,  # Should return True
-                False,  # dag1 should not be stale
-                True,  # dag2 should be stale
-                id="dags_deactivated",
-            ),
-            pytest.param(
-                {"test_dag1.py", "test_dag2.py"},  # Both files present
-                False,  # Should return False
-                False,  # dag1 should not be stale
-                False,  # dag2 should not be stale
-                id="no_dags_deactivated",
-            ),
-        ],
-    )
-    def test_deactivate_deleted_dags_return_value(
-        self, dag_maker, session, rel_filelocs, expected_return, expected_dag1_stale, expected_dag2_stale
-    ):
-        """Test that DagModel.deactivate_deleted_dags returns correct boolean value."""
-        with dag_maker("test_dag1") as dag1:
-            dag1.relative_fileloc = "test_dag1.py"
-        with dag_maker("test_dag2") as dag2:
-            dag2.relative_fileloc = "test_dag2.py"
-        dag_maker.sync_dagbag_to_db()
-
-        any_deactivated = DagModel.deactivate_deleted_dags(
-            bundle_name="dag_maker",
-            rel_filelocs=rel_filelocs,
-            session=session,
-        )
-
-        assert any_deactivated is expected_return
-        assert session.get(DagModel, "test_dag1").is_stale is expected_dag1_stale
-        assert session.get(DagModel, "test_dag2").is_stale is expected_dag2_stale
-
-    def test_deactivate_deleted_dags_marks_null_relative_fileloc_stale(self, dag_maker, session):
-        """DAGs with NULL ``relative_fileloc`` are also stale-marked when not in the observed file set.
-
-        Legacy 2.x rows that the bundle backfill couldn't recover (``fileloc`` not under any active
-        bundle path) get treated as deleted on the first parse cycle. Alive rows self-heal when the
-        parser next succeeds and resets ``is_stale`` via ``update_dags``.
-        """
-        with dag_maker("parsed_dag") as dag1:
-            dag1.relative_fileloc = "parsed_dag.py"
-        with dag_maker("legacy_dag") as dag2:
-            dag2.relative_fileloc = None
-        dag_maker.sync_dagbag_to_db()
-
-        any_deactivated = DagModel.deactivate_deleted_dags(
-            bundle_name="dag_maker",
-            rel_filelocs=set(),
-            session=session,
-        )
-
-        assert any_deactivated is True
-        assert session.get(DagModel, "parsed_dag").is_stale is True
-        assert session.get(DagModel, "legacy_dag").is_stale is True
-
-    @pytest.mark.parametrize(
-        ("active_files", "should_call_cleanup"),
-        [
-            pytest.param(
-                [
-                    DagFileInfo(
-                        bundle_name="dag_maker",
-                        rel_path=Path("test_dag1.py"),
-                        bundle_path=TEST_DAGS_FOLDER,
-                    ),
-                    # test_dag2.py is deleted
-                ],
-                True,  # Should call cleanup
-                id="dags_deactivated",
-            ),
-            pytest.param(
-                [
-                    DagFileInfo(
-                        bundle_name="dag_maker",
-                        rel_path=Path("test_dag1.py"),
-                        bundle_path=TEST_DAGS_FOLDER,
-                    ),
-                    DagFileInfo(
-                        bundle_name="dag_maker",
-                        rel_path=Path("test_dag2.py"),
-                        bundle_path=TEST_DAGS_FOLDER,
-                    ),
-                ],
-                False,  # Should NOT call cleanup
-                id="no_dags_deactivated",
-            ),
-        ],
-    )
-    @mock.patch("airflow.dag_processing.manager.remove_references_to_deleted_dags")
-    def test_manager_deactivate_deleted_dags_cleanup_behavior(
-        self, mock_remove_references, dag_maker, session, active_files, should_call_cleanup
-    ):
-        """Test that manager conditionally calls remove_references_to_deleted_dags based on whether DAGs were deactivated."""
-        with dag_maker("test_dag1") as dag1:
-            dag1.relative_fileloc = "test_dag1.py"
-        with dag_maker("test_dag2") as dag2:
-            dag2.relative_fileloc = "test_dag2.py"
-        dag_maker.sync_dagbag_to_db()
-
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.deactivate_deleted_dags("dag_maker", set(active_files))
-
-        if should_call_cleanup:
-            mock_remove_references.assert_called_once()
-        else:
-            mock_remove_references.assert_not_called()
-
-    @conf_vars({("core", "load_examples"): "False"})
-    def test_fetch_callbacks_from_database(self, configure_testing_dag_bundle):
-        """Test _fetch_callbacks_from_db returns callbacks ordered by priority_weight desc."""
-
-        dag_filepath = TEST_DAG_FOLDER / "test_on_failure_callback_dag.py"
-
-        callback1 = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="testing",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="123",
-        )
-        callback2 = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="testing",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="456",
-        )
-
-        with create_session() as session:
-            session.add(DbCallbackRequest(callback=callback1, priority_weight=11))
-            session.add(DbCallbackRequest(callback=callback2, priority_weight=10))
-
-        with configure_testing_dag_bundle(dag_filepath):
-            manager = DagFileProcessorManager(max_runs=1)
-            manager._dag_bundles = _get_initialized_bundles()
-
-            with create_session() as session:
-                callbacks = manager._fetch_callbacks_from_db(session=session)
-
-                # Should return callbacks ordered by priority_weight desc (highest first)
-                assert callbacks[0].run_id == "123"
-                assert callbacks[1].run_id == "456"
-
-                assert len(session.scalars(select(DbCallbackRequest)).all()) == 0
-
-    @mock.patch.object(DagFileProcessorManager, "prepare_callback_bundle", autospec=True)
-    def test_database_callback_checkout_failure_does_not_discard_its_sibling(
-        self, prepare, tmp_path, session
-    ):
-        bundle = _make_bundle(tmp_path)
-        bundle.is_initialized = True
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = [bundle]
-        requests = [
-            DagCallbackRequest(
-                filepath="a.py", dag_id="target", bundle_name=bundle.name, bundle_version="v1", run_id=str(i)
-            )
-            for i in range(2)
-        ]
-        session.add_all(
-            [DbCallbackRequest(callback=request, priority_weight=2 - i) for i, request in enumerate(requests)]
-        )
-        session.commit()
-        prepare.side_effect = [None, bundle]
-        manager._add_callbacks_to_queue(manager._fetch_callbacks_from_db(session=session))
-        assert prepare.call_count == 2
-        assert list(manager._callback_to_execute.values()) == [[requests[1]]]
-
-    @conf_vars(
-        {
-            ("dag_processor", "max_callbacks_per_loop"): "2",
-            ("core", "load_examples"): "False",
-        }
-    )
-    def test_fetch_callbacks_from_database_max_per_loop(self, tmp_path, configure_testing_dag_bundle):
-        """Test DagFileProcessorManager.fetch_callbacks method."""
-        dag_filepath = TEST_DAG_FOLDER / "test_on_failure_callback_dag.py"
-
-        with create_session() as session:
-            for i in range(5):
-                callback = DagCallbackRequest(
-                    dag_id="test_start_date_scheduling",
-                    bundle_name="testing",
-                    bundle_version=None,
-                    filepath="test_on_failure_callback_dag.py",
-                    is_failure_callback=True,
-                    run_id=str(i),
-                )
-                session.add(DbCallbackRequest(callback=callback, priority_weight=i))
-
-        with configure_testing_dag_bundle(dag_filepath):
-            manager = DagFileProcessorManager(max_runs=1)
-
-            with create_session() as session:
-                manager.run()
-                assert len(session.scalars(select(DbCallbackRequest)).all()) == 3
-
-            with create_session() as session:
-                manager.run()
-                assert len(session.scalars(select(DbCallbackRequest)).all()) == 1
-
-    @conf_vars({("core", "load_examples"): "False"})
-    def test_fetch_callbacks_ignores_other_bundles(self, configure_testing_dag_bundle):
-        """Ensure callbacks for bundles not owned by current dag processor manager are ignored and not deleted."""
-
-        dag_filepath = TEST_DAG_FOLDER / "test_on_failure_callback_dag.py"
-
-        # Create two callbacks: one for the active 'testing' bundle and one for a different bundle
-        matching = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="testing",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="match",
-        )
-        non_matching = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="other-bundle",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="no-match",
-        )
-
-        with create_session() as session:
-            session.add(DbCallbackRequest(callback=matching, priority_weight=100))
-            session.add(DbCallbackRequest(callback=non_matching, priority_weight=200))
-
-        with configure_testing_dag_bundle(dag_filepath):
-            manager = DagFileProcessorManager(max_runs=1)
-            manager._dag_bundles = _get_initialized_bundles()
-
-            with create_session() as session:
-                callbacks = manager._fetch_callbacks_from_db(session=session)
-
-                # Only the matching callback should be returned
-                assert [c.run_id for c in callbacks] == ["match"]
-
-                # The non-matching callback should remain in the DB
-                remaining = session.scalars(select(DbCallbackRequest)).all()
-                assert len(remaining) == 1
-                # Decode remaining request and verify it's for the other bundle
-                remaining_req = remaining[0].get_callback_request()
-                assert remaining_req.bundle_name == "other-bundle"
-
-    @conf_vars(
-        {
-            ("dag_processor", "max_callbacks_per_loop"): "2",
-            ("core", "load_examples"): "False",
-        }
-    )
-    def test_fetch_callbacks_filters_by_bundle_before_limit(self, configure_testing_dag_bundle):
-        dag_filepath = TEST_DAG_FOLDER / "test_on_failure_callback_dag.py"
-
-        matching = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="testing",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="match",
-        )
-        non_matching_1 = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="other-bundle-a",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="no-match-1",
-        )
-        non_matching_2 = DagCallbackRequest(
-            dag_id="test_start_date_scheduling",
-            bundle_name="other-bundle-b",
-            bundle_version=None,
-            filepath="test_on_failure_callback_dag.py",
-            is_failure_callback=True,
-            run_id="no-match-2",
-        )
-
-        with create_session() as session:
-            session.add(DbCallbackRequest(callback=non_matching_1, priority_weight=300))
-            session.add(DbCallbackRequest(callback=non_matching_2, priority_weight=200))
-            session.add(DbCallbackRequest(callback=matching, priority_weight=100))
-
-        with configure_testing_dag_bundle(dag_filepath):
-            manager = DagFileProcessorManager(max_runs=1)
-            manager._dag_bundles = _get_initialized_bundles()
-
-            with create_session() as session:
-                callbacks = manager._fetch_callbacks_from_db(session=session)
-
-                assert [c.run_id for c in callbacks] == ["match"]
-
-                remaining = session.scalars(select(DbCallbackRequest)).all()
-                assert len(remaining) == 2
-                assert {callback.bundle_name for callback in remaining} == {
-                    "other-bundle-a",
-                    "other-bundle-b",
-                }
-
-    @mock.patch.object(LateResolvingBundle, "initialize", autospec=True)
-    def test_callback_executes_after_bundle_initialization_recovers(self, mock_initialize, tmp_path):
-        dag_file = tmp_path / "callback_recovery.py"
-        dag_file.write_text(
-            textwrap.dedent(
-                """
-                from pathlib import Path
-                from airflow.sdk import DAG
-
-                def on_success(context):
-                    Path(__file__).with_suffix(".callback").write_text(context["run_id"])
-
-                dag = DAG("callback_recovery", schedule=None, on_success_callback=on_success)
-                """
-            )
-        )
-        bundle = LateResolvingBundle(name="testing", resolved_path=tmp_path)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = [bundle]
-        request = DagCallbackRequest(
-            dag_id="callback_recovery",
-            run_id="run1",
-            filepath=dag_file.name,
-            bundle_name=bundle.name,
-            bundle_version=None,
-            is_failure_callback=False,
-        )
-        with create_session() as session:
-            session.add(DagBundleModel(name=bundle.name))
-            session.add(DbCallbackRequest(callback=request, priority_weight=1))
-
-        mock_initialize.side_effect = RuntimeError("Bundle unavailable")
-        known_files: dict[str, set[DagFileInfo]] = {}
-        manager._refresh_dag_bundles(known_files)
-        for _ in range(3):
-            assert manager.fetch_callbacks() == []
-        mock_initialize.assert_called_once_with(bundle)
-        assert not manager._force_refresh_bundles
-        with create_session() as session:
-            [pending] = session.scalars(select(DbCallbackRequest)).all()
-            assert pending.get_callback_request() == request
-
-        mock_initialize.side_effect = BaseDagBundle.initialize
-        manager._bundles_last_refreshed = 0
-        manager._refresh_dag_bundles(known_files)
-        assert bundle.is_initialized
-        claimed = manager.fetch_callbacks()
-        assert claimed == [request]
-        manager._add_callbacks_to_queue(claimed)
-
-        [(file_info, callbacks)] = manager._callback_to_execute.items()
-        _parse_file(
-            DagFileParseRequest(
-                file=str(file_info.absolute_path),
-                bundle_path=file_info.bundle_path,
-                bundle_name=file_info.bundle_name,
-                callback_requests=callbacks,
-            ),
-            log=structlog.get_logger(),
-        )
-        assert dag_file.with_suffix(".callback").read_text() == request.run_id
-        assert manager.fetch_callbacks() == []
-        with create_session() as session:
-            assert session.scalars(select(DbCallbackRequest)).all() == []
-
-    @pytest.mark.parametrize("bundle_version", ["", "v1"])
-    def test_fetch_pinned_callbacks_waits_for_bundle_initialization(self, tmp_path, bundle_version):
-        bundle = LateResolvingBundle(name="testing", resolved_path=tmp_path)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = [bundle]
-        request = DagCallbackRequest(
-            dag_id="dag1",
-            run_id="run1",
-            filepath="dag.py",
-            bundle_name=bundle.name,
-            bundle_version=bundle_version,
-        )
-        with create_session() as session:
-            session.add(DbCallbackRequest(callback=request, priority_weight=1))
-
-        assert manager.fetch_callbacks() == []
-        with create_session() as session:
-            [pending] = session.scalars(select(DbCallbackRequest)).all()
-            assert pending.get_callback_request() == request
-
-        bundle.initialize()
-        assert manager.fetch_callbacks() == [request]
-        with create_session() as session:
-            assert session.scalars(select(DbCallbackRequest)).all() == []
-
-    @pytest.mark.parametrize("supports_versioning", [False, True])
     @conf_vars({("dag_processor", "max_callbacks_per_loop"): "1"})
-    def test_fetch_callbacks_filters_uninitialized_bundles_before_limit(
-        self, tmp_path, supports_versioning, caplog
-    ):
-        unavailable = LateResolvingBundle(name="unavailable", resolved_path=tmp_path)
-        unavailable.supports_versioning = supports_versioning
-        ready = MagicMock(spec=BaseDagBundle)
-        ready.name = "ready"
-        ready.supports_versioning = supports_versioning
-        ready.is_initialized = True
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = [unavailable, ready]
-        requests = [
-            DagCallbackRequest(
-                dag_id="dag1",
-                run_id="run1",
-                filepath="dag.py",
-                bundle_name=bundle.name,
-                bundle_version=None,
-            )
-            for bundle in (unavailable, ready)
-        ]
-        with create_session() as session:
-            session.add(DbCallbackRequest(callback=requests[0], priority_weight=100))
-            session.add(DbCallbackRequest(callback=requests[1], priority_weight=1))
-
-        with caplog.at_level(logging.DEBUG):
-            assert manager.fetch_callbacks() == [requests[1]]
-        diagnostic = "Skipping callback fetch for uninitialized bundles: ['unavailable']"
-        assert {"event": diagnostic, "log_level": "debug"} in caplog
-        with create_session() as session:
-            [pending] = session.scalars(select(DbCallbackRequest)).all()
-            assert pending.get_callback_request() == requests[0]
-
-        unavailable.initialize()
-        caplog.clear()
-        with caplog.at_level(logging.DEBUG):
-            assert manager.fetch_callbacks() == [requests[0]]
-        assert not any(
-            entry["event"].startswith("Skipping callback fetch for uninitialized bundles:")
-            for entry in caplog.entries
+    @pytest.mark.parametrize("refresh_state", ["draining", "failed"])
+    def test_live_callbacks_stay_pending_while_a_refresh_blocks_dispatch(self, refresh_state):
+        paused, healthy = (MagicMock(spec=BaseDagBundle) for _ in range(2))
+        for bundle, name in ((paused, "paused"), (healthy, "healthy")):
+            bundle.name = name
+            bundle.supports_versioning = False
+            bundle.is_initialized = True
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+        manager = create_manager(max_runs=1, api_client=client)
+        manager._dag_bundles = [paused, healthy]
+        blocked = (
+            manager._bundles_waiting_for_refresh
+            if refresh_state == "draining"
+            else manager._bundles_needing_refresh
         )
-
-    @pytest.fixture
-    def api_job(self, session):
-        job = Job(job_type="DagProcessorJob", state=JobState.RUNNING, session_id=uuid7())
-        session.add_all([job, DagBundleModel(name="bundle")])
-        session.commit()
-        yield job
-        clear_db_dag_parsing_requests()
-        clear_db_jobs()
-
-    @pytest.mark.parametrize("kind", ["callbacks", "priority"])
-    @pytest.mark.parametrize("retired", [False, True])
-    def test_direct_mode_recovers_retired_api_claims_only(self, session, api_job, tmp_path, kind, retired):
-        if kind == "callbacks":
-            work = DbCallbackRequest(
-                priority_weight=1,
-                callback=DagCallbackRequest(
-                    filepath="a.py", bundle_name="bundle", bundle_version=None, dag_id="dag", run_id="run"
-                ),
-            )
-        else:
-            work = DagPriorityParsingRequest(bundle_name="bundle", relative_fileloc="a.py")
-        work.processor_job_id = api_job.id
-        work.processor_claim_id = uuid7()
-        if retired:
-            api_job.end_date = timezone.utcnow()
-        session.add(work)
-        session.commit()
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = LocalDagBundle(name="bundle", path=tmp_path)
-        bundle.is_initialized = True
-        manager._dag_bundles = [bundle]
-        result = manager.fetch_callbacks() if kind == "callbacks" else manager.claim_priority_files()
-        assert len(result) == int(retired)
-
-    @pytest.mark.backend("postgres", "mysql")
-    def test_direct_priority_claim_skips_request_locked_by_api(self, session, api_job, tmp_path):
-        work = DagPriorityParsingRequest(bundle_name="bundle", relative_fileloc="a.py")
-        session.add(work)
-        session.commit()
-        key, job_id = work.id, api_job.id
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = [LocalDagBundle(name="bundle", path=tmp_path)]
-
-        with create_session() as claim_session, ThreadPoolExecutor(max_workers=1) as pool:
-            claimed = claim_session.scalar(
-                select(DagPriorityParsingRequest).where(DagPriorityParsingRequest.id == key).with_for_update()
-            )
-            claimed.processor_job_id = job_id
-            claimed.processor_claim_id = uuid7()
-            claim_session.flush()
-            direct_claim = pool.submit(manager.claim_priority_files)
-            try:
-                assert direct_claim.result(timeout=10) == []
-            finally:
-                claim_session.commit()
-
-        session.expire_all()
-        assert session.get(DagPriorityParsingRequest, key).processor_job_id == job_id
+        blocked.add(paused.name)
+        client.claim_work.return_value = []
+        manager.fetch_callbacks()
+        client.claim_work.assert_called_once_with("callbacks", [healthy.name], 1)
+        blocked.remove(paused.name)
+        manager._bundle_parse_sources[paused.name] = DagParseSource()
+        manager.fetch_callbacks()
+        assert set(client.claim_work.call_args.args[1]) == {healthy.name, paused.name}
 
     @mock.patch.object(DagFileProcessorManager, "_get_logger_for_dag_file")
     def test_callback_queue(self, mock_get_logger, configure_testing_dag_bundle):
@@ -4789,7 +3179,7 @@ class TestDagFileProcessorManager:
         tmp_path = "/green_eggs/ham"
         with configure_testing_dag_bundle(tmp_path):
             # given
-            manager = DagFileProcessorManager(
+            manager = create_manager(
                 max_runs=1,
                 processor_timeout=365 * 86_400,
             )
@@ -4867,7 +3257,7 @@ class TestDagFileProcessorManager:
                     bundle_name="testing",
                     dag_file_rel_path=str(dag2_path.rel_path),
                     callbacks=[dag2_req1],
-                    callbacks_require_ack=False,
+                    callbacks_require_ack=True,
                     team_name=None,
                     parse_source=DagParseSource.for_callback(None),
                     selector=mock.ANY,
@@ -4883,7 +3273,7 @@ class TestDagFileProcessorManager:
                     bundle_name="testing",
                     dag_file_rel_path=str(dag1_path.rel_path),
                     callbacks=[dag1_req1, dag1_req2],
-                    callbacks_require_ack=False,
+                    callbacks_require_ack=True,
                     team_name=None,
                     parse_source=DagParseSource.for_callback(None),
                     selector=mock.ANY,
@@ -4899,7 +3289,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_prepare_callback_bundle_initializes_versioned_bundle(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = True
         mock_bundle_manager.return_value.get_bundle.return_value = bundle
@@ -4919,7 +3309,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_prepare_callback_bundle_forwards_version_data(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = True
         mock_bundle_manager.return_value.get_bundle.return_value = bundle
@@ -4952,7 +3342,7 @@ class TestDagFileProcessorManager:
     def test_prepare_callback_bundle_reuses_loaded_bundle_for_unversioned_request(
         self, mock_bundle_manager, supports_versioning, is_initialized
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         loaded = MagicMock(spec=BaseDagBundle)
         loaded.name = "testing"
         loaded.supports_versioning = supports_versioning
@@ -4978,7 +3368,7 @@ class TestDagFileProcessorManager:
     def test_prepare_callback_bundle_does_not_retry_uninitialized_bundle(
         self, mock_bundle_manager, supports_versioning
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         loaded = MagicMock(spec=BaseDagBundle)
         loaded.name = "testing"
         loaded.supports_versioning = supports_versioning
@@ -5012,7 +3402,7 @@ class TestDagFileProcessorManager:
     def test_prepare_callback_bundle_skips_unversioned_request_for_unparsed_bundle(
         self, mock_bundle_manager, loaded_bundle_names
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         for name in loaded_bundle_names:
             loaded = MagicMock(spec=BaseDagBundle)
             loaded.name = name
@@ -5035,7 +3425,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager", autospec=True)
     def test_prepare_callback_bundle_keeps_empty_string_version_pinned(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         loaded = MagicMock(spec=BaseDagBundle)
         loaded.name = "testing"
         loaded.supports_versioning = True
@@ -5064,7 +3454,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_prepare_callback_bundle_skips_initialize_for_non_versioning_bundle(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = False
         mock_bundle_manager.return_value.get_bundle.return_value = bundle
@@ -5084,7 +3474,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_prepare_callback_bundle_returns_none_when_unconfigured(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         mock_bundle_manager.return_value.get_bundle.side_effect = ValueError("missing bundle")
 
         request = DagCallbackRequest(
@@ -5101,7 +3491,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_prepare_callback_bundle_returns_none_when_initialize_fails(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = True
         bundle.initialize.side_effect = RuntimeError("clone failed")
@@ -5122,7 +3512,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_add_callback_queues_file_info_on_success(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = True
         bundle.path = Path("/tmp/bundle")
@@ -5149,7 +3539,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_add_callback_skips_when_bundle_init_fails(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock(spec=BaseDagBundle)
         bundle.supports_versioning = True
         bundle.initialize.side_effect = Exception("clone failed")
@@ -5174,7 +3564,7 @@ class TestDagFileProcessorManager:
     def test_add_callback_reuses_loaded_bundle_path_for_unversioned_request(
         self, mock_bundle_manager, tmp_path
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = LateResolvingBundle(name="testing", resolved_path=tmp_path)
         bundle.initialize()
         manager._dag_bundles = [bundle]
@@ -5197,14 +3587,14 @@ class TestDagFileProcessorManager:
         assert file_info in manager._file_queue
 
     def test_render_log_filename_for_file_whose_bundle_is_not_loaded(self, tmp_path):
-        manager = DagFileProcessorManager(max_runs=1, base_log_dir=str(tmp_path))
+        manager = create_manager(max_runs=1, base_log_dir=str(tmp_path))
         dag_file = DagFileInfo(rel_path=Path("file1.py"), bundle_name="testing", bundle_path=tmp_path)
 
         assert manager._render_log_filename(dag_file).endswith("/testing/file1.py.log")
 
     @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
     def test_add_callback_skips_when_bundle_unconfigured(self, mock_bundle_manager):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         mock_bundle_manager.return_value.get_bundle.side_effect = ValueError("missing bundle")
 
         request = DagCallbackRequest(
@@ -5221,262 +3611,45 @@ class TestDagFileProcessorManager:
 
         assert not manager._callback_to_execute
 
-    @mock.patch.object(DagFileProcessorManager, "_fetch_callbacks_from_db", autospec=True)
-    def test_fetch_callbacks_delegates_to_private_method(self, private):
-        manager = DagFileProcessorManager(max_runs=1)
-        expected: list = [mock.sentinel.callback]
-        private.return_value = expected
-
-        assert manager.fetch_callbacks() is expected
-
-        private.assert_called_once_with(manager)
-
-    @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
-    def test_reassign_called_once_at_startup_not_on_refresh(self, mock_bundle_manager):
-        """
-        reassign_dags_with_unconfigured_bundles is called exactly once by
-        sync_bundles, not by _refresh_dag_bundles.
-        """
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = []
-
-        manager.sync_bundles()
-        mock_bundle_manager.return_value.reassign_dags_with_unconfigured_bundles.assert_called_once()
-
-        manager._refresh_dag_bundles(known_files={})
-        mock_bundle_manager.return_value.reassign_dags_with_unconfigured_bundles.assert_called_once()
-
-    @mock.patch("airflow.dag_processing.manager.DagBundlesManager")
-    def test_reassign_failure_during_startup_is_logged_and_swallowed(self, mock_bundle_manager):
-        """A reassignment failure must not crash DFP startup; it is logged and execution continues."""
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._dag_bundles = []
-        manager._log = mock.MagicMock()
-        mock_bundle_manager.return_value.reassign_dags_with_unconfigured_bundles.side_effect = RuntimeError(
-            "boom"
-        )
-
-        manager.sync_bundles()
-
-        manager._log.exception.assert_called_once_with(
-            "Failed to reassign Dags with unconfigured bundles during startup"
-        )
-
-    @conf_vars({("dag_processor", "bundle_refresh_check_interval"): "0"})
-    @pytest.mark.parametrize("bundle_name", ["dags-folder", "custom"])
-    @pytest.mark.parametrize("relocate_bundle", [False, True], ids=["same-directory", "moved-directory"])
-    def test_removed_legacy_dags_are_deactivated_after_bundle_name_backfill(
-        self, session, tmp_path, configure_dag_bundles, bundle_name, relocate_bundle
-    ):
-        """Removed 2.x files become stale after 0082 assigns a non-null bundle name."""
-        old_folder = tmp_path / "old_dags"
-        old_folder.mkdir()
-        bundle_folder = tmp_path / "new_dags" if relocate_bundle else old_folder
-        bundle_folder.mkdir(exist_ok=True)
-        removed_file = old_folder / "removed.py"
-        removed_file.write_text("from airflow.sdk import DAG\n")
-        present_file = bundle_folder / "present.py"
-        present_file.write_text("from airflow.sdk import DAG\n")
-        removed_file.unlink()
-
-        session.add(DagBundleModel(name="dags-folder"))
-        session.flush()
-        # 0082 backfills bundle_name; these rows have never been parsed in 3.x.
-        session.add_all(
-            [
-                DagModel(
-                    dag_id=dag_id,
-                    bundle_name="dags-folder",
-                    fileloc=str(file),
-                    relative_fileloc=None,
-                    last_parsed_time=DEFAULT_DATE,
-                    is_stale=False,
-                )
-                for dag_id, file in [("removed_legacy", removed_file), ("present_legacy", present_file)]
-            ]
-        )
-        session.commit()
-        assert session.scalar(select(DagVersion.id).limit(1)) is None
-
-        with configure_dag_bundles({bundle_name: bundle_folder}):
-            manager = DagFileProcessorManager(max_runs=1)
-            manager.prepare_bundles()
-            session.expire_all()
-            removed = session.get(DagModel, "removed_legacy")
-            assert removed.bundle_name == ("dags-folder" if relocate_bundle else bundle_name)
-            assert removed.relative_fileloc == (None if relocate_bundle else "removed.py")
-            assert not removed.is_stale
-
-            known_files = {}
-            manager._refresh_dag_bundles(known_files)
-            cleanup_processor_metadata()
-
-        session.expire_all()
-        assert {file.rel_path for file in known_files[bundle_name]} == {Path("present.py")}
-        assert session.get(DagModel, "removed_legacy").is_stale
-        present = session.get(DagModel, "present_legacy")
-        assert not present.is_stale
-        assert present.bundle_name == bundle_name
-        assert present.relative_fileloc == "present.py"
-        assert session.get(DagBundleModel, bundle_name).active
-        assert session.scalar(select(DagVersion.id).limit(1)) is None
-
-    @pytest.mark.parametrize(
-        "apply_patch",
-        [False, True],
-        ids=["without_patch", "with_patch"],
-    )
-    def test_sync_bundles_repairs_legacy_bundle_before_parsing_loop(
-        self, apply_patch, session, tmp_path, configure_dag_bundles
-    ):
-        """DFP initial setup alone re-homes a 2.x->3.x legacy Dag to its configured bundle.
-
-        Window right after ``airflow db migrate`` but before the parsing loop: the ``0082``
-        migration left the row with ``bundle_name='dags-folder'`` and NULL ``relative_fileloc``,
-        and ``0047`` emptied ``serialized_dag``/``dag_version`` (so the Dag is unserialized and
-        ``get_bundle`` -- what the worker calls at run time -- is the probe, not the REST trigger).
-        ``sync_bundles()`` runs ``sync_bundles_to_db`` and, on the patched build,
-        ``reassign_dags_with_unconfigured_bundles``; without it (reassign mocked off) the row stays
-        on the unconfigured ``dags-folder`` and ``get_bundle`` raises. See
-        https://github.com/apache/airflow/issues/63323.
-        """
-        dags_folder = tmp_path / "dags"
-        dags_folder.mkdir()
-        legacy_file = dags_folder / "af2_upgrade_af3_dag.py"
-        legacy_file.write_text("# 2.x dag")
-
-        # State right after the 0082 migration: the ``dags-folder`` row exists in dag_bundle but the
-        # operator's bundle is not registered yet (sync_bundles_to_db does that below), and
-        # serialized_dag/dag_version are empty (0047 wiped them; setup_method clears them too).
-        legacy_default_bundle = DagBundleModel(name="dags-folder")
-        legacy_default_bundle.active = True
-        session.add(legacy_default_bundle)
-        session.flush()
-        legacy_dag = DagModel(
-            dag_id="legacy_dag",
-            bundle_name="dags-folder",
-            fileloc=str(legacy_file),
-        )
-        legacy_dag.relative_fileloc = None
-        session.add(legacy_dag)
-        session.commit()
-
-        bundle_name = "upgrade_test_dag_bundle"
-        with configure_dag_bundles({bundle_name: dags_folder}):
-            manager = DagFileProcessorManager(max_runs=1)
-            if apply_patch:
-                manager.sync_bundles()
-            else:
-                # Pre-patch sync_bundles ran sync_bundles_to_db only; mocking reassign to a no-op
-                # reproduces that build without forking the source under test.
-                with mock.patch.object(
-                    DagBundlesManager,
-                    "reassign_dags_with_unconfigured_bundles",
-                    return_value=0,
-                ):
-                    manager.sync_bundles()
-
-            session.expire_all()
-            refreshed = session.get(DagModel, "legacy_dag")
-
-            if apply_patch:
-                assert refreshed.bundle_name == bundle_name
-                assert refreshed.relative_fileloc == "af2_upgrade_af3_dag.py"
-                # The worker can now resolve the bundle: the symptom is gone.
-                assert DagBundlesManager().get_bundle(bundle_name).name == bundle_name
-            else:
-                assert refreshed.bundle_name == "dags-folder"
-                assert refreshed.relative_fileloc is None
-                # The worker would hit the original incident at run time.
-                with pytest.raises(
-                    ValueError,
-                    match=re.escape("Requested bundle 'dags-folder' is not configured."),
-                ):
-                    DagBundlesManager().get_bundle(refreshed.bundle_name)
-
-    def test_dag_with_assets(self, session, configure_testing_dag_bundle):
-        """'Integration' test to ensure that the assets get parsed and stored correctly for parsed dags."""
-        test_dag_path = str(TEST_DAG_FOLDER / "test_assets.py")
-
-        with configure_testing_dag_bundle(test_dag_path):
-            manager = DagFileProcessorManager(
-                max_runs=1,
-                processor_timeout=365 * 86_400,
-            )
+    def test_publishes_dag_task_outlet_assets(self, configure_testing_dag_bundle, tmp_path):
+        (tmp_path / "test_assets.py").write_text((TEST_DAG_FOLDER / "test_assets.py").read_text())
+        with configure_testing_dag_bundle(tmp_path):
+            manager = create_manager(max_runs=1)
             manager.run()
-
-        dag_model = session.get(DagModel, ("dag_with_skip_task"))
-        assert dag_model.task_outlet_asset_references == [
-            TaskOutletAssetReference(asset_id=mock.ANY, dag_id="dag_with_skip_task", task_id="skip_task")
-        ]
+        body = manager.api_client.publish_parse_result.call_args.args[0]
+        dag = next(
+            document["dag"]
+            for document in body.serialized_dags
+            if document["dag"]["dag_id"] == "dag_with_skip_task"
+        )
+        task = next(task["__var"] for task in dag["tasks"] if task["__var"]["task_id"] == "skip_task")
+        [outlet] = task["outlets"]
+        assert outlet["__var"]["uri"] == "s3://dag_with_skip_task/output_1.txt"
 
     def test_bundles_are_refreshed(self):
-        """
-        Ensure bundles are refreshed by the manager, when necessary.
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=0)
+        frequent = self._make_refresh_bundle()
+        frequent.name = "frequent"
+        versioned = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
+        versioned.name = "versioned"
+        versioned.refresh_interval = 300
+        manager._dag_bundles = [frequent, versioned]
+        known_files = {}
 
-        - always refresh all bundles when starting the manager
-        - refresh if the bundle hasn't been refreshed in the refresh_interval
-        - when the latest_version in the db doesn't match the version this manager knows about
-        """
-        config = [
-            {
-                "name": "bundleone",
-                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-                "kwargs": {"path": "/dev/null", "refresh_interval": 0},
-            },
-            {
-                "name": "bundletwo",
-                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-                "kwargs": {"path": "/dev/null", "refresh_interval": 300},
-            },
+        manager._refresh_dag_bundles(known_files)
+        manager._refresh_dag_bundles(known_files)
+        assert frequent.refresh.call_count == 2
+        versioned.refresh.assert_called_once()
+
+        # Another processor published a different bundle version inside the refresh interval.
+        catalog = manager.api_client.get_bundles()
+        manager.api_client.get_bundles.side_effect = None
+        manager.api_client.get_bundles.return_value = [
+            state.model_copy(update={"version": "v2"}) if state.name == versioned.name else state
+            for state in catalog
         ]
-
-        bundleone = MagicMock()
-        bundleone.name = "bundleone"
-        bundleone.path = Path("/dev/null")
-        bundleone.refresh_interval = 0
-        bundleone.get_current_version.return_value = None
-        bundletwo = MagicMock()
-        bundletwo.name = "bundletwo"
-        bundletwo.path = Path("/dev/null")
-        bundletwo.refresh_interval = 300
-        bundletwo.get_current_version.return_value = None
-
-        with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(config)}):
-            DagBundlesManager().sync_bundles_to_db()
-            with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
-                mock_bundle_manager.return_value._bundle_config = {"bundleone": None, "bundletwo": None}
-                mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [bundleone, bundletwo]
-
-                # We should refresh bundleone twice, but bundletwo only once - it has a long refresh_interval
-                manager = DagFileProcessorManager(max_runs=2)
-                manager.run()
-                assert bundleone.refresh.call_count == 2
-                bundletwo.refresh.assert_called_once()
-
-                # Now, we should refresh both bundles, regardless of the refresh_interval
-                # as we are starting up a fresh manager
-                bundleone.reset_mock()
-                bundletwo.reset_mock()
-                manager = DagFileProcessorManager(max_runs=2)
-                manager.run()
-                assert bundleone.refresh.call_count == 2
-                bundletwo.refresh.assert_called_once()
-
-                # however, if the version doesn't match, we should still refresh
-                bundletwo.reset_mock()
-
-                def _update_bundletwo_version():
-                    # We will update the bundle version in the db, so the next manager loop
-                    # will believe another processor had seen a new version
-                    with create_session() as session:
-                        bundletwo_model = session.get(DagBundleModel, "bundletwo")
-                        bundletwo_model.version = "123"
-
-                bundletwo.refresh.side_effect = _update_bundletwo_version
-                manager = DagFileProcessorManager(max_runs=2)
-                manager.run()
-                assert bundletwo.refresh.call_count == 2
+        manager._refresh_dag_bundles(known_files)
+        assert versioned.refresh.call_count == 2
 
     def test_bundle_refresh_check_interval(self):
         """Ensure dag processor doesn't refresh bundles every loop."""
@@ -5500,8 +3673,7 @@ class TestDagFileProcessorManager:
                 ("dag_processor", "bundle_refresh_check_interval"): "10",
             }
         ):
-            DagBundlesManager().sync_bundles_to_db()
-            manager = DagFileProcessorManager(max_runs=2)
+            manager = create_manager(max_runs=2)
             manager._dag_bundles = [bundleone]
             manager._refresh_dag_bundles({})
             assert bundleone.refresh.call_count == 1
@@ -5509,25 +3681,21 @@ class TestDagFileProcessorManager:
             assert bundleone.refresh.call_count == 1  # didn't fresh the second time
 
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True, return_value=10)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True, return_value=None)
-    def test_first_bundle_check_is_due_before_one_interval_has_passed_since_boot(self, get_state, monotonic):
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=60)
+    def test_first_bundle_check_is_due_before_one_interval_has_passed_since_boot(self, monotonic):
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=60)
         manager._dag_bundles = [self._make_refresh_bundle()]
 
         manager._refresh_dag_bundles({})
 
-        get_state.assert_called_once_with(manager, "mock_bundle")
+        manager.api_client.get_bundles.assert_called_once_with()
         assert manager._bundles_last_refreshed == 10
 
     @pytest.mark.parametrize("urgent_reason", ["waiting", "forced"])
     @time_machine.travel(DEFAULT_DATE, tick=False)
     @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True)
-    def test_urgent_bundle_checks_preserve_the_periodic_check_schedule(
-        self, get_state, monotonic, urgent_reason
-    ):
+    def test_urgent_bundle_checks_preserve_the_periodic_check_schedule(self, monotonic, urgent_reason):
         monotonic.return_value = 100
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=10)
+        manager = create_manager(max_runs=1, bundle_refresh_check_interval=10)
         urgent = self._make_refresh_bundle()
         urgent.name = "urgent"
         regular = self._make_refresh_bundle()
@@ -5537,13 +3705,19 @@ class TestDagFileProcessorManager:
             bundle.refresh_interval = 300
             manager._bundle_versions[bundle.name] = None
             manager._bundle_parse_sources[bundle.name] = DagParseSource()
+        manager.api_client.get_bundles.side_effect = None
+        manager.api_client.get_bundles.return_value = [
+            DagBundleStateResponse(
+                name=b.name, last_refreshed=DEFAULT_DATE, version=None, revision=None, team_name=None
+            )
+            for b in manager._dag_bundles
+        ]
         active = DagFileInfo(bundle_name=urgent.name, rel_path=Path("active.py"))
         manager._processors[active] = self.mock_processor()[0]
-        get_state.return_value = BundleState(last_refreshed=DEFAULT_DATE, version=None)
 
         manager._refresh_dag_bundles({})
 
-        assert get_state.call_args_list == [mock.call(manager, "urgent"), mock.call(manager, "regular")]
+        assert manager.api_client.use_bundle.call_args_list == [mock.call("urgent"), mock.call("regular")]
         assert manager._bundles_last_refreshed == 100
         if urgent_reason == "waiting":
             manager._bundles_waiting_for_refresh.add(urgent.name)
@@ -5552,16 +3726,16 @@ class TestDagFileProcessorManager:
 
         for now in (101, 102):
             monotonic.return_value = now
-            get_state.reset_mock()
+            manager.api_client.use_bundle.reset_mock()
             manager._refresh_dag_bundles({})
-            get_state.assert_called_once_with(manager, "urgent")
+            manager.api_client.use_bundle.assert_called_once_with("urgent")
             assert manager._bundles_last_refreshed == 100
 
         monotonic.return_value = 110
-        get_state.reset_mock()
+        manager.api_client.use_bundle.reset_mock()
         manager._refresh_dag_bundles({})
 
-        assert get_state.call_args_list == [mock.call(manager, "urgent"), mock.call(manager, "regular")]
+        assert manager.api_client.use_bundle.call_args_list == [mock.call("urgent"), mock.call("regular")]
         assert manager._bundles_last_refreshed == 110
         urgent.refresh.assert_not_called()
         regular.refresh.assert_not_called()
@@ -5590,7 +3764,7 @@ class TestDagFileProcessorManager:
         force_refresh,
         expected,
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = MagicMock()
         bundle.name = "bundleone"
         bundle.refresh_interval = 300
@@ -5629,8 +3803,7 @@ class TestDagFileProcessorManager:
                 ("dag_processor", "bundle_refresh_check_interval"): "10",
             }
         ):
-            DagBundlesManager().sync_bundles_to_db()
-            manager = DagFileProcessorManager(max_runs=2)
+            manager = create_manager(max_runs=2)
             manager._dag_bundles = [bundleone]
             manager._refresh_dag_bundles({})
             assert bundleone.refresh.call_count == 1
@@ -5638,7 +3811,7 @@ class TestDagFileProcessorManager:
             manager._refresh_dag_bundles({})
             assert bundleone.refresh.call_count == 2  # forced refresh
 
-    def test_bundles_versions_are_stored(self, session):
+    def test_bundles_versions_are_stored(self):
         config = [
             {
                 "name": "bundleone",
@@ -5655,16 +3828,14 @@ class TestDagFileProcessorManager:
         mybundle.get_current_version.return_value = "123"
 
         with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(config)}):
-            DagBundlesManager().sync_bundles_to_db()
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [mybundle]
-                manager = DagFileProcessorManager(max_runs=1)
+                manager = create_manager(max_runs=1)
                 manager.run()
 
-        with create_session() as session:
-            model = session.get(DagBundleModel, "bundleone")
-            assert model.version == "123"
+        name, body = manager.api_client.publish_inventory.call_args.args
+        assert (name, body.version) == ("bundleone", "123")
 
     def test_non_versioned_bundle_get_version_not_called(self):
         config = [
@@ -5682,11 +3853,10 @@ class TestDagFileProcessorManager:
         bundleone.path = Path("/dev/null")
 
         with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(config)}):
-            DagBundlesManager().sync_bundles_to_db()
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [bundleone]
-                manager = DagFileProcessorManager(max_runs=1)
+                manager = create_manager(max_runs=1)
                 manager.run()
 
         bundleone.refresh.assert_called_once()
@@ -5710,11 +3880,10 @@ class TestDagFileProcessorManager:
         bundleone.path = Path("/dev/null")
 
         with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(config)}):
-            DagBundlesManager().sync_bundles_to_db()
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [bundleone]
-                manager = DagFileProcessorManager(max_runs=1)
+                manager = create_manager(max_runs=1)
                 manager.run()  # run it once to warm up
 
                 # now run it again so we can check we only call get_current_version once
@@ -5735,21 +3904,14 @@ class TestDagFileProcessorManager:
     def test_bundle_names_to_parse(self, bundle_names, expected, configure_dag_bundles):
         config = {f"bundle{i}": os.devnull for i in range(1, 4)}
         with configure_dag_bundles(config):
-            manager = DagFileProcessorManager(max_runs=1, bundle_names_to_parse=bundle_names)
+            manager = create_manager(max_runs=1, bundle_names_to_parse=bundle_names)
             manager._run_parsing_loop = MagicMock()
             manager.run()
 
         bundle_names_being_parsed = {b.name for b in manager._dag_bundles}
         assert bundle_names_being_parsed == expected
 
-    @pytest.mark.parametrize(
-        ("api_mode", "bundle_names_to_parse"),
-        [
-            pytest.param(False, ["ready", "broken"], id="database-explicit"),
-            pytest.param(True, ["ready", "broken"], id="api-explicit"),
-            pytest.param(True, None, id="api-all-configured"),
-        ],
-    )
+    @pytest.mark.parametrize("bundle_names_to_parse", [["ready", "broken"], None])
     @conf_vars(
         {
             ("core", "load_examples"): "False",
@@ -5769,19 +3931,23 @@ class TestDagFileProcessorManager:
             ),
         }
     )
-    def test_api_mode_requires_requested_bundles_to_load(self, api_mode, bundle_names_to_parse):
-        client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
+    def test_explicitly_requested_bundle_must_load(self, bundle_names_to_parse):
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         manager = create_manager(max_runs=1, bundle_names_to_parse=bundle_names_to_parse, api_client=client)
-
-        if api_mode:
-            with pytest.raises(DagBundleLoadError, match="^Could not load requested Dag bundles: broken$"):
-                manager.load_dag_bundles()
-        else:
+        with pytest.raises(DagBundleLoadError, match="^Could not load requested Dag bundles: broken$"):
             manager.load_dag_bundles()
-            assert [bundle.name for bundle in manager._dag_bundles] == ["ready"]
 
+    @pytest.fixture
+    def clean_bundle_teams(self):
+        clear_db_dag_bundles()
+        clear_db_teams()
+        yield
+        clear_db_dag_bundles()
+        clear_db_teams()
+
+    @pytest.mark.db_test
     @conf_vars({("core", "multi_team"): "true"})
-    def test_bundles_with_team(self, session):
+    def test_bundles_with_team(self, session, clean_bundle_teams):
         team1_name = "test_team1"
         team2_name = "test_team2"
 
@@ -5848,7 +4014,7 @@ class TestDagFileProcessorManager:
         self, mock_process_start, configure_testing_dag_bundle
     ):
         with configure_testing_dag_bundle("/tmp"):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager._dag_bundles = list(DagBundlesManager().get_all_dag_bundles())
 
         # Setup test data
@@ -5870,7 +4036,7 @@ class TestDagFileProcessorManager:
     def test_stats_initialize_called_on_run(self, stats_init_mock, tmp_path, configure_testing_dag_bundle):
         """Test that stats.initialize() is called when DagFileProcessorManager.run() is executed."""
         with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             manager.run()
 
         # Verify stats.initialize was called with the expected configuration parameters
@@ -5881,7 +4047,7 @@ class TestDagFileProcessorManager:
     def test_run_invokes_before_and_after_hooks(self, tmp_path, configure_testing_dag_bundle):
         """`run()` should call `before_run` then `after_run`, even if the loop raises."""
         with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             calls: list[str] = []
             with (
                 mock.patch.object(manager, "before_run", side_effect=lambda: calls.append("before")),
@@ -5898,7 +4064,7 @@ class TestDagFileProcessorManager:
     def test_after_run_runs_when_parsing_loop_raises(self, tmp_path, configure_testing_dag_bundle):
         """`after_run` must execute even when the parsing loop raises."""
         with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             with (
                 mock.patch.object(manager, "before_run"),
                 mock.patch.object(manager, "after_run") as after_run_mock,
@@ -5908,154 +4074,17 @@ class TestDagFileProcessorManager:
                 manager.run()
             after_run_mock.assert_called_once_with()
 
-    def test_prepare_server_process_context_can_be_skipped(self, tmp_path, configure_testing_dag_bundle):
-        """API-backed subclasses can skip server-context setup without losing selector/stats init."""
-        with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
-            with mock.patch.object(manager, "prepare_server_process_context") as server_ctx_mock:
-                manager.run()
-            server_ctx_mock.assert_called_once_with()
-            assert manager.selector is not None
-
     def test_prepare_bundles_can_be_overridden_without_sync(self, tmp_path, configure_testing_dag_bundle):
         """Subclasses can override `prepare_bundles` to skip `sync_bundles` (AIP-92 seam)."""
         with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=1)
+            manager = create_manager(max_runs=1)
             with (
-                mock.patch.object(manager, "sync_bundles") as sync_mock,
+                mock.patch.object(manager, "validate_bundle_catalog") as sync_mock,
                 mock.patch.object(manager, "prepare_bundles", side_effect=manager.load_dag_bundles),
             ):
                 manager.run()
             sync_mock.assert_not_called()
             assert [b.name for b in manager._dag_bundles] == ["testing"]
-
-    @mock.patch("airflow.dag_processing.manager.stats.gauge")
-    def test_stats_total_parse_time(self, statsd_gauge_mock, tmp_path, configure_testing_dag_bundle):
-        key = "dag_processing.total_parse_time"
-        gauge_values = defaultdict(list)
-        statsd_gauge_mock.side_effect = lambda name, value: gauge_values[name].append(value)
-
-        dag_path = tmp_path / "temp_dag.py"
-        dag_code = textwrap.dedent(
-            """
-            from airflow import DAG
-            dag = DAG(dag_id='temp_dag')
-            """
-        )
-        dag_path.write_text(dag_code)
-
-        with configure_testing_dag_bundle(tmp_path):
-            manager = DagFileProcessorManager(max_runs=0)
-
-            for _ in range(3):
-                manager.max_runs += 1
-                manager.run()
-
-                assert key in gauge_values
-                assert len(gauge_values[key]) == 1
-                assert gauge_values[key][0] >= 1e-4
-
-                dag_path.touch()  # make the loop run faster
-                gauge_values.clear()
-
-    # --- get_bundle_state / update_bundle_state ---
-
-    def test_get_bundle_state_returns_none_for_missing_bundle(self):
-        manager = DagFileProcessorManager(max_runs=1)
-        assert manager.get_bundle_state("nonexistent_bundle") is None
-
-    def test_get_bundle_state_returns_correct_state(self, session):
-        bundle_name = "test_state_bundle"
-        refreshed_at = timezone.datetime(2024, 1, 15, 12, 0, 0)
-        model = DagBundleModel(name=bundle_name, version="v1")
-        model.last_refreshed = refreshed_at
-        session.add(model)
-        session.commit()
-
-        manager = DagFileProcessorManager(max_runs=1)
-        state = manager.get_bundle_state(bundle_name)
-
-        assert state == BundleState(last_refreshed=refreshed_at, version="v1")
-
-    def test_get_bundle_state_reads_latest_database_values(self, session):
-        bundle_name = "test_fresh_state_bundle"
-        initial_refreshed_at = timezone.datetime(2024, 1, 15, 12, 0, 0)
-        refreshed_at = timezone.datetime(2024, 1, 16, 12, 0, 0)
-        model = DagBundleModel(name=bundle_name, version="old")
-        model.last_refreshed = initial_refreshed_at
-        session.add(model)
-        session.commit()
-
-        manager = DagFileProcessorManager(max_runs=1)
-        state = manager.get_bundle_state(bundle_name, session=session)
-
-        assert state == BundleState(last_refreshed=initial_refreshed_at, version="old")
-
-        with create_session(scoped=False) as update_session:
-            update_model = update_session.get(DagBundleModel, bundle_name)
-            assert update_model is not None
-            update_model.last_refreshed = refreshed_at
-            update_model.version = "fresh"
-
-        # End the read transaction started by the first get_bundle_state() call so we don't keep
-        # reading a stale snapshot on backends like SQLite.
-        session.commit()
-
-        state = manager.get_bundle_state(bundle_name, session=session)
-
-        assert state == BundleState(last_refreshed=refreshed_at, version="fresh")
-
-    def test_get_bundle_state_null_fields(self, session):
-        bundle_name = "test_null_state_bundle"
-        session.add(DagBundleModel(name=bundle_name))
-        session.commit()
-
-        manager = DagFileProcessorManager(max_runs=1)
-        state = manager.get_bundle_state(bundle_name)
-
-        assert state == BundleState(last_refreshed=None, version=None)
-
-    def test_update_bundle_state_sets_last_refreshed(self, session):
-        bundle_name = "test_update_bundle"
-        session.add(DagBundleModel(name=bundle_name))
-        session.commit()
-
-        refreshed_at = timezone.datetime(2024, 6, 1, 8, 0, 0)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.update_bundle_state(bundle_name, last_refreshed=refreshed_at, version=None)
-
-        session.expire_all()
-        model = session.get(DagBundleModel, bundle_name)
-        assert model.last_refreshed == refreshed_at
-        assert model.version is None
-
-    def test_update_bundle_state_sets_version(self, session):
-        bundle_name = "test_update_version_bundle"
-        session.add(DagBundleModel(name=bundle_name))
-        session.commit()
-
-        refreshed_at = timezone.datetime(2024, 6, 1, 8, 0, 0)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.update_bundle_state(bundle_name, last_refreshed=refreshed_at, version="abc123")
-
-        session.expire_all()
-        model = session.get(DagBundleModel, bundle_name)
-        assert model.last_refreshed == refreshed_at
-        assert model.version == "abc123"
-
-    def test_update_bundle_state_does_not_overwrite_version_when_none(self, session):
-        bundle_name = "test_preserve_version_bundle"
-        session.add(DagBundleModel(name=bundle_name, version="keep_me"))
-        session.commit()
-
-        refreshed_at = timezone.datetime(2024, 6, 1, 8, 0, 0)
-        manager = DagFileProcessorManager(max_runs=1)
-        manager.update_bundle_state(bundle_name, last_refreshed=refreshed_at, version=None)
-
-        session.expire_all()
-        model = session.get(DagBundleModel, bundle_name)
-        assert model.last_refreshed == refreshed_at
-        assert model.version == "keep_me"
 
     def _make_refresh_bundle(self, *, supports_versioning=False, current_version=None):
         bundle = MagicMock(spec=BaseDagBundle)
@@ -6072,8 +4101,6 @@ class TestDagFileProcessorManager:
         """Refresh bundles with mocked state and return the get/update mocks for assertions."""
         manager._dag_bundles = bundles
         manager._force_refresh_bundles = {bundle.name for bundle in bundles} if force else set()
-        mock_get = mock.patch.object(manager, "get_bundle_state", autospec=True, return_value=initial_state)
-        mock_update = mock.patch.object(manager, "update_bundle_state", autospec=True)
         get_catalog = mock.create_autospec(DagProcessorAPIClient, instance=True).get_bundles
         get_catalog.return_value = [
             DagBundleStateResponse(
@@ -6085,15 +4112,8 @@ class TestDagFileProcessorManager:
             )
             for bundle in bundles
         ]
-        mock_catalog = (
-            mock.patch.object(manager.api_client, "get_bundles", new=get_catalog)
-            if manager.api_client is not None
-            else nullcontext()
-        )
         with (
-            mock_catalog,
-            mock_get as patched_get,
-            mock_update as patched_update,
+            mock.patch.object(manager.api_client, "get_bundles", new=get_catalog),
             mock.patch.object(
                 manager,
                 "_find_files_in_bundle",
@@ -6101,103 +4121,21 @@ class TestDagFileProcessorManager:
                 return_value=DagBundleDiscoveryResult(files=set(), failed_sources=frozenset()),
                 side_effect=find_files,
             ),
-            mock.patch.object(manager, "deactivate_deleted_dags", autospec=True),
-            mock.patch.object(manager, "clear_orphaned_import_errors", autospec=True),
             mock.patch.object(manager, "handle_removed_files", autospec=True),
             mock.patch.object(manager, "_resort_file_queue", autospec=True),
             mock.patch.object(manager, "_add_new_files_to_queue", autospec=True),
         ):
             manager._refresh_dag_bundles({})
-        return patched_get, patched_update
-
-    def test_refresh_dag_bundles_non_versioned_calls_update_bundle_state(self):
-        """Non-versioned bundle: update_bundle_state called with version=None."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle(supports_versioning=False)
-
-        mock_get, mock_update = self._refresh_with_mocked_state(
-            manager, [bundle], BundleState(last_refreshed=None, version=None)
-        )
-
-        mock_get.assert_called_once_with("mock_bundle")
-        mock_update.assert_called_once_with("mock_bundle", last_refreshed=mock.ANY, version=None)
-        assert manager._bundle_versions["mock_bundle"] is None
+        return get_catalog, manager.api_client.publish_inventory
 
     def test_refresh_dag_bundles_clears_team_name_cache(self):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._bundle_name_to_team_name = {"stale_bundle": "old_team"}
         bundle = self._make_refresh_bundle(supports_versioning=False)
 
         self._refresh_with_mocked_state(manager, [bundle], BundleState(last_refreshed=None, version=None))
 
-        assert manager._bundle_name_to_team_name == {}
-
-    def test_refresh_dag_bundles_versioned_version_changed_calls_update_bundle_state(self):
-        """Versioned bundle with new version: update_bundle_state called with the new version."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
-        # Pre-populate _bundle_versions so previously_seen=True and current DB version differs
-        manager._bundle_versions["mock_bundle"] = "v1"
-
-        mock_get, mock_update = self._refresh_with_mocked_state(
-            manager, [bundle], BundleState(last_refreshed=None, version="v1")
-        )
-
-        mock_get.assert_called_once_with("mock_bundle")
-        mock_update.assert_called_once_with("mock_bundle", last_refreshed=mock.ANY, version="v2")
-        assert manager._bundle_versions["mock_bundle"] == "v2"
-
-    def test_refresh_dag_bundles_versioned_version_unchanged_calls_update_bundle_state(self):
-        """Versioned bundle with unchanged version: update_bundle_state called with version=None."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
-        # Pre-populate _bundle_versions so previously_seen=True and version matches
-        manager._bundle_versions["mock_bundle"] = "v1"
-
-        mock_get, mock_update = self._refresh_with_mocked_state(
-            manager, [bundle], BundleState(last_refreshed=None, version="v1")
-        )
-
-        mock_get.assert_called_once_with("mock_bundle")
-        # version=None because version did not change — last_refreshed still updated
-        mock_update.assert_called_once_with("mock_bundle", last_refreshed=mock.ANY, version=None)
-        # _bundle_versions NOT updated for unchanged-version early-continue path
-        assert manager._bundle_versions["mock_bundle"] == "v1"
-
-    def test_refresh_dag_bundles_versioned_version_unchanged_persist_failure(self):
-        """Short-circuit path: if update_bundle_state raises, the bundle is skipped without
-        populating known_files (version didn't change, so no file scanning needed)."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
-        manager._bundle_versions["mock_bundle"] = "v1"
-        manager._dag_bundles = [bundle]
-        manager._force_refresh_bundles = set()
-
-        known_files: dict[str, set[DagFileInfo]] = {}
-        with (
-            mock.patch.object(
-                manager, "get_bundle_state", return_value=BundleState(last_refreshed=None, version="v1")
-            ),
-            mock.patch.object(manager, "update_bundle_state", side_effect=Exception("DB error")),
-            mock.patch.object(
-                manager,
-                "_find_files_in_bundle",
-                return_value=DagBundleDiscoveryResult(files=set(), failed_sources=frozenset()),
-            ) as mock_find,
-            mock.patch.object(manager, "deactivate_deleted_dags"),
-            mock.patch.object(manager, "clear_orphaned_import_errors"),
-            mock.patch.object(manager, "handle_removed_files"),
-            mock.patch.object(manager, "_resort_file_queue"),
-            mock.patch.object(manager, "_add_new_files_to_queue"),
-        ):
-            manager._refresh_dag_bundles(known_files)
-
-        bundle.refresh.assert_called_once()
-        # Short-circuit continues to next bundle — no file scanning
-        mock_find.assert_not_called()
-        assert "mock_bundle" not in known_files
-        # _bundle_versions unchanged
-        assert manager._bundle_versions["mock_bundle"] == "v1"
+        assert manager._bundle_name_to_team_name == {"mock_bundle": None}
 
     def test_refresh_dag_bundles_versioned_first_seen_skips_short_circuit(self):
         """Versioned bundle seen for the first time: short-circuit is skipped even if versions match.
@@ -6205,7 +4143,7 @@ class TestDagFileProcessorManager:
         previously_seen=False means ``previously_seen and ...`` is False, so the bundle always
         goes through the full update path on first encounter regardless of version equality.
         """
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         # current_version matches what's already in the DB state
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         # _bundle_versions is empty → previously_seen=False
@@ -6214,28 +4152,17 @@ class TestDagFileProcessorManager:
             manager, [bundle], BundleState(last_refreshed=None, version="v1")
         )
 
-        mock_get.assert_called_once_with("mock_bundle")
+        mock_get.assert_called_once_with()
         # full update called with the actual version, not short-circuited to version=None
-        mock_update.assert_called_once_with("mock_bundle", last_refreshed=mock.ANY, version="v1")
+        assert mock_update.call_args.args[1].version == "v1"
         assert manager._bundle_versions["mock_bundle"] == "v1"
-
-    def test_refresh_dag_bundles_get_bundle_state_failure_skips_bundle(self):
-        """A failure in get_bundle_state() logs and skips the bundle without aborting the loop."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle()
-        manager._dag_bundles = [bundle]
-
-        with mock.patch.object(manager, "get_bundle_state", side_effect=Exception("API error")):
-            manager._refresh_dag_bundles({})
-
-        bundle.refresh.assert_not_called()
 
     def test_refresh_dag_bundles_initialize_non_airflow_exception_skips_bundle(self):
         """
         A bundle whose initialize() raises a non AirflowException must be skipped, not
         left to propagate and abort refresh for every other bundle.
         """
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         failing_bundle = self._make_refresh_bundle()
         failing_bundle.name = "failing_bundle"
         failing_bundle.is_initialized = False
@@ -6251,135 +4178,33 @@ class TestDagFileProcessorManager:
 
         healthy_bundle.refresh.assert_called_once()
 
-    def test_refresh_dag_bundles_update_bundle_state_failure_still_scans_files(self):
-        """A failure in update_bundle_state() logs but does not skip file scanning.
-
-        The bundle was already refreshed, so known_files must still be populated to prevent
-        the end-of-method cleanup from treating the bundle's files as removed.
-        """
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle()
-        manager._dag_bundles = [bundle]
-
-        known_files: dict[str, set[DagFileInfo]] = {}
-        with (
-            mock.patch.object(
-                manager, "get_bundle_state", return_value=BundleState(last_refreshed=None, version=None)
-            ),
-            mock.patch.object(manager, "update_bundle_state", side_effect=Exception("API error")),
-            mock.patch.object(
-                manager,
-                "_find_files_in_bundle",
-                return_value=DagBundleDiscoveryResult(files=set(), failed_sources=frozenset()),
-            ),
-            mock.patch.object(manager, "deactivate_deleted_dags"),
-            mock.patch.object(manager, "clear_orphaned_import_errors"),
-            mock.patch.object(manager, "handle_removed_files"),
-            mock.patch.object(manager, "_resort_file_queue"),
-            mock.patch.object(manager, "_add_new_files_to_queue"),
-        ):
-            manager._refresh_dag_bundles(known_files)
-
-        bundle.refresh.assert_called_once()
-        # known_files must be populated so cleanup doesn't purge this bundle's files
-        assert "mock_bundle" in known_files
-        # _bundle_versions must NOT advance — DB still holds the old version, so the next
-        # iteration will see a version mismatch and re-refresh rather than skip incorrectly
-        assert "mock_bundle" not in manager._bundle_versions
-
-    def test_refresh_dag_bundles_discovery_failure_keeps_known_files_and_dags(self):
-        """A failed listing keeps the bundle's known files and does not deactivate its Dags."""
-        manager = DagFileProcessorManager(max_runs=1)
-        bundle = self._make_refresh_bundle()
-        manager._dag_bundles = [bundle]
-        known = {DagFileInfo(bundle_name="mock_bundle", rel_path=Path("dag.py"), bundle_path=bundle.path)}
-        known_files = {"mock_bundle": known}
-
-        with (
-            mock.patch.object(
-                manager, "get_bundle_state", return_value=BundleState(last_refreshed=None, version=None)
-            ),
-            mock.patch.object(manager, "update_bundle_state"),
-            mock.patch.object(manager, "_find_files_in_bundle", side_effect=OSError("listing failed")),
-            mock.patch.object(manager, "deactivate_deleted_dags", autospec=True) as mock_deactivate,
-            mock.patch.object(manager, "clear_orphaned_import_errors", autospec=True) as mock_clear,
-            mock.patch.object(manager, "handle_removed_files"),
-            mock.patch.object(manager, "_resort_file_queue"),
-            mock.patch.object(manager, "_add_new_files_to_queue"),
-        ):
-            manager._refresh_dag_bundles(known_files)
-
-        mock_deactivate.assert_not_called()
-        mock_clear.assert_not_called()
-        assert known_files == {"mock_bundle": known}
-
-    def test_refresh_dag_bundles_discovery_failure_lists_again_on_next_refresh(self):
-        """A failed listing must not advance the bundle version, or the next refresh skips the bundle."""
-        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
-        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
-        manager._dag_bundles = [bundle]
-        manager._bundle_versions["mock_bundle"] = "v1"
-        found = {DagFileInfo(bundle_name="mock_bundle", rel_path=Path("dag.py"), bundle_path=bundle.path)}
-
-        with (
-            mock.patch.object(
-                manager, "get_bundle_state", return_value=BundleState(last_refreshed=None, version="v1")
-            ),
-            mock.patch.object(manager, "update_bundle_state") as mock_update,
-            mock.patch.object(
-                manager,
-                "_find_files_in_bundle",
-                side_effect=[
-                    OSError("listing failed"),
-                    DagBundleDiscoveryResult(files=found, failed_sources=frozenset()),
-                ],
-            ) as mock_find,
-            mock.patch.object(manager, "deactivate_deleted_dags"),
-            mock.patch.object(manager, "clear_orphaned_import_errors"),
-            mock.patch.object(manager, "handle_removed_files"),
-            mock.patch.object(manager, "_resort_file_queue"),
-            mock.patch.object(manager, "_add_new_files_to_queue"),
-        ):
-            manager._refresh_dag_bundles({})
-            mock_update.assert_not_called()
-            assert manager._bundle_versions["mock_bundle"] == "v1"
-
-            known_files: dict[str, set[DagFileInfo]] = {}
-            manager._refresh_dag_bundles(known_files)
-
-        assert mock_find.call_count == 2
-        assert known_files == {"mock_bundle": found}
-        assert manager._bundle_versions["mock_bundle"] == "v2"
-
-    @mock.patch.object(DagFileProcessorManager, "warm_importers", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "_symlink_latest_log_directory", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "prepare_bundles", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "register_exit_signals", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "prepare_process_context", autospec=True)
-    @mock.patch.object(DagFileProcessorManager, "prepare_server_process_context", autospec=True)
     @mock.patch("airflow.dag_processing.manager.gc", autospec=True)
-    def test_before_run_heartbeats_before_bundle_setup_and_warms_before_freezing(
-        self, mock_gc, server_context, process_context, exit_signals, mock_prepare, symlink, mock_warm
-    ):
+    def test_before_run_heartbeats_before_bundle_setup_and_warms_before_freezing(self, mock_gc):
         calls = MagicMock()
-        manager = DagFileProcessorManager(max_runs=1, heartbeat=calls.heartbeat)
+        manager = create_manager(max_runs=1, heartbeat=calls.heartbeat)
         calls.attach_mock(mock_gc.freeze, "freeze")
-        calls.attach_mock(mock_prepare, "prepare_bundles")
-        calls.attach_mock(mock_warm, "warm_importers")
-
-        manager.before_run()
+        with (
+            mock.patch.object(manager, "prepare_process_context"),
+            mock.patch.object(manager, "register_exit_signals"),
+            mock.patch.object(manager, "prepare_bundles") as mock_prepare,
+            mock.patch.object(manager, "_symlink_latest_log_directory"),
+            mock.patch.object(manager, "warm_importers") as mock_warm,
+        ):
+            calls.attach_mock(mock_prepare, "prepare_bundles")
+            calls.attach_mock(mock_warm, "warm_importers")
+            manager.before_run()
 
         assert calls.mock_calls == [
             mock.call.heartbeat(),
-            mock.call.prepare_bundles(manager),
-            mock.call.warm_importers(manager),
+            mock.call.prepare_bundles(),
+            mock.call.warm_importers(),
             mock.call.freeze(),
         ]
 
     @mock.patch("airflow.dag_processing.manager.get_importer_registry", autospec=True)
     def test_warm_importers_heartbeats_before_each_bundle(self, mock_get_registry):
         calls = MagicMock()
-        manager = DagFileProcessorManager(max_runs=1, heartbeat=calls.heartbeat)
+        manager = create_manager(max_runs=1, heartbeat=calls.heartbeat)
         first, second = MagicMock(spec=BaseDagBundle), MagicMock(spec=BaseDagBundle)
         first.name, second.name = "first", "second"
         manager._dag_bundles = [first, second]
@@ -6396,7 +4221,7 @@ class TestDagFileProcessorManager:
 
     @mock.patch("airflow.dag_processing.manager.get_importer_registry", autospec=True)
     def test_warm_importers_failure_does_not_stop_other_bundles(self, mock_get_registry, caplog):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         broken, healthy = MagicMock(spec=BaseDagBundle), MagicMock(spec=BaseDagBundle)
         broken.name, healthy.name = "broken", "healthy"
         manager._dag_bundles = [broken, healthy]
@@ -6455,11 +4280,11 @@ class TestDagFileProcessorManager:
         assert data is None
 
     @pytest.mark.usefixtures("testing_dag_bundle")
-    def test_bundle_version_data_stored_after_refresh(self, session):
+    def test_bundle_version_data_stored_after_refresh(self):
         """Keep the local source metadata independently of its persisted bundle state."""
         from airflow.dag_processing.bundles.base import BundleVersion
 
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v1")
         # Override get_current_version to return BundleVersion with data
         test_data = {"schema_version": 1, "files": {"dag.py": "ver123"}}
@@ -6480,160 +4305,10 @@ class TestDagFileProcessorManager:
             "files": {"dag.py": "ver123"},
         }
 
-    # --- statement budget ---
-    #
-    # A change that adds round trips to persistence has to move a number here and account for it in
-    # review. The per-call counts are calibrated against Postgres and marked for it, since statement
-    # counts differ by dialect; the sweep test measures both of its prices, so it runs anywhere.
-
-    def _ready_processor(self, manager, rel_path: str, dag_dir: Path, dag_ids: list[str]):
-        """Register a finished parse of ``rel_path``, with its Dags backed by a real file."""
-        file = DagFileInfo(bundle_name="testing", rel_path=Path(rel_path), bundle_path=dag_dir)
-        manager._file_stats.setdefault(file, DagFileStat())
-        processor, _ = self.mock_processor(start_time=time.monotonic() - 1)
-        processor.had_callbacks = False
-        processor.parsing_result = DagFileParsingResult(
-            fileloc=str(dag_dir / rel_path),
-            serialized_dags=_make_serialized_dags(dag_dir / rel_path, dag_ids, rel_path),
-        )
-        manager._processors[file] = processor
-        return file
-
-    @staticmethod
-    def _measure_persistence_call(
-        session, dags: list[LazyDeserializedDAG], counted: list[LazyDeserializedDAG], rel_path: str
-    ) -> Counter[tuple[str, str]]:
-        """Count one steady-state call: the first pass inserts the rows, the counted pass re-persists."""
-        files_parsed = {("testing", rel_path)}
-        errors: dict = {}
-
-        update_dag_parsing_results_in_db(
-            "testing", None, dags, errors, 0.1, set(), session=session, files_parsed=files_parsed
-        )
-        session.commit()
-        assert not errors, f"fixture Dags must serialize cleanly: {errors}"
-
-        with _count_statements(session) as counts:
-            update_dag_parsing_results_in_db(
-                "testing", None, counted, errors, 0.1, set(), session=session, files_parsed=files_parsed
-            )
-            session.flush()
-        return counts
-
-    def _measure_sweep(self, session, tmp_path: Path, n_files: int, name: str, dags_per_file: int = 1) -> int:
-        """Count a steady-state sweep through ``_collect_results``."""
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._bundle_versions["testing"] = None
-        sweep_dir = tmp_path / name
-        sweep_dir.mkdir()
-
-        def register():
-            for i in range(n_files):
-                self._ready_processor(
-                    manager, f"file_{i}.py", sweep_dir, [f"dag_{i}_{d}" for d in range(dags_per_file)]
-                )
-
-        register()
-        manager._collect_results()
-
-        # Collecting consumed the processors, so register a second set for the counted sweep.
-        register()
-        with _count_statements(session) as counts:
-            manager._collect_results()
-        return sum(counts.values())
-
-    @staticmethod
-    def _measure_import_error_call(session, rel_path: str) -> Counter[tuple[str, str]]:
-        """Count one steady-state call for a file that fails to parse with its error already recorded."""
-        files_parsed = {("testing", rel_path)}
-        recorded = {("testing", rel_path): "boom"}
-        update_dag_parsing_results_in_db(
-            "testing", None, [], recorded, 0.1, set(), session=session, files_parsed=files_parsed
-        )
-        session.commit()
-
-        again = {("testing", rel_path): "boom again"}
-        with _count_statements(session) as counts:
-            update_dag_parsing_results_in_db(
-                "testing", None, [], again, 0.1, set(), session=session, files_parsed=files_parsed
-            )
-            session.flush()
-        return counts
-
-    @pytest.mark.backend("postgres")
-    @pytest.mark.parametrize("n_dags", [1, 5])
-    @pytest.mark.parametrize(
-        ("rewrite", "per_dag"),
-        [
-            pytest.param(False, UNCHANGED_PER_DAG, id="unchanged"),
-            pytest.param(True, REWRITE_PER_DAG, id="rewrite"),
-        ],
-    )
-    def test_persisting_one_file_stays_within_its_statement_budget(
-        self, rewrite, per_dag, n_dags, session, testing_dag_bundle, tmp_path
-    ):
-        """What one file's parse result costs to persist, unchanged and rewritten."""
-        rel_path = "budget_dags.py"
-        dag_ids = [f"budget_dag_{i}" for i in range(n_dags)]
-        dags = _make_serialized_dags(tmp_path / rel_path, dag_ids, rel_path)
-        # A moved hash is what sends the call down the write path; the update interval only gates how
-        # soon it can get there.
-        counted = (
-            _make_serialized_dags(tmp_path / rel_path, dag_ids, rel_path, n_tasks=2) if rewrite else dags
-        )
-
-        with conf_vars({("core", "min_serialized_dag_update_interval"): "0" if rewrite else "30"}):
-            counts = self._measure_persistence_call(session, dags, counted, rel_path)
-
-        expected = FIXED_PER_CALL + n_dags * per_dag
-        total = sum(counts.values())
-        assert total == expected, (
-            f"a {n_dags}-Dag file costs {total} statements, expected {expected} "
-            f"({FIXED_PER_CALL} per call + {per_dag} per Dag).\n{_statement_breakdown(counts)}"
-        )
-
-    @pytest.mark.backend("postgres")
-    def test_a_file_reporting_an_import_error_stays_within_its_budget(
-        self, session, testing_dag_bundle, tmp_path
-    ):
-        """
-        The path a clean parse skips: a file that looks up the errors already recorded for it.
-
-        Not comparable to ``FIXED_PER_CALL``, which is priced with Dags to write; this file has none.
-        """
-        counts = self._measure_import_error_call(session, "broken.py")
-
-        total = sum(counts.values())
-        assert total == IMPORT_ERROR_PER_CALL, (
-            f"a file reporting one import error costs {total}, expected {IMPORT_ERROR_PER_CALL}."
-            f"\n{_statement_breakdown(counts)}"
-        )
-
-    def test_a_sweep_pays_the_fixed_cost_once_per_call(self, session, testing_dag_bundle, tmp_path):
-        """
-        How a sweep scales with the number of persistence calls it takes.
-
-        Batching a sweep into one call moves ``SWEEP_CALLS`` to 1. Both prices are measured here, so
-        the assertion holds on any backend.
-        """
-        one_dag = self._measure_sweep(session, tmp_path, 1, "one")
-        two_dags = self._measure_sweep(session, tmp_path, 1, "two", dags_per_file=2)
-        per_dag = two_dags - one_dag
-        fixed = one_dag - per_dag
-
-        sweep = self._measure_sweep(session, tmp_path, SWEEP_FILES, "sweep")
-
-        expected = SWEEP_CALLS * fixed + SWEEP_FILES * per_dag
-        assert sweep == expected, (
-            f"a {SWEEP_FILES}-file sweep costs {sweep} statements, expected {expected} "
-            f"({SWEEP_CALLS} x {fixed} fixed + {SWEEP_FILES} x {per_dag} per Dag)."
-        )
-
     @pytest.mark.parametrize(("publication_fails", "expected_num_dags"), [(False, 0), (True, 2)])
-    @mock.patch.object(DagFileProcessorManager, "persist_parsing_result", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
     def test_api_publication_uses_dispatch_identity_without_local_persistence(
-        self, create, persist, session, publication_fails, expected_num_dags
+        self, create, publication_fails, expected_num_dags
     ):
         client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         manager = create_manager(max_runs=1, api_client=client)
@@ -6649,7 +4324,7 @@ class TestDagFileProcessorManager:
             client.publish_parse_result.side_effect = RuntimeError("publication failed")
         try:
             manager._start_new_processes()
-            manager.handle_parsing_result(file, proc, session=session)
+            manager.handle_parsing_result(file, proc)
             client.publish_parse_result.assert_not_called()
             manager._publish_pending_results()
             body = client.publish_parse_result.call_args.args[0]
@@ -6660,12 +4335,11 @@ class TestDagFileProcessorManager:
             assert body.serialized_dags == []
             assert manager._file_stats[file].run_count == 1
             assert manager._file_stats[file].num_dags == expected_num_dags
-            persist.assert_not_called()
         finally:
             read_end.close()
             proc.close()
 
-    def test_api_publication_reports_a_result_the_api_would_refuse(self, session):
+    def test_api_publication_reports_a_result_the_api_would_refuse(self):
         client = mock.create_autospec(DagProcessorAPIClient, instance=True)
         manager = create_manager(max_runs=1, api_client=client)
         file = _get_file_infos(["dag.py"])[0]
@@ -6683,7 +4357,7 @@ class TestDagFileProcessorManager:
             fileloc=dag.fileloc, serialized_dags=[LazyDeserializedDAG.from_dag(dag)]
         )
         try:
-            manager.handle_parsing_result(file, proc, session=session)
+            manager.handle_parsing_result(file, proc)
             manager._publish_pending_results()
         finally:
             read_end.close()
@@ -6833,7 +4507,9 @@ class TestDagFileProcessorManager:
         )
         manager = create_manager(max_runs=1, api_client=client)
         file = _get_file_infos(["dag.py"])[0]
-        previous = timezone.utcnow() - timedelta(seconds=manager.stale_dag_threshold + 1)
+        previous = timezone.utcnow() - timedelta(
+            seconds=conf.getint("dag_processor", "stale_dag_threshold") + 1
+        )
         manager._file_stats[file] = DagFileStat(num_dags=1, last_finish_time=previous)
         dag = SdkDAG("published", schedule=None)
         dag.fileloc = "/worker/dag.py"
@@ -6874,7 +4550,6 @@ class TestDagFileProcessorManager:
             for method in (
                 "_refresh_dag_bundles",
                 "_queue_requested_files_for_parsing",
-                "_scan_stale_dags",
                 "_cleanup_stale_bundle_versions",
                 "print_stats",
             ):
@@ -6980,7 +4655,7 @@ class TestDagFileProcessorManager:
     @mock.patch.object(DagFileProcessorManager, "prepare_callback_bundle", autospec=True)
     def test_queuing_a_callback_heartbeats_before_preparing_its_bundle(self, mock_prepare_callback_bundle):
         events = []
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager.heartbeat = lambda: events.append("heartbeat")
         mock_prepare_callback_bundle.side_effect = lambda manager, request: events.append("prepare")
         request = DagCallbackRequest(
@@ -7008,7 +4683,7 @@ class TestDagFileProcessorManager:
     def test_servicing_sockets_heartbeats_once_handlers_take_a_second(self, clock, durations, expected):
         clock.monotonic.return_value = 100.0
         events = []
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager.heartbeat = lambda: events.append("heartbeat")
 
         def make_handler(duration):
@@ -7080,7 +4755,7 @@ class TestDagFileProcessorManager:
 
     def test_refresh_dag_bundles_heartbeats_before_each_bundle_operation(self):
         events = []
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager.heartbeat = lambda: events.append("heartbeat")
         manager._dag_bundles = []
         for name, initialized in (("first", False), ("second", True)):
@@ -7133,13 +4808,13 @@ class TestMultiTeamMetrics:
 
     @conf_vars({("core", "multi_team"): "true"})
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names",
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
         autospec=True,
         return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr", autospec=True)
     def test_results_discarded_on_refresh_includes_team_name(self, incr, get_team_names):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         file = _get_file_infos(["dag.py"])[0]
         processor = self.mock_processor()
         processor.parsing_result = DagFileParsingResult(fileloc="dag.py", serialized_dags=[])
@@ -7154,11 +4829,12 @@ class TestMultiTeamMetrics:
 
     @conf_vars({("core", "multi_team"): "true"})
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names", return_value={"testing": "team_alpha"}
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
+        return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.gauge")
     def test_log_file_processing_stats_includes_team_name(self, mock_gauge, mock_get_team_name):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         dag_file = DagFileInfo(
             bundle_name="testing",
             rel_path=Path("dag_file.py"),
@@ -7182,12 +4858,9 @@ class TestMultiTeamMetrics:
         )
 
     @conf_vars({("core", "multi_team"): "false"})
-    @mock.patch("airflow.dag_processing.manager.DagBundleModel.get_team_names")
     @mock.patch("airflow.dag_processing.manager.stats.gauge")
-    def test_log_file_processing_stats_omits_team_name_when_not_multi_team(
-        self, mock_gauge, mock_get_team_name
-    ):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_log_file_processing_stats_omits_team_name_when_not_multi_team(self, mock_gauge):
+        manager = create_manager(max_runs=1)
         dag_file = DagFileInfo(
             bundle_name="testing",
             rel_path=Path("dag_file.py"),
@@ -7199,7 +4872,7 @@ class TestMultiTeamMetrics:
 
         manager._log_file_processing_stats({"testing": {dag_file}})
 
-        mock_get_team_name.assert_not_called()
+        manager.api_client.get_bundles.assert_not_called()
         mock_gauge.assert_any_call(
             "dag_processing.last_run.seconds_ago",
             mock.ANY,
@@ -7212,11 +4885,12 @@ class TestMultiTeamMetrics:
 
     @conf_vars({("core", "multi_team"): "true"})
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names", return_value={"testing": "team_alpha"}
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
+        return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr")
     def test_start_new_processes_includes_team_name(self, mock_incr, mock_get_team_name):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._bundle_parse_sources["testing"] = DagParseSource()
         dag_file = DagFileInfo(
             bundle_name="testing",
@@ -7240,12 +4914,13 @@ class TestMultiTeamMetrics:
 
     @conf_vars({("core", "multi_team"): "true"})
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names", return_value={"testing": "team_alpha"}
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
+        return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr")
     @mock.patch("airflow.dag_processing.manager.stats.decr")
     def test_kill_timed_out_processors_includes_team_name(self, mock_decr, mock_incr, mock_get_team_name):
-        manager = DagFileProcessorManager(max_runs=1, processor_timeout=5)
+        manager = create_manager(max_runs=1, processor_timeout=5)
         start_time = time.monotonic() - manager.processor_timeout - 1
         processor = self.mock_processor(start_time=start_time)
         dag_file = DagFileInfo(
@@ -7272,7 +4947,8 @@ class TestMultiTeamMetrics:
 
     @conf_vars({("core", "multi_team"): "true"})
     @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names", return_value={"testing": "team_alpha"}
+        "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
+        return_value={"testing": "team_alpha"},
     )
     @mock.patch("airflow.dag_processing.manager.stats.timing")
     def test_process_parse_results_includes_team_name(self, mock_timing, mock_get_team_name):
@@ -7343,7 +5019,7 @@ class TestMultiTeamMetrics:
     def test_terminate_orphan_processes_includes_team_name(
         self, mock_decr, multi_team, team_name, expected_tags
     ):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._multi_team = multi_team
         dag_file = DagFileInfo(
             bundle_name="testing", rel_path=Path("dag_file.py"), bundle_path=TEST_DAGS_FOLDER
@@ -7353,7 +5029,7 @@ class TestMultiTeamMetrics:
 
         with (
             mock.patch(
-                "airflow.dag_processing.manager.DagBundleModel.get_team_names",
+                "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
                 return_value={"testing": team_name},
             ),
             mock.patch.object(type(processor), "kill"),
@@ -7387,7 +5063,7 @@ class TestMultiTeamMetrics:
     )
     @mock.patch("airflow.dag_processing.manager.stats.decr")
     def test_terminate_includes_team_name(self, mock_decr, multi_team, team_name, expected_tags):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._multi_team = multi_team
         dag_file = DagFileInfo(
             bundle_name="testing", rel_path=Path("dag_file.py"), bundle_path=TEST_DAGS_FOLDER
@@ -7397,7 +5073,7 @@ class TestMultiTeamMetrics:
 
         with (
             mock.patch(
-                "airflow.dag_processing.manager.DagBundleModel.get_team_names",
+                "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
                 return_value={"testing": team_name},
             ),
             mock.patch.object(type(processor), "kill"),
@@ -7428,13 +5104,13 @@ class TestMultiTeamMetrics:
             ),
         ],
     )
-    @mock.patch("airflow.dag_processing.manager.DagBundleModel.get_team_names")
+    @mock.patch("airflow.dag_processing.manager.DagFileProcessorManager._get_team_names")
     @mock.patch("airflow.dag_processing.manager.stats.decr")
     def test_collect_results_includes_team_name(
         self, mock_decr, mock_get_team_names, multi_team, team_name, expected_tags
     ):
         mock_get_team_names.return_value = {"testing": team_name}
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._multi_team = multi_team
         file = DagFileInfo(bundle_name="testing", rel_path=Path("a.py"), bundle_path=TEST_DAGS_FOLDER)
         manager._file_stats[file] = DagFileStat()
@@ -7482,7 +5158,7 @@ class TestMultiTeamMetrics:
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr")
     def test_add_callback_to_queue_includes_team_name(self, mock_incr, multi_team, team_name, expected_tags):
-        manager = DagFileProcessorManager(max_runs=1)
+        manager = create_manager(max_runs=1)
         manager._multi_team = multi_team
         request = DagCallbackRequest(
             filepath="test_dag.py", dag_id="test", run_id="run", bundle_name="testing", bundle_version=None
@@ -7493,7 +5169,7 @@ class TestMultiTeamMetrics:
             mock.patch.object(manager, "prepare_callback_bundle", return_value=bundle),
             mock.patch.object(manager, "_add_files_to_queue"),
             mock.patch(
-                "airflow.dag_processing.manager.DagBundleModel.get_team_names",
+                "airflow.dag_processing.manager.DagFileProcessorManager._get_team_names",
                 return_value={"testing": team_name},
             ),
         ):
@@ -7501,34 +5177,19 @@ class TestMultiTeamMetrics:
 
         mock_incr.assert_called_once_with("dag_processing.other_callback_count", tags=expected_tags)
 
-    @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names",
-        return_value={"bundle_a": "team_alpha"},
-    )
-    def test_get_team_name_caches_lookup(self, mock_get_team_names):
-        manager = DagFileProcessorManager(max_runs=1)
+    def test_team_names_are_read_from_one_catalog_response(self):
+        manager = create_manager(max_runs=1)
         manager._multi_team = True
-
-        assert manager._get_team_name("bundle_a") == "team_alpha"
-        assert manager._get_team_name("bundle_a") == "team_alpha"
-        assert manager._get_team_name("bundle_a") == "team_alpha"
-
-        mock_get_team_names.assert_called_once()
-
-    @mock.patch(
-        "airflow.dag_processing.manager.DagBundleModel.get_team_names",
-        return_value={"bundle_a": "team_alpha", "bundle_b": "team_alpha"},
-    )
-    def test_get_team_names_batches_and_caches(self, mock_get_team_names):
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._multi_team = True
-
-        manager._get_team_names({"bundle_a", "bundle_b"})
-        manager._get_team_names({"bundle_a", "bundle_b"})
-
-        # Two bundles resolved in a single batched query; the repeat call is served from cache.
-        mock_get_team_names.assert_called_once()
-        assert manager._bundle_name_to_team_name == {"bundle_a": "team_alpha", "bundle_b": "team_alpha"}
+        manager.api_client.get_bundles.side_effect = None
+        manager.api_client.get_bundles.return_value = [
+            DagBundleStateResponse(
+                name=name, version=None, last_refreshed=None, revision=None, team_name="team_alpha"
+            )
+            for name in ("a", "b")
+        ]
+        assert manager._get_team_names({"a", "b"}) == {"a": "team_alpha", "b": "team_alpha"}
+        assert manager._get_team_name("b") == "team_alpha"
+        manager.api_client.get_bundles.assert_called_once_with()
 
 
 def test_normalized_file_path_for_stats_does_not_warn(caplog):
@@ -7631,7 +5292,7 @@ class TestDagFileProcessorManagerWithAPIClient:
 
     @pytest.fixture(autouse=True)
     def restore_process_context(self):
-        # Starting an API-mode manager sets _AIRFLOW_PROCESS_CONTEXT for the whole process.
+        # Starting the manager sets _AIRFLOW_PROCESS_CONTEXT for the whole process.
         with mock.patch.dict(os.environ):
             yield
 
@@ -7655,14 +5316,14 @@ class TestDagFileProcessorManagerWithAPIClient:
             if request.url.path.startswith("/execution/connections/")
         ]
 
-    def test_uses_the_api_client_instead_of_the_in_process_api(self, make_manager, api_client):
+    def test_work_source_uses_the_managers_api_client(self, make_manager, api_client):
         manager = make_manager()
 
-        assert manager.client is api_client
-        assert manager._api_server is None
+        assert manager.api_client is api_client
+        assert manager.work_source.client is api_client
 
     @conf_vars({("secrets", "use_cache"): "True"})
-    def test_api_mode_does_not_share_sdk_secret_cache_between_bundles(self, make_manager, monkeypatch):
+    def test_manager_does_not_share_sdk_secret_cache_between_bundles(self, make_manager, monkeypatch):
         monkeypatch.setattr(SecretCache, "_cache", {"inherited": "secret"})
         manager = make_manager()
         manager.heartbeat = mock.Mock(spec=lambda: None, side_effect=SystemExit)
@@ -7694,7 +5355,6 @@ class TestDagFileProcessorManagerWithAPIClient:
     def test_run_resolves_secrets_through_the_api_client_instead_of_the_database(self, _, api_client):
         manager = create_manager(max_runs=1, api_client=api_client)
         with (
-            mock.patch.object(manager, "prepare_server_process_context", autospec=True) as server_context,
             mock.patch.object(manager, "prepare_process_context", autospec=True),
             mock.patch.object(manager, "register_exit_signals", autospec=True),
             mock.patch.object(manager, "prepare_bundles", autospec=True),
@@ -7702,7 +5362,6 @@ class TestDagFileProcessorManagerWithAPIClient:
             mock.patch.object(manager, "warm_importers", autospec=True),
         ):
             manager.before_run()
-        server_context.assert_not_called()
         assert isinstance(task_runner.SUPERVISOR_COMMS, DagProcessorSecretsComms)
 
         manager.after_run()
@@ -7954,6 +5613,7 @@ def test_equal_claimed_callbacks_dispatch_once_each_after_preparation_recovers(
         process.had_callbacks = bool(kwargs["callbacks"])
         process.started_callbacks = set(range(len(kwargs["callbacks"])))
         process.missing_callbacks = set()
+        process.callback_retry_requested = False
         process.start_time = 0
         process.parsing_result = None
         process.is_ready = True
@@ -8259,7 +5919,6 @@ def test_api_inventory_preserves_failed_sources_without_discovered_files(find_fi
     assert body.files == []
     assert body.failed_sources == ["unreadable.zip"]
     assert known_files == {"testing": set()}
-    assert manager._bundle_failed_sources["testing"] == frozenset({"unreadable.zip"})
 
 
 @pytest.mark.parametrize("status_code", [408, 409, 429, 503])
@@ -8273,7 +5932,6 @@ def test_api_inventory_failure_preserves_known_files(status_code):
         files=[],
         failed_sources=["archive.zip"],
     )
-    manager._bundle_failed_sources["testing"] = frozenset({"previous.zip"})
     manager._pending_inventories["testing"] = PendingBundleInventory(body, set(), DagParseSource())
     original_body = body.model_dump_json()
     known_files = {"testing": set(_get_file_infos(["previous.py"]))}
@@ -8284,7 +5942,6 @@ def test_api_inventory_failure_preserves_known_files(status_code):
     )
     manager._publish_bundle_inventory("testing", known_files)
     assert known_files == previous
-    assert manager._bundle_failed_sources["testing"] == frozenset({"previous.zip"})
     assert not manager._bundle_parse_sources
     if status_code == 409:
         assert not manager._pending_inventories
@@ -8301,7 +5958,6 @@ def test_api_inventory_failure_preserves_known_files(status_code):
         assert body.model_dump_json() == original_body
         assert known_files == {"testing": set()}
         assert manager._bundle_parse_sources["testing"].bundle_revision == revision
-        assert manager._bundle_failed_sources["testing"] == frozenset({"archive.zip"})
 
 
 @pytest.mark.parametrize("status_code", [None, 408, 429, 503])
@@ -9350,27 +7006,6 @@ def test_rejection_report_bounds_server_validation_message():
     assert len(report.model_dump_json().encode()) < 32 * 1024
 
 
-def test_direct_manager_does_not_import_api_client(monkeypatch, mocker):
-    monkeypatch.setitem(sys.modules, "airflow.dag_processing.api_client", None)
-    namespace = runpy.run_path(sys.modules[DagFileProcessorManager.__module__].__file__)
-    manager_class = namespace["DagFileProcessorManager"]
-    bundle_manager = mocker.patch.object(manager_class, "_create_bundle_manager", autospec=True)
-    bundle_manager.return_value.get_bundle.side_effect = ValueError("missing bundle")
-    manager = manager_class(max_runs=1)
-
-    manager._publish_pending_results()
-    manager.after_run()
-    request = DagCallbackRequest(
-        filepath="a.py",
-        dag_id="dag1",
-        run_id="run1",
-        is_failure_callback=False,
-        bundle_name="testing",
-        bundle_version="v1",
-    )
-    assert manager.prepare_callback_bundle(request) is None
-
-
 @pytest.mark.parametrize("reason", ["bundle_inactive", "publication_superseded", None])
 def test_refusal_unrelated_to_content_is_not_reported_as_an_import_error(reason):
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
@@ -9533,17 +7168,13 @@ def test_shutdown_acknowledges_callbacks_that_confirmed_start_or_missing_targets
     kill_pids.assert_called_once_with([processor.pid for processor in manager._processors.values()])
 
 
-@pytest.mark.parametrize(
-    ("api_mode", "blocked_by"),
-    [(False, "processor"), (True, "processor"), (True, "publication")],
-    ids=["database-import", "api-import", "api-publication"],
-)
+@pytest.mark.parametrize("blocked_by", ["processor", "publication"])
 @mock.patch.object(SecretCache, "init", autospec=True)
 @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True, return_value=10)
 def test_parsing_loop_refills_ordinary_work_behind_a_busy_priority_request(
-    monotonic, init_cache, mocker, api_mode, blocked_by, tmp_path
+    monotonic, init_cache, mocker, blocked_by, tmp_path
 ):
-    client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
+    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
     manager = create_manager(
         max_runs=-1,
         api_client=client,
@@ -9560,11 +7191,10 @@ def test_parsing_loop_refills_ordinary_work_behind_a_busy_priority_request(
         manager._bundle_parse_sources[file.bundle_name] = DagParseSource()
     manager._bundles_waiting_for_refresh.add(busy.bundle_name)
     manager._add_files_to_queue([busy], mode="frontprio")
-    if api_mode:
-        work = make_work(bundle_name=busy.bundle_name, relative_fileloc=str(busy.rel_path))
-        get_api_work_source(manager)._priority_claims[work.id, work.claim_id] = PriorityParseClaim(
-            work=work, inventory_sequence=0
-        )
+    work = make_work(bundle_name=busy.bundle_name, relative_fileloc=str(busy.rel_path))
+    get_api_work_source(manager)._priority_claims[work.id, work.claim_id] = PriorityParseClaim(
+        work=work, inventory_sequence=0
+    )
 
     def create_process():
         processor = mock.create_autospec(DagFileProcessorProcess, instance=True)
@@ -9578,7 +7208,6 @@ def test_parsing_loop_refills_ordinary_work_behind_a_busy_priority_request(
         manager._processors[busy] = create_process()
     else:
         manager._pending_publications[busy] = mock.create_autospec(PendingDagPublication, instance=True)
-
     occupying = DagFileInfo(bundle_name="healthy", rel_path=Path("occupying.py"), bundle_path=tmp_path)
     manager._processors[occupying] = create_process()
 
@@ -9616,7 +7245,6 @@ def test_parsing_loop_refills_ordinary_work_behind_a_busy_priority_request(
     for method in (
         "_service_processor_sockets",
         "_publish_pending_results",
-        "_scan_stale_dags",
         "_cleanup_stale_bundle_versions",
         "print_stats",
     ):
@@ -9638,25 +7266,22 @@ def test_parsing_loop_refills_ordinary_work_behind_a_busy_priority_request(
         autospec=True,
         side_effect=lambda *a, **kw: create_process(),
     )
-
     manager._run_parsing_loop()
-
     assert prepare.call_args_list == [mock.call(manager, known_files=known_files)] * 2
     assert [call.args[1] for call in create.call_args_list] == [ready, busy]
     assert set(manager._processors) == {busy, ready}
     assert not manager._file_queue
     assert not manager._priority_files
-    if api_mode:
-        assert (
-            get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id
-            == manager._processors[busy].id
-        )
+    assert (
+        get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id
+        == manager._processors[busy].id
+    )
 
 
 @mock.patch.object(DagFileProcessorManager, "prepare_file_queue", autospec=True)
 @mock.patch("airflow.dag_processing.manager.time.monotonic", autospec=True)
 def test_busy_queue_rescans_at_most_once_per_interval_until_it_finds_work(monotonic, prepare):
-    manager = DagFileProcessorManager(max_runs=-1)
+    manager = create_manager(max_runs=-1)
     manager._parallelism = 3
     busy, found = _get_file_infos(["busy.py", "found.py"])
     manager._processors[busy] = mock.create_autospec(DagFileProcessorProcess, instance=True)
@@ -9745,7 +7370,6 @@ def test_parsing_loop_acknowledges_finished_work_each_iteration(mocker):
         for method in (
             "_refresh_dag_bundles",
             "_queue_requested_files_for_parsing",
-            "_scan_stale_dags",
             "_cleanup_stale_bundle_versions",
             "print_stats",
         ):
@@ -9880,3 +7504,24 @@ def test_finite_run_closes_admission_during_an_overlapping_reparse(tmp_path, inv
     manager._pending_inventories.clear()
     manager._conflicted_inventory_bundles.clear()
     assert manager.max_runs_reached()
+
+
+@mock.patch("airflow.dag_processing.manager.stats.gauge", autospec=True)
+@mock.patch("airflow.dag_processing.manager.time.perf_counter", return_value=11.5, autospec=True)
+def test_refill_at_capacity_emits_finished_cycle_metrics_once(_clock, gauge, tmp_path):
+    manager = create_manager(max_runs=1, parallelism=1)
+    first = DagFileInfo(bundle_name="testing", bundle_path=tmp_path, rel_path=Path("first.py"))
+    second = DagFileInfo(bundle_name="testing", bundle_path=tmp_path, rel_path=Path("second.py"))
+    manager._file_stats[first] = DagFileStat(num_dags=2, import_errors=1)
+    manager._file_stats[second] = DagFileStat(num_dags=3)
+    manager._processors[first] = mock.create_autospec(DagFileProcessorProcess, instance=True)
+    manager._parsing_start_time = 10
+
+    manager._refill_file_queue({"testing": {first, second}})
+    manager._refill_file_queue({"testing": {first, second}})
+
+    assert gauge.call_args_list == [
+        mock.call("dag_processing.total_parse_time", 1.5),
+        mock.call("dagbag_size", 5),
+        mock.call("dag_processing.import_errors", 1),
+    ]

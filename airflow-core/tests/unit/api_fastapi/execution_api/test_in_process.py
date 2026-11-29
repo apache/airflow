@@ -42,12 +42,6 @@ def test_construction_defers_execution_api_imports():
                 api = InProcessExecutionAPI()
                 loaded = modules.intersection(sys.modules)
                 assert not loaded, f'{loaded} imported eagerly by InProcessExecutionAPI'
-
-                from airflow.dag_processing.manager import DagFileProcessorManager
-
-                manager = DagFileProcessorManager(max_runs=1)
-                loaded = modules.intersection(sys.modules)
-                assert not loaded, f'{loaded} imported eagerly by DagFileProcessorManager'
             """),
         ],
         env={**os.environ, "_AIRFLOW__AS_LIBRARY": "1"},

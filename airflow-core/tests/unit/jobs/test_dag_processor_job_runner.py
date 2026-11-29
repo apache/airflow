@@ -25,7 +25,6 @@ from unittest import mock
 
 import httpx2
 import pytest
-from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.execution_api.datamodels.job import TerminalJobState
 from airflow.dag_processing.api_client import (
@@ -38,7 +37,7 @@ from airflow.dag_processing.health import check_processor_health
 from airflow.dag_processing.manager import DagFileProcessorManager
 from airflow.exceptions import AirflowConfigException
 from airflow.jobs.dag_processor_job_runner import DagProcessorHeartbeatTimeout, DagProcessorJobRunner
-from airflow.jobs.job import Job, JobState, run_job
+from airflow.jobs.job import Job, JobState
 
 from tests_common.test_utils.config import conf_vars
 from unit.dag_processing.requested_work_helpers import create_manager, get_api_work_source, make_work
@@ -90,14 +89,13 @@ def test_api_lifecycle_cleans_up_before_completion(complete, prepare, runner, cl
 
     if outcome == TerminalJobState.FAILED:
         with pytest.raises(type(error)):
-            runner.run_with_api(client)
+            runner.run()
     else:
-        runner.run_with_api(client)
+        runner.run()
 
     assert runner.job.id == 42
     assert runner.job.state == outcome.value
     assert runner.processor.api_client is client
-    runner.processor.sync_bundles.assert_not_called()
     client.register_job.assert_called_once_with()
     assert events == ["terminate", "end", outcome]
     prepare.assert_not_called()
@@ -123,7 +121,7 @@ def test_api_lifecycle_preserves_the_injected_work_source(run, terminate, end, r
 
     run.side_effect = fetch_callbacks
 
-    runner.run_with_api(client)
+    runner.run()
 
     run.assert_called_once_with(manager)
     client.claim_work.assert_called_once_with("callbacks", [], manager.max_callbacks_per_loop)
@@ -175,12 +173,12 @@ def test_api_lifecycle_validates_timeouts_before_registration(runner, client, ti
     ):
         if timeout < 30:
             with pytest.raises(AirflowConfigException, match="job_heartbeat_timeout.*health_check_threshold"):
-                runner.run_with_api(client)
+                runner.run()
             client.register_job.assert_not_called()
             client.complete_job.assert_not_called()
             runner.processor.run.assert_not_called()
         else:
-            runner.run_with_api(client)
+            runner.run()
             client.register_job.assert_called_once_with()
             runner.processor.run.assert_called_once_with()
 
@@ -204,7 +202,7 @@ def test_failed_registration_never_starts_parsing(sleep, runner, client, error):
     client.register_job.side_effect = error
 
     with pytest.raises(type(error)):
-        runner.run_with_api(client)
+        runner.run()
 
     sleep.assert_not_called()
     client.register_job.assert_called_once_with()
@@ -232,11 +230,11 @@ def test_registration_waits_for_a_crashed_job_with_a_bounded_backoff(
 
     if available_at is None:
         with pytest.raises(DagProcessorJobAlreadyRunning):
-            runner.run_with_api(client)
+            runner.run()
         runner.processor.run.assert_not_called()
         client.complete_job.assert_not_called()
     else:
-        runner.run_with_api(client)
+        runner.run()
         runner.processor.run.assert_called_once_with()
         assert runner.job.id == 42
 
@@ -250,41 +248,25 @@ def test_registration_waits_for_a_crashed_job_with_a_bounded_backoff(
 @mock.patch("airflow.jobs.dag_processor_job_runner.get_listener_manager", autospec=True)
 def test_shutdown_listener_failure_does_not_prevent_completion(listeners, runner, client):
     listeners.return_value.hook.before_stopping.side_effect = ValueError("listener failed")
-    runner.run_with_api(client)
+    runner.run()
     listeners.return_value.hook.before_stopping.assert_called_once_with(component=runner.job)
     client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
 
 
-@pytest.mark.parametrize("use_api", [False, True], ids=["database", "api"])
 @pytest.mark.parametrize("error", [None, ValueError("parse failed")], ids=["success", "failed"])
-@mock.patch("airflow.jobs.job.get_listener_manager", autospec=True)
 @mock.patch("airflow.jobs.dag_processor_job_runner.get_listener_manager", autospec=True)
-@mock.patch.object(Job, "prepare_for_execution", autospec=True)
-def test_shutdown_listener_observes_terminal_state_before_end_date(
-    prepare, api_listeners, db_listeners, runner, client, use_api, error
-):
-    db_listeners.return_value = api_listeners.return_value
+def test_shutdown_listener_observes_terminal_state_before_end_date(api_listeners, runner, error):
     observed = []
     api_listeners.return_value.hook.before_stopping.side_effect = lambda component: observed.append(
         (component.state, component.end_date)
     )
     runner.processor.run.side_effect = error
 
-    def run():
-        if use_api:
-            runner.run_with_api(client)
-        else:
-            run_job(
-                runner.job,
-                execute_callable=runner._execute,
-                session=mock.create_autospec(Session, instance=True),
-            )
-
     if error is None:
-        run()
+        runner.run()
     else:
         with pytest.raises(ValueError, match="parse failed"):
-            run()
+            runner.run()
 
     assert observed == [(JobState.FAILED if error else JobState.SUCCESS, None)]
     assert runner.job.end_date is not None
@@ -309,7 +291,7 @@ def test_completion_failure_preserves_the_original_error(runner, client, parse_e
     client.complete_job.side_effect = complete_job
 
     with pytest.raises(type(parse_error or completion_error)) as raised:
-        runner.run_with_api(client)
+        runner.run()
 
     assert raised.value is (parse_error or completion_error)
 
@@ -327,7 +309,7 @@ def test_heartbeats_are_throttled_and_use_the_api(runner, client, clock):
         assert client.heartbeat.call_count == 2
 
     runner.processor.run.side_effect = run
-    runner.run_with_api(client)
+    runner.run()
 
 
 @pytest.mark.parametrize("restart", ["already_retired", "renewal_retired", "server_restart", "job_closed"])
@@ -355,7 +337,7 @@ def test_restart_stops_parsing_and_releases_children(incr, listeners, runner, cl
     client.heartbeat.side_effect = heartbeat
     runner.processor.run.side_effect = run
     with pytest.raises(DagProcessorRegistrationRetired) as raised:
-        runner.run_with_api(client)
+        runner.run()
     runner.processor.terminate.assert_called_once_with()
     runner.processor.end.assert_called_once_with()
     listeners.return_value.hook.before_stopping.assert_called_once_with(component=runner.job)
@@ -386,7 +368,7 @@ def test_retired_registration_completion_failure_keeps_the_restart_error(
     client.complete_job.side_effect = completion_error
 
     with pytest.raises(DagProcessorRegistrationRetired) as raised:
-        runner.run_with_api(client)
+        runner.run()
 
     assert raised.value is error
     client.complete_job.assert_called_once_with(TerminalJobState.FAILED)
@@ -428,7 +410,7 @@ def test_heartbeat_failure_is_bounded(incr, runner, client, clock, failure, capl
 
     runner.processor.run.side_effect = run
     with pytest.raises(httpx2.HTTPStatusError if fatal else DagProcessorHeartbeatTimeout) as raised:
-        runner.run_with_api(client)
+        runner.run()
     assert client.heartbeat.call_count == (1 if fatal else 2)
     failure_metrics = [call for call in incr.call_args_list if call.args[0].endswith("_heartbeat_failure")]
     assert failure_metrics == [mock.call("job_heartbeat_failure", 1, 1)] * (0 if fatal else 2)
@@ -475,7 +457,7 @@ def test_recovered_heartbeat_resets_the_lease(runner, client, clock, failure):
             runner.processor.heartbeat()
 
     runner.processor.run.side_effect = run
-    runner.run_with_api(client)
+    runner.run()
     assert client.heartbeat.call_count == 3
     client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
 
@@ -501,7 +483,7 @@ def test_api_outage_fails_readiness_until_heartbeat_recovers(health_clock, runne
         runner.processor.heartbeat()
 
     runner.processor.run.side_effect = run
-    runner.run_with_api(client)
+    runner.run()
     assert client.heartbeat.call_count == 2
     client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
     # Checked after the run: the Job treats the SystemExit of a failed check as a clean exit.

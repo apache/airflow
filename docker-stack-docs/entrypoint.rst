@@ -115,8 +115,9 @@ Before it runs your command, the entrypoint waits for the services Airflow needs
 Waiting for the database
 ........................
 
-The entrypoint is waiting for a connection to the database independent of the database engine. This allows us to increase
-the stability of the environment.
+The entrypoint waits for the metadata database before starting the scheduler, triggerer or API server.
+The Dag processor starts with a session credential and contacts the Execution API. Its entrypoint
+skips metadata database migrations and user creation even when a shared environment enables them.
 
 Waiting for connection involves executing ``airflow db check`` command, which means that a ``select 1 as is_alive;`` statement
 is executed. Then it loops until the command will be successful.

@@ -88,7 +88,8 @@ This file contains several service definitions:
 
 - ``airflow-scheduler`` - The :doc:`scheduler </administration-and-deployment/scheduler>` monitors all tasks and Dags, then triggers the
   task instances once their dependencies are complete.
-- ``airflow-dag-processor`` - The Dag processor parses Dag files.
+- ``airflow-dag-processor`` - The Dag processor parses Dag files and publishes results through the Execution API.
+- ``airflow-dag-processor-token`` - Issues and rotates the credential for this processor. Each additional processor requires its own token directory and provisioner.
 - ``airflow-api-server`` - The API server is available at ``http://localhost:8080``.
 - ``airflow-worker`` - The worker that executes the tasks given by the scheduler.
 - ``airflow-triggerer`` - The triggerer runs an event loop for deferrable tasks.
@@ -347,14 +348,15 @@ You can - following the previous chapter, automatically build and use your custo
 iterate with docker compose locally. Specifically when you want to add your own requirement file,
 you should do those steps:
 
-1) Comment out the ``image: ...`` line and remove comment from the ``build: .`` line in the
-   ``docker-compose.yaml`` file. The relevant part of the docker-compose file of yours should look similar
-   to (use correct image tag):
+1) In the ``x-airflow-image`` section of ``docker-compose.yaml``, comment out the ``image`` line
+   and uncomment ``build: .``. All Airflow services use this definition, including the Dag processor
+   and its token provisioner.
 
-.. code-block:: docker
+.. code-block:: yaml
 
-    #image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:|version|}
-    build: .
+    x-airflow-image: &airflow-image
+      # image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:|version|}
+      build: .
 
 2) Create ``Dockerfile`` in the same folder your ``docker-compose.yaml`` file is with content similar to:
 
@@ -383,6 +385,14 @@ If you have a custom config file and wish to use it in your Airflow instance, yo
 
 2) If your config file has a different name than ``airflow.cfg``, adjust the filename in
    ``AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'``
+
+The processor has a separate environment and reaches the metadata store through the API server.
+For custom bundles, set ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` in the project's
+``.env`` file so the processor, catalog provisioner, token provisioner and API server see the same
+bundle names. The processor also accepts the Dag importer and SDK coordinator settings from this
+file. Give the processor its bundle files and any required plugins. If it needs a config file,
+mount a processor-specific file and set
+``AIRFLOW_CONFIG`` on that service. Keep database passwords and signing keys in the trusted services.
 
 Networking
 ==========

@@ -24,12 +24,13 @@ import subprocess
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from termcolor import colored
 
 from airflow.api_fastapi.app import create_auth_manager
-from airflow.configuration import conf
+from airflow.configuration import AIRFLOW_HOME, conf
 from airflow.executors import executor_constants
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
@@ -65,7 +66,7 @@ class StandaloneCommand:
         self.output_queue = deque()
         self.ready_time = None
         self.ready_delay = 3
-        self.api_server_port = None
+        self.restart_delay = 5
 
     @providers_configuration_loaded
     def run(self):
@@ -73,10 +74,10 @@ class StandaloneCommand:
         # Silence built-in logging at INFO
         logging.getLogger("").setLevel(logging.WARNING)
         # Startup checks and prep
-        self.api_server_port = conf.getint("api", "port")
         env = self.calculate_env()
         self.find_user_info()
         self.initialize_database()
+        processor_env = self.prepare_dag_processor(env)
         # Set up commands to run
         self.subcommands["scheduler"] = SubCommand(
             self,
@@ -88,7 +89,7 @@ class StandaloneCommand:
             self,
             name="dag-processor",
             command=["dag-processor"],
-            env=env,
+            env=processor_env,
         )
         self.subcommands["api-server"] = SubCommand(
             self,
@@ -104,17 +105,40 @@ class StandaloneCommand:
         )
 
         # Run subcommand threads
-        for command in self.subcommands.values():
+        running = {name: command for name, command in self.subcommands.items() if name != "dag-processor"}
+        for command in running.values():
             command.start()
+        # The processor exits when the API retires its registration and expects to be started again.
+        restartable = {"dag-processor", "dag-processor-token"}
+        restart_at: dict[str, float] = {}
         # Run output loop
         shown_ready = False
         try:
             while True:
                 # Print all the current lines onto the screen
                 self.update_output()
+                for name, command in list(running.items()):
+                    if command.is_alive():
+                        continue
+                    if name not in restartable:
+                        raise RuntimeError(f"{name} exited unexpectedly")
+                    if name not in restart_at:
+                        restart_at[name] = time.monotonic() + self.restart_delay
+                        self.print_output(
+                            "standalone",
+                            f"{name} exited with code {command.returncode}; "
+                            f"restarting in {self.restart_delay} seconds",
+                        )
+                    elif time.monotonic() >= restart_at[name]:
+                        del restart_at[name]
+                        running[name] = self.subcommands[name] = command.create_replacement()
+                        running[name].start()
+                if "dag-processor" not in running and self.is_api_server_listening():
+                    running["dag-processor"] = self.subcommands["dag-processor"]
+                    running["dag-processor"].start()
                 # Print info banner when all components are ready and the
                 # delay has passed
-                if not self.ready_time and self.is_ready():
+                if not self.ready_time and "dag-processor" in running and self.is_ready():
                     self.ready_time = time.monotonic()
                 if (
                     not shown_ready
@@ -127,13 +151,29 @@ class StandaloneCommand:
                 time.sleep(0.1)
         except KeyboardInterrupt:
             pass
-        # Stop subcommand threads
-        self.print_output("standalone", "Shutting down components")
-        for command in self.subcommands.values():
-            command.stop()
-        for command in self.subcommands.values():
-            command.join()
+        finally:
+            self.print_output("standalone", "Shutting down components")
+            if processor := running.pop("dag-processor", None):
+                # Keep the API and its token issuer available until the processor completes its Job.
+                processor.stop()
+                processor.join()
+            for command in running.values():
+                command.stop()
+            for command in running.values():
+                command.join()
         self.print_output("standalone", "Complete")
+
+    def prepare_dag_processor(self, env: dict[str, str]) -> dict[str, str]:
+        subprocess.run(["airflow", "dag-processor-sync-bundles"], env=env, check=True)
+        token_file = conf.get("dag_processor", "execution_api_token_file", fallback=None)
+        if not token_file:
+            token_file = str(Path(AIRFLOW_HOME) / "standalone_dag_processor.jwt")
+            issue_token = ["dag-processor-token", "--token-file", token_file]
+            subprocess.run(["airflow", *issue_token], env=env, check=True)
+            self.subcommands["dag-processor-token"] = SubCommand(
+                self, name="dag-processor-token", command=[*issue_token, "--rotate"], env=env
+            )
+        return {**env, "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": token_file}
 
     def update_output(self):
         """Drains the output queue and prints its contents to the screen."""
@@ -263,27 +303,22 @@ class StandaloneCommand:
         processor and triggerer are all heartbeating.
         """
         return (
-            self.port_open(self.api_server_port)
+            self.is_api_server_listening()
             and self.job_running(SchedulerJobRunner)
             and self.job_running(DagProcessorJobRunner)
             and self.job_running(TriggererJobRunner)
         )
 
-    def port_open(self, port):
-        """
-        Check if the given port is listening on the local machine.
-
-        Used to tell if the API server is alive.
-        """
+    def is_api_server_listening(self) -> bool:
+        """Probe the address the local API server is configured to bind."""
+        host = conf.get("api", "host")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+        port = conf.getint("api", "port")
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(1)
-            sock.connect(("127.0.0.1", port))
-            sock.close()
+            with socket.create_connection((host, port), timeout=1):
+                return True
         except (OSError, ValueError):
-            # Any exception means the socket is not available
             return False
-        return True
 
     def job_running(self, job_runner_class: type[BaseJobRunner]):
         """
@@ -327,22 +362,39 @@ class SubCommand(threading.Thread):
         self.command = command
         self.env = env
         self.process: subprocess.Popen[bytes] | None = None
+        self._process_lock = threading.Lock()
+        self._stopping = False
 
     def run(self):
         """Run the actual process and captures it output to a queue."""
-        self.process = subprocess.Popen(
-            ["airflow", *self.command],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=self.env,
-        )
+        with self._process_lock:
+            if self._stopping:
+                return
+            self.process = subprocess.Popen(
+                ["airflow", *self.command],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=self.env,
+                start_new_session=True,
+            )
         for line in self.process.stdout:
             self.parent.output_queue.append((self.name, line))
 
     def stop(self):
         """Call to stop this process (and thus this thread)."""
-        if self.process is not None:
-            self.process.terminate()
+        with self._process_lock:
+            self._stopping = True
+            if self.process is not None:
+                self.process.terminate()
+
+    @property
+    def returncode(self) -> int | None:
+        """Exit code of the process, or ``None`` if it has not started or is still running."""
+        return None if self.process is None else self.process.poll()
+
+    def create_replacement(self) -> SubCommand:
+        """Return an unstarted copy of this command; a finished thread cannot be started again."""
+        return SubCommand(self.parent, name=self.name, command=self.command, env=self.env)
 
 
 # Alias for use in the CLI parser

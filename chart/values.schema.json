@@ -781,7 +781,7 @@
                     }
                 },
                 "useDefaultImageForMigration": {
-                    "description": "To avoid images with user code for running and waiting for DB migrations set this to ``true``. ",
+                    "description": "Use the default Airflow image to run or wait for database migrations and, on Airflow 3.5 and later, provision Dag processor tokens.",
                     "type": "boolean",
                     "x-docsSection": "Images",
                     "default": false
@@ -1576,7 +1576,7 @@
             "default": null
         },
         "jwtSecret": {
-            "description": "Secret key used to encode and decode JWTs to authenticate to public and private APIs. Note: It is not recommended to use in production as during helm upgrade it will be changed which can cause dag failures during component rollover.",
+            "description": "Secret key used to sign and verify Airflow JWTs. For offline rendering or Airflow before 3.5, supply a stable jwtSecretName to keep sessions valid across upgrades.",
             "type": [
                 "null",
                 "string"
@@ -4478,6 +4478,54 @@
                         }
                     }
                 },
+                "tokenProvisioner": {
+                    "description": "Per-pod signer for Airflow 3.5 and later. Disable when supplying an independently provisioned token file.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "description": "Issue and rotate a separate processor session token in each pod.",
+                            "type": "boolean",
+                            "default": true
+                        },
+                        "image": {
+                            "description": "Trusted signer image. Defaults to the image selected for the migration Job.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "validForSeconds": {
+                            "description": "Lifetime in seconds of each issued session token.",
+                            "type": "integer",
+                            "default": 600,
+                            "minimum": 1
+                        },
+                        "resources": {
+                            "description": "Resource requests and limits for the token provisioner.",
+                            "type": "object",
+                            "default": {},
+                            "$ref": "#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                        },
+                        "env": {
+                            "description": "Additional environment variables for the token provisioner (templated).",
+                            "type": "array",
+                            "default": [],
+                            "items": {
+                                "$ref": "#/definitions/io.k8s.api.core.v1.EnvVar"
+                            }
+                        },
+                        "volumeMounts": {
+                            "description": "Additional volume mounts for the token provisioner (templated).",
+                            "type": "array",
+                            "default": [],
+                            "items": {
+                                "$ref": "#/definitions/io.k8s.api.core.v1.VolumeMount"
+                            }
+                        }
+                    }
+                },
                 "livenessProbe": {
                     "description": "Liveness probe configuration for dag processor.",
                     "type": "object",
@@ -5400,7 +5448,7 @@
                     "default": [
                         "bash",
                         "-c",
-                        "exec \\\nairflow db migrate"
+                        "{{ include \"migrate-database-command\" . }}"
                     ]
                 },
                 "annotations": {
@@ -5631,7 +5679,7 @@
                     "default": true
                 },
                 "applyCustomEnv": {
-                    "description": "Specify if you want additional configured env vars applied to this job",
+                    "description": "Apply custom environment variables to the migration Job. Catalog synchronization also receives AIRFLOW__CORE__LOAD_EXAMPLES when this setting is false.",
                     "type": "boolean",
                     "default": true
                 },

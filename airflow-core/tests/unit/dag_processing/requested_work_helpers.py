@@ -17,23 +17,60 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 import httpx2
 from uuid6 import uuid7
 
-from airflow.api_fastapi.execution_api.datamodels.dag_parsing import ProcessorWorkItem
+from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
+    DagBundleInventoryResponse,
+    DagBundleStateResponse,
+    ProcessorWorkItem,
+)
+from airflow.dag_processing.api_client import DagProcessorAPIClient
 from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.manager import DagFileProcessorManager
 
 if TYPE_CHECKING:
     from airflow.callbacks.callback_requests import CallbackRequest
-    from airflow.dag_processing.api_client import DagProcessorAPIClient
 
 
-def create_manager(*, api_client: DagProcessorAPIClient | None, **kwargs: Any) -> DagFileProcessorManager:
+def create_manager(
+    *, api_client: DagProcessorAPIClient | None = None, **kwargs: Any
+) -> DagFileProcessorManager:
     if api_client is not None:
-        kwargs["work_source"] = ExecutionAPIWorkSource(api_client)
-    return DagFileProcessorManager(api_client=api_client, **kwargs)
+        return DagFileProcessorManager(api_client=api_client, **kwargs)
+    client = mock.MagicMock(spec=DagProcessorAPIClient)
+    manager = DagFileProcessorManager(api_client=client, **kwargs)
+    states: dict[str, DagBundleStateResponse] = {}
+
+    def catalog(*, retry=False):
+        names = [
+            bundle.name for bundle in manager._dag_bundles
+        ] or manager._create_bundle_manager().get_all_bundle_names()
+        return [
+            states.setdefault(
+                name,
+                DagBundleStateResponse(
+                    name=name, version=None, revision=None, last_refreshed=None, team_name=None
+                ),
+            )
+            for name in names
+        ]
+
+    def publish_inventory(name, body):
+        now = timezone.utcnow()
+        revision = uuid7()
+        states[name] = DagBundleStateResponse(
+            name=name, version=body.version, revision=revision, last_refreshed=now, team_name=None
+        )
+        return DagBundleInventoryResponse(attempt_id=body.attempt_id, revision=revision, accepted_at=now)
+
+    client.get_bundles.side_effect = catalog
+    client.publish_inventory.side_effect = publish_inventory
+    client.claim_work.return_value = []
+    return manager
 
 
 def get_api_work_source(manager: DagFileProcessorManager) -> ExecutionAPIWorkSource:
