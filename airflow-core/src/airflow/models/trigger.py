@@ -930,6 +930,7 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
 
     callback_type = event.task_instance_state
     should_retry = False
+    needs_callback = True
     dag_bag = DBDagBag()
 
     if event.task_instance_state == TaskInstanceState.FAILED:
@@ -945,10 +946,19 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
             )
         if should_retry:
             callback_type = TaskInstanceState.UP_FOR_RETRY
+    elif event.task_instance_state == TaskInstanceState.SUCCESS:
+        # The Dag processor parses the whole Dag file to serve a callback request, so skip the
+        # request when the task has no success callback to run.
+        try:
+            dag = dag_bag.get_dag_for_run(dag_run=task_instance.dag_run, session=session)
+            if dag is not None:
+                needs_callback = dag.get_task(task_instance.task_id).has_on_success_callback
+        except Exception:
+            log.exception("Could not load task for %s; sending its success callback request", task_instance)
 
     def _submit_callback_if_necessary() -> None:
         """Submit a callback request if the task state is SUCCESS, FAILED, or UP_FOR_RETRY."""
-        if callback_type in (
+        if needs_callback and callback_type in (
             TaskInstanceState.SUCCESS,
             TaskInstanceState.FAILED,
             TaskInstanceState.UP_FOR_RETRY,
