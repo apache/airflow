@@ -85,7 +85,7 @@ interface DagSpec { readonly schedule?: string | Timetable; /* ... */ }
 interface TaskSpec { readonly inlets?: AssetLike[]; readonly outlets?: AssetLike[]; /* ... */ }
 
 interface TaskContext {
-  outletEvents(asset: AssetLike): OutletEventAccessor;     // throws if asset is not an outlet, or in a stub TaskHandler
+  outletEvents(asset: AssetLike): OutletEventAccessor;     // throws if asset is not an outlet
   triggeringAssetEvents(asset: AssetLike): readonly TriggeringAssetEvent[];
 }
 interface OutletEventAccessor {
@@ -308,8 +308,8 @@ dag.task("load", async () => {
 ## Consequences
 
 - Widening `DagSpec.schedule` keeps every existing Dag compiling, since a string is still accepted.
-- `outletEvents()` for an asset outside the task's outlets or in a stub TaskHandler, and `add()` on
-  a non-alias accessor, throw. These land after the Python change that makes the same cases raise.
+- `outletEvents()` for an asset outside the task's outlets, and `add()` on a non-alias accessor,
+  throw. These land after the Python change that makes the same cases raise.
 - `add()` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
   from ADR-0019 catch that in CI.

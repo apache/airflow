@@ -113,8 +113,7 @@ TaskRef<T> inlets(AssetLike... assets);
 TaskRef<T> outlets(AssetLike... assets);
 
 // Context
-OutletEventAccessor outletEvents(AssetLike asset);          // IllegalStateException if asset is not an
-                                                            //   outlet, or in a stub TaskHandler
+OutletEventAccessor outletEvents(AssetLike asset);          // IllegalStateException if asset is not an outlet
 List<TriggeringAssetEvent> triggeringAssetEvents(AssetLike asset);
 interface OutletEventAccessor {
   void setExtra(Map<String, Object> extra);
@@ -424,8 +423,8 @@ public class CronReport { /* ... */ }
 
 - Existing `config("schedule", "...")` calls and `@Airflow.Dag(schedule = "...")` attributes keep
   working.
-- `outletEvents` for an asset outside the task's outlets or in a stub TaskHandler, and `add` on a
-  non-alias accessor, throw. These land after the Python change that makes the same cases raise.
+- `outletEvents` for an asset outside the task's outlets, and `add` on a non-alias accessor,
+  throw. These land after the Python change that makes the same cases raise.
 - `add` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
   from core ADR-0019 catch that in CI.
