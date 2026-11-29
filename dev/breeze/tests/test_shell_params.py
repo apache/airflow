@@ -335,8 +335,9 @@ def test_worktree_labels_are_derived_from_checkout(tmp_path, monkeypatch, linked
                 "KEYCLOAK_AIRFLOW_REALM": "airflow",
                 "KEYCLOAK_AIRFLOW_CLIENT_ID": "airflow",
                 "KEYCLOAK_AIRFLOW_CLIENT_SECRET": "airflow-client-secret",
+                "KEYCLOAK_HOST_PORT": "48080",
             },
-            id="Keycloak realm and client reach the compose files",
+            id="Keycloak realm, client and port reach the compose files",
         ),
     ],
 )
@@ -501,9 +502,16 @@ def test_keycloak_auth_manager_compose_files(
     )
 
 
-def test_keycloak_auth_manager_requires_postgres():
+@pytest.mark.parametrize(
+    "shell_params_kwargs",
+    [
+        pytest.param({"auth_manager": KEYCLOAK_AUTH_MANAGER}, id="auth manager"),
+        pytest.param({"integration": ("all",), "test_group": GroupOfTests.CORE}, id="all core integrations"),
+    ],
+)
+def test_keycloak_requires_postgres(shell_params_kwargs: dict):
     with pytest.raises(SystemExit):
-        ShellParams(auth_manager=KEYCLOAK_AUTH_MANAGER, backend="sqlite")
+        ShellParams(backend="sqlite", **shell_params_kwargs)
 
 
 def test_keycloak_auth_manager_adds_keycloak_extra_for_released_airflow():

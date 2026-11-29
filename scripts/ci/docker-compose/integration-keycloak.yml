@@ -26,7 +26,7 @@ services:
     entrypoint: /opt/keycloak/keycloak-entrypoint.sh
     environment:
       KC_HOSTNAME: localhost
-      KC_HOSTNAME_PORT: 48080
+      KC_HOSTNAME_PORT: ${KEYCLOAK_HOST_PORT}
       KC_HOSTNAME_STRICT_BACKCHANNEL: false
       KC_HTTP_ENABLED: true
       KC_HOSTNAME_STRICT: true
@@ -44,7 +44,7 @@ services:
       AIRFLOW_CLIENT_SECRET: ${KEYCLOAK_AIRFLOW_CLIENT_SECRET}
       AIRFLOW_HOST_PORT: ${WEB_HOST_PORT}
     ports:
-      - 48080:48080
+      - "${KEYCLOAK_HOST_PORT}:${KEYCLOAK_HOST_PORT}"
     restart: always
     depends_on:
       postgres:

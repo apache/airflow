@@ -19,8 +19,8 @@ services:
   airflow:
     environment:
       # Keycloak builds the URLs the browser is sent to from KC_HOSTNAME, so the browser still
-      # goes to localhost:48080 while the API server talks to the container directly.
-      AIRFLOW__KEYCLOAK_AUTH_MANAGER__SERVER_URL: http://keycloak:48080
+      # goes to localhost on the Keycloak host port while the API server talks to the container directly.
+      AIRFLOW__KEYCLOAK_AUTH_MANAGER__SERVER_URL: http://keycloak:${KEYCLOAK_HOST_PORT}
       AIRFLOW__KEYCLOAK_AUTH_MANAGER__REALM: ${KEYCLOAK_AIRFLOW_REALM}
       AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_ID: ${KEYCLOAK_AIRFLOW_CLIENT_ID}
       AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_SECRET: ${KEYCLOAK_AIRFLOW_CLIENT_SECRET}

@@ -60,6 +60,7 @@ from airflow_breeze.global_constants import (
     KEYCLOAK_AIRFLOW_CLIENT_SECRET,
     KEYCLOAK_AIRFLOW_REALM,
     KEYCLOAK_AUTH_MANAGER,
+    KEYCLOAK_HOST_PORT,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
     MOUNT_PROVIDERS_AND_TESTS,
@@ -475,29 +476,18 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH)
         if self.tty == "enabled":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH)
-        if "all-testable" in self.integration:
-            if self.test_group == GroupOfTests.INTEGRATION_CORE:
-                integrations = TESTABLE_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.INTEGRATION_PROVIDERS:
-                integrations = TESTABLE_PROVIDERS_INTEGRATIONS
-            else:
+        integrations = self.get_selected_integrations()
+        if integrations is None:
+            if "all-testable" in self.integration:
                 console_print(
                     "[error]You can only use `integration-core` or `integration-providers` test "
                     "group with `all-testable` integration."
                 )
-                sys.exit(1)
-        elif "all" in self.integration:
-            if self.test_group == GroupOfTests.CORE:
-                integrations = ALL_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.PROVIDERS:
-                integrations = ALL_PROVIDERS_INTEGRATIONS
             else:
                 console_print(
                     "[error]You can only use `core` or `providers` test group with `all` integration."
                 )
-                sys.exit(1)
-        else:
-            integrations = self.integration
+            sys.exit(1)
         for integration in integrations:
             console_print(f"[info]Adding integration compose file for {integration}[/]")
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{integration}.yml")
@@ -754,6 +744,7 @@ services:
         _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_ID", None, KEYCLOAK_AIRFLOW_CLIENT_ID)
         _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_SECRET", None, KEYCLOAK_AIRFLOW_CLIENT_SECRET)
         _set_var(_env, "KEYCLOAK_AIRFLOW_REALM", None, KEYCLOAK_AIRFLOW_REALM)
+        _set_var(_env, "KEYCLOAK_HOST_PORT", None, KEYCLOAK_HOST_PORT)
         _set_var(_env, "LOAD_DEFAULT_CONNECTIONS", self.load_default_connections)
         _set_var(_env, "LOAD_EXAMPLES", self.load_example_dags)
         _set_var(_env, "MSSQL_HOST_PORT", None, MSSQL_HOST_PORT)
@@ -929,15 +920,33 @@ services:
                 "\n".join([f"{k}=${{{k}}}" for k in sorted(env.keys())])
             )
 
+    def get_selected_integrations(self) -> list[str] | None:
+        """
+        Expand ``all`` and ``all-testable`` into the integrations of the test group.
+
+        Returns ``None`` when the test group has no integrations for them.
+        """
+        if "all-testable" in self.integration:
+            return {
+                GroupOfTests.INTEGRATION_CORE: TESTABLE_CORE_INTEGRATIONS,
+                GroupOfTests.INTEGRATION_PROVIDERS: TESTABLE_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        if "all" in self.integration:
+            return {
+                GroupOfTests.CORE: ALL_CORE_INTEGRATIONS,
+                GroupOfTests.PROVIDERS: ALL_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        return list(self.integration)
+
     def __post_init__(self):
         if self.airflow_constraints_reference == "default":
             self.airflow_constraints_reference = self.default_constraints_branch
         if self.providers_constraints_reference == "default":
             self.providers_constraints_reference = self.default_constraints_branch
 
-        uses_keycloak = (
-            self.integration and KEYCLOAK_INTEGRATION in self.integration
-        ) or self.auth_manager == KEYCLOAK_AUTH_MANAGER
+        uses_keycloak = self.auth_manager == KEYCLOAK_AUTH_MANAGER or KEYCLOAK_INTEGRATION in (
+            self.get_selected_integrations() or []
+        )
         if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
             console_print(
                 "[error]When using the Keycloak integration or KeycloakAuthManager the backend must be Postgres![/]\n"

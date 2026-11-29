@@ -45,6 +45,11 @@ created with. Its client only accepts redirects to the Airflow port that was use
 logins fail after you change the port or after you switch to ``--auth-manager KeycloakAuthManager``, run
 ``breeze down`` to remove the database volume so that Breeze creates the realm again.
 
+If the Keycloak container keeps restarting, or the admin console never becomes available, the setup of the
+realm or the client failed. The container restarts until the setup succeeds. Its logs, shown by
+``docker logs`` for the Keycloak container (``docker ps`` lists it), contain an ``ERROR:`` line that names
+the step that failed.
+
 Breeze does not create the Airflow scopes, resources, roles and permissions, nor any user. To create them,
 run this command inside Breeze:
 

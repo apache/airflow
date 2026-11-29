@@ -136,7 +136,7 @@ function startairflow_if_requested() {
                 echo "All test roles created successfully for FabAuthManager."
             fi
         elif [[ "${auth_manager}" == *KeycloakAuthManager* ]]; then
-            echo "KeycloakAuthManager detected. Run 'airflow keycloak-auth-manager create-all --username admin --password admin' to create the permissions, then create users in the 'airflow' realm at http://localhost:48080/"
+            echo "KeycloakAuthManager detected. Run 'airflow keycloak-auth-manager create-all --username admin --password admin' to create the permissions, then create users in the '${KEYCLOAK_AIRFLOW_REALM}' realm at http://localhost:${KEYCLOAK_HOST_PORT}/"
         else
             echo "SimpleAuthManager detected. All roles (admin, viewer, user, op) are always available via configuration in .dev/breeze/src/airflow_breeze/files/simple_auth_manager_passwords.json"
         fi

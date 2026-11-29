@@ -34,23 +34,26 @@ done
 sleep 3
 echo "Keycloak is running (probably...)"
 
-# The below commands are used to disable the ssl requirement to use the admin panel of keycloak
-echo "Configuring admin console access without ssl/https"
-# Get credentials to make the below update to the realm settings
-./kcadm.sh config credentials --server http://localhost:"$http_port" --realm master --user admin --password admin
-./kcadm.sh update realms/master -s sslRequired=NONE --server http://localhost:"$http_port"
-
-# The realm and client live in the Breeze Postgres database, so they are only created on the first
-# start after the database volume is created. They are checked separately so that a start which
-# created the realm but not the client is completed on the next start. Exiting on a failed call
-# makes `restart: always` retry the setup instead of leaving Keycloak running half set up.
+# Exiting on a failed call makes `restart: always` retry the setup instead of leaving Keycloak
+# running half set up.
 fail() {
   echo "ERROR: $1"
   exit 1
 }
 
+# The below commands are used to disable the ssl requirement to use the admin panel of keycloak
+echo "Configuring admin console access without ssl/https"
+# Get credentials to make the below update to the realm settings
+./kcadm.sh config credentials --server http://localhost:"$http_port" --realm master --user admin --password admin \
+  || fail "Could not log in to the Keycloak admin API"
+./kcadm.sh update realms/master -s sslRequired=NONE --server http://localhost:"$http_port" \
+  || fail "Could not turn off the SSL requirement of the master realm"
+
+# The realm and client live in the Breeze Postgres database, so they are only created on the first
+# start after the database volume is created. They are checked separately so that a start which
+# created the realm but not the client is completed on the next start.
 realms=$(./kcadm.sh get realms --fields realm) || fail "Could not list the Keycloak realms"
-if grep -q "\"${AIRFLOW_REALM}\"" <<< "${realms}"; then
+if grep -qF "\"${AIRFLOW_REALM}\"" <<< "${realms}"; then
   echo "Realm ${AIRFLOW_REALM} already exists, leaving it unchanged"
 else
   echo "Creating realm ${AIRFLOW_REALM}"
@@ -60,7 +63,7 @@ fi
 
 clients=$(./kcadm.sh get clients -r "${AIRFLOW_REALM}" -q clientId="${AIRFLOW_CLIENT_ID}" --fields clientId) \
   || fail "Could not list the clients of realm ${AIRFLOW_REALM}"
-if grep -q "\"${AIRFLOW_CLIENT_ID}\"" <<< "${clients}"; then
+if grep -qF "\"${AIRFLOW_CLIENT_ID}\"" <<< "${clients}"; then
   echo "Client ${AIRFLOW_CLIENT_ID} already exists, leaving it unchanged"
 else
   echo "Creating client ${AIRFLOW_CLIENT_ID} in realm ${AIRFLOW_REALM}"
