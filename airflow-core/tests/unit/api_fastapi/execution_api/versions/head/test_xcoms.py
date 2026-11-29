@@ -1988,6 +1988,17 @@ class TestXComTeamAccess:
     def _url(dag_id, key="k"):
         return f"/execution/xcoms/{dag_id}/run1/task/{key}"
 
+    @staticmethod
+    def _make_callback(session, bundle_name):
+        callback = ExecutorCallback(
+            callback_def=SyncCallback("os.getpid", kwargs={}),
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        )
+        callback.bundle_name = bundle_name
+        session.add(callback)
+        session.commit()
+        return callback
+
     def test_multi_team_disabled_allows_cross_team(self, client, exec_app, session, dag_maker):
         """With multi-team disabled, the check is a no-op even across teams."""
         _, requester_ti = self._make_dag(session, dag_maker, f"req_{uuid4().hex}", "team_a")
@@ -2089,13 +2100,7 @@ class TestXComTeamAccess:
         team_b_dag = f"team_b_{uuid4().hex}"
         self._make_dag(session, dag_maker, team_b_dag, "team_b")
 
-        callback = ExecutorCallback(
-            callback_def=SyncCallback("os.getpid", kwargs={}),
-            fetch_method=CallbackFetchMethod.IMPORT_PATH,
-        )
-        callback.bundle_name = f"bundle-{team_a_dag}"
-        session.add(callback)
-        session.commit()
+        callback = self._make_callback(session, f"bundle-{team_a_dag}")
         self._authenticate_as(exec_app, callback.id)
 
         with conf_vars({("core", "multi_team"): "True"}):
@@ -2105,3 +2110,40 @@ class TestXComTeamAccess:
         assert same_team.status_code == 200, same_team.json()
         assert same_team.json() == {"key": "k", "value": "v"}
         assert other_team.status_code == 403, other_team.json()
+
+    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
+        """A callback may write and delete XCom within its own team."""
+        dag_id = f"dag_{uuid4().hex}"
+        dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
+        self._insert_xcom(session, dag_run, key="existing", value="v")
+        callback = self._make_callback(session, f"bundle-{dag_id}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            write = client.post(self._url(dag_id, key="newkey"), json="w")
+            delete_ = client.delete(self._url(dag_id, key="existing"))
+
+        assert write.status_code == 201, write.json()
+        assert delete_.status_code == 200, delete_.json()
+
+    @pytest.mark.parametrize("method", ["post", "delete"])
+    @pytest.mark.parametrize(
+        "target_team",
+        [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
+    )
+    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
+        """A team callback cannot write or delete a global or another team's XCom."""
+        requester_dag = f"req_{uuid4().hex}"
+        self._make_dag(session, dag_maker, requester_dag, "team_a")
+        target_dag = f"tgt_{uuid4().hex}"
+        target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
+        self._insert_xcom(session, target_dr)
+        callback = self._make_callback(session, f"bundle-{requester_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        kwargs = {"json": "w"} if method == "post" else {}
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = getattr(client, method)(self._url(target_dag), **kwargs)
+
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"]["reason"] == "access_denied"
