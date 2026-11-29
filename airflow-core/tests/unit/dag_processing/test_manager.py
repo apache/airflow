@@ -4701,10 +4701,11 @@ class TestDagFileProcessorManager:
         self, tmp_path, supports_versioning, caplog
     ):
         unavailable = LateResolvingBundle(name="unavailable", resolved_path=tmp_path)
+        unavailable.supports_versioning = supports_versioning
         ready = MagicMock(spec=BaseDagBundle)
         ready.name = "ready"
         ready.supports_versioning = supports_versioning
-        ready.is_initialized = supports_versioning
+        ready.is_initialized = True
         manager = DagFileProcessorManager(max_runs=1)
         manager._dag_bundles = [unavailable, ready]
         requests = [

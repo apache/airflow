@@ -760,6 +760,48 @@ def test_draining_run_gives_up_claims_on_a_bundle_that_cannot_be_listed(find_fil
     assert manager.max_runs_reached()
 
 
+@pytest.mark.parametrize("source_changed", [True, False], ids=["source-invalidated", "source-intact"])
+@mock.patch("airflow.dag_processing.manager.time", autospec=True)
+def test_draining_run_gives_up_queued_callbacks_of_a_bundle_without_a_source(
+    clock, api_manager, source_changed
+):
+    manager, client, bundle = api_manager
+    clock.monotonic.return_value = 100.0
+    request = DagCallbackRequest(
+        filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id="dag", run_id="run"
+    )
+    client.claim_work.return_value = [make_work(bundle.name, callback=request)]
+    [request] = manager.fetch_callbacks()
+    manager._add_callbacks_to_queue([request])
+    client.claim_work.return_value = []
+    file = DagFileInfo(bundle_name=bundle.name, bundle_path=bundle.path, rel_path=Path("a.py"))
+    bundle.refresh_changes_source = source_changed
+    with mock.patch.object(bundle, "refresh", autospec=True, side_effect=OSError("remote unavailable")):
+        manager._refresh_dag_bundles({})
+    assert manager._bundles_needing_refresh == {bundle.name}
+    source = get_api_work_source(manager)
+    manager._release_claims_of_failing_bundles_when_draining()
+    assert file in manager._callback_to_execute
+
+    # Reach the run limit only after claiming: a finished finite run claims no new requests.
+    manager._num_run = manager.max_runs
+    assert not manager.max_runs_reached()
+    manager._release_claims_of_failing_bundles_when_draining()
+    source.flush()
+
+    client.acknowledge_work.assert_not_called()
+    if source_changed:
+        assert file not in manager._callback_to_execute
+        assert file not in manager._file_queue
+        assert not source._callback_claims
+        assert manager.max_runs_reached()
+    else:
+        # The callback can still run against the unchanged source, so the run waits for it.
+        assert manager._callback_to_execute[file] == [request]
+        assert source.has_callback_claim(request)
+        assert not manager.max_runs_reached()
+
+
 def test_priority_claims_waiting_for_fresh_inventory_keep_the_budget_bounded(api_manager):
     manager, client, bundle = api_manager
     client.claim_work.return_value = [make_work(bundle.name, filename) for filename in ("a.py", "b.py")]

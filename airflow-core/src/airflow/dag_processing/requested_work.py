@@ -114,6 +114,9 @@ class RequestedWorkSource:
     def callback_discarded(self, request: CallbackRequest) -> None:
         """Finish a callback that cannot be executed."""
 
+    def callback_released(self, request: CallbackRequest) -> None:
+        """Give up a claimed callback without acknowledging it, so it is offered again once this Job ends."""
+
     def inventory_published(
         self,
         bundle_name: str,

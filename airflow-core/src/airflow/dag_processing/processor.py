@@ -75,7 +75,7 @@ from airflow.sdk.execution_time.comms import (
     XComSequenceIndexResult,
     XComSequenceSliceResult,
 )
-from airflow.sdk.execution_time.supervisor import WatchedSubprocess, register_request_method
+from airflow.sdk.execution_time.supervisor import ResponseSent, WatchedSubprocess, register_request_method
 from airflow.sdk.execution_time.task_runner import (
     RuntimeTaskInstance,
     _send_error_email_notification,
@@ -100,7 +100,7 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.definitions.mappedoperator import MappedOperator
-    from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult, ResponseSent
+    from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult
     from airflow.typing_compat import Self
 
 
@@ -795,11 +795,14 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
 
     def _handle_callbacks_started(
         self, msg: DagCallbacksStarted, log: FilteringBoundLogger, req_id: int
-    ) -> RequestResult:
+    ) -> RequestResult | ResponseSent:
         if not self.accept_callback_starts:
             return OKResponse(ok=False), {}
+        # The child runs the callback only after reading this permission, so one that cannot be sent
+        # leaves the callback unstarted and eligible for retry.
+        self.send_msg(OKResponse(ok=True), request_id=req_id)
         self.started_callbacks.add(msg.request_index)
-        return OKResponse(ok=True), {}
+        return ResponseSent.ALREADY_SENT
 
     def _handle_callbacks_not_found(
         self, msg: DagCallbacksNotFound, log: FilteringBoundLogger, req_id: int

@@ -2879,11 +2879,11 @@ class TestDagFileProcessorProcess:
         send_msg.assert_called_once_with(proc, None, request_id=42, error=None)
 
     @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
-    def test_callback_start_is_recorded_before_acknowledgment(self, send_msg, proc, tmp_path):
+    def test_callback_start_is_recorded_once_its_permission_is_sent(self, send_msg, proc, tmp_path):
         assert not proc.started_callbacks
 
         def acknowledge(processor, message, **kwargs):
-            assert processor.started_callbacks == {2}
+            assert not processor.started_callbacks
 
         send_msg.side_effect = acknowledge
         with DagProcessorAPIClient(
@@ -2895,10 +2895,18 @@ class TestDagFileProcessorProcess:
             )
             proc._handle_request(message, structlog.get_logger(), req_id=42)
 
-        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42, error=None)
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42)
         assert proc.started_callbacks == {2}
         assert client.job_id is None
         assert proc._api_parse_context is None
+
+    @patch.object(DagFileProcessorProcess, "send_msg", autospec=True, side_effect=BrokenPipeError)
+    def test_callback_start_is_not_recorded_when_its_permission_cannot_be_sent(self, send_msg, proc):
+        with pytest.raises(BrokenPipeError):
+            proc._handle_request(DagCallbacksStarted(request_index=0), structlog.get_logger(), req_id=42)
+
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42)
+        assert not proc.started_callbacks
 
     @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
     def test_callback_start_is_denied_while_stopping(self, send_msg, proc):

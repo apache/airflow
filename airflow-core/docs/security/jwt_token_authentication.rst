@@ -652,6 +652,8 @@ acknowledgment can be retried. Claims use increasing sequences per Job and work 
 client waits for a claim response before sending the next sequence for that type.
 A processor finishing a ``--num-runs`` run replays unanswered claims without taking new work.
 If it cannot resolve a claim within ``[dag_processor] job_heartbeat_timeout``, the Job fails.
+It gives up, without acknowledging, claims it cannot complete because their bundle failed to
+refresh; they become available again once its Job ends.
 Retrying an empty claim remains empty, even if work arrives
 afterward, and retrying an older claim cannot consume newly requested work. Requests from a
 retired Job become available to another processor. A callback acknowledgment confirms
@@ -659,10 +661,11 @@ delivery, not successful execution of user code. As with other at-least-once del
 after a callback's side effect and before acknowledgment can repeat that side effect. A file's
 callbacks run together in one child process. After preparing each callback's context, the child
 requests permission from the manager immediately before calling user code. The manager
-acknowledges a claim when it observes that its callback started or that the child confirmed the
-target was absent. This also applies during graceful shutdown. A file that fails to import
-confirms its targets absent, as when the processor reads callbacks from the database, unless an
-Execution API request failed and could have hidden them.
+acknowledges a claim once it has sent that permission or the child confirmed the target was
+absent; a permission it cannot send leaves the callback to be retried. This also applies during
+graceful shutdown. A file that fails to import confirms its targets absent, as when the processor
+reads callbacks from the database, unless an Execution API request failed and could have hidden
+them.
 
 If preparation fails or the child exits before either outcome, the manager retries that callback
 with backoff for up to ``[dag_processor] job_heartbeat_timeout``. Once that deadline expires,

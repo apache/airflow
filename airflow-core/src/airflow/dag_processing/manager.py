@@ -955,17 +955,10 @@ class DagFileProcessorManager(LoggingMixin):
 
         callback_queue: list[CallbackRequest] = []
         with prohibit_commit(session) as guard:
-            # Claiming deletes rows, so defer unavailable bundles before applying the limit.
-            bundle_names = [
-                bundle.name
-                for bundle in self._dag_bundles
-                if not bundle.supports_versioning or bundle.is_initialized
-            ]
-            if unready_bundles := [
-                bundle.name
-                for bundle in self._dag_bundles
-                if bundle.supports_versioning and not bundle.is_initialized
-            ]:
+            # Claiming deletes rows, and preparation skips callbacks of uninitialized bundles, so defer
+            # those bundles before applying the limit.
+            bundle_names = [bundle.name for bundle in self._dag_bundles if bundle.is_initialized]
+            if unready_bundles := [bundle.name for bundle in self._dag_bundles if not bundle.is_initialized]:
                 self.log.debug("Skipping callback fetch for uninitialized bundles: %s", unready_bundles)
             query: Select[DbCallbackRequest] = with_row_locks(
                 select(DbCallbackRequest)
@@ -1229,13 +1222,41 @@ class DagFileProcessorManager(LoggingMixin):
             if self.work_source.has_priority_request(file):
                 continue
             self._priority_files.discard(file)
-            stat = self._file_stats.get(file)
-            if file not in self._callback_to_execute and (
-                file.presence_key not in self._present_file_keys
-                or (self.max_runs >= 0 and stat is not None and stat.run_count >= self.max_runs)
-            ):
-                self._file_queue.pop(file, None)
-                self._files_awaiting_source.pop(file, None)
+            self._dequeue_unneeded_file(file)
+
+    def _release_bundle_live_source_callbacks(self, bundle_name: str) -> None:
+        """Release, unacknowledged, the claims of queued callbacks that run against the bundle's live source."""
+        released = 0
+        for file in [
+            f for f in self._callback_to_execute if f.bundle_name == bundle_name and f.bundle_version is None
+        ]:
+            requests = self._callback_to_execute[file]
+            kept = [request for request in requests if not self.work_source.has_callback_claim(request)]
+            for request in requests:
+                if self.work_source.has_callback_claim(request):
+                    self.work_source.callback_released(request)
+                    released += 1
+            if kept:
+                self._callback_to_execute[file] = kept
+            else:
+                del self._callback_to_execute[file]
+                self._dequeue_unneeded_file(file)
+        if released:
+            self.log.warning(
+                "Releasing claimed callbacks of a bundle that has no usable source before this run ends",
+                bundle_name=bundle_name,
+                callbacks=released,
+            )
+
+    def _dequeue_unneeded_file(self, file: DagFileInfo) -> None:
+        """Dequeue a file with no requested work left, unless it still needs an ordinary parse."""
+        stat = self._file_stats.get(file)
+        if not self._is_requested(file) and (
+            file.presence_key not in self._present_file_keys
+            or (self.max_runs >= 0 and stat is not None and stat.run_count >= self.max_runs)
+        ):
+            self._file_queue.pop(file, None)
+            self._files_awaiting_source.pop(file, None)
 
     def _defer_unusable_bundle_inventory(self, bundle_name: str) -> None:
         self._discard_unusable_bundle_source(bundle_name)
@@ -2996,14 +3017,17 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _release_claims_of_failing_bundles_when_draining(self) -> None:
         """
-        Give up priority claims that a draining run cannot parse because their bundle failed to refresh.
+        Give up claims that a draining run cannot finish because their bundle failed to refresh.
 
-        A priority parse waits for a successful refresh, which may never come, so a finite run would never
-        finish. The claims are not acknowledged: the API server offers them again once this Job ends.
+        A priority parse, and an unversioned callback once the failure has invalidated the bundle's source,
+        wait for a successful refresh, which may never come, so a finite run would never finish. The claims
+        are not acknowledged: the API server offers them again once this Job ends.
         """
         if self._is_draining():
             for bundle_name in self._bundles_needing_refresh:
                 self._release_bundle_priority_claims(bundle_name, acknowledge=False)
+                if bundle_name not in self._bundle_parse_sources:
+                    self._release_bundle_live_source_callbacks(bundle_name)
 
     def _has_met_parse_quotas(self) -> bool:
         """Close admission once the initial listings and ordinary parse quotas are complete."""

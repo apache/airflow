@@ -333,6 +333,9 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
         """Acknowledge a claimed callback that cannot execute."""
         self._settle_callback(request, acknowledge=True)
 
+    def callback_released(self, request: CallbackRequest) -> None:
+        self._settle_callback(request, acknowledge=False)
+
     def _settle_callback(self, request: CallbackRequest, *, acknowledge: bool) -> None:
         if item := self._callback_claims.pop(id(request), None):
             self._interrupted_callback_retries.pop(item.id, None)
