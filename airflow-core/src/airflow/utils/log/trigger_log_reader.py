@@ -467,7 +467,9 @@ def _read_watcher_tail(
         if read > READ_MAX_BYTES:
             sources.append(_NOT_READ_PAST_CAP)
         elif more_jobs:
-            sources.append(f"Logs of triggerer jobs before {min(job_ids)} were not looked for.")
+            sources.append(
+                f"Logs of triggerer jobs before {min(recent[:READ_MAX_JOBS])} were not looked for."
+            )
     return _build_tail(sources, [*jobless_lines, *lines], tail_lines=tail_lines)
 
 
