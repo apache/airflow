@@ -21,7 +21,7 @@ from unittest import mock
 
 from boto3.session import Session
 
-from airflow.providers.amazon.aws.utils.redshift import build_credentials_block
+from airflow.providers.amazon.aws.utils.redshift import VISIBLE_TABLE_FILTER, build_credentials_block
 
 
 class TestS3ToRedshiftTransfer:
@@ -56,3 +56,16 @@ class TestS3ToRedshiftTransfer:
         assert access_key in credentials_block
         assert secret_key in credentials_block
         assert token in credentials_block
+
+
+class TestVisibleTableFilter:
+    def test_filters_on_search_path_visibility(self):
+        assert "pg_catalog.pg_table_is_visible(c.oid)" in VISIBLE_TABLE_FILTER
+        assert "kcu.table_schema" in VISIBLE_TABLE_FILTER
+        assert "kcu.table_name" in VISIBLE_TABLE_FILTER
+
+    def test_hooks_use_shared_filter(self):
+        from airflow.providers.amazon.aws.hooks import redshift_data, redshift_sql
+
+        assert redshift_data.VISIBLE_TABLE_FILTER is VISIBLE_TABLE_FILTER
+        assert redshift_sql.VISIBLE_TABLE_FILTER is VISIBLE_TABLE_FILTER

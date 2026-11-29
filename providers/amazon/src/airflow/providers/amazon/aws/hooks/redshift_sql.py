@@ -31,7 +31,7 @@ except ImportError:
     URL = create_engine = make_url = None  # type: ignore[assignment,misc]
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
-from airflow.providers.amazon.aws.hooks.redshift_data import _VISIBLE_TABLE_FILTER
+from airflow.providers.amazon.aws.utils.redshift import VISIBLE_TABLE_FILTER
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
@@ -245,7 +245,7 @@ class RedshiftSQLHook(DbApiHook):
             as an unqualified table name would be.
         :return: Primary key columns list
         """
-        schema_filter = "kcu.table_schema = %s" if schema else _VISIBLE_TABLE_FILTER
+        schema_filter = "kcu.table_schema = %s" if schema else VISIBLE_TABLE_FILTER
         parameters = (schema, table) if schema else (table,)
         sql = f"""
             select kcu.column_name

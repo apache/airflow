@@ -28,6 +28,7 @@ from pendulum import duration
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
 from airflow.providers.amazon.aws.utils import trim_none_values
+from airflow.providers.amazon.aws.utils.redshift import VISIBLE_TABLE_FILTER
 from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
 
 if TYPE_CHECKING:
@@ -39,16 +40,6 @@ FAILED_STATE = "FAILED"
 ABORTED_STATE = "ABORTED"
 FAILURE_STATES = {FAILED_STATE, ABORTED_STATE}
 RUNNING_STATES = {"PICKED", "STARTED", "SUBMITTED"}
-
-# Matches the tables an unqualified name resolves to through the session's search_path.
-_VISIBLE_TABLE_FILTER = """exists (
-                select 1
-                from pg_catalog.pg_class c
-                    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-                where n.nspname = kcu.table_schema
-                and c.relname = kcu.table_name
-                and pg_catalog.pg_table_is_visible(c.oid)
-            )"""
 
 
 @dataclass
@@ -254,7 +245,7 @@ class RedshiftDataHook(AwsGenericHook["RedshiftDataAPIServiceClient"]):
         :return: Primary key columns list
         """
         # The Data API rejects a parameter whose value is None, so an unset schema is expressed in the SQL.
-        schema_filter = "kcu.table_schema = :schema" if schema else _VISIBLE_TABLE_FILTER
+        schema_filter = "kcu.table_schema = :schema" if schema else VISIBLE_TABLE_FILTER
         parameters = [{"name": "table", "value": table}]
         if schema:
             parameters.insert(0, {"name": "schema", "value": schema})
