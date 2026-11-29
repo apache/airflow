@@ -16,40 +16,38 @@
 // under the License.
 
 // Command go_example is the Go half of the KubernetesExecutor lang-SDK system
-// test bundle. It registers the Go tasks of the shared lang_sdk_combined Dag
-// (the Java half lives in ../java_example, the Python stub Dag in ../dags). The
-// coordinator locates this binary by dag_id, so only the Go tasks are registered
-// here; the Java tasks of the same dag_id live in the Java jar.
+// test bundle. It registers the Go tasks of the shared lang_sdk_mixed_language Dag
+// (the Java half lives in ../java_example, the TypeScript half in ../ts_example, the
+// Python stub Dag in ../dags). The coordinator locates this binary by dag_id, so only
+// the Go tasks are registered here; the Java and TypeScript tasks of the same dag_id
+// live in their own bundles.
 package main
 
 import (
+	"fmt"
 	"log"
+	"reflect"
 	"runtime"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/airflow"
-	v1 "github.com/apache/airflow/go-sdk/bundle/bundlev1"
-	"github.com/apache/airflow/go-sdk/bundle/bundlev1/bundlev1server"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
-// Must match the dag_id of the Python stub Dag and the Java bundle.
-const combinedDagID = "lang_sdk_combined"
-
-type combinedBundle struct{}
-
-var _ v1.BundleProvider = (*combinedBundle)(nil)
-
-func (m *combinedBundle) RegisterDags(dagbag v1.Registry) error {
-	dag := dagbag.AddDag(combinedDagID)
-	// Explicit task ids so the Go tasks are namespaced apart from the Java
-	// tasks that share this dag_id in the Python stub.
-	dag.AddTaskWithName("go_extract", goExtract)
-	dag.AddTaskWithName("go_transform", goTransform)
-	return nil
-}
+// Must match the dag_id of the Python stub Dag and the Java/TypeScript bundles.
+const mixedLanguageDagID = "lang_sdk_mixed_language"
 
 func main() {
-	if err := bundlev1server.Serve(&combinedBundle{}); err != nil {
+	bundle := airflow.Bundle()
+
+	// The go_ prefix keeps the Go tasks apart from the Java/TypeScript tasks that
+	// share this dag_id in the Python stub.
+	bundle.Register(
+		airflow.TaskHandler(mixedLanguageDagID, "go_extract", goExtract),
+		airflow.TaskHandler(mixedLanguageDagID, "go_transform", goTransform),
+	)
+
+	if err := bundle.Serve(); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -65,12 +63,25 @@ func goExtract(actx airflow.Context) (any, error) {
 }
 
 // goTransform reads the my_variable Airflow variable through the coordinator,
-// exercising a GetVariable round-trip over the Execution API.
+// exercising a GetVariable round-trip over the Execution API, and the result of the
+// mapped python_fanout task, which is every instance's value in a list.
 func goTransform(actx airflow.Context) error {
 	val, err := actx.Client().GetVariable(actx, "my_variable")
 	if err != nil {
 		return err
 	}
 	actx.Logger().InfoContext(actx, "go_transform obtained variable", "my_variable", val)
+
+	ti := actx.TaskInstance()
+	fanout, err := actx.Client().GetXCom(
+		actx, ti.DagID, ti.RunID, "python_fanout", nil, sdk.XComReturnValueKey, nil,
+	)
+	if err != nil {
+		return err
+	}
+	want := []any{int64(1), int64(2), int64(3)}
+	if !reflect.DeepEqual(fanout, want) {
+		return fmt.Errorf("python_fanout result is %#v, want %#v", fanout, want)
+	}
 	return nil
 }

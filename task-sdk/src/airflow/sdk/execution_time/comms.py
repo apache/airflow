@@ -50,10 +50,11 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import os
 import threading
 import traceback
 from collections.abc import Iterator
-from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
@@ -78,7 +79,9 @@ from airflow.sdk.api.datamodels._generated import (
     DagRun,
     DagRunStateResponse,
     HITLDetailRequest,
+    HITLDetailResponse,
     InactiveAssetsResponse,
+    LoopDecisionPayload,
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
     TaskBreadcrumbsResponse,
@@ -116,13 +119,21 @@ _trace_propagator = TraceContextTextMapPropagator()
 if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
+    from airflow.sdk.api.client import ServerResponseError
+
 SendMsgType = TypeVar("SendMsgType", bound=BaseModel)
 ReceiveMsgType = TypeVar("ReceiveMsgType", bound=BaseModel)
 
 
 class DeadlockImminentError(BaseException):
     """
-    Raised when ``send()`` is called from the event loop thread while ``asend()`` holds the lock.
+    Raised when ``send()`` is called on a thread that is itself in the middle of a request.
+
+    That thread holds the supervisor channel, and its request can only finish once the new call
+    returns, so waiting would freeze it: typically a signal handler, such as the one that runs an
+    operator's ``on_kill``, making a synchronous SDK call while the code it interrupted was making
+    one. Any other caller waits for the channel instead: the request in flight finishes on its own
+    thread, ``asend()``'s included, which needs no event loop to do so.
 
     Inherits from :class:`BaseException` so it escapes ``contextlib.suppress(Exception)``
     and always surfaces to the caller.
@@ -135,12 +146,11 @@ class DeadlockImminentError(BaseException):
 
     def __str__(self) -> str:
         return (
-            f"comms.send() called from the event loop thread for message '{self.msg_type}' "
-            "— deadlock is imminent (asend() is concurrently in-flight). "
-            "Likely cause: BaseHook.get_hook() or BaseHook.get_connection() was called "
-            "from inside an async task. "
-            "Use the async equivalents instead: "
-            "await BaseHook.aget_hook() or await BaseHook.aget_connection()."
+            f"comms.send() called for message '{self.msg_type}' on a thread that is already in the "
+            "middle of a request to the supervisor — deadlock is imminent (that request can only "
+            "finish once this call returns). Likely cause: a synchronous SDK call from a signal "
+            "handler, such as an operator's on_kill(), interrupting another SDK call on the same "
+            "thread."
             f"\nOffending call stack:\n{self.stack}"
         )
 
@@ -200,6 +210,11 @@ class _RequestFrame(_FrameMixin, msgspec.Struct, array_like=True, frozen=True, o
     calls, so that server-side spans (e.g. POST /xcoms/…) appear as children of the correct task span
     rather than under the supervisor's own span.
     """
+    ti_id: UUID | None = None
+    """Id of the task instance whose trigger made this request, set only by the triggerer's trigger runner.
+
+    The supervisor forwards it so the API can act as that task instance.
+    """
 
 
 class _ResponseFrame(_FrameMixin, msgspec.Struct, array_like=True, frozen=True, omit_defaults=True):  # type: ignore[call-arg]
@@ -209,6 +224,34 @@ class _ResponseFrame(_FrameMixin, msgspec.Struct, array_like=True, frozen=True, 
     """
     body: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
+
+
+class _RequestWorker:
+    """
+    The one thread that makes a decoder's ``asend()`` requests, whichever event loop they come from.
+
+    Requests queue for it in the order they were made, and it needs no loop to finish one. The
+    first request of a process starts it: threads do not survive a fork, so a forked child gets
+    a thread of its own.
+    """
+
+    __slots__ = ("_executor", "_lock", "_pid")
+
+    def __init__(self) -> None:
+        self._executor: ThreadPoolExecutor | None = None
+        self._pid: int | None = None
+        self._lock = threading.Lock()
+
+    def get_executor(self) -> ThreadPoolExecutor:
+        """Return this process's single-thread executor, for ``loop.run_in_executor``."""
+        if self._pid != (pid := os.getpid()):
+            with self._lock:
+                if self._pid != pid:
+                    self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="supervisor-comms")
+                    self._pid = pid
+        if TYPE_CHECKING:
+            assert self._executor is not None
+        return self._executor
 
 
 @attrs.define()
@@ -231,31 +274,50 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
 
     err_decoder: TypeAdapter[ErrorResponse] = attrs.field(factory=lambda: TypeAdapter(ToTask), repr=False)
 
-    _thread_lock: threading.Lock = attrs.field(factory=threading.Lock, repr=False)
-    _async_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, repr=False)
-    _loop_thread_id: int | None = attrs.field(default=None, repr=False, init=False)
+    # Reentrant, so that a send() which interrupts its own thread's (a signal handler on the main
+    # thread) is let in instead of waiting for itself, and can tell from _is_exchanging whether that
+    # thread was in the middle of a request. The RLock records its owner when it is taken, so no
+    # moment is left where the thread holds the lock but is not yet known as its holder.
+    _thread_lock: threading.RLock = attrs.field(factory=threading.RLock, repr=False)
+    _worker: _RequestWorker = attrs.field(factory=_RequestWorker, repr=False, init=False)
+    # Whether the thread holding _thread_lock is between writing a request and reading its
+    # response. Only that thread can read it as True once it holds the lock itself.
+    _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
 
     def _make_frame(self, msg: SendMsgType) -> _RequestFrame:
         carrier: dict[str, str] = {}
         _trace_propagator.inject(carrier)
         return _RequestFrame(id=next(self.id_counter), body=msg.model_dump(), context_carrier=carrier or None)
 
-    @property
-    def _is_on_loop_thread(self) -> bool:
-        if threading.get_ident() == self._loop_thread_id:
-            with suppress(RuntimeError):
-                return bool(asyncio.get_running_loop())
-        return False
-
     def send(self, msg: SendMsgType) -> ReceiveMsgType | None:
-        """Send a request to the parent and block until the response is received."""
-        frame_bytes = self._make_frame(msg).as_bytes()
+        """
+        Send a request to the parent and block until the response is received.
 
-        # When called from the event loop thread, use non-blocking acquire to detect
-        # an imminent deadlock: an asend() coroutine currently holds _thread_lock and
-        # is waiting for the event loop to complete its I/O.
-        if not self._thread_lock.acquire(blocking=not self._is_on_loop_thread):
-            raise DeadlockImminentError(msg)
+        Called on an event loop's thread while an ``asend()`` is in flight, this waits for that
+        request's round trip: ``asend()`` runs on a worker thread that needs no loop to finish, so
+        the wait ends, but it stalls every coroutine on the loop meanwhile. Async code should
+        prefer ``asend()`` and the async SDK calls built on it. Only a call on a thread that is
+        itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
+        would never end.
+        """
+        frame_bytes = self._make_frame(msg).as_bytes()
+        with self._thread_lock:
+            # Another thread's request makes the acquire above wait for it. This thread's own lets
+            # it in again: in the middle of that request, the call would wait for its own response,
+            # so it raises; before the request is written or after its response is read, the
+            # channel is free and this call is exchanged whole in between.
+            if self._is_exchanging:
+                raise DeadlockImminentError(msg)
+            return self._exchange(msg, frame_bytes)
+
+    def _exchange(self, msg: SendMsgType, frame_bytes: bytes | bytearray) -> ReceiveMsgType | None:
+        """
+        Write one request and read its response; the caller holds ``_thread_lock``.
+
+        An exception raised between the write and the read leaves the response on the socket for
+        the next request: https://github.com/apache/airflow/issues/77240.
+        """
+        self._is_exchanging = True
         try:
             self.socket.sendall(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
@@ -274,42 +336,43 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
 
             return self._get_response()
         finally:
-            self._thread_lock.release()
+            self._is_exchanging = False
+
+    def _acquire_and_exchange(
+        self, msg: SendMsgType, frame_bytes: bytes | bytearray, abandoned: threading.Event
+    ) -> ReceiveMsgType | None:
+        """
+        Take ``_thread_lock``, exchange one request and its response, and release it.
+
+        A request whose caller gave up while this thread waited for the lock (a ``send()`` on
+        another thread held the channel) is not sent: nothing reached the parent yet, and its side
+        effects (an XCom push, a state update) belong to a coroutine that was cancelled. Once sent,
+        its response is always read, so the next request never reads it as its own.
+        """
+        with self._thread_lock:
+            if abandoned.is_set():
+                return None
+            return self._exchange(msg, frame_bytes)
 
     async def asend(self, msg: SendMsgType) -> ReceiveMsgType | None:
         """
         Send a request to the parent without blocking.
 
-        Uses async lock for coroutine safety and thread lock for socket safety.
+        The request runs on the decoder's own worker thread, which takes ``_thread_lock``, writes
+        the request, reads its response and releases the lock. Requests of every event loop queue
+        for that one thread. Cancelling the await drops a request that was not sent yet; one already
+        sent has its response drained before the thread lets go of the channel, so the next request
+        never reads a response that was not its own.
         """
-        self._loop_thread_id = threading.get_ident()
-
         frame_bytes = self._make_frame(msg).as_bytes()
-
-        async with self._async_lock:
-            # Acquire the threading lock without blocking the event loop
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, self._thread_lock.acquire)
-            try:
-                # Async write to socket
-                await loop.sock_sendall(self.socket, frame_bytes)
-
-                if isinstance(msg, ResendLoggingFD):
-                    if recv_fds is None:
-                        return None
-                    # Blocking read in a thread
-                    frame, fds = await asyncio.to_thread(self._read_frame, maxfds=1)
-                    resp = self._from_frame(frame)
-                    if TYPE_CHECKING:
-                        assert isinstance(resp, SentFDs)
-                    resp.fds = fds
-                    return resp  # type: ignore[return-value]
-
-                # Normal blocking read in a thread
-                frame = await asyncio.to_thread(self._read_frame)
-                return self._from_frame(frame)
-            finally:
-                self._thread_lock.release()
+        abandoned = threading.Event()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                self._worker.get_executor(), self._acquire_and_exchange, msg, frame_bytes, abandoned
+            )
+        except BaseException:
+            abandoned.set()
+            raise
 
     @overload
     def _read_frame(self, maxfds: None = None) -> _ResponseFrame: ...
@@ -768,6 +831,18 @@ class ErrorResponse(BaseModel):
     detail: dict | None = None
     type: Literal["ErrorResponse"] = "ErrorResponse"
 
+    @classmethod
+    def from_server_error(cls, error: ServerResponseError) -> ErrorResponse:
+        """Build the response that tells a task the API server rejected its request."""
+        return cls(
+            error=ErrorType.API_SERVER_ERROR,
+            detail={
+                "status_code": error.response.status_code,
+                "message": str(error),
+                "detail": error.response.json(),
+            },
+        )
+
 
 class OKResponse(BaseModel):
     ok: bool
@@ -800,6 +875,17 @@ class HITLDetailRequestResult(HITLDetailRequest):
         required for the tagged union deserialization.
         """
         return cls(**hitl_request.model_dump(exclude_defaults=True), type="HITLDetailRequestResult")
+
+
+class HITLDetailResponseResult(HITLDetailResponse):
+    """Response to GetHITLDetailResponse request."""
+
+    type: Literal["HITLDetailResponseResult"] = "HITLDetailResponseResult"
+
+    @classmethod
+    def from_api_response(cls, response: HITLDetailResponse) -> HITLDetailResponseResult:
+        """Add the discriminator field the tagged union needs to the HITLDetailResponse API response."""
+        return cls(**response.model_dump(exclude_defaults=True), type="HITLDetailResponseResult")
 
 
 class DagResult(DagResponse):
@@ -846,6 +932,7 @@ ToTask = Annotated[
     | InactiveAssetsResult
     | CreateHITLDetailPayload
     | HITLDetailRequestResult
+    | HITLDetailResponseResult
     | OKResponse
     | PreviousDagRunResult,
     Field(discriminator="type"),
@@ -869,6 +956,8 @@ class TaskState(BaseModel):
     end_date: datetime | None = None
     type: Literal["TaskState"] = "TaskState"
     rendered_map_index: str | None = None
+    retry_reason: str | None = None
+    loop_decision: LoopDecisionPayload | None = None
 
 
 class SucceedTask(TISuccessStatePayload):
@@ -908,6 +997,7 @@ class SkipDownstreamTasks(TISkippedDownstreamTasksStatePayload):
 
 
 class GetXCom(BaseModel):
+    previous_iteration: bool = False
     key: str
     dag_id: str
     run_id: str
@@ -920,6 +1010,7 @@ class GetXCom(BaseModel):
 class GetXComCount(BaseModel):
     """Get the number of (mapped) XCom values available."""
 
+    previous_iteration: bool = False
     key: str
     dag_id: str
     run_id: str
@@ -928,6 +1019,7 @@ class GetXComCount(BaseModel):
 
 
 class GetXComSequenceItem(BaseModel):
+    previous_iteration: bool = False
     key: str
     dag_id: str
     run_id: str
@@ -937,6 +1029,7 @@ class GetXComSequenceItem(BaseModel):
 
 
 class GetXComSequenceSlice(BaseModel):
+    previous_iteration: bool = False
     key: str
     dag_id: str
     run_id: str
@@ -958,6 +1051,11 @@ class SetXCom(BaseModel):
     dag_result: bool = False
     mapped_length: int | None = None
     type: Literal["SetXCom"] = "SetXCom"
+
+    @property
+    def resolved_map_index(self) -> int:
+        """The map index, or -1 when the task is not mapped."""
+        return -1 if self.map_index is None else self.map_index
 
 
 class DeleteXCom(BaseModel):
@@ -1061,7 +1159,7 @@ class GetVariableKeys(BaseModel):
 
 class PutVariable(BaseModel):
     key: str
-    value: str | None
+    value: str
     description: str | None
     type: Literal["PutVariable"] = "PutVariable"
 
@@ -1092,6 +1190,13 @@ class SetRenderedMapIndex(BaseModel):
     type: Literal["SetRenderedMapIndex"] = "SetRenderedMapIndex"
 
 
+class SetExecutionTimeout(BaseModel):
+    """Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process."""
+
+    timeout_seconds: Annotated[float, Field(gt=0)]
+    type: Literal["SetExecutionTimeout"] = "SetExecutionTimeout"
+
+
 class TriggerDagRun(TriggerDAGRunPayload):
     dag_id: str
     run_id: Annotated[str, Field(title="Dag Run Id")]
@@ -1108,6 +1213,12 @@ class GetDagRunState(BaseModel):
     dag_id: str
     run_id: str
     type: Literal["GetDagRunState"] = "GetDagRunState"
+
+
+class UpdateDagRunNote(BaseModel):
+    ti_id: UUID
+    note: str | None
+    type: Literal["UpdateDagRunNote"] = "UpdateDagRunNote"
 
 
 class GetPreviousDagRun(BaseModel):
@@ -1295,10 +1406,12 @@ ToSupervisor = Annotated[
     | SetTaskStateStore
     | SetXCom
     | SkipDownstreamTasks
+    | SetExecutionTimeout
     | SucceedTask
     | ValidateInletsAndOutlets
     | TaskState
     | TriggerDagRun
+    | UpdateDagRunNote
     | DeleteVariable
     | ResendLoggingFD
     | CreateHITLDetailPayload

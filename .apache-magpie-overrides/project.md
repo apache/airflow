@@ -49,7 +49,7 @@ defaults, or asks.
 | `upstream_repo` | `apache/airflow` | The public codebase — this repository |
 | `upstream_repo_url` | `https://github.com/apache/airflow` | |
 | `upstream_default_branch` | `main` | What `<default-branch>` resolves to |
-| `upstream_agents_md_url` | `https://github.com/apache/airflow/blob/main/AGENTS.md` | Contribution conventions every agent follows. `CLAUDE.md` is a symlink to it |
+| `upstream_agents_md_url` | `https://github.com/apache/airflow/blob/main/AGENTS.md` | Contribution conventions every agent follows |
 | `upstream_contributing_docs_url` | `https://github.com/apache/airflow/tree/main/contributing-docs` | |
 | `upstream_genai_disclosure_anchor` | `https://github.com/apache/airflow/blob/main/contributing-docs/05_pull_requests.rst#gen-ai-assisted-contributions` | Required in the body of any AI-assisted PR |
 | `upstream_security_policy_url` | `https://github.com/apache/airflow/security/policy` | |
@@ -78,4 +78,6 @@ Only URLs on publicly archived lists may appear in a CVE record's
 - [`pr-management-triage-ci-check-map.md`](pr-management-triage-ci-check-map.md) — CI-check pattern → category + doc URL.
 - [`pr-management-triage-comment-templates.md`](pr-management-triage-comment-templates.md) — contributor-facing comment templates.
 - [`setup-isolated-setup-install.md`](setup-isolated-setup-install.md) — Airflow-specific steps for the secure-agent setup.
+- [`release-management-config.md`](release-management-config.md) and [`release-build.md`](release-build.md) — providers-train configuration for the release-management skills.
+- [`release-verify-rc.md`](release-verify-rc.md) — optional contributor check of your own changes in a providers wave.
 - [`README.md`](README.md) — what this directory is and the rule that framework changes go via PR to `apache/magpie`.

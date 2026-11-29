@@ -20,6 +20,109 @@
 Changelog
 ---------
 
+.. warning::
+    The Assistants and Threads methods of ``OpenAIHook`` are removed. OpenAI shut down the
+    Assistants API on 2026-08-26, so these methods, deprecated since 1.8.0, could only fail.
+    Calling one now raises ``AttributeError``. Use the Responses and Conversations methods instead
+    (see OpenAI's `migration guide <https://developers.openai.com/api/docs/assistants/migration>`__):
+
+    * ``create_assistant``, ``get_assistant``, ``get_assistants``, ``modify_assistant`` and
+      ``delete_assistant``: there is no stored assistant object any more. Pass ``model``,
+      ``instructions`` and ``tools`` to ``create_response`` on each call.
+    * ``create_thread``: use ``create_conversation``.
+    * ``modify_thread``: use ``update_conversation``.
+    * ``delete_thread``: use ``delete_conversation``.
+    * ``create_message``: to add a message without running the model, use
+      ``hook.conn.conversations.items.create(conversation_id, items=[{"role": ..., "content": ...}])``.
+      To add a message and get the model's reply in one call (the old ``create_message`` followed by
+      ``create_run``), pass it as ``input`` to ``create_response`` together with
+      ``conversation=<conversation id>``.
+    * ``get_messages``: use ``hook.conn.conversations.items.list(conversation_id)``.
+    * ``modify_message``: no replacement. Conversation items can be created, read and deleted,
+      but not modified.
+    * ``create_run`` and ``create_run_and_poll``: use ``create_response``, which returns once the
+      response is complete. For long-running work pass ``background=True`` and poll
+      ``get_response``.
+    * ``get_run``: use ``get_response``.
+    * ``get_runs``: no replacement. The Responses API cannot list responses; read a conversation's
+      history with ``hook.conn.conversations.items.list(conversation_id)``.
+    * ``modify_run``: no replacement. A response cannot be modified after it is created.
+
+2.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add async aget_conn and acreate_embeddings to OpenAIHook (#74149)``
+
+Misc
+~~~~
+
+* ``Require common.compat 1.21.0 for asynchronous OpenAI hook helpers (#74933)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+2.1.0
+.....
+
+.. warning::
+    A deferred ``OpenAITriggerBatchOperator`` that times out now raises ``OpenAIBatchTimeout``
+    instead of ``OpenAIBatchJobException``, which is what 1.8.2 and earlier raised for the same
+    condition. ``OpenAIBatchTimeout`` is not a subclass of ``OpenAIBatchJobException``, so an
+    ``on_failure_callback``, ``except`` clause, or retry rule keyed on
+    ``OpenAIBatchJobException`` no longer matches a deferred timeout. Catch or check for
+    ``OpenAIBatchTimeout`` as well to keep handling timeouts.
+
+    A cancelled batch now raises ``OpenAIBatchCancelled``, a subclass of
+    ``OpenAIBatchJobException``, so existing code that catches ``OpenAIBatchJobException`` keeps
+    matching cancellations unchanged.
+
+.. note::
+    A deferred ``OpenAITriggerBatchOperator`` that times out now requests cancellation of the
+    batch, matching the non-deferrable path. Previously a deferred timeout only failed the
+    task and left the batch running (and billing) on OpenAI's side. Cancellation on OpenAI's
+    side is asynchronous, so the batch reports ``cancelling`` for a while before it settles as
+    ``cancelled``.
+
+Features
+~~~~~~~~
+
+* ``Support Pydantic structured outputs in 'OpenAIResponseOperator' (#69812)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Distinguish OpenAI batch timeout and cancellation in deferrable tasks (#72149)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
+2.0.0
+.....
+
+.. warning::
+    ``OpenAIHook.create_embeddings`` -- and therefore the XCom pushed by
+    ``OpenAIEmbeddingOperator`` -- now returns one embedding per input when it is
+    given a list: ``list[list[float]]`` instead of the single ``list[float]`` that
+    up to 1.8.2 was taken from the first element only. Every embedding past the
+    first was silently discarded. A task that passes a single string is unchanged,
+    but a downstream task that consumed the XCom of a batched call now receives a
+    list of vectors rather than one vector, with no error to signal it. Take
+    ``result[0]`` to keep the old value, or index the list per input.
+
 .. note::
     ``OpenAIResponseOperator.response_kwargs`` is now a template field. If an
     existing Dag passes a ``response_kwargs`` dict containing a literal
@@ -37,6 +140,31 @@ Changelog
     any tool schema — are written to ``rendered_task_instance_fields`` in the
     metadata DB on every run, regardless of the operator's ``do_xcom_push``
     setting.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Return all embeddings for batched OpenAI inputs (#71989)``
+
+Features
+~~~~~~~~
+
+* ``Template every connection id accepted by provider operators (#73286)``
+* ``Add 'OpenAIAgentSessionOperator' for OpenAI Managed Agents (#73447)``
+* ``Record OpenAI Responses token usage and response id in XCom (#72151)``
+* ``Make OpenAI batch options reachable from OpenAITriggerBatchOperator (#72051)``
+* ``Make OpenAI Responses token ceilings templated and surface truncation (#72150)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the Responses API options OpenAIResponseOperator can pass through (#72049)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Revert "[main] Upgrade important CI environment (#73308)" (#73621)``
+   * ``[main] Upgrade important CI environment (#73308)``
+   * ``Adopt flit 4 as the provider distribution build backend (#71186)``
 
 1.8.2
 .....
