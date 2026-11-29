@@ -265,6 +265,10 @@ ALLOWED_EXECUTORS = [
 SIMPLE_AUTH_MANAGER = "SimpleAuthManager"
 FAB_AUTH_MANAGER = "FabAuthManager"
 KEYCLOAK_AUTH_MANAGER = "KeycloakAuthManager"
+# The realm and client the keycloak integration creates, and KeycloakAuthManager uses.
+KEYCLOAK_AIRFLOW_REALM = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_ID = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_SECRET = "airflow-client-secret"
 
 JAVA_SDK = "java"
 TYPESCRIPT_SDK = "typescript"

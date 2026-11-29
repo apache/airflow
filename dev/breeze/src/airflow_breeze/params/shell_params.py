@@ -56,6 +56,9 @@ from airflow_breeze.global_constants import (
     FAB_AUTH_MANAGER,
     FLOWER_HOST_PORT,
     GREMLIN_HOST_PORT,
+    KEYCLOAK_AIRFLOW_CLIENT_ID,
+    KEYCLOAK_AIRFLOW_CLIENT_SECRET,
+    KEYCLOAK_AIRFLOW_REALM,
     KEYCLOAK_AUTH_MANAGER,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
@@ -101,6 +104,7 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_CELERY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
@@ -507,9 +511,7 @@ class ShellParams:
                 console_print(
                     "[warning]Adding `keycloak` integration as it is implicitly needed by KeycloakAuthManager",
                 )
-                compose_file_list.append(
-                    SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{KEYCLOAK_INTEGRATION}.yml"
-                )
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH)
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH)
         return os.pathsep.join([os.fspath(f) for f in compose_file_list])
 
@@ -749,6 +751,9 @@ services:
         _set_var(_env, "INSTALL_AIRFLOW_VERSION", self.install_airflow_version)
         _set_var(_env, "INSTALL_SELECTED_PROVIDERS", self.install_selected_providers)
         _set_var(_env, "ISSUE_ID", self.issue_id)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_ID", None, KEYCLOAK_AIRFLOW_CLIENT_ID)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_SECRET", None, KEYCLOAK_AIRFLOW_CLIENT_SECRET)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_REALM", None, KEYCLOAK_AIRFLOW_REALM)
         _set_var(_env, "LOAD_DEFAULT_CONNECTIONS", self.load_default_connections)
         _set_var(_env, "LOAD_EXAMPLES", self.load_example_dags)
         _set_var(_env, "MSSQL_HOST_PORT", None, MSSQL_HOST_PORT)

@@ -40,6 +40,7 @@ from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
@@ -327,6 +328,16 @@ def test_worktree_labels_are_derived_from_checkout(tmp_path, monkeypatch, linked
             },
             id="KeycloakAuthManager sets the Keycloak auth manager class",
         ),
+        pytest.param(
+            {},
+            {},
+            {
+                "KEYCLOAK_AIRFLOW_REALM": "airflow",
+                "KEYCLOAK_AIRFLOW_CLIENT_ID": "airflow",
+                "KEYCLOAK_AIRFLOW_CLIENT_SECRET": "airflow-client-secret",
+            },
+            id="Keycloak realm and client reach the compose files",
+        ),
     ],
 )
 def test_shell_params_to_env_var_conversion(
@@ -481,7 +492,7 @@ def test_keycloak_auth_manager_compose_files(
         auth_manager=auth_manager, integration=integration, backend="postgres"
     ).compose_file.split(os.pathsep)
     assert (
-        compose_files.count(str(SCRIPTS_CI_DOCKER_COMPOSE_PATH / "integration-keycloak.yml"))
+        compose_files.count(str(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH))
         == expected_integration_count
     )
     assert (

@@ -39,6 +39,12 @@ Keycloak stores the realm in the Breeze Postgres database. Breeze creates the re
 exist yet, so the changes you make in the admin console are kept until you run ``breeze down``, which removes
 the database volume unless you pass ``--preserve-volumes``.
 
+Because an existing realm is left unchanged, a realm kept with ``--preserve-volumes`` keeps the settings it was
+created with. Its client only accepts redirects to the Airflow port that was used when it was created, and an
+``airflow`` realm that you created by hand keeps its own client secret, which Airflow does not know. If
+logins fail after you change the port or after you switch to ``--auth-manager KeycloakAuthManager``, run
+``breeze down`` to remove the database volume so that Breeze creates the realm again.
+
 Breeze does not create the Airflow scopes, resources, roles and permissions, nor any user. To create them,
 run this command inside Breeze:
 

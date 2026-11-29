@@ -40,20 +40,37 @@ echo "Configuring admin console access without ssl/https"
 ./kcadm.sh config credentials --server http://localhost:"$http_port" --realm master --user admin --password admin
 ./kcadm.sh update realms/master -s sslRequired=NONE --server http://localhost:"$http_port"
 
-# The realm lives in the Breeze Postgres database, so it is only created on the first start
-# after the database volume is created.
-if ./kcadm.sh get "realms/${AIRFLOW_REALM}" > /dev/null 2>&1; then
+# The realm and client live in the Breeze Postgres database, so they are only created on the first
+# start after the database volume is created. They are checked separately so that a start which
+# created the realm but not the client is completed on the next start. Exiting on a failed call
+# makes `restart: always` retry the setup instead of leaving Keycloak running half set up.
+fail() {
+  echo "ERROR: $1"
+  exit 1
+}
+
+realms=$(./kcadm.sh get realms --fields realm) || fail "Could not list the Keycloak realms"
+if grep -q "\"${AIRFLOW_REALM}\"" <<< "${realms}"; then
   echo "Realm ${AIRFLOW_REALM} already exists, leaving it unchanged"
 else
-  echo "Creating realm ${AIRFLOW_REALM} and client ${AIRFLOW_CLIENT_ID}"
-  ./kcadm.sh create realms -s realm="${AIRFLOW_REALM}" -s enabled=true -s sslRequired=NONE
+  echo "Creating realm ${AIRFLOW_REALM}"
+  ./kcadm.sh create realms -s realm="${AIRFLOW_REALM}" -s enabled=true -s sslRequired=NONE \
+    || fail "Could not create realm ${AIRFLOW_REALM}"
+fi
+
+clients=$(./kcadm.sh get clients -r "${AIRFLOW_REALM}" -q clientId="${AIRFLOW_CLIENT_ID}" --fields clientId) \
+  || fail "Could not list the clients of realm ${AIRFLOW_REALM}"
+if grep -q "\"${AIRFLOW_CLIENT_ID}\"" <<< "${clients}"; then
+  echo "Client ${AIRFLOW_CLIENT_ID} already exists, leaving it unchanged"
+else
+  echo "Creating client ${AIRFLOW_CLIENT_ID} in realm ${AIRFLOW_REALM}"
   airflow_url="http://localhost:${AIRFLOW_HOST_PORT}"
   # The loopback redirect URIs are for the browser login of command-line clients, see
   # providers/keycloak/docs/auth-manager/token.rst. The permissions of
   # ``airflow keycloak-auth-manager create-all`` overlap (for example ReadOnly and User both cover
   # Dags), so a role only gets access when one of them grants it: AFFIRMATIVE, not the
   # UNANIMOUS default.
-  ./kcadm.sh create clients -r "${AIRFLOW_REALM}" -f - <<EOF
+  ./kcadm.sh create clients -r "${AIRFLOW_REALM}" -f - <<EOF || fail "Could not create client ${AIRFLOW_CLIENT_ID}"
 {
   "clientId": "${AIRFLOW_CLIENT_ID}",
   "protocol": "openid-connect",
