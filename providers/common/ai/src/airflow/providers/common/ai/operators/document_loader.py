@@ -20,7 +20,7 @@ import csv
 import glob
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -31,8 +31,11 @@ from airflow.providers.common.compat.sdk import (
 
 if TYPE_CHECKING:
     from docx.oxml.exceptions import InvalidXmlError
+    from docx.oxml.text.paragraph import CT_P
+    from docx.oxml.text.run import CT_R
+    from docx.oxml.xmlchemy import BaseOxmlElement
     from docx.table import Table, _Cell
-    from docx.text.paragraph import Paragraph
+    from docx.types import ProvidesStoryPart
 
     from airflow.sdk import Context
 
@@ -57,9 +60,9 @@ _DOCX_TABLE_MAX_COLUMNS = 1000
 _DOCX_TABLE_MAX_CHARS = 1_000_000
 
 # Unlike the table limits above, these end the whole document: the text read so far is kept and
-# the rest is left out with a warning. python-docx handles each paragraph, run, hyperlink, table,
-# row and cell in Python, at about 10 us each even when it holds no text, so each is counted as an
-# element before it is walked. The largest of about 2,300 real documents has 87,000 elements.
+# the rest is left out with a warning. Each paragraph, run, hyperlink, table, row and cell, and each
+# text, tab and break element in a run, is handled in Python at up to about 10 us even when it holds
+# no text, so each is counted as an element. The largest of about 2,300 real documents has 102,000.
 _DOCX_MAX_CHARS = 10_000_000
 _DOCX_MAX_ELEMENTS = 1_000_000
 
@@ -69,20 +72,32 @@ class _DocxLimitReachedError(Exception):
 
 
 class _DocxBudget:
-    """Count the characters and elements read from a DOCX against the document limits."""
+    """
+    Read the paragraphs of a DOCX, counting characters and elements against the document limits.
+
+    python-docx finds the children of the body, a cell, a paragraph and a run with an XPath union
+    such as ``w:r | w:hyperlink``, which libxml2 merges in quadratic time: 40,000 ``w:t`` and
+    ``w:tab`` pairs in one run took about 1 s, and a body of alternating ``w:p`` and ``w:tbl``
+    grows the same way. So the children are walked here with ``iterchildren``, in the same
+    document order, and each run element gives the text python-docx gives it.
+    """
 
     def __init__(self) -> None:
-        from docx.oxml.ns import nsmap
+        from docx.oxml.ns import nsmap, qn
+        from docx.table import Table
         from lxml import etree
 
+        self._table_cls = Table
         self.chars = 0
         self.elements = 0
-        # Paragraph.text runs an XPath query for each w:r and w:hyperlink child and each w:r in a
-        # hyperlink, so they are counted in C before it is read. The children of a run cost about
-        # 0.4 us each and are not counted. The counts are added rather than taken over a union,
-        # which libxml2 merges in quadratic time: 7M runs in hyperlinks took 98 s to count that way.
-        self._count_paragraph_parts = etree.XPath(
-            "count(w:r) + count(w:hyperlink) + count(w:hyperlink/w:r)", namespaces=nsmap
+        # Set when a table is skipped or reading stops, so the text is not the whole document.
+        self.truncated = False
+        self._p_tag = qn("w:p")
+        self._tbl_tag = qn("w:tbl")
+        self._r_tag = qn("w:r")
+        self._hyperlink_tag = qn("w:hyperlink")
+        self._run_content_tags = tuple(
+            qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab")
         )
         # Rows and their cells are walked before any is read: once to find the column count of a
         # table without w:tblGrid, and once per row to sum the w:gridSpan of its cells.
@@ -95,17 +110,40 @@ class _DocxBudget:
             raise _DocxLimitReachedError(f"its text exceeds {_DOCX_MAX_CHARS} characters")
         if self.elements > _DOCX_MAX_ELEMENTS:
             raise _DocxLimitReachedError(
-                f"it has more than {_DOCX_MAX_ELEMENTS} paragraphs, runs, tables, rows and cells"
+                f"it has more than {_DOCX_MAX_ELEMENTS} elements, "
+                "such as paragraphs, runs, tables, rows and cells"
             )
 
     def charge_table(self, table: Table) -> None:
         self.charge(elements=1 + int(self._count_rows_and_cells(table._tbl)))
 
-    def get_paragraph_text(self, paragraph: Paragraph) -> str:
-        self.charge(elements=1 + int(self._count_paragraph_parts(paragraph._p)))
-        text = paragraph.text
+    def iter_blocks(self, element: BaseOxmlElement, parent: ProvidesStoryPart) -> Iterator[CT_P | Table]:
+        """Yield the paragraphs and tables of the body or a cell, like ``iter_inner_content()``."""
+        for child in element.iterchildren(self._p_tag, self._tbl_tag):
+            yield self._table_cls(child, parent) if child.tag == self._tbl_tag else child
+
+    def get_paragraph_text(self, p: CT_P) -> str:
+        """Return the text of a paragraph, like ``Paragraph.text``."""
+        self.charge(elements=1)
+        parts = []
+        for child in p.iterchildren(self._r_tag, self._hyperlink_tag):
+            self.charge(elements=1)
+            if child.tag == self._r_tag:
+                parts.append(self._get_run_text(child))
+                continue
+            for run in child.iterchildren(self._r_tag):
+                self.charge(elements=1)
+                parts.append(self._get_run_text(run))
+        text = "".join(parts)
         self.charge(chars=len(text))
         return text
+
+    def _get_run_text(self, run: CT_R) -> str:
+        parts = []
+        for item in run.iterchildren(*self._run_content_tags):
+            self.charge(elements=1)
+            parts.append(str(item))
+        return "".join(parts)
 
 
 class DocumentLoaderOperator(BaseOperator):
@@ -536,9 +574,8 @@ class DocumentLoaderOperator(BaseOperator):
         doc = Document(stream)
         budget = _DocxBudget()
         blocks = []
-        metadata: dict[str, Any] = {}
         try:
-            for block in doc.iter_inner_content():
+            for block in budget.iter_blocks(doc.element.body, doc):
                 if isinstance(block, Table):
                     rows = self._get_docx_table_rows_or_none(
                         block, Table, _Cell, InvalidXmlError, budget=budget, source_hint=source_hint
@@ -552,9 +589,9 @@ class DocumentLoaderOperator(BaseOperator):
                     blocks.append(text)
         except _DocxLimitReachedError as e:
             self.log.warning("Stopped reading %s because %s; the rest is left out.", source_hint, e)
-            metadata["truncated"] = True
-        text = "\n\n".join(blocks)
-        return [{"text": text, "metadata": metadata}]
+            budget.truncated = True
+        metadata = {"truncated": True} if budget.truncated else {}
+        return [{"text": "\n\n".join(blocks), "metadata": metadata}]
 
     def _get_docx_table_rows_or_none(
         self,
@@ -578,6 +615,7 @@ class DocumentLoaderOperator(BaseOperator):
             # parses without huge_tree, so libxml2 refuses a file nested more than 256 elements
             # deep (83 tables) and the recursion stays far below Python's limit.
             self.log.warning("Skipping a table in %s: %r", source_hint, e)
+            budget.truncated = True
             return None
 
     def _get_docx_table_rows(
@@ -685,7 +723,7 @@ class DocumentLoaderOperator(BaseOperator):
         source_hint: str,
     ) -> str:
         parts = []
-        for item in cell.iter_inner_content():
+        for item in budget.iter_blocks(cell._tc, cell):
             if isinstance(item, table_cls):
                 rows = self._get_docx_table_rows_or_none(
                     item, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
@@ -695,7 +733,7 @@ class DocumentLoaderOperator(BaseOperator):
                 text = "; ".join(" / ".join(cells) for cells in rows)
             else:
                 if TYPE_CHECKING:
-                    assert isinstance(item, Paragraph)
+                    assert isinstance(item, CT_P)
                 text = " ".join(budget.get_paragraph_text(item).split())
             if text:
                 parts.append(text)
