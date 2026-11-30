@@ -32,28 +32,32 @@ import pendulum
 import pytest
 from opensearchpy.exceptions import NotFoundError
 
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import conf, timezone
 from airflow.providers.opensearch.log.os_json_formatter import OpensearchJSONFormatter
 from airflow.providers.opensearch.log.os_response import OpensearchResponse
 from airflow.providers.opensearch.log.os_task_handler import (
     OpensearchRemoteLogIO,
     OpensearchTaskHandler,
+    _build_candidate_log_ids,
     _build_log_fields,
     _build_log_query,
     _format_error_detail,
     _get_ti_id_fields,
     _render_log_id,
+    _resolve_log_id_template,
     _safe_build_structured_log_message,
     _strip_userinfo,
     get_os_kwargs_from_config,
     getattr_nested,
 )
 from airflow.utils.log.file_task_handler import FileTaskHandler
+from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_5_PLUS
 
 opensearchpy = pytest.importorskip("opensearchpy")
 
@@ -103,6 +107,26 @@ class _MockTI:
     id: UUID = dataclasses.field(default_factory=uuid4)
 
 
+@pytest.mark.parametrize("configured_template", ["{unknown_field}", "{", "{}"])
+def test_candidate_log_ids_skip_a_configured_template_that_fails_to_render(configured_template):
+    ti = _MockTI()
+
+    assert _build_candidate_log_ids("pinned-{dag_id}", configured_template, ti, 1) == [f"pinned-{ti.dag_id}"]
+
+
+@patch("airflow.providers.opensearch.log.os_task_handler.logger")
+@patch("airflow.providers.opensearch.log.os_task_handler.create_session")
+def test_resolve_log_id_template_falls_back_to_the_configured_template_when_the_lookup_fails(
+    _mock_create_session, mock_logger
+):
+    ti = Mock(spec=["get_dagrun"])
+    ti.get_dagrun.side_effect = RuntimeError("db down")
+
+    assert _resolve_log_id_template(ti, "conf-{dag_id}") == ("conf-{dag_id}", None)
+    ti.get_dagrun.assert_called_once()
+    assert "Could not fetch the Dag-run-pinned log id template" in mock_logger.warning.call_args.args[0]
+
+
 def get_ti(dag_id, task_id, logical_date, create_task_instance):
     ti = create_task_instance(
         dag_id=dag_id,
@@ -141,6 +165,16 @@ def _build_os_search_response(*sources: dict, index: str = "test_index", doc_typ
 
 def _make_os_response(search, *sources: dict) -> OpensearchResponse:
     return OpensearchResponse(search, _build_os_search_response(*sources))
+
+
+def _make_paged_os_read(search, docs_by_log_id: dict[str, list[dict]]):
+    """Build a fake ``_os_read`` that returns one document past the offset, as a page size of one would."""
+
+    def os_read(log_id, offset, ti):
+        pending = [doc for doc in docs_by_log_id.get(log_id, []) if doc["offset"] > int(offset)]
+        return _make_os_response(search, pending[0]) if pending else None
+
+    return os_read
 
 
 def _metadata_from_result(metadatas):
@@ -606,11 +640,194 @@ class TestOpensearchTaskHandler:
         self.os_task_handler.json_format = True
         assert self.os_task_handler._render_log_id(ti, 1) == self.JSON_LOG_ID
 
+    @pytest.mark.db_test
+    def test_render_log_id_does_not_render_the_configured_template(self, ti):
+        self.os_task_handler.log_id_template = "{unknown_field}"
+        assert self.os_task_handler._render_log_id(ti, 1) == self.LOG_ID
+
     def test_render_log_id_uses_the_stored_region_index_of_a_loop_pass(self):
         loop_pass = _MockTI(map_index=-1)
         loop_pass.region_index = 3
         assert _render_log_id("{map_index}", loop_pass, 1) == "3"
         assert _render_log_id("{map_index}", _MockTI(map_index=4), 1) == "4"
+
+    @patch("airflow.providers.opensearch.log.os_task_handler.create_session")
+    def test_handler_falls_back_to_the_configured_template_when_the_lookup_fails(self, _mock_create_session):
+        ti = Mock(spec=["get_dagrun"])
+        ti.get_dagrun.side_effect = RuntimeError("db down")
+
+        template, dag_run, _ = self.os_task_handler._get_pinned_log_id_template(ti)
+
+        assert (template, dag_run) == (self.os_task_handler.log_id_template, None)
+
+    @pytest.mark.db_test
+    def test_resolve_log_id_template_keeps_the_session_the_ti_is_attached_to(self, ti):
+        with create_session() as session:
+            attached_ti = session.get(TaskInstance, ti.id)
+
+            template, dag_run = _resolve_log_id_template(attached_ti, "conf-{dag_id}")
+
+            assert attached_ti in session
+            assert template != "conf-{dag_id}"
+            assert dag_run.run_id == attached_ti.run_id
+
+    @pytest.mark.db_test
+    def test_render_log_ids_for_a_key_does_not_write_its_try_number(self, ti):
+        with create_session() as session:
+            session.get(TaskInstance, ti.id).try_number = 3
+
+        self.os_task_handler._render_log_ids(ti.key.with_try_number(1), 1)
+
+        with create_session() as session:
+            assert session.get(TaskInstance, ti.id).try_number == 3
+
+    @pytest.mark.db_test
+    def test_remote_log_io_read_uses_pinned_template(self, ti):
+        """The read path tries the LogTemplate row pinned to the Dag run, then the configured template."""
+        with patch.object(self.os_task_handler.io, "_os_read", return_value=None) as mock_os_read:
+            self.os_task_handler.io.read("", ti)
+
+        configured_log_id = _render_log_id(self.os_task_handler.io.log_id_template, ti, ti.try_number)
+        assert mock_os_read.call_args_list == [call(self.LOG_ID, 0, ti), call(configured_log_id, 0, ti)]
+
+    @pytest.fixture
+    def configured_log_id(self):
+        self.os_task_handler.log_id_template = "conf-{dag_id}-{try_number}"
+        return f"conf-{self.DAG_ID}-1"
+
+    def _make_doc(self, log_id, offset, text):
+        return {**self.base_log_source, "log_id": log_id, "offset": offset, "message": text, "event": text}
+
+    @pytest.mark.db_test
+    def test_read_falls_back_to_configured_template_when_pinned_finds_nothing(self, ti, configured_log_id):
+        ti.state = TaskInstanceState.SUCCESS
+        response = _make_os_response(
+            self.os_task_handler.io, {**self.base_log_source, "log_id": configured_log_id}
+        )
+
+        def os_read(log_id, offset, ti):
+            return response if log_id == configured_log_id else None
+
+        with patch.object(self.os_task_handler.io, "_os_read", side_effect=os_read) as mock_os_read:
+            logs, metadatas = self.os_task_handler.read(ti, 1, {"offset": 0})
+
+        assert [c.args[0] for c in mock_os_read.call_args_list] == [self.LOG_ID, configured_log_id]
+        _assert_log_events(
+            logs, metadatas, expected_events=[self.test_message], expected_sources=["http://localhost"]
+        )
+
+    @pytest.mark.db_test
+    def test_read_keeps_polling_the_pinned_id_once_it_produced_the_stream(self, ti, configured_log_id):
+        ti.state = TaskInstanceState.SUCCESS
+        io = self.os_task_handler.io
+        docs = {
+            self.LOG_ID: [self._make_doc(self.LOG_ID, 1, "pinned")],
+            configured_log_id: [self._make_doc(configured_log_id, 2, "configured")],
+        }
+
+        with patch.object(io, "_os_read", side_effect=_make_paged_os_read(io, docs)) as mock_os_read:
+            logs, metadatas = self.os_task_handler.read(ti, 1, {"offset": 0})
+            metadata = _assert_log_events(
+                logs, metadatas, expected_events=["pinned"], expected_sources=["http://localhost"]
+            )
+            mock_os_read.reset_mock()
+            logs, metadatas = self.os_task_handler.read(ti, 1, metadata)
+
+        assert mock_os_read.call_args_list == [call(self.LOG_ID, "1", ti)]
+        _assert_no_logs(logs, metadatas)
+
+    @pytest.mark.db_test
+    def test_read_keeps_polling_the_configured_id_once_it_produced_the_stream(self, ti, configured_log_id):
+        ti.state = TaskInstanceState.SUCCESS
+        io = self.os_task_handler.io
+        docs = {
+            configured_log_id: [
+                self._make_doc(configured_log_id, 1, "first"),
+                self._make_doc(configured_log_id, 2, "second"),
+            ]
+        }
+
+        with patch.object(io, "_os_read", side_effect=_make_paged_os_read(io, docs)) as mock_os_read:
+            logs, metadatas = self.os_task_handler.read(ti, 1, {"offset": 0})
+            metadata = _assert_log_events(
+                logs, metadatas, expected_events=["first"], expected_sources=["http://localhost"]
+            )
+            mock_os_read.reset_mock()
+            logs, metadatas = self.os_task_handler.read(ti, 1, metadata)
+
+        assert mock_os_read.call_args_list == [call(configured_log_id, "1", ti)]
+        _assert_log_events(logs, metadatas, expected_events=["second"], expected_sources=["http://localhost"])
+
+    @pytest.mark.db_test
+    def test_read_ignores_a_metadata_log_id_that_is_not_a_candidate(self, ti, configured_log_id):
+        ti.state = TaskInstanceState.SUCCESS
+        io = self.os_task_handler.io
+        docs = {self.LOG_ID: [self._make_doc(self.LOG_ID, 1, "pinned")]}
+
+        with patch.object(io, "_os_read", side_effect=_make_paged_os_read(io, docs)) as mock_os_read:
+            logs, metadatas = self.os_task_handler.read(
+                ti, 1, {"offset": 0, "log_id": "id-from-a-previous-template"}
+            )
+
+        assert mock_os_read.call_args_list == [call(self.LOG_ID, 0, ti)]
+        metadata = _assert_log_events(
+            logs, metadatas, expected_events=["pinned"], expected_sources=["http://localhost"]
+        )
+        assert metadata["log_id"] == self.LOG_ID
+
+    @pytest.mark.db_test
+    def test_read_missing_logs_names_every_log_id_it_queried(self, ti, configured_log_id):
+        ti.state = TaskInstanceState.SUCCESS
+        start_time = pendulum.now().add(seconds=-6)
+        with patch.object(self.os_task_handler.io, "_os_read", return_value=None):
+            logs, _ = self.os_task_handler.read(
+                ti, 1, {"offset": 0, "last_log_timestamp": str(start_time), "end_of_log": False}
+            )
+
+        message = next(iter(logs)).event if AIRFLOW_V_3_0_PLUS else logs[0][0][1]
+        assert f"*** Log {self.LOG_ID} or {configured_log_id} not found in Opensearch" in message
+
+    @pytest.fixture
+    def _log_template_from_config(self):
+        from sqlalchemy import delete, func, select
+
+        from airflow.models import DagRun, TaskInstance
+        from airflow.models.tasklog import LogTemplate
+        from airflow.utils.db import synchronize_log_template
+        from airflow.utils.session import create_session
+
+        with create_session() as session:
+            last_id = session.scalar(select(func.max(LogTemplate.id))) or 0
+        with conf_vars(
+            {
+                ("logging", "remote_logging"): "True",
+                ("elasticsearch", "host"): "",
+                ("elasticsearch", "log_id_template"): "es-{dag_id}-{try_number}",
+                ("opensearch", "host"): "http://localhost",
+                ("opensearch", "log_id_template"): "os-{dag_id}-{try_number}",
+            }
+        ):
+            synchronize_log_template()
+        yield
+        with create_session() as session:
+            session.execute(delete(TaskInstance))
+            session.execute(delete(DagRun))
+            session.execute(delete(LogTemplate).where(LogTemplate.id > last_id))
+
+    @pytest.mark.db_test
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Core pins the OpenSearch template from 3.5")
+    @pytest.mark.usefixtures("_log_template_from_config")
+    def test_remote_log_io_read_uses_template_pinned_from_opensearch_config(self, create_task_instance):
+        ti = get_ti(self.DAG_ID, self.TASK_ID, self.LOGICAL_DATE, create_task_instance)
+
+        with patch.object(self.os_task_handler.io, "_os_read", return_value=None) as mock_os_read:
+            self.os_task_handler.io.read("", ti)
+
+        configured_log_id = _render_log_id(self.os_task_handler.io.log_id_template, ti, ti.try_number)
+        assert mock_os_read.call_args_list == [
+            call(f"os-{self.DAG_ID}-1", 0, ti),
+            call(configured_log_id, 0, ti),
+        ]
 
     def test_clean_date(self):
         clean_logical_date = OpensearchTaskHandler._clean_date(timezone.datetime(2016, 7, 8, 9, 10, 11, 12))
@@ -876,6 +1093,19 @@ class TestOpensearchRemoteLogIO:
         assert log_source_info == []
         assert f"*** Log {log_id} not found in Opensearch" in log_messages[0]
 
+    def test_read_missing_log_message_names_every_log_id_it_queried(self, ti):
+        configured_log_id = _render_log_id(self.opensearch_io.log_id_template, ti, ti.try_number)
+        with (
+            patch(
+                "airflow.providers.opensearch.log.os_task_handler._resolve_log_id_template",
+                return_value=("pinned-{dag_id}", None),
+            ),
+            patch.object(self.opensearch_io, "_os_read", return_value=None),
+        ):
+            _, log_messages = self.opensearch_io.read("", ti)
+
+        assert f"*** Log pinned-{ti.dag_id} or {configured_log_id} not found in Opensearch" in log_messages[0]
+
     def test_read_returns_all_logs_when_exceeding_page_size(self, ti):
         log_id = _render_log_id(self.opensearch_io.log_id_template, ti, ti.try_number)
 
@@ -928,6 +1158,30 @@ class TestOpensearchRemoteLogIO:
         mock_callable.assert_called_once_with({})
         assert result == "callable_index_pattern"
 
+    def test_read_falls_back_to_configured_template_for_documents_without_ti_id(self, ti):
+        configured_log_id = _render_log_id(self.opensearch_io.log_id_template, ti, ti.try_number)
+        doc = {"event": "written by an older worker", "log_id": configured_log_id, "offset": 1}
+        pages = {configured_log_id: [_make_os_response(self.opensearch_io, doc), None]}
+
+        def os_read(log_id, offset, ti):
+            return pages.get(log_id, [None]).pop(0)
+
+        with (
+            patch(
+                "airflow.providers.opensearch.log.os_task_handler._resolve_log_id_template",
+                return_value=("pinned-{dag_id}", None),
+            ),
+            patch.object(self.opensearch_io, "_os_read", side_effect=os_read) as mock_os_read,
+        ):
+            _, log_messages = self.opensearch_io.read("", ti)
+
+        assert [json.loads(m)["event"] for m in log_messages] == ["written by an older worker"]
+        assert mock_os_read.call_args_list == [
+            call(f"pinned-{ti.dag_id}", 0, ti),
+            call(configured_log_id, 0, ti),
+            call(configured_log_id, 1, ti),
+        ]
+
     def test_upload_returns_early_when_ti_is_none(self, tmp_path):
         log_file = tmp_path / "1.log"
         log_file.write_text('{"message": "test"}\n')
@@ -961,6 +1215,71 @@ class TestOpensearchRemoteLogIO:
             assert transport_args["http_auth"] == (username, password)
         else:
             assert "http_auth" not in opensearch_io.client.transport.kwargs
+
+    @pytest.mark.parametrize(
+        ("json_format", "expected_date"),
+        [(False, "2016-01-01T00:00:00+00:00"), (True, "2016_01_01T00_00_00_000000")],
+    )
+    def test_upload_uses_pinned_log_id_template_from_ti_context(
+        self, tmp_json_file, ti, json_format, expected_date
+    ):
+        """Documents are stamped with the Dag-run-pinned template delivered via TIRunContext."""
+        self.opensearch_io.write_stdout = False
+        self.opensearch_io.json_format = json_format
+        ti_context = SimpleNamespace(
+            log_id_template="{dag_id}-{task_id}-{logical_date}-{try_number}",
+            dag_run=SimpleNamespace(
+                logical_date=timezone.datetime(2016, 1, 1),
+                data_interval_start=None,
+                data_interval_end=None,
+            ),
+        )
+
+        with patch.object(self.opensearch_io, "_write_to_opensearch", return_value=False) as mock_write:
+            self.opensearch_io.upload(tmp_json_file, ti, ti_context=ti_context)
+
+        expected_log_id = f"{ti.dag_id}-{ti.task_id}-{expected_date}-{ti.try_number}"
+        log_lines = mock_write.call_args.args[0]
+        assert log_lines
+        assert all(line["log_id"] == expected_log_id for line in log_lines)
+
+    def test_upload_stamps_pinned_log_id_on_stdout(self, tmp_json_file, ti, capsys):
+        """The write_stdout (filebeat-style) branch uses the pinned template too."""
+        self.opensearch_io.write_to_opensearch = False
+        ti_context = SimpleNamespace(
+            log_id_template="{dag_id}-{task_id}-{logical_date}-{try_number}",
+            dag_run=SimpleNamespace(
+                logical_date=timezone.datetime(2016, 1, 1),
+                data_interval_start=None,
+                data_interval_end=None,
+            ),
+        )
+
+        self.opensearch_io.upload(tmp_json_file, ti, ti_context=ti_context)
+
+        expected_log_id = f"{ti.dag_id}-{ti.task_id}-2016-01-01T00:00:00+00:00-{ti.try_number}"
+        log_entries = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+        assert log_entries
+        assert all(entry["log_id"] == expected_log_id for entry in log_entries)
+
+    @pytest.mark.parametrize(
+        "ti_context",
+        [
+            pytest.param(None, id="no-ti-context"),
+            pytest.param(SimpleNamespace(log_id_template=None, dag_run=None), id="no-pinned-template"),
+        ],
+    )
+    def test_upload_falls_back_to_configured_template_without_a_pinned_one(
+        self, tmp_json_file, ti, capsys, ti_context
+    ):
+        self.opensearch_io.write_to_opensearch = False
+
+        self.opensearch_io.upload(tmp_json_file, ti, ti_context=ti_context)
+
+        expected_log_id = _render_log_id(self.opensearch_io.log_id_template, ti, ti.try_number)
+        log_entries = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+        assert log_entries
+        assert all(entry["log_id"] == expected_log_id for entry in log_entries)
 
 
 class TestOpensearchRemoteLogIOFromConfig:
