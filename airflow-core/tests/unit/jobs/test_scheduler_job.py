@@ -75,7 +75,9 @@ from airflow.executors.workloads import ExecuteTask, WorkloadType
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
+    _MAX_TRACKED_MISSING_DAG_RUNS,
     CANDIDATE_BATCHES,
+    MAX_MISSING_SERIALIZED_DAG_MISSES,
     MAX_TI_REFILL_QUERIES_PER_LOOP,
     TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT,
     TI_METRIC_STATES,
@@ -3102,7 +3104,7 @@ class TestSchedulerJob:
         session.close()
 
     def test_queued_task_instances_fails_with_missing_dag(self, dag_maker, session):
-        """Check that task instances of missing DAGs are failed"""
+        """Task instances stay scheduled on transient serialized-Dag misses and fail after consecutive misses."""
         dag_id = "SchedulerJobTest.test_find_executable_task_instances_not_in_dagbag"
         task_id_1 = "dummy"
         task_id_2 = "dummydummy"
@@ -3114,9 +3116,6 @@ class TestSchedulerJob:
         scheduler_job = Job()
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
-        self.job_runner.scheduler_dag_bag = mock.MagicMock()
-        self.job_runner.scheduler_dag_bag.get_dag_for_run.return_value = None
-
         dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
 
         tis = dr.task_instances
@@ -3124,12 +3123,190 @@ class TestSchedulerJob:
             ti.state = State.SCHEDULED
             session.merge(ti)
         session.flush()
-        res = self.job_runner._select_task_instances_to_queue(32, make_pool_stats(), set(), session=session)
-        session.flush()
+
+        with patch.object(
+            self.job_runner.scheduler_dag_bag, "get_dag_for_run", autospec=True, return_value=None
+        ):
+            for _ in range(MAX_MISSING_SERIALIZED_DAG_MISSES - 1):
+                res = self.job_runner._select_task_instances_to_queue(
+                    32, make_pool_stats(), set(), session=session
+                )
+                session.flush()
+                assert len(res) == 0
+                tis = dr.get_task_instances(session=session)
+                assert len(tis) == 2
+                assert all(ti.state == State.SCHEDULED for ti in tis)
+
+            res = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+            session.flush()
+
         assert len(res) == 0
         tis = dr.get_task_instances(session=session)
         assert len(tis) == 2
         assert all(ti.state == State.FAILED for ti in tis)
+
+    def test_queued_task_instances_transient_missing_dag_recovers(self, dag_maker, session):
+        """A transiently missing serialized Dag leaves tasks scheduled and resets the miss counter on recovery."""
+        dag_id = "SchedulerJobTest.test_queued_task_instances_transient_missing_dag_recovers"
+
+        with dag_maker(dag_id=dag_id, session=session):
+            first_task = EmptyOperator(task_id="first", max_active_tis_per_dag=1)
+            second_task = EmptyOperator(task_id="second", max_active_tis_per_dag=1)
+
+        dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+        first_ti = dr.get_task_instance(first_task.task_id, session=session)
+        first_ti.state = State.SCHEDULED
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        real_get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
+
+        with patch.object(
+            self.job_runner.scheduler_dag_bag, "get_dag_for_run", autospec=True, return_value=None
+        ):
+            for _ in range(MAX_MISSING_SERIALIZED_DAG_MISSES - 1):
+                res = self.job_runner._select_task_instances_to_queue(
+                    32, make_pool_stats(), set(), session=session
+                )
+                assert res == []
+                session.expire_all()
+                assert dr.get_task_instance(first_task.task_id, session=session).state == State.SCHEDULED
+
+        with patch.object(
+            self.job_runner.scheduler_dag_bag,
+            "get_dag_for_run",
+            autospec=True,
+            side_effect=real_get_dag_for_run,
+        ):
+            res = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+            session.flush()
+
+        assert [ti.task_id for ti in res] == [first_task.task_id]
+        session.expire_all()
+        assert dr.get_task_instance(first_task.task_id, session=session).state == State.QUEUED
+
+        # Verify the miss counter was cleared upon recovery rather than staying at N - 1.
+        second_ti = dr.get_task_instance(second_task.task_id, session=session)
+        second_ti.state = State.SCHEDULED
+        session.flush()
+
+        with patch.object(
+            self.job_runner.scheduler_dag_bag, "get_dag_for_run", autospec=True, return_value=None
+        ):
+            res = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+            session.flush()
+
+        assert res == []
+        session.expire_all()
+        assert dr.get_task_instance(second_task.task_id, session=session).state == State.SCHEDULED
+
+    def test_queued_task_instances_missing_dag_starves_only_affected_run(self, dag_maker, caplog, session):
+        """Missing serialized Dag only starves and escalates the affected run without starving healthy work."""
+        bad_dag_id = "SchedulerJobTest.missing_serdag_bad_dag"
+        good_dag_id = "SchedulerJobTest.missing_serdag_good_dag"
+
+        with dag_maker(dag_id=bad_dag_id, session=session):
+            bad_t1 = EmptyOperator(task_id="bad_t1", priority_weight=3, max_active_tis_per_dag=1)
+            bad_t2 = EmptyOperator(task_id="bad_t2", priority_weight=2, max_active_tis_per_dag=1)
+
+        older_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        newer_run = dag_maker.create_dagrun_after(older_run, run_type=DagRunType.SCHEDULED)
+
+        with dag_maker(dag_id=good_dag_id, session=session):
+            good_task = EmptyOperator(task_id="good_task", priority_weight=1)
+        good_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+
+        for bad_task in (bad_t1, bad_t2):
+            older_run.get_task_instance(bad_task.task_id, session=session).state = State.SCHEDULED
+        newer_run.get_task_instance(bad_t1.task_id, session=session).state = State.SCHEDULED
+        good_run.get_task_instance(good_task.task_id, session=session).state = State.SCHEDULED
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        real_get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
+        older_run_lookups = 0
+
+        def get_dag_for_run_missing_older(dag_run, session):
+            nonlocal older_run_lookups
+            if dag_run.dag_id == bad_dag_id and dag_run.run_id == older_run.run_id:
+                older_run_lookups += 1
+                return None
+            return real_get_dag_for_run(dag_run=dag_run, session=session)
+
+        caplog.clear()
+        with (
+            caplog.at_level("WARNING", logger="airflow.jobs.scheduler_job_runner"),
+            patch.object(
+                self.job_runner.scheduler_dag_bag,
+                "get_dag_for_run",
+                autospec=True,
+                side_effect=get_dag_for_run_missing_older,
+            ),
+        ):
+            # Pass 1: older_run is skipped (queried and logged once); newer_run queues first (higher weight than good_task).
+            res_1 = self.job_runner._select_task_instances_to_queue(
+                1, make_pool_stats(), set(), session=session
+            )
+            assert [ti.key for ti in res_1] == [
+                newer_run.get_task_instance(bad_t1.task_id, session=session).key
+            ]
+            assert older_run_lookups == 1
+            assert sum(older_run.run_id in record.getMessage() for record in caplog.records) == 1
+
+            # Pass 2: good_task is queued while older_run is still missing.
+            res_2 = self.job_runner._select_task_instances_to_queue(
+                1, make_pool_stats(), set(), session=session
+            )
+            assert [ti.key for ti in res_2] == [
+                good_run.get_task_instance(good_task.task_id, session=session).key
+            ]
+
+            # Leave newer_run's second task scheduled to ensure escalation does not fail across runs.
+            newer_run.get_task_instance(bad_t2.task_id, session=session).state = State.SCHEDULED
+            session.flush()
+
+            # Pass 3: older_run reaches MAX_MISSING_SERIALIZED_DAG_MISSES and fails only older_run,
+            # while newer_run's task continues scheduling normally.
+            for _ in range(MAX_MISSING_SERIALIZED_DAG_MISSES - 2):
+                res_3 = self.job_runner._select_task_instances_to_queue(
+                    1, make_pool_stats(), set(), session=session
+                )
+                session.flush()
+
+        session.expire_all()
+        assert [ti.key for ti in res_3] == [newer_run.get_task_instance(bad_t2.task_id, session=session).key]
+        assert all(ti.state == State.FAILED for ti in older_run.get_task_instances(session=session))
+        assert newer_run.get_task_instance(bad_t2.task_id, session=session).state == State.QUEUED
+
+    def test_missing_serialized_dag_tracking_is_bounded(self, session):
+        """Missing serialized-Dag tracking evicts the oldest entry once the bound is reached."""
+        runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        starved_dag_runs: set[tuple[str, str]] = set()
+
+        for i in range(_MAX_TRACKED_MISSING_DAG_RUNS + 1):
+            ti = TaskInstance(
+                task=EmptyOperator(task_id="t"),
+                run_id=f"run_{i}",
+                dag_version_id=uuid4(),
+            )
+            ti.dag_id = f"dag_{i}"
+            runner._handle_missing_serialized_dag(
+                task_instance=ti,
+                starved_dag_runs=starved_dag_runs,
+                session=session,
+            )
+
+        assert len(runner._missing_serialized_dag_counts) == _MAX_TRACKED_MISSING_DAG_RUNS
+        assert ("dag_0", "run_0") not in runner._missing_serialized_dag_counts
+        assert (f"dag_{_MAX_TRACKED_MISSING_DAG_RUNS}", f"run_{_MAX_TRACKED_MISSING_DAG_RUNS}") in (
+            runner._missing_serialized_dag_counts
+        )
 
     def test_nonexistent_pool(self, dag_maker):
         dag_id = "SchedulerJobTest.test_nonexistent_pool"

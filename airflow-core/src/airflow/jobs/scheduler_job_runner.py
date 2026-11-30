@@ -228,6 +228,20 @@ rows on every selection.
 :meta private:
 """
 
+MAX_MISSING_SERIALIZED_DAG_MISSES = 3
+"""
+Consecutive scheduling iterations a Dag run's serialized Dag may be missing before escalating to failure.
+
+A transiently missing ``serialized_dag`` row leaves ``SCHEDULED`` task instances untouched and starves
+the run for the current tick. After this many consecutive misses for the same ``(dag_id, run_id)``,
+its ``SCHEDULED`` task instances are marked ``FAILED`` so permanently missing serialized Dags do not
+loop indefinitely.
+
+:meta private:
+"""
+
+_MAX_TRACKED_MISSING_DAG_RUNS = 1024
+
 
 def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
     """
@@ -615,6 +629,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # tick.
         self._partition_unreachable_seen: set[tuple[str, str, str]] = set()
         self._asset_partition_wait_monitor = AssetPartitionWaitMonitor()
+        self._missing_serialized_dag_counts: dict[tuple[str, str], int] = {}
 
     @provide_session
     def heartbeat_callback(self, *, session: Session = NEW_SESSION) -> None:
@@ -982,6 +997,61 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self.log.info("\n\t".join(map(repr, callstack)))
             self.log.info("-" * 80)
 
+    def _handle_missing_serialized_dag(
+        self,
+        *,
+        task_instance: TI,
+        starved_dag_runs: set[tuple[str, str]],
+        session: Session,
+    ) -> None:
+        """
+        Skip a Dag run when its serialized Dag is transiently missing, escalating after repeated misses.
+
+        Starving ``(dag_id, run_id)`` prevents remaining tasks of that run in the same batch from
+        re-querying or starving healthy Dags, while consecutive misses eventually fail the run's
+        ``SCHEDULED`` tasks so permanently missing serialized Dags do not loop indefinitely.
+        """
+        dag_id = task_instance.dag_id
+        run_id = task_instance.run_id
+        dag_run_key = (dag_id, run_id)
+
+        miss_count = self._missing_serialized_dag_counts.pop(dag_run_key, 0) + 1
+        starved_dag_runs.add(dag_run_key)
+
+        if miss_count < MAX_MISSING_SERIALIZED_DAG_MISSES:
+            if len(self._missing_serialized_dag_counts) >= _MAX_TRACKED_MISSING_DAG_RUNS:
+                self._missing_serialized_dag_counts.pop(next(iter(self._missing_serialized_dag_counts)))
+            self._missing_serialized_dag_counts[dag_run_key] = miss_count
+            self.log.warning(
+                "Dag '%s' (run_id='%s') for task instance %s not found in serialized_dag table "
+                "(miss %d/%d); skipping for this scheduling iteration",
+                dag_id,
+                run_id,
+                task_instance,
+                miss_count,
+                MAX_MISSING_SERIALIZED_DAG_MISSES,
+            )
+            return
+
+        self.log.error(
+            "Dag '%s' (run_id='%s') for task instance %s not found in serialized_dag table "
+            "after %d consecutive checks; failing scheduled task instances for this run",
+            dag_id,
+            run_id,
+            task_instance,
+            miss_count,
+        )
+        session.execute(
+            update(TI)
+            .where(
+                TI.dag_id == dag_id,
+                TI.run_id == run_id,
+                TI.state == TaskInstanceState.SCHEDULED,
+            )
+            .values(state=TaskInstanceState.FAILED)
+            .execution_options(synchronize_session="fetch")
+        )
+
     def _task_concurrency_allows_execution(
         self,
         *,
@@ -996,8 +1066,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         dag_id = task_instance.dag_id
         task_id = task_instance.task_id
         run_id = task_instance.run_id
+        dag_run_key = (dag_id, run_id)
 
-        if (dag_id, run_id) in starved_dag_runs:
+        if dag_run_key in starved_dag_runs:
             return False
 
         try:
@@ -1009,25 +1080,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             raise
         except Exception:
             self.log.exception("Failed to load Dag %s for run %s, skipping it", dag_id, run_id)
-            starved_dag_runs.add((dag_id, run_id))
+            starved_dag_runs.add(dag_run_key)
             return False
 
-        # If the DAG is missing, fail all scheduled TIs for this DAG.
         if not serialized_dag:
-            self.log.error(
-                "DAG '%s' for task instance %s not found in serialized_dag table",
-                dag_id,
-                task_instance,
+            self._handle_missing_serialized_dag(
+                task_instance=task_instance,
+                starved_dag_runs=starved_dag_runs,
+                session=session,
             )
-
-            session.execute(
-                update(TI)
-                .where(TI.dag_id == dag_id, TI.state == TaskInstanceState.SCHEDULED)
-                .values(state=TaskInstanceState.FAILED)
-                .execution_options(synchronize_session="fetch")
-            )
-
             return False
+
+        self._missing_serialized_dag_counts.pop(dag_run_key, None)
 
         if not serialized_dag.has_task(task_id):
             return True
@@ -1322,6 +1386,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 # reached.
                 dag_id = task_instance.dag_id
                 dag_run_key = (dag_id, task_instance.run_id)
+                if dag_run_key in starved_dag_runs:
+                    continue
                 current_active_tasks_per_dag_run = concurrency_map.dag_run_active_tasks_map[dag_run_key]
                 dag_max_active_tasks = task_instance.dag_model.max_active_tasks
                 self.log.info(
