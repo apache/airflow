@@ -192,6 +192,8 @@ log = structlog.get_logger("task")
 
 tracer = trace.get_tracer(__name__)
 
+_RETRY_STATES = (TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.UP_FOR_RESCHEDULE)
+
 
 @contextmanager
 def _make_task_span(msg: StartupDetails):
@@ -1821,7 +1823,7 @@ def _run_task_and_map_outcome(
         # SystemExit needs to be retried if they are eligible.
         log.info("::group::Post Execute")
         msg, state = _handle_current_task_failed(ti, e, log, context, log_failure=False)
-        if state in (TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.UP_FOR_RESCHEDULE):
+        if state in _RETRY_STATES:
             log.warning("Task exited", exit_code=e.code)
         else:
             log.error("Task exited", exit_code=e.code)
@@ -2053,7 +2055,7 @@ def _terminal_failure(ti: RuntimeTaskInstance) -> TaskState:
 
 def _log_task_failure(log: Logger, state: TaskInstanceState) -> None:
     """Log a task failure as a warning while a retry remains, else as an error."""
-    if state in (TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.UP_FOR_RESCHEDULE):
+    if state in _RETRY_STATES:
         log.warning("Task failed with exception", exc_info=True)
     else:
         log.exception("Task failed with exception")
