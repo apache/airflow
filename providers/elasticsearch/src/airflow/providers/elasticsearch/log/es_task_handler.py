@@ -41,6 +41,7 @@ import pendulum
 from elasticsearch import helpers
 from elasticsearch.exceptions import NotFoundError
 from pydantic import ValidationError
+from sqlalchemy import inspect as sa_inspect
 
 import airflow.logging_config as alc
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -56,6 +57,7 @@ from airflow.providers.elasticsearch.version_compat import (
 )
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import ExternalLoggingMixin, LoggingMixin
+from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
 if AIRFLOW_V_3_2_PLUS:
@@ -220,7 +222,23 @@ def _strip_userinfo(url: str) -> str:
     return parsed._replace(netloc=netloc).geturl()
 
 
-def _render_log_id(log_id_template: str, ti: TaskInstance | TaskInstanceKey, try_number: int) -> str:
+def _render_log_id(
+    log_id_template: str,
+    ti: TaskInstance | TaskInstanceKey | RuntimeTI,
+    try_number: int,
+    *,
+    dag_run: Any = None,
+    json_format: bool = False,
+) -> str:
+    # Templates pinned by older LogTemplate rows may use date placeholders (e.g. the pre-2.3
+    # default `{dag_id}-{task_id}-{logical_date}-{try_number}`), and str.format raises KeyError
+    # on any missing name, so always supply the full set.
+    def format_date(value: datetime | None) -> str:
+        if json_format:
+            return _clean_date(value)
+        return value.isoformat() if value else ""
+
+    logical_date = format_date(getattr(dag_run, "logical_date", None))
     stored_index = getattr(ti, "region_index", None)
     return log_id_template.format(
         dag_id=ti.dag_id,
@@ -228,7 +246,71 @@ def _render_log_id(log_id_template: str, ti: TaskInstance | TaskInstanceKey, try
         run_id=getattr(ti, "run_id", ""),
         try_number=try_number,
         map_index=stored_index if stored_index is not None else getattr(ti, "map_index", ""),
+        logical_date=logical_date,
+        execution_date=logical_date,
+        data_interval_start=format_date(getattr(dag_run, "data_interval_start", None)),
+        data_interval_end=format_date(getattr(dag_run, "data_interval_end", None)),
     )
+
+
+def _fetch_log_id_template(ti: Any, session: Any, default_template: str) -> tuple[str, DagRun]:
+    dag_run = ti.get_dagrun(session=session)
+    if USE_PER_RUN_LOG_ID:
+        return dag_run.get_log_template(session=session).elasticsearch_id, dag_run
+    return default_template, dag_run
+
+
+def _resolve_log_id_template(
+    ti: TaskInstance | TaskInstanceKey | RuntimeTI, default_template: str
+) -> tuple[str, DagRun | None]:
+    """
+    Fetch the Dag-run-pinned log id template and the Dag run from the metadata DB.
+
+    Falls back to the configured template when the lookup is not possible or fails.
+    """
+    if not hasattr(ti, "get_dagrun"):
+        # No get_dagrun (a worker-side RuntimeTI or a TaskInstanceKey): use the configured template.
+        return default_template, None
+    try:
+        # Reuse the TI's own session. Closing a shared scoped session would detach the caller's objects.
+        state = sa_inspect(ti, raiseerr=False)
+        if state is not None and state.session is not None:
+            return _fetch_log_id_template(ti, state.session, default_template)
+        with create_session() as session:
+            return _fetch_log_id_template(ti, session, default_template)
+    except Exception:
+        logger.warning(
+            "Could not fetch the Dag-run-pinned log id template; falling back to the configured one",
+            exc_info=True,
+        )
+        return default_template, None
+
+
+def _build_candidate_log_ids(
+    pinned_template: str,
+    configured_template: str,
+    ti: TaskInstance | TaskInstanceKey | RuntimeTI,
+    try_number: int,
+    *,
+    dag_run: Any = None,
+    json_format: bool = False,
+) -> list[str]:
+    """
+    Render the pinned log id, then the configured one when it differs and renders.
+
+    Writers without the pinned template (older SDKs, or uploads without a ``ti_context``) use the configured
+    one.
+    """
+    log_ids = [_render_log_id(pinned_template, ti, try_number, dag_run=dag_run, json_format=json_format)]
+    try:
+        configured_log_id = _render_log_id(
+            configured_template, ti, try_number, dag_run=dag_run, json_format=json_format
+        )
+    except Exception:
+        return log_ids
+    if configured_log_id not in log_ids:
+        log_ids.append(configured_log_id)
+    return log_ids
 
 
 def _get_ti_id_fields(ti: TaskInstance | TaskInstanceKey) -> dict[str, str]:
@@ -365,6 +447,7 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
             host_field=self.host_field,
             base_log_folder=base_log_folder,
             delete_local_copy=self.delete_local_copy,
+            json_format=self.json_format,
             log_id_template=self.log_id_template,
         )
         # Airflow 3 introduce REMOTE_TASK_LOG for handling remote logging
@@ -431,6 +514,22 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
         extra_fields = self.json_fields if self.json_format and not AIRFLOW_V_3_0_PLUS else []
         return self.io._get_source_includes(extra_fields=extra_fields)
 
+    def _render_log_ids(self, ti: TaskInstance | TaskInstanceKey, try_number: int) -> list[str]:
+        """Render the Dag-run-pinned log id, then the configured one when it differs."""
+        log_id_template, dag_run = _resolve_log_id_template(ti, self.log_id_template)
+        return _build_candidate_log_ids(
+            log_id_template,
+            self.log_id_template,
+            ti,
+            try_number,
+            dag_run=dag_run,
+            json_format=self.json_format,
+        )
+
+    def _render_log_id(self, ti: TaskInstance | TaskInstanceKey, try_number: int) -> str:
+        log_id_template, dag_run = _resolve_log_id_template(ti, self.log_id_template)
+        return _render_log_id(log_id_template, ti, try_number, dag_run=dag_run, json_format=self.json_format)
+
     def _read(
         self, ti: TaskInstance, try_number: int, metadata: LogMetadata | None = None
     ) -> tuple[EsLogMsgType, LogMetadata]:
@@ -461,10 +560,16 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
             metadata["offset"] = 0
 
         offset = metadata["offset"]
-        log_id = _render_log_id(self.log_id_template, ti, try_number)
-        response = self.io._es_read(log_id, offset, ti, source_includes=self._get_es_source_includes())
+        log_ids = self._render_log_ids(ti, try_number)
+        # Later pages stay on the log id that matched, so they do not mix in another stream.
+        if metadata.get("log_id") in log_ids:
+            log_ids = [metadata["log_id"]]  # type: ignore[typeddict-item]
+        searched_log_ids, response = self.io._es_read_first_hit(
+            log_ids, offset, ti, source_includes=self._get_es_source_includes()
+        )
         # TODO: Can we skip group logs by host ?
-        if response is not None and response.hits:
+        if response is not None:
+            metadata["log_id"] = searched_log_ids[-1]  # type: ignore[typeddict-unknown-key]
             logs_by_host = self.io._group_logs_by_host(response)
             next_offset = attrgetter(self.offset_field)(response[-1])
         else:
@@ -494,7 +599,7 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
             if int(next_offset) == 0 and cur_ts.diff(last_log_ts).in_seconds() > 5:
                 metadata["end_of_log"] = True
                 missing_log_message = (
-                    f"*** Log {log_id} not found in Elasticsearch. "
+                    f"*** Log {' or '.join(searched_log_ids)} not found in Elasticsearch. "
                     "If your task started recently, please wait a moment and reload this page. "
                     "Otherwise, the logs for this task instance may have been removed."
                 )
@@ -583,7 +688,7 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
                         _clean_date(ti.logical_date) if AIRFLOW_V_3_0_PLUS else _clean_date(ti.execution_date)
                     ),
                     "try_number": str(ti.try_number),
-                    "log_id": _render_log_id(self.log_id_template, ti, ti.try_number),
+                    "log_id": self._render_log_id(ti, ti.try_number),
                 },
             )
 
@@ -649,7 +754,7 @@ class ElasticsearchTaskHandler(FileTaskHandler, ExternalLoggingMixin, LoggingMix
         :param try_number: task instance try_number to read logs from.
         :return: URL to the external log collection service
         """
-        log_id = _render_log_id(self.log_id_template, task_instance, try_number)
+        log_id = self._render_log_id(task_instance, try_number)
         scheme = "" if "://" in self.frontend else "https://"
         return scheme + self.frontend.format(log_id=quote(log_id))
 
@@ -778,8 +883,13 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
             ["@timestamp", *TASK_LOG_FIELDS, self.host_field, self.offset_field, *extra_fields]
         )
 
-    def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
-        """Write the log to ElasticSearch."""
+    def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None, *, ti_context: Any = None) -> None:
+        """
+        Write the log to ElasticSearch.
+
+        :param ti_context: the ``TIRunContext`` the supervisor received at task start, carrying the
+            Dag-run-pinned log id template; when absent, fall back to the configured template.
+        """
         if ti is None:
             return
 
@@ -790,7 +900,14 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         else:
             local_loc = self.base_log_folder.joinpath(path)
 
-        log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
+        log_id_template = getattr(ti_context, "log_id_template", None) or self.log_id_template
+        log_id = _render_log_id(
+            log_id_template,
+            ti,
+            ti.try_number,
+            dag_run=getattr(ti_context, "dag_run", None),
+            json_format=self.json_format,
+        )
         ti_id_fields = _get_ti_id_fields(ti)  # type: ignore[arg-type]
         if local_loc.is_file() and self.write_stdout:
             # Intentionally construct the log_id and offset field
@@ -867,18 +984,24 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         if ti is None:
             # Logs are keyed by task instance, and ``upload`` skips logs without one.
             return [], []
-        log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
-        self.log.info("Reading log %s from Elasticsearch", log_id)
-        offset = 0
-        response = self._es_read(log_id, offset, ti, source_includes=self._get_source_includes())
-        if response is not None and response.hits:
-            logs_by_host = self._group_logs_by_host(response)
-        else:
-            logs_by_host = None
+        log_id_template, dag_run = _resolve_log_id_template(ti, self.log_id_template)
+        log_ids = _build_candidate_log_ids(
+            log_id_template,
+            self.log_id_template,
+            ti,
+            ti.try_number,
+            dag_run=dag_run,
+            json_format=self.json_format,
+        )
+        self.log.info("Reading log %s from Elasticsearch", " or ".join(log_ids))
+        searched_log_ids, response = self._es_read_first_hit(
+            log_ids, 0, ti, source_includes=self._get_source_includes()
+        )
+        logs_by_host = self._group_logs_by_host(response) if response is not None else None
 
         if logs_by_host is None:
             missing_log_message = (
-                f"*** Log {log_id} not found in Elasticsearch. "
+                f"*** Log {' or '.join(searched_log_ids)} not found in Elasticsearch. "
                 "If your task started recently, please wait a moment and reload this page. "
                 "Otherwise, the logs for this task instance may have been removed."
             )
@@ -896,6 +1019,29 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
                 message.append(json.dumps(filtered))
 
         return header, message
+
+    def _es_read_first_hit(
+        self,
+        log_ids: list[str],
+        offset: int | str,
+        ti: RuntimeTI,
+        *,
+        source_includes: Iterable[str] | None = None,
+    ) -> tuple[list[str], ElasticSearchResponse | None]:
+        """
+        Search ``log_ids`` in order until one has logs.
+
+        Return the ids searched and the response for the last of them, which is None when no id had logs.
+
+        :meta private:
+        """
+        searched_log_ids: list[str] = []
+        for log_id in log_ids:
+            searched_log_ids.append(log_id)
+            response = self._es_read(log_id, offset, ti, source_includes=source_includes)
+            if response is not None and response.hits:
+                return searched_log_ids, response
+        return searched_log_ids, None
 
     def _es_read(
         self,
