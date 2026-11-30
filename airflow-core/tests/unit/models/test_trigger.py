@@ -942,6 +942,31 @@ def test_submit_event_task_end_success_sends_callback_request_only_for_a_success
     assert mock_send.called is expect_request
 
 
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_loads_the_dag_once_per_event(mock_send, session, dag_maker):
+    """A trigger that ends several tasks of one Dag deserializes that Dag once, not once per task."""
+    from airflow.models.dagbag import DBDagBag
+
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    with dag_maker(session=session):
+        EmptyOperator(task_id="first")
+        EmptyOperator(task_id="second")
+    dr = dag_maker.create_dagrun(logical_date=timezone.utcnow())
+    for task_instance in dr.task_instances:
+        task_instance.state = State.DEFERRED
+        task_instance.trigger_id = trigger.id
+    session.commit()
+
+    with patch.object(DBDagBag, "_read_dag", autospec=True, side_effect=DBDagBag._read_dag) as mock_read_dag:
+        Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    assert {ti.state for ti in session.scalars(select(TaskInstance))} == {TaskInstanceState.SUCCESS}
+    assert mock_read_dag.call_count == 1
+    mock_send.assert_not_called()
+
+
 @patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", side_effect=RuntimeError("boom"))
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
 def test_submit_event_task_end_success_sends_callback_request_when_task_cannot_be_loaded(
