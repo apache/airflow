@@ -69,10 +69,7 @@ else
   echo "Creating client ${AIRFLOW_CLIENT_ID} in realm ${AIRFLOW_REALM}"
   airflow_url="http://localhost:${AIRFLOW_HOST_PORT}"
   # The loopback redirect URIs are for the browser login of command-line clients, see
-  # providers/keycloak/docs/auth-manager/token.rst. The permissions of
-  # ``airflow keycloak-auth-manager create-all`` overlap (for example ReadOnly and User both cover
-  # Dags), so a role only gets access when one of them grants it: AFFIRMATIVE, not the
-  # UNANIMOUS default.
+  # providers/keycloak/docs/auth-manager/token.rst.
   ./kcadm.sh create clients -r "${AIRFLOW_REALM}" -f - <<EOF || fail "Could not create client ${AIRFLOW_CLIENT_ID}"
 {
   "clientId": "${AIRFLOW_CLIENT_ID}",
@@ -92,11 +89,6 @@ else
   "attributes": {
     "post.logout.redirect.uris": "${airflow_url}/*",
     "oauth2.device.authorization.grant.enabled": "true"
-  },
-  "authorizationSettings": {
-    "allowRemoteResourceManagement": true,
-    "policyEnforcementMode": "ENFORCING",
-    "decisionStrategy": "AFFIRMATIVE"
   }
 }
 EOF

@@ -25,9 +25,7 @@ to pass ``--integration keycloak`` as well. The integration starts Keycloak in a
 admin console at ``http://localhost:48080/`` (user ``admin``, password ``admin``), and creates the ``airflow``
 realm with an ``airflow`` client, whose secret is ``airflow-client-secret``. The client has client
 authentication, authorization and the device authorization grant turned on, and accepts redirects to
-``http://localhost:28080/*`` and to the loopback callbacks used by command-line clients. Its authorization
-decision strategy is ``Affirmative``, because the permissions that ``create-all`` creates overlap and a role
-must only need one of them to grant access.
+``http://localhost:28080/*`` and to the loopback callbacks used by command-line clients.
 
 The auth manager option then configures Airflow to use that realm and client, with the browser and device
 code logins of command-line clients turned on (``cli_authorization_code_enabled`` and
