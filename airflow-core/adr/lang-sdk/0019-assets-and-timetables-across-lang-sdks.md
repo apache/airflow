@@ -31,7 +31,7 @@ send `task_outlets: []` and `outlet_events: []` on success, so even a stub TaskH
 Python `@task.stub` with outlets records no asset event.
 
 This ADR fixes the contract every SDK shares. Each SDK records its own spelling in its own ADR:
-[TypeScript](../../../ts-sdk/adr/0004-assets-and-timetables-authoring-interface.md),
+[TypeScript](../../../ts-sdk/adr/0005-assets-and-timetables-authoring-interface.md),
 [Go](../../../go-sdk/adr/0010-assets-and-timetables-authoring-interface.md) and
 [Java](../../../java-sdk/adr/0004-assets-and-timetables-authoring-interface.md).
 
