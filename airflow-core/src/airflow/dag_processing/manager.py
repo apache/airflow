@@ -114,12 +114,12 @@ if TYPE_CHECKING:
     from socket import socket
 
     from sqlalchemy.orm import Session
-    from sqlalchemy.sql import Select
 
     from airflow.callbacks.callback_requests import CallbackRequest
     from airflow.dag_processing.api_client import DagProcessorAPIClient
     from airflow.dag_processing.bundles.base import BaseDagBundle
     from airflow.sdk.api.client import Client
+    from airflow.utils.sqlalchemy import Select
 
 # The budget limits when another send starts; an in-flight request retains its read/write timeout.
 _API_SEND_BUDGET_SECONDS = 1.0
@@ -904,7 +904,7 @@ class DagFileProcessorManager(LoggingMixin):
                 if bundle.supports_versioning and not bundle.is_initialized
             ]:
                 self.log.debug("Skipping callback fetch for uninitialized bundles: %s", unready_bundles)
-            query: Select[tuple[DbCallbackRequest]] = with_row_locks(
+            query: Select[DbCallbackRequest] = with_row_locks(
                 select(DbCallbackRequest)
                 .where(
                     DbCallbackRequest.bundle_name.in_(bundle_names),
@@ -2175,8 +2175,21 @@ class DagFileProcessorManager(LoggingMixin):
             finished.append(file)
             self.handle_parsing_result(file, proc)
 
+        bundle_to_team = self._get_team_names({file.bundle_name for file in finished})
+
         for file in finished:
             processor = self._processors.pop(file)
+            stats.decr(
+                "dag_processing.processes",
+                tags=prune_dict(
+                    {
+                        "file_path": file.normalized_file_path_for_stats,
+                        "bundle_name": normalize_name_for_stats(file.bundle_name),
+                        "action": "finish",
+                        "team_name": bundle_to_team.get(file.bundle_name),
+                    }
+                ),
+            )
             processor.close()
 
     def _get_log_dir(self) -> str:

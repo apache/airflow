@@ -102,41 +102,28 @@ a Dag declared in Java can do.
 
 ## Language SDK compatibility matrix
 
-Which Airflow TaskInstance states and capabilities the Java SDK currently supports. The normative
-meaning of each dimension is defined in the
-[Language SDK conformance specification](https://github.com/apache/airflow/blob/main/contributing-docs/30_new_language_sdk.rst).
+Which features the Java SDK supports, and the Airflow and SDK versions that first shipped each one.
+The minimum Airflow version applies to the current SDK release, so a feature's "Since (Airflow)"
+can be earlier.
+Each row and its tier (MUST, SHOULD, MAY) is defined in the
+[Language SDK conformance spec](https://github.com/apache/airflow/blob/main/contributing-docs/30_new_language_sdk.rst#conformance).
+
+<!--
+Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix prek hook: edit the manifest, not the table.
+-->
 
 <!-- BEGIN AUTO-GENERATED LANG-SDK COMPAT MATRIX -->
 
-*Min. Airflow version: 3.4.0 · supervisor schema: 2026-10-30*
+*Min. Airflow version: 3.5.0 · supervisor schema: 2027-02-28*
+
+*Marks: ✓ supported · ✗ not supported · n/a not applicable. Tiers: MUST is required, SHOULD is expected, MAY is optional. A tier marked † applies only when `dag-definition-authoring` is supported.*
 
 | Dimension | Tier | Supported | Since (Airflow) | Since (SDK) | Notes |
 |---|---|---|---|---|---|
-| **TaskInstance states** |  |  |  |  |  |
-| state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
-| state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
-| state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
-| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that skips an existing run |
-| state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that waits with deferrable |
-| state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
-| state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
-| state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
-| **Task runtime** |  |  |  |  |  |
-| capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | SLF4J + JPL bridged to the task log |
-| capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `connection-read` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `variable-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | Airflow metadata embedded in the jar artifact |
-| capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
-| capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
-| capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
-| capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
-| capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
-| capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
-| capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **Dag definition** |  |  |  |  |  |
 | capability: `dag-definition-authoring` | SHOULD | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
@@ -150,7 +137,8 @@ meaning of each dimension is defined in the
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | TriggerDagRun |
 | capability: `dynamic-dag-generation` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `human-in-the-loop` | MAY † | ✗ | – | – |  |
-| capability: `dag-test` | SHOULD † | ✗ | – | – |  |
+| capability: `task-test` | SHOULD † | ✗ | – | – | no local task runner yet; the "airflow tasks test" command does not take a Java Dag |
+| capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a Java Dag |
 | capability: `asset-definition` | MAY † | ✗ | – | – |  |
 | capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
@@ -162,7 +150,28 @@ meaning of each dimension is defined in the
 | capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
-
-*Marks: ✓ supported · ✗ not supported · n/a not applicable. A tier marked † applies only when `dag-definition-authoring` is supported.*
+| **Task runtime** |  |  |  |  |  |
+| capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | SLF4J + JPL bridged to the task log |
+| capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `custom-xcom-backend` | MAY | ✓ | 3.5.0 | 1.0.0 | the supervisor runs the configured [core] xcom_backend |
+| capability: `connection-read` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `variable-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | Airflow metadata embedded in the jar artifact |
+| capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
+| capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
+| capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
+| capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
+| capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
+| capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
+| capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
+| **TaskInstance states** |  |  |  |  |  |
+| state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
+| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that skips an existing run |
+| state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that waits with deferrable |
+| state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
+| state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
+| state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 
 <!-- END AUTO-GENERATED LANG-SDK COMPAT MATRIX -->
