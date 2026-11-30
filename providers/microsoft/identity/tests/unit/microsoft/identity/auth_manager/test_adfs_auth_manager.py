@@ -309,7 +309,9 @@ class TestAdfsAuthManager:
     def test_get_fastapi_app(self, auth_manager):
         app = auth_manager.get_fastapi_app()
 
-        assert {route.path for route in app.routes} >= {
+        # The OpenAPI schema lists the paths of included routers whatever the FastAPI version;
+        # app.routes holds wrapper objects without a path in recent versions.
+        assert set(app.openapi()["paths"]) >= {
             "/login",
             "/login_callback",
             "/logout",
