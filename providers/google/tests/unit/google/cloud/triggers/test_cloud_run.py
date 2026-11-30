@@ -30,6 +30,7 @@ from google.api_core.exceptions import (
     ServiceUnavailable,
 )
 from google.cloud.run_v2 import Execution
+from google.longrunning import operations_pb2
 from google.protobuf.any_pb2 import Any
 from google.rpc.status_pb2 import Status
 
@@ -47,6 +48,13 @@ def _packed_execution_response(task_count, succeeded_count, failed_count, cancel
     response = Any()
     response.Pack(Execution.pb(execution))
     return response
+
+
+def _operation_with_execution(done, execution_name):
+    """Build an ``Operation`` proto with an ``Execution`` named ``execution_name`` packed in its metadata."""
+    metadata = Any()
+    metadata.Pack(Execution.pb(Execution(name=execution_name)))
+    return operations_pb2.Operation(done=done, metadata=metadata)
 
 
 OPERATION_NAME = "operation"
@@ -97,7 +105,76 @@ class TestCloudBatchJobFinishedTrigger:
             "use_regional_endpoint": USE_REGIONAL_ENDPOINT,
             "impersonation_chain": IMPERSONATION_CHAIN,
             "transport": None,
+            "cancel_on_kill": True,
+            "execution_name": None,
         }
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunAsyncHook", autospec=True)
+    async def test_on_kill_cancels_the_execution(
+        self, mock_async_hook, mock_hook, trigger: CloudRunJobFinishedTrigger
+    ):
+        trigger.execution_name = EXECUTION_FULL_NAME
+
+        await trigger.on_kill()
+
+        mock_async_hook.return_value.get_operation.assert_not_awaited()
+        mock_hook.assert_called_once_with(
+            gcp_conn_id=GCP_CONNECTION_ID, impersonation_chain=IMPERSONATION_CHAIN, transport=None
+        )
+        mock_hook.return_value.cancel_execution.assert_called_once_with(
+            execution_name=EXECUTION_FULL_NAME, region=LOCATION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunAsyncHook", autospec=True)
+    async def test_on_kill_reads_the_execution_name_from_the_operation(
+        self, mock_async_hook, mock_hook, trigger: CloudRunJobFinishedTrigger
+    ):
+        mock_async_hook.return_value.get_operation.return_value = _operation_with_execution(
+            done=False, execution_name=EXECUTION_FULL_NAME
+        )
+
+        await trigger.on_kill()
+
+        mock_hook.return_value.cancel_execution.assert_called_once_with(
+            execution_name=EXECUTION_FULL_NAME, region=LOCATION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "operation"),
+        [
+            pytest.param(
+                False, _operation_with_execution(False, EXECUTION_FULL_NAME), id="cancel-on-kill-disabled"
+            ),
+            pytest.param(True, _operation_with_execution(True, EXECUTION_FULL_NAME), id="operation-done"),
+            pytest.param(True, _operation_with_execution(False, ""), id="no-execution-name"),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunHook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunAsyncHook", autospec=True)
+    async def test_on_kill_does_not_cancel(
+        self, mock_async_hook, mock_hook, cancel_on_kill, operation, trigger: CloudRunJobFinishedTrigger
+    ):
+        trigger.cancel_on_kill = cancel_on_kill
+        mock_async_hook.return_value.get_operation.return_value = operation
+
+        await trigger.on_kill()
+
+        mock_hook.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunHook", autospec=True)
+    async def test_on_kill_swallows_cancel_errors(self, mock_hook, trigger: CloudRunJobFinishedTrigger):
+        trigger.execution_name = EXECUTION_FULL_NAME
+        mock_hook.return_value.cancel_execution.side_effect = PermissionDenied("Permission denied.")
+
+        await trigger.on_kill()
+
+        mock_hook.return_value.cancel_execution.assert_called_once()
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.google.cloud.triggers.cloud_run.CloudRunAsyncHook")

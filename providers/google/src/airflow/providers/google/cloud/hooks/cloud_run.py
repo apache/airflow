@@ -23,10 +23,12 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from google.cloud.run_v2 import (
+    CancelExecutionRequest,
     CreateJobRequest,
     CreateServiceRequest,
     DeleteJobRequest,
     DeleteServiceRequest,
+    ExecutionsClient,
     GetJobRequest,
     GetServiceRequest,
     Job,
@@ -127,6 +129,41 @@ class CloudRunHook(GoogleBaseHook):
             )
             self._client = JobsClient(**client_kwargs)  # type: ignore[arg-type]
         return self._client
+
+    def get_executions_client(
+        self, location: str | None = None, use_regional_endpoint: bool | None = False
+    ) -> ExecutionsClient:
+        """Create an ExecutionsClient."""
+        client_kwargs = {
+            "credentials": self.get_credentials(),
+            "client_info": CLIENT_INFO,
+        }
+        if self.transport:
+            client_kwargs["transport"] = self.transport
+        client_kwargs["client_options"] = self.get_client_options(
+            api_endpoint_override=self._get_api_endpoint(
+                location=location, use_regional_endpoint=use_regional_endpoint
+            )
+        )
+        return ExecutionsClient(**client_kwargs)  # type: ignore[arg-type]
+
+    def cancel_execution(
+        self,
+        execution_name: str,
+        region: str,
+        use_regional_endpoint: bool | None = False,
+    ) -> operation.Operation:
+        """
+        Cancel a job execution, non-blocking.
+
+        :param execution_name: Full resource name of the execution:
+            ``projects/{project}/locations/{region}/jobs/{job}/executions/{execution}``.
+        :param use_regional_endpoint: If set to True, regional endpoint will be used while creating Client.
+            If not provided, the default one is global endpoint.
+        :return: The long-running operation of the cancellation.
+        """
+        client = self.get_executions_client(location=region, use_regional_endpoint=use_regional_endpoint)
+        return client.cancel_execution(request=CancelExecutionRequest(name=execution_name))
 
     @GoogleBaseHook.fallback_to_default_project_id
     def delete_job(

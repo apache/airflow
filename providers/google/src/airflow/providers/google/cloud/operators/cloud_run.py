@@ -320,6 +320,8 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
         to catch late-arriving log entries. Requests count against the project-wide quota of
         60 read requests per minute (see https://cloud.google.com/logging/quotas#api-limits).
         Default: ``False``.
+    :param cancel_on_kill: If True (default), cancel the job execution when the task is killed.
+        A deferred task needs Airflow 3.3+. Requires the ``run.executions.cancel`` permission.
     """
 
     operator_extra_links = (
@@ -352,6 +354,7 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         transport: Literal["rest", "grpc"] | None = None,
         verbose: bool = False,
+        cancel_on_kill: bool = True,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -367,6 +370,7 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
         self.use_regional_endpoint = use_regional_endpoint
         self.transport = transport
         self.verbose = verbose
+        self.cancel_on_kill = cancel_on_kill
         self.operation: operation.Operation | None = None
 
     def execute(self, context: Context):
@@ -419,6 +423,8 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
                 impersonation_chain=self.impersonation_chain,
                 polling_period_seconds=self.polling_period_seconds,
                 transport=self.transport,
+                cancel_on_kill=self.cancel_on_kill,
+                execution_name=self._get_execution_full_name(self.operation),
             ),
             method_name="execute_complete",
         )
@@ -449,6 +455,23 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
             use_regional_endpoint=self.use_regional_endpoint,
         )
         return Job.to_dict(job)
+
+    def on_kill(self) -> None:
+        """Cancel the running job execution; a deferred task is cancelled by its trigger instead."""
+        if not self.cancel_on_kill or self.operation is None:
+            return
+        execution_name = self._get_execution_full_name(self.operation)
+        if not execution_name:
+            return
+        self.log.info("Cancelling Cloud Run job execution %s.", execution_name)
+        try:
+            self.hook.cancel_execution(
+                execution_name=execution_name,
+                region=self.region,
+                use_regional_endpoint=self.use_regional_endpoint,
+            )
+        except GoogleAPICallError:
+            self.log.exception("Failed to cancel the Cloud Run job execution. It may still be running.")
 
     @cached_property
     def hook(self) -> CloudRunHook:
@@ -492,12 +515,18 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
             time.sleep(FAILED_EXECUTION_LOG_FETCH_DELAY_SECONDS)
             self._log_container_output(execution_name)
 
+    @classmethod
+    def _get_execution_name_from_operation(cls, operation: operation.Operation) -> str | None:
+        if execution_full_name := cls._get_execution_full_name(operation):
+            return execution_full_name.rsplit("/", 1)[-1]
+        return None
+
     @staticmethod
-    def _get_execution_name_from_operation(operation: operation.Operation) -> str | None:
+    def _get_execution_full_name(operation: operation.Operation) -> str | None:
         metadata = getattr(operation, "metadata", None)
         execution_full_name = getattr(metadata, "name", None)
         if isinstance(execution_full_name, str) and execution_full_name:
-            return execution_full_name.rsplit("/", 1)[-1]
+            return execution_full_name
         return None
 
     def _fail_if_execution_failed(self, execution: Execution):
