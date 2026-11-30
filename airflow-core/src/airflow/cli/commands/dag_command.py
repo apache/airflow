@@ -129,6 +129,50 @@ def dag_delete(args) -> None:
         print("Cancelled")
 
 
+@cli_utils.action_cli
+@providers_configuration_loaded
+@provide_session
+def dag_delete_runs(args, *, session: Session = NEW_SESSION) -> None:
+    """Delete DAG runs for the specified DAG within a logical date range."""
+    if args.start_date is None and args.end_date is None:
+        raise SystemExit("At least one of --start-date or --end-date must be provided.")
+    if args.start_date is not None and args.end_date is not None and args.start_date > args.end_date:
+        raise SystemExit("--start-date must be on or before --end-date.")
+
+    query = select(DagRun).where(
+        DagRun.dag_id == args.dag_id,
+        DagRun.logical_date.is_not(None),
+    )
+    if args.start_date is not None:
+        query = query.where(DagRun.logical_date >= args.start_date)
+    if args.end_date is not None:
+        query = query.where(DagRun.logical_date <= args.end_date)
+    query = query.order_by(DagRun.logical_date, DagRun.run_id)
+
+    runs = list(session.scalars(query).all())
+    if not runs:
+        print(f"No DAG runs found for '{args.dag_id}' in the specified time range.")
+        return
+
+    deletable_states = {DagRunState.QUEUED.value, DagRunState.SUCCESS.value, DagRunState.FAILED.value}
+    non_deletable = [f"{run.run_id} ({run.state})" for run in runs if run.state not in deletable_states]
+    if non_deletable:
+        raise AirflowException(
+            f"Cannot delete DAG runs for '{args.dag_id}' in non-deletable state(s): "
+            f"{', '.join(non_deletable)}"
+        )
+
+    if (
+        args.yes
+        or input(f"This will drop {len(runs)} DAG run(s) for '{args.dag_id}'. Proceed? (y/n)").upper() == "Y"
+    ):
+        for run in runs:
+            session.delete(run)
+        print(f"Deleted {len(runs)} DAG run(s) for '{args.dag_id}'.")
+    else:
+        print("Cancelled")
+
+
 @deprecated_for_airflowctl("airflowctl dags clear")
 @cli_utils.action_cli
 @providers_configuration_loaded

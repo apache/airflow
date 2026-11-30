@@ -1389,6 +1389,12 @@ DAGS_COMMANDS = (
         args=(ARG_DAG_ID, ARG_YES, ARG_VERBOSE),
     ),
     ActionCommand(
+        name="delete-runs",
+        help="Delete DAG runs for the specified DAG within a logical date range",
+        func=lazy_load_command("airflow.cli.commands.dag_command.dag_delete_runs"),
+        args=(ARG_DAG_ID, ARG_START_DATE, ARG_END_DATE, ARG_YES, ARG_VERBOSE),
+    ),
+    ActionCommand(
         name="show",
         help="Displays DAG's tasks with their dependencies",
         description=(
