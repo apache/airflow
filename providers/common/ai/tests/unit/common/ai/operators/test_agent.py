@@ -5273,6 +5273,42 @@ class TestAgentOperatorAsync:
         with pytest.raises(ValueError, match="not supported with an async callable"):
             await op.aexecute(_make_async_context())
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="the durable default needs Airflow >= 3.3")
+    @pytest.mark.asyncio
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    async def test_the_durable_default_stays_off_for_a_task_that_can_retry(
+        self, mock_hook_cls, make_mock_run_result
+    ):
+        """``execute`` would run this task durably; on the event loop the journal's storage would block."""
+        _make_async_mock_agent(mock_hook_cls, return_value=make_mock_run_result("done"))
+        store = _make_async_task_state_store_accessor()
+
+        op = AgentOperator(task_id="test", prompt="run", llm_conn_id="my_llm", retries=2)
+        result = await op.aexecute(_make_async_context(task_state_store=store))
+
+        assert result == "done"
+        assert op._is_durable_run is False
+        assert op._durable_off_reason is not None
+        assert "async callable" in op._durable_off_reason
+        acreate_agent = mock_hook_cls.aget_hook.return_value.acreate_agent
+        capabilities = acreate_agent.await_args.kwargs.get("capabilities", [])
+        assert not any(isinstance(capability, AirflowDurability) for capability in capabilities)
+        assert not [key for key in store.data if key.startswith(DURABLE_KEY_PREFIX)]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="the durable default needs Airflow >= 3.3")
+    def test_a_journal_left_by_a_durable_attempt_fails_the_task_before_the_agent_runs(
+        self, task_state_store_accessor
+    ):
+        """A Dag changed to an ``async def`` function between attempts must not repeat recorded tool calls."""
+        live = {"model": 0, "tool": 0}
+        _run_attempt_that_calls_a_tool_then_fails(task_state_store_accessor, live)
+
+        op = AgentOperator(task_id="t", prompt="hi", llm_conn_id="c", retries=2)
+        with pytest.raises(DurableJournalError, match="started an agent run"):
+            asyncio.run(op.aexecute(_make_async_context(task_state_store=task_state_store_accessor)))
+
+        assert live["tool"] == 1
+
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TaskAwaitingInput needs Airflow >= 3.3")
     @pytest.mark.asyncio
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)

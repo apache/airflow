@@ -173,6 +173,15 @@ _APPROVAL_REQUEST_PARAM = "request"
 # How long the transcript outlives a timed pause, so a resume that runs late still finds it.
 _TRANSCRIPT_RETENTION_MARGIN = timedelta(days=1)
 _RUN_USAGE_ADAPTER: TypeAdapter[RunUsage] = TypeAdapter(RunUsage)
+# Why the default leaves durable execution off for an async ``@task.agent`` function.
+_NOT_DURABLE_ON_EVENT_LOOP = (
+    "an async callable runs the agent on the event loop, which the journal's storage calls would block."
+)
+_STORED_ANSWERS_ADAPTER: TypeAdapter[list[dict[str, Any]]] = TypeAdapter(list[dict[str, Any]])
+# Names the durable approval step in the journal, so it must never change.
+_TOOL_APPROVAL_CAPABILITY_ID = "airflow_tool_approval"
+# The method a durable run paused for tool approval resumes with.
+_DURABLE_APPROVAL_RESUME = "resume_after_durable_tool_approval"
 
 
 async def _axcom_push(ti: Any, *, key: str, value: Any) -> None:
@@ -1687,6 +1696,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "with an async callable. Use a synchronous callable for them."
             )
 
+    async def _adecide_durable(self, context: Context) -> None:
+        """
+        Async version of :meth:`_decide_durable`: a run on the event loop is never durable.
+
+        ``durable=True`` was refused before this point. The default leaves durable execution
+        off and says so in the task log, and fails the task as :meth:`execute` does when an
+        earlier attempt left steps in the journal that this run would repeat.
+        """
+        self._is_durable_run = False
+        if self.durable is None:
+            self._durable_off_reason = _NOT_DURABLE_ON_EVENT_LOOP
+            self.log.info("Durable execution is off for this task: %s", self._durable_off_reason)
+            await run_off_loop(self._refuse_live_run_over_journal, context)
+
     async def aexecute(self, context: Context) -> Any:
         """
         Run the agent on the worker's event loop.
@@ -1702,6 +1725,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """
         self._reject_unsupported_on_async_path()
         usage_limits = coerce_usage_limits(self.usage_limits)
+        await self._adecide_durable(context)
 
         if self._supports_tool_approval() and (store := context.get("task_state_store")) is not None:
             await self._adelete_approval_state(store, _TOOL_APPROVAL_TRANSCRIPT_KEY)

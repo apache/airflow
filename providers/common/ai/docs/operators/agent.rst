@@ -108,6 +108,10 @@ supported with an ``async def`` function: the Dag fails to parse with a ``ValueE
 (``.expand()``) is only created when it runs, so there the task fails with the same ``ValueError``.
 Use a regular function for them.
 
+Durable execution is on by default for a task that can retry (:doc:`../durable_execution`). With an
+``async def`` function that default leaves it off, and the task log says so at the start of every
+attempt: a retry runs the agent again from the start.
+
 .. _howto/operator:agent-multimodal:
 
 Multimodal prompts
