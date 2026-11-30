@@ -117,10 +117,12 @@ func RunTask(
 		}
 	}
 
-	timeout, err := resolveExecutionTimeout(details.TIContext.ExecutionTimeout)
-	if err == nil {
-		err = timeout.start(ctx, client)
-	}
+	timeout, err := resolveExecutionTimeout(
+		details.TIContext.ExecutionTimeout,
+		details.TIContext.ShouldRetry,
+		logger,
+		client,
+	)
 	if err != nil {
 		logger.Error("Unable to apply execution_timeout",
 			"dag_id", details.TI.DagID,
@@ -130,7 +132,7 @@ func RunTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return timeout.run(ctx, details.TIContext.ShouldRetry, logger, func(ctx context.Context) any {
+	return timeout.run(ctx, func(ctx context.Context) any {
 		return runTask(ctx, task, details, client, logger)
 	})
 }
