@@ -379,7 +379,6 @@ function taskGroupObject(
  */
 function serializeLoop(loop: LoopRecord, graph: DagGraph): SerializedValue {
   const terminals = graph.loopTerminals.get(loop.groupId) ?? [];
-  // finalizeDag reports this with the candidates named; serializing an unread Dag lands here.
   if (terminals.length !== 1) {
     throw new Error(`The body of loop "${loop.groupId}" has to end in exactly one task`);
   }
