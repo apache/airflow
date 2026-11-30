@@ -274,8 +274,11 @@ through an alias.
 Whatever cannot be resolved to a table is rejected rather than allowed: ``SELECT *`` on a
 restricted table, an ambiguous bare column, a quoted column identifier, a ``NATURAL JOIN``,
 a whole-row reference, and ``DESCRIBE`` or a write that reaches a restricted table. The
-rejection reads the same whether a column is denied or does not exist, in the positions,
-nested queries and dialects listed in :ref:`sql-toolset-allowed-columns`. In a query that reaches a
+rejection reads the same whether a column is denied or does not exist: the names of the
+columns a restricted table does not allow are dropped before the check, so nothing the check
+or sqlglot says can depend on them, and an error sqlglot raises is replaced with a fixed
+sentence (the tested positions, nested queries and dialects are listed in
+:ref:`sql-toolset-allowed-columns`). In a query that reaches a
 restricted table, an output alias used anywhere but a bare ``ORDER BY`` is refused, at any
 depth, including inside a derived table, a CTE or a ``LATERAL`` subquery, because the
 database may read it as a column; write the expression or its position, which passes on

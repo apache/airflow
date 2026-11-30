@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import traceback
 from unittest.mock import MagicMock, PropertyMock, call, patch
@@ -2258,6 +2259,48 @@ class TestSQLToolsetAllowedColumns:
 
         assert "customers.amount" in exc_info.value.message
         assert "qualify a column of another table or subquery with its alias" in exc_info.value.message
+
+    @pytest.mark.parametrize(
+        ("template", "hint"),
+        [
+            ("SELECT {c} FROM customers", False),
+            ("SELECT c.{c} FROM customers c JOIN orders o ON o.customer_id = c.id", False),
+            ("SELECT {c} FROM customers c JOIN orders o ON o.customer_id = c.id", True),
+            ("SELECT 1 FROM customers c, orders o WHERE EXISTS (SELECT 1 WHERE {c} > 0)", True),
+        ],
+        ids=["one_source", "qualified", "bare_beside_another_source", "bare_in_subquery_of_a_join"],
+    )
+    def test_the_qualify_hint_depends_only_on_how_the_query_is_written(self, template, hint):
+        messages = []
+        for name in ("email", "ssn"):
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(_make_column_toolset(), template.format(c=name))
+            messages.append(exc_info.value.message)
+
+        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+        assert ("qualify a column of another table" in messages[0]) is hint
+
+    @pytest.mark.parametrize("dialect_name", ["postgresql", "snowflake", None], ids=str)
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "SELECT 1 FROM customers c JOIN (SELECT 1 AS {c}) s USING ({c})",
+            "SELECT {c}.x FROM customers",
+            "SELECT id FROM customers WHERE {c}.x = 1",
+        ],
+        ids=["using_derived", "struct_field_select", "struct_field_where"],
+    )
+    def test_using_and_struct_field_refusals_read_alike(self, template, dialect_name):
+        messages = []
+        for name in ("email", "ssn", "zzz"):
+            ts = _make_column_toolset()
+            ts._hook.dialect_name = dialect_name
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(ts, template.format(c=name))
+            messages.append(re.sub(r"\b(email|ssn|zzz)\b", "column", exc_info.value.message.lower()))
+
+        assert messages[0] == messages[1] == messages[2]
+        assert "customers.column" in messages[0]
 
     def test_empty_column_list_is_count_only(self):
         ts = _make_column_toolset(allowed_columns={"customers": []})

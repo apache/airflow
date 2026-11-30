@@ -29,6 +29,7 @@ try:
         SQLSafetyError,
         collect_table_references,
         find_column_violations,
+        has_bare_column_beside_other_sources,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
@@ -313,15 +314,19 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         a query over a restricted table, wherever it sits (only ``COUNT(*)`` is exempt), a
         DuckDB ``COLUMNS(...)`` expression, a bare column name that matches no table or more than
         one, a quoted column identifier, a ``NATURAL JOIN``, a whole-row reference such as
-        ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches a restricted table.
-        The rejection names the offending column so the agent can retry; it reads the same
-        whether the column is denied or does not exist on that table. In a query that reaches a
+        ``row_to_json(t)``, a Snowflake positional column such as ``$1``, and ``DESCRIBE`` or any
+        write that reaches a restricted table. The rejection names the offending column so the
+        agent can retry; it reads the same whether the column is denied or does not exist on
+        that table, because the names of the columns a restricted table does not allow are
+        dropped before the query is checked, and a query sqlglot cannot analyze gets one fixed
+        sentence rather than sqlglot's message. In a query that reaches a
         restricted table, an output alias never stands for a column, at any depth, a derived
         table, CTE or ``LATERAL`` subquery included: it passes only as a bare ``ORDER BY`` name on
         PostgreSQL, MySQL, SQLite and DuckDB, and in the ``ORDER BY`` of a set operation. Anywhere
         else, on any dialect, write the expression or its position (``GROUP BY 1``, ``ORDER BY 2``).
-        A bare column name is refused when a restricted table it could be read from does not
-        allow it, even if another table has that column: qualify it with that table's alias.
+        A bare column name, a ``JOIN ... USING`` name and the column of a struct field
+        (``address.city``) are refused when a restricted table they could be read from does not
+        allow them, even if another table has that column: qualify it with that table's alias.
         With no ``schema``, a table listed both bare and schema-qualified in ``allowed_tables``
         needs an entry for each spelling with the same columns, or ``ValueError`` is raised.
         ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
@@ -994,6 +999,14 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             if output_aliases
             else ""
         )
+        # Only how the query is written decides this, never whether a column of that name exists.
+        bare_denied = {entry.rsplit(".", 1)[-1] for entry in denied}
+        qualify_hint = (
+            " A column written without a table alias is checked against every restricted table it "
+            "could be read from, so qualify a column of another table or subquery with its alias."
+            if any(has_bare_column_beside_other_sources(statement, bare_denied) for statement in statements)
+            else ""
+        )
         if unverifiable:
             raise SQLSafetyError(
                 f"Query uses a construct that cannot be checked against allowed_columns: "
@@ -1008,9 +1021,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         if denied:
             raise SQLSafetyError(
                 f"Query reads columns that are not allowed or do not exist: "
-                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query. A column "
-                "written without a table alias is checked against every restricted table it could be "
-                f"read from, so qualify a column of another table or subquery with its alias.{alias_hint}"
+                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query.{qualify_hint}"
+                f"{alias_hint}"
             )
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:
