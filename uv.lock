@@ -4854,6 +4854,7 @@ common-sql = [
     { name = "apache-airflow-providers-common-sql" },
 ]
 docx = [
+    { name = "lxml" },
     { name = "python-docx" },
 ]
 git = [
@@ -4979,6 +4980,7 @@ requires-dist = [
     { name = "llama-index-core", marker = "extra == 'llamaindex'", specifier = ">=0.14.5" },
     { name = "llama-index-embeddings-openai", marker = "extra == 'llamaindex'", specifier = ">=0.6.0" },
     { name = "llama-index-llms-openai", marker = "extra == 'llamaindex'", specifier = ">=0.6.8" },
+    { name = "lxml", marker = "extra == 'docx'", specifier = ">=6.0.1" },
     { name = "mcp", marker = "extra == 'openai-codex'", specifier = ">=2.2.0" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.5.2" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2.47.0" },
