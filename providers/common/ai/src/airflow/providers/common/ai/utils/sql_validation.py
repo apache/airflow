@@ -24,13 +24,13 @@ This is safer than a denylist because new/unexpected statement types
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects import Dialects
-from sqlglot.errors import ErrorLevel, SqlglotError
+from sqlglot.errors import ErrorLevel
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 from sqlglot.schema import MappingSchema
@@ -518,6 +518,16 @@ def _list_sources(scope: Scope) -> list[exp.Table | Scope]:
     return list(scope.sources.values())
 
 
+def _list_ancestors(node: exp.Expr) -> list[exp.Expr]:
+    """Return the nodes that contain ``node``, nearest first."""
+    ancestors: list[exp.Expr] = []
+    current = node.parent
+    while current is not None:
+        ancestors.append(current)
+        current = current.parent
+    return ancestors
+
+
 def _list_enclosing_scopes(scope: Scope) -> list[Scope]:
     """Return ``scope`` followed by every scope that contains it, innermost first."""
     chain: list[Scope] = []
@@ -660,13 +670,47 @@ class _ColumnReadFinder:
             if scope is None:
                 self.denied.add(name)
             elif column.table and (written is None or written.qualified):
-                source = _find_source(scope, column.table)
-                if isinstance(source, exp.Table):
-                    self.check_table_column(source, column.name)
-                elif source is None:
-                    self.denied.add(f"{column.table.casefold()}.{name}")
+                self._check_qualified_column(column, scope)
             elif not self._names_output_column(column, name, scope, added=written is None):
                 self._resolve_bare_column(name, scope)
+
+    def check_lost_columns(self, lost: Sequence[tuple[exp.Column, Sequence[exp.Expr]]]) -> None:
+        """
+        Check the written columns that qualification replaced, as they were written.
+
+        ``lost`` pairs each such column with its ancestors before qualification. The column is
+        checked in the scope of its nearest ancestor that is still a query, without the bare
+        ``ORDER BY`` exception; with no such ancestor nothing can be checked, so it is refused.
+        """
+        for column, ancestors in lost:
+            scope = next(
+                (self._scope_by_node[id(node)] for node in ancestors if id(node) in self._scope_by_node), None
+            )
+            if scope is None:
+                self.unverifiable.add("a column reference the check cannot follow")
+            elif column.table:
+                self._check_qualified_column(column, scope)
+            else:
+                self._resolve_bare_column(column.name.casefold(), scope)
+
+    def _check_qualified_column(self, column: exp.Column, scope: Scope) -> None:
+        """
+        Check a column written with qualifiers, such as ``c.email`` or ``c.address.city``.
+
+        The leftmost qualifier that names a source picks the table, and the part after it is the
+        column read. When no qualifier names a source, the leftmost one is a column whose field is
+        read (``address.city``, a struct field), so it is resolved as a bare name: the answer
+        then does not depend on whether a restricted table has a column of that name.
+        """
+        parts = [part.name for part in column.parts]
+        for index, qualifier in enumerate(parts[:-1]):
+            source = _find_source(scope, qualifier)
+            if isinstance(source, exp.Table):
+                self.check_table_column(source, parts[index + 1])
+                return
+            if source is not None:
+                return
+        self._resolve_bare_column(parts[0].casefold(), scope)
 
     def _names_output_column(self, column: exp.Column, name: str, scope: Scope, *, added: bool) -> bool:
         """Report whether a bare ``column`` can only be an output column of its own query."""
@@ -752,6 +796,63 @@ class _ColumnReadFinder:
         return aliases
 
 
+_UNCHECKABLE_QUERY = (
+    "Query could not be checked against allowed_columns. Write it with plainer SQL that names each "
+    "column with its table alias."
+)
+
+
+def _list_using_names(select: exp.Select) -> set[str]:
+    """Return the case-folded names in the ``JOIN ... USING`` lists of ``select``."""
+    return {
+        item.name.casefold()
+        for join in select.args.get("joins") or []
+        for item in join.args.get("using") or []
+    }
+
+
+def _find_denied_using_names(
+    statement: exp.Expr, column_policy: Mapping[_TableKey, frozenset[str]], default_schema: str | None
+) -> list[str]:
+    """
+    Report each ``JOIN ... USING`` name that a restricted table joined so far does not allow.
+
+    The name is read from both sides of the join, so it is checked here, from the policy alone,
+    before sqlglot would try to find it on each side.
+    """
+    denied: set[str] = set()
+    for select in statement.find_all(exp.Select):
+        from_ = select.args.get("from_")
+        joined = [from_.this] if from_ is not None else []
+        for join in select.args.get("joins") or []:
+            joined.append(join.this)
+            for item in join.args.get("using") or []:
+                name = item.name.casefold()
+                for table in joined:
+                    if not isinstance(table, exp.Table):
+                        continue
+                    key = _get_table_key(table, default_schema)
+                    if key in column_policy and name not in column_policy[key]:
+                        denied.add(f"{table.name.casefold()}.{name}")
+    return sorted(denied)
+
+
+def has_bare_column_beside_other_sources(statement: exp.Expr, names: Collection[str]) -> bool:
+    """
+    Report whether a column in ``names`` is written bare inside a query that reads more than one source.
+
+    Decided by how the query is written alone, so it can say whether qualifying the column could
+    help without saying anything about which columns a table has.
+    """
+    for column in statement.find_all(exp.Column):
+        if column.table or column.name.casefold() not in names:
+            continue
+        for select in (node for node in _list_ancestors(column) if isinstance(node, exp.Select)):
+            if (select.args.get("from_") is not None) + len(select.args.get("joins") or []) > 1:
+                return True
+    return False
+
+
 def _describe_statement(statement: exp.Expr, where: str) -> str:
     """Name a statement type for a message, with the article that fits it."""
     name = type(statement).__name__
@@ -783,6 +884,10 @@ def find_column_violations(
     the select list. Anything that cannot be resolved to a table is reported, never allowed:
     this is a guardrail, so a doubt means refuse.
 
+    The columns of a restricted table that the policy does not allow are dropped from
+    ``table_columns`` first, so nothing below, sqlglot included, can depend on them: the report
+    is a function of the statement, the allowed columns and the unrestricted tables' columns.
+
     A bare name resolves only to a column of a table or to an output column of a derived
     table, CTE or ``LATERAL`` subquery it reads from, never to an output alias of its own query
     or of a query around it. Wherever the name is looked up, a restricted table that does not
@@ -792,7 +897,10 @@ def find_column_violations(
     the restricted table has a column of a given name. A bare ``ORDER BY`` name passes only on
     a dialect known to read it as the output column, and the ``ORDER BY`` of a set operation
     only names result columns. An ``ORDER BY`` or ``GROUP BY`` position, or an item that
-    repeats a projection, is checked as that projection.
+    repeats a projection, is checked as that projection. A ``JOIN ... USING`` name is checked
+    against the restricted tables joined so far, and a struct field ``name.field`` whose
+    qualifier names no source is checked as the bare name ``name``. A written column that
+    qualification replaced is checked from its written form.
 
     :param statement: One parsed statement. It is not modified; the work runs on copies.
     :param column_policy: Allowed column names (case-folded) of each restricted table.
@@ -800,7 +908,8 @@ def find_column_violations(
         not (resolving an unqualified column needs all the tables in scope).
     :param default_schema: Schema of an unqualified table reference, or ``None``.
     :param dialect: sqlglot dialect used to normalize identifiers.
-    :raises SQLSafetyError: If sqlglot cannot qualify the statement.
+    :raises SQLSafetyError: With one fixed sentence if the statement cannot be analyzed, for
+        whatever reason; the cause's text is not passed on, since it could name a column.
     """
     restricted = _find_restricted_tables(statement, column_policy, default_schema)
     if not restricted:
@@ -820,24 +929,49 @@ def find_column_violations(
     # NATURAL JOIN reads every column the two tables share without naming any of them.
     if any(join.args.get("method") == "NATURAL" for join in statement.find_all(exp.Join)):
         unverifiable.add("a NATURAL JOIN")
+    # Snowflake reads ``$1`` and ``t.$2`` as the columns at those positions, whatever they are named.
+    if any(
+        isinstance(parameter.this, exp.Literal) and not parameter.this.is_string
+        for parameter in statement.find_all(exp.Parameter)
+    ):
+        unverifiable.add("a positional column reference such as $1")
 
-    mapped_names = {key: {name.casefold() for name in names} for key, names in table_columns.items()}
+    # A restricted table's columns that it does not allow never reach sqlglot or the checks below.
+    # Every step after this one can then depend on the agent's query, the allowed columns and the
+    # unrestricted tables only, never on whether a restricted table has some other column: no
+    # error, rewrite or refusal can tell the agent that.
+    visible_columns = {
+        key: [name for name in names if key not in column_policy or name.casefold() in column_policy[key]]
+        for key, names in table_columns.items()
+    }
+    if using_denied := _find_denied_using_names(statement, column_policy, default_schema):
+        return ColumnScan(using_denied, [], sorted(unverifiable), [])
+
+    mapped_names = {key: {name.casefold() for name in names} for key, names in visible_columns.items()}
     tree: dict[str, Any] = {}
-    for (catalog, schema, table), names in table_columns.items():
-        if catalog is None:
+    for (catalog, schema, table), names in visible_columns.items():
+        # sqlglot rejects a table with no columns; one whose columns are all denied stays unknown.
+        if catalog is None and names:
             # The type is irrelevant to qualification, and a reflected type string
             # (``USER-DEFINED``) may not parse.
             tree.setdefault(schema or _DEFAULT_SCHEMA_PLACEHOLDER, {})[table] = dict.fromkeys(names, "TEXT")
 
+    # Broad on purpose: whatever sqlglot raises, its text may name a column, so none of it is
+    # passed on, and the query is refused.
     try:
         unverifiable.update(_find_star_reads(statement, column_policy, default_schema))
         written = statement.copy()
+        written_columns: list[tuple[exp.Column, list[exp.Expr]]] = []
         for column in written.find_all(exp.Column):
             select = column.find_ancestor(exp.Select)
             column.meta[_WRITTEN_COLUMN] = _WrittenColumn(
                 qualified=bool(column.table),
                 in_projection=select is not None and _is_projection(column, select),
             )
+            # qualify replaces a bare USING column with the joined columns, which are checked, and
+            # the USING name itself was checked above.
+            if column.table or select is None or column.name.casefold() not in _list_using_names(select):
+                written_columns.append((column, _list_ancestors(column)))
         qualified = qualify(
             written,
             dialect=dialect,
@@ -855,15 +989,19 @@ def find_column_violations(
             column_policy, mapped_names, {id(scope.expression): scope for scope in scopes}, dialect
         )
         finder.check_columns(qualified)
+        # A written column that qualification replaced is not in the qualified tree any more.
+        kept = {id(column) for column in qualified.find_all(exp.Column)}
+        finder.check_lost_columns([entry for entry in written_columns if id(entry[0]) not in kept])
         finder.check_whole_row_references(qualified)
-    except SqlglotError as e:
-        raise SQLSafetyError(f"Query could not be checked against allowed_columns: {e}") from e
+        output_aliases = finder.find_output_aliases(qualified)
+    except Exception as e:
+        raise SQLSafetyError(_UNCHECKABLE_QUERY) from e
     unverifiable.update(finder.unverifiable)
     return ColumnScan(
         sorted(finder.denied),
         sorted(finder.ambiguous),
         sorted(unverifiable),
-        sorted(finder.find_output_aliases(qualified)),
+        sorted(output_aliases),
     )
 
 

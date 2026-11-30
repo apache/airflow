@@ -237,8 +237,8 @@ which table a column belongs to, it refuses the query instead of guessing:
   its table or alias.
 - A quoted column identifier (``"email"``), because the allow-list is matched
   case-insensitively and a quoted name is not.
-- A ``NATURAL JOIN`` and a whole-row reference such as ``row_to_json(c)``, which read
-  columns without naming them.
+- A ``NATURAL JOIN``, a whole-row reference such as ``row_to_json(c)`` and a Snowflake
+  positional column such as ``$1``, which read columns without naming them.
 - ``DESCRIBE`` and, with ``allow_writes=True``, any ``INSERT``, ``UPDATE`` or ``DELETE`` that
   reaches a restricted table. A write can read a column too (``UPDATE customers SET name =
   email``). Use ``get_schema`` to see the columns.
@@ -270,22 +270,33 @@ from a read:
   although only ``orders`` has ``amount``. Whether it passed would otherwise show whether
   ``customers`` has an ``amount`` column. Qualify it: ``o.amount``.
 
-The refusal names the column, and whether a query is refused, and with which sentence, is
-the same whether the column is denied or does not exist on the restricted table, qualified or
-not. The tests check this for a name in the select list, ``WHERE``, ``GROUP BY``, ``HAVING``,
-``QUALIFY``, ``DISTINCT ON``, ``ORDER BY``, a window, ``JOIN ... ON`` and a correlated
-subquery; at the top level, inside a derived table, a CTE, a ``LATERAL``, ``EXISTS``, ``IN``
-or scalar subquery or a ``UNION`` branch, and inside any two of those nested; on the
-PostgreSQL, MySQL, SQLite, DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server, Redshift
-and Databricks dialects and with no known dialect. So a refusal does not show which columns
-a restricted table has. The only thing a refusal adds for an output alias is a hint to write
-the expression or its position instead, and the hint depends on the name being an alias,
-not on any column. It does not hide a name the agent supplied, and an error from the
-database itself is passed through (see below):
+The columns of a restricted table that ``allowed_columns`` does not list are dropped before
+the query is checked: neither sqlglot nor the check ever sees their names. Whether a query
+is refused, and the sentence it gets, therefore depends only on the query, the allowed
+columns and the columns of the unrestricted tables, never on which other columns a restricted
+table has. When sqlglot cannot analyze a query that reaches a restricted table, the refusal is
+one fixed sentence, not sqlglot's message, which could name a column. The tests check that a
+denied column, a name no table has and a column missing from the cached list get the same
+answer for a name in the select list, ``WHERE``, ``GROUP BY`` (including ``GROUPING SETS``,
+``ROLLUP`` and ``CUBE``), ``HAVING``, ``QUALIFY``, ``DISTINCT ON``, ``ORDER BY``, a window or
+named window, ``JOIN ... ON``, ``JOIN ... USING``, a struct field or JSON path, an aggregate's
+``FILTER``, ``WITHIN GROUP`` or ``ORDER BY``, a ``LIMIT`` subquery, a named argument,
+``PIVOT``, ``UNPIVOT``, ``MATCH_RECOGNIZE``, ``CONNECT BY``, ``LATERAL VIEW``, ``UNNEST`` and a
+correlated subquery, each on the dialects that have it; at the top level and inside one
+derived table, CTE, ``LATERAL``, ``EXISTS``, ``IN`` or scalar subquery or ``UNION`` branch on
+the PostgreSQL, MySQL, SQLite, DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server,
+Redshift and Databricks dialects and with no known dialect; and, for the references every
+dialect has, inside every ordered pair of two of those wrappers on PostgreSQL, Snowflake and
+with no known dialect. A name that an unrestricted table in the query also has can get a
+different answer, because that table is known to the agent anyway. The only thing a refusal
+adds for an output alias is a hint to write the expression or its position instead, and the
+only thing it adds for a bare column in a query that reads more than one source is a hint to
+qualify it; both depend on how the query is written. A refusal does not hide a name the agent
+supplied, and an error from the database itself is passed through (see below):
 
 .. code-block:: text
 
-    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query. A column written without a table alias is checked against every restricted table it could be read from, so qualify a column of another table or subquery with its alias.
+    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query.
 
 A query that reaches only unrestricted tables is checked against nothing and never touches
 the database for it. The first query that reaches a restricted table reads the columns of

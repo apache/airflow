@@ -17,14 +17,18 @@
 from __future__ import annotations
 
 import re
+from unittest import mock
 
 import pytest
 from sqlglot import exp
+from sqlglot.optimizer.qualify import qualify as real_qualify
 
 from airflow.providers.common.ai.utils.sql_validation import (
     _DATA_MODIFYING_NODES,
+    _UNCHECKABLE_QUERY,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
+    _ColumnReadFinder,
     collect_table_references,
     find_column_violations,
     parse_sql,
@@ -937,6 +941,7 @@ class TestFindColumnViolations:
             "SELECT region FROM customers GROUP BY region HAVING max(name) > ''",
             "SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id",
             "SELECT customers.name FROM customers JOIN orders USING (id)",
+            "SELECT id FROM customers c JOIN orders o USING (id)",
             "SELECT DISTINCT region FROM customers GROUP BY region ORDER BY region",
             "SELECT id, row_number() OVER (PARTITION BY region ORDER BY name) FROM customers",
             "SELECT CASE WHEN lower(name) = 'a' THEN 1 END FROM customers",
@@ -966,6 +971,7 @@ class TestFindColumnViolations:
             "having_allowed",
             "join_on_allowed",
             "using_allowed",
+            "using_column_read_bare",
             "group_order_distinct_allowed",
             "window_allowed",
             "case_function_allowed",
@@ -1232,15 +1238,34 @@ class TestFindColumnViolations:
         assert found == ([], [], [], [])
 
     @pytest.mark.parametrize(
-        ("sql", "message"),
+        "template",
         [
-            ("SELECT 1 FROM customers a JOIN orders a ON true", "Alias already used"),
+            # Each makes a different part of sqlglot raise, with the name in its message.
+            "SELECT 1 FROM customers {c} JOIN orders {c} ON true",
+            "SELECT 1 FROM orders o JOIN (SELECT 1 AS y) s USING ({c}) WHERE EXISTS (SELECT 1 FROM customers)",
+            "SELECT id FROM customers WHERE {c} IN (SELECT 1 FROM customers c1 JOIN customers c1 ON true)",
         ],
-        ids=["duplicate_alias"],
+        ids=["duplicate_alias", "using_side_without_the_name", "duplicate_alias_in_subquery"],
     )
-    def test_wraps_sqlglot_errors(self, sql, message):
-        with pytest.raises(SQLSafetyError, match=f"could not be checked against allowed_columns.*{message}"):
-            _find_violations(sql)
+    def test_sqlglot_errors_are_not_passed_on(self, template):
+        messages = []
+        for name in ("email", "ssn"):
+            with pytest.raises(SQLSafetyError) as exc_info:
+                _find_violations(template.format(c=name))
+            messages.append(str(exc_info.value))
+
+        assert messages == [_UNCHECKABLE_QUERY, _UNCHECKABLE_QUERY]
+
+    @mock.patch(
+        "airflow.providers.common.ai.utils.sql_validation.traverse_scope",
+        autospec=True,
+        side_effect=RuntimeError("customers has a column named email"),
+    )
+    def test_an_unexpected_error_is_not_passed_on(self, mock_traverse_scope):
+        with pytest.raises(SQLSafetyError) as exc_info:
+            _find_violations("SELECT id FROM customers")
+
+        assert str(exc_info.value) == _UNCHECKABLE_QUERY
 
     @pytest.mark.parametrize("dialect", ["postgres", None, "snowflake"], ids=str)
     @pytest.mark.parametrize(
@@ -1303,10 +1328,17 @@ class TestFindColumnViolations:
 
         assert _find_violations(sql, **overrides).denied == [f"customers.{name}"]
 
+    @pytest.mark.parametrize("sql", ["SELECT $1 FROM customers", "SELECT c.$2 FROM customers c"])
+    def test_rejects_a_positional_column(self, sql):
+        found = _find_violations(sql, dialect="snowflake")
+
+        assert found.unverifiable == ["a positional column reference such as $1"]
+
     def test_a_query_cannot_qualify_a_name_with_its_own_alias(self):
+        """``l`` names no source inside ``l``, so ``l.n`` is read as field ``n`` of a column ``l``."""
         sql = "SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS n FROM products GROUP BY l.n) l"
 
-        assert _find_violations(sql).denied == ["l.n"]
+        assert _find_violations(sql).denied == ["customers.l"]
 
     @pytest.mark.parametrize("dialect", _MATRIX_DIALECTS, ids=str)
     @pytest.mark.parametrize(
@@ -1364,42 +1396,127 @@ class TestFindColumnViolations:
         assert statement.sql() == before
 
 
-# Dialects whose own SQL has the clause; elsewhere sqlglot rewrites it or cannot parse it.
-_QUALIFY_DIALECTS = frozenset({None, "duckdb", "snowflake", "bigquery", "redshift", "databricks"})
-_DISTINCT_ON_DIALECTS = frozenset({"postgres", None, "duckdb"})
 _LATERAL_DIALECTS = frozenset(
     {"postgres", None, "mysql", "duckdb", "snowflake", "trino", "oracle", "databricks"}
 )
 _ORDER_BY_OUTPUT_NAME_DIALECTS = frozenset({"postgres", "mysql", "sqlite", "duckdb"})
+# Pairs of wrappers run on these only, and only for references every dialect has: the check is
+# the same code on every dialect, and the dialect-specific part (parsing, the ORDER BY dialects,
+# dialect-only syntax) is covered by the single wrappers.
+_PAIRWISE_DIALECTS = ("postgres", None, "snowflake")
 
 # Each query reaches the restricted ``customers`` and refers to ``{c}`` where a database may read it as
 # a column of ``customers`` (or of the outer ``customers``), not as the output column named ``{c}``.
-_NAME_REFERENCES = {
-    "where": "SELECT id AS {c} FROM customers WHERE {c} > 0",
-    "group_by": "SELECT region AS {c} FROM customers GROUP BY {c}",
-    "having": "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
-    "qualify": "SELECT id AS {c} FROM customers QUALIFY {c} > 0",
-    "order_by_expression": "SELECT id AS {c} FROM customers ORDER BY {c} + 0",
-    "order_by_bare": "SELECT id AS {c} FROM customers ORDER BY {c}",
-    "distinct_on": "SELECT DISTINCT ON ({c}) id AS {c} FROM customers",
-    "window_partition": "SELECT max(id) OVER (PARTITION BY {c}) AS {c} FROM customers",
-    "window_order": "SELECT max(id) OVER (ORDER BY {c}) AS {c} FROM customers",
-    "join_on": "SELECT c.id AS {c} FROM customers c JOIN products q ON q.id = {c}",
-    "select_expression": "SELECT id AS {c}, {c} + 1 AS n FROM customers",
-    "correlated_where": "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q WHERE q.id = {c})",
-    "correlated_having": (
-        "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q GROUP BY q.id HAVING max({c}) > 0)"
+# The second item is the dialects with that syntax, or ``None`` for all of them.
+_NAME_REFERENCES: dict[str, tuple[str, frozenset[str | None] | None]] = {
+    "where": ("SELECT id AS {c} FROM customers WHERE {c} > 0", None),
+    "group_by": ("SELECT region AS {c} FROM customers GROUP BY {c}", None),
+    "having": ("SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1", None),
+    "qualify": (
+        "SELECT id AS {c} FROM customers QUALIFY {c} > 0",
+        frozenset({None, "duckdb", "snowflake", "bigquery", "redshift", "databricks"}),
     ),
-    "inner_alias_where": "SELECT id FROM customers WHERE EXISTS (SELECT q.id AS {c} FROM products q WHERE {c} > 0)",
-    "inner_alias_having": "SELECT id FROM customers WHERE EXISTS (SELECT count(*) AS {c} FROM products HAVING {c} > 0)",
-    "beside_derived_output": "SELECT c.id FROM customers c, (SELECT 1 AS {c}) s WHERE {c} > 0",
+    "order_by_expression": ("SELECT id AS {c} FROM customers ORDER BY {c} + 0", None),
+    "order_by_bare": ("SELECT id AS {c} FROM customers ORDER BY {c}", None),
+    "distinct_on": (
+        "SELECT DISTINCT ON ({c}) id AS {c} FROM customers",
+        frozenset({"postgres", None, "duckdb"}),
+    ),
+    "window_partition": ("SELECT max(id) OVER (PARTITION BY {c}) AS {c} FROM customers", None),
+    "window_order": ("SELECT max(id) OVER (ORDER BY {c}) AS {c} FROM customers", None),
+    "named_window": (
+        "SELECT max(id) OVER w FROM customers WINDOW w AS (PARTITION BY {c})",
+        frozenset({"postgres", None, "mysql", "sqlite", "duckdb", "bigquery", "trino", "databricks"}),
+    ),
+    "join_on": ("SELECT c.id AS {c} FROM customers c JOIN products q ON q.id = {c}", None),
+    "using": ("SELECT 1 FROM customers c JOIN (SELECT 1 AS {c}) s USING ({c})", None),
+    "struct_field": ("SELECT id FROM customers WHERE {c}.x = 1", None),
+    "struct_field_of_alias": ("SELECT c.{c}.x FROM customers c", None),
+    "json_arrow": ("SELECT {c} ->> 'x' FROM customers", frozenset({"postgres", "mysql", "sqlite", "duckdb"})),
+    "json_colon": ("SELECT {c}:x FROM customers", frozenset({"snowflake", "databricks"})),
+    "select_expression": ("SELECT id AS {c}, {c} + 1 AS n FROM customers", None),
+    "aggregate_filter": (
+        "SELECT count(*) FILTER (WHERE {c} > 0) FROM customers",
+        frozenset({"postgres", None, "sqlite", "duckdb", "trino"}),
+    ),
+    "within_group": (
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY {c}) FROM customers",
+        frozenset({"postgres", None, "snowflake", "oracle", "tsql", "redshift"}),
+    ),
+    "aggregate_order_by": (
+        "SELECT string_agg(name, ',' ORDER BY {c}) FROM customers",
+        frozenset({"postgres", None, "duckdb"}),
+    ),
+    "grouping_sets": ("SELECT count(*) FROM customers GROUP BY GROUPING SETS (({c}))", None),
+    "rollup": ("SELECT count(*) FROM customers GROUP BY ROLLUP ({c})", None),
+    "cube": ("SELECT count(*) FROM customers GROUP BY CUBE ({c})", None),
+    "limit_subquery": (
+        "SELECT id FROM customers LIMIT (SELECT max({c}) FROM customers)",
+        frozenset({"postgres", None, "duckdb"}),
+    ),
+    "named_argument": (
+        "SELECT f(a => {c}) FROM customers",
+        frozenset({"postgres", None, "snowflake", "oracle"}),
+    ),
+    "pivot": (
+        "SELECT 1 FROM customers PIVOT (count(id) FOR {c} IN ('a')) p",
+        frozenset({None, "duckdb", "snowflake", "bigquery", "oracle", "tsql", "databricks"}),
+    ),
+    "unpivot": (
+        "SELECT 1 FROM customers UNPIVOT (v FOR k IN ({c})) u",
+        frozenset({None, "duckdb", "snowflake", "bigquery", "oracle", "tsql", "databricks"}),
+    ),
+    "match_recognize": (
+        "SELECT 1 FROM customers MATCH_RECOGNIZE (PARTITION BY {c} ORDER BY id PATTERN (a) DEFINE a AS true)",
+        frozenset({"snowflake", "trino", "oracle"}),
+    ),
+    "connect_by": (
+        "SELECT id FROM customers START WITH id = 1 CONNECT BY PRIOR {c} = id",
+        frozenset({"snowflake", "oracle"}),
+    ),
+    "lateral_view": ("SELECT 1 FROM customers LATERAL VIEW explode({c}) t AS x", frozenset({"databricks"})),
+    "unnest": (
+        "SELECT 1 FROM customers c CROSS JOIN UNNEST(ARRAY[{c}]) AS u(x)",
+        frozenset({"postgres", None, "duckdb", "trino"}),
+    ),
+    "table_function_alias": (
+        "SELECT 1 FROM customers c CROSS JOIN UNNEST(ARRAY[c.id]) AS u({c}) WHERE {c} > 0",
+        frozenset({"postgres", None, "duckdb", "trino"}),
+    ),
+    "values_alias": (
+        "SELECT {c} FROM customers c, (VALUES (1)) AS v({c})",
+        frozenset({"postgres", None, "duckdb", "snowflake", "trino", "databricks"}),
+    ),
+    "correlated_where": (
+        "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q WHERE q.id = {c})",
+        None,
+    ),
+    "correlated_having": (
+        "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q GROUP BY q.id HAVING max({c}) > 0)",
+        None,
+    ),
+    "inner_alias_where": (
+        "SELECT id FROM customers WHERE EXISTS (SELECT q.id AS {c} FROM products q WHERE {c} > 0)",
+        None,
+    ),
+    "inner_alias_having": (
+        "SELECT id FROM customers WHERE EXISTS (SELECT count(*) AS {c} FROM products HAVING {c} > 0)",
+        None,
+    ),
+    "beside_derived_output": ("SELECT c.id FROM customers c, (SELECT 1 AS {c}) s WHERE {c} > 0", None),
 }
 # Reads only allowed columns; the ORDER BY or GROUP BY item names a projection by position or repeats it.
-_PROJECTION_REFERENCES = {
-    "group_by_position": "SELECT region FROM customers GROUP BY 1",
-    "order_by_position": "SELECT count(*) FROM customers GROUP BY region ORDER BY 1",
-    "order_by_repeated_expression": "SELECT count(*) FROM customers GROUP BY region ORDER BY count(*)",
-    "order_by_position_over_alias": "SELECT region, count(*) AS n FROM customers GROUP BY 1 ORDER BY 2",
+_PROJECTION_REFERENCES: dict[str, tuple[str, frozenset[str | None] | None]] = {
+    "group_by_position": ("SELECT region FROM customers GROUP BY 1", None),
+    "order_by_position": ("SELECT count(*) FROM customers GROUP BY region ORDER BY 1", None),
+    "order_by_repeated_expression": (
+        "SELECT count(*) FROM customers GROUP BY region ORDER BY count(*)",
+        None,
+    ),
+    "order_by_position_over_alias": (
+        "SELECT region, count(*) AS n FROM customers GROUP BY 1 ORDER BY 2",
+        None,
+    ),
 }
 _WRAPPERS = {
     "derived": "SELECT count(*) FROM ({q}) d",
@@ -1410,20 +1527,20 @@ _WRAPPERS = {
     "scalar": "SELECT ({q}) FROM products p",
     "union": "SELECT id FROM products UNION ALL ({q})",
 }
-# Top level, each wrapper alone, and each pair of different wrappers (the earlier one outside).
-_NESTINGS: list[tuple[str, ...]] = [
-    (),
-    *((name,) for name in _WRAPPERS),
-    *((outer, inner) for i, outer in enumerate(_WRAPPERS) for inner in list(_WRAPPERS)[i + 1 :]),
+# Top level and each wrapper alone on every dialect; each ordered pair of different wrappers (both
+# orders) on the pairwise dialects.
+_SINGLE_NESTINGS: list[tuple[str, ...]] = [(), *((name,) for name in _WRAPPERS)]
+_PAIR_NESTINGS: list[tuple[str, ...]] = [
+    (outer, inner) for outer in _WRAPPERS for inner in _WRAPPERS if outer != inner
 ]
 
 
-def _get_matrix_skip_reason(reference: str, nesting: tuple[str, ...], dialect: str | None) -> str | None:
+def _get_matrix_skip_reason(
+    reference: str, dialects: frozenset[str | None] | None, nesting: tuple[str, ...], dialect: str | None
+) -> str | None:
     """Say why a cell is left out, or return ``None`` for a cell that runs."""
-    if reference == "qualify" and dialect not in _QUALIFY_DIALECTS:
-        return "QUALIFY is not in this dialect"
-    if reference == "distinct_on" and dialect not in _DISTINCT_ON_DIALECTS:
-        return "DISTINCT ON is not in this dialect"
+    if dialects is not None and dialect not in dialects:
+        return f"{reference} is not in this dialect"
     if "lateral" in nesting and dialect not in _LATERAL_DIALECTS:
         return "no LATERAL subquery in this dialect"
     if ("in" in nesting or "scalar" in nesting) and reference in (
@@ -1434,29 +1551,224 @@ def _get_matrix_skip_reason(reference: str, nesting: tuple[str, ...], dialect: s
     return None
 
 
-def _build_matrix(references: dict[str, str]) -> list:
+def _build_matrix(references: dict[str, tuple[str, frozenset[str | None] | None]]) -> list:
+    """
+    One case per reference and nesting, holding the dialects it runs on.
+
+    The dialects of a cell run in one case, which keeps the run short; a failure names them.
+    Dialects left out are those :func:`_get_matrix_skip_reason` gives a reason for.
+    """
     params = []
-    for reference, template in references.items():
-        for nesting in _NESTINGS:
-            sql = template
-            for wrapper in reversed(nesting):
-                sql = _WRAPPERS[wrapper].format(q=sql)
-            for dialect in _MATRIX_DIALECTS:
-                reason = _get_matrix_skip_reason(reference, nesting, dialect)
+    for reference, (template, dialects) in references.items():
+        layouts = [(_SINGLE_NESTINGS, _MATRIX_DIALECTS)]
+        if dialects is None:
+            layouts.append((_PAIR_NESTINGS, _PAIRWISE_DIALECTS))
+        for nestings, matrix_dialects in layouts:
+            for nesting in nestings:
+                sql = template
+                for wrapper in reversed(nesting):
+                    sql = _WRAPPERS[wrapper].format(q=sql)
+                run = [
+                    d
+                    for d in matrix_dialects
+                    if _get_matrix_skip_reason(reference, dialects, nesting, d) is None
+                ]
                 params.append(
                     pytest.param(
                         reference,
                         sql,
-                        dialect,
-                        id=f"{reference}-{'+'.join(nesting) or 'top'}-{dialect}",
-                        marks=[pytest.mark.skip(reason=reason)] if reason else [],
+                        run,
+                        id=f"{reference}-{'+'.join(nesting) or 'top'}",
+                        marks=[] if run else [pytest.mark.skip(reason="no dialect has this cell")],
                     )
                 )
     return params
 
 
-def _normalize_name(found, name: str) -> tuple[list[str], ...]:
-    return tuple([re.sub(rf"\b{name}\b", "<name>", entry) for entry in entries] for entries in found)
+def _get_answer(sql: str, dialect: str | None, **overrides) -> tuple:
+    """Return what the check reports for ``sql``, or the refusal it raises."""
+    try:
+        return tuple(_find_violations(sql, dialect=dialect, **overrides))
+    except SQLSafetyError as e:
+        return ("refused", str(e))
+
+
+def _normalize_name(found, name: str) -> tuple:
+    """Replace ``name`` with a placeholder; lists are re-sorted, since the name decides only its place."""
+    return tuple(
+        re.sub(rf"\b{name}\b", "<name>", entries)
+        if isinstance(entries, str)
+        else sorted(re.sub(rf"\b{name}\b", "<name>", entry) for entry in entries)
+        for entries in found
+    )
+
+
+# Syntax that carries a name but is refused whatever the name, or that never reads a column of a
+# restricted table. Each runs with a denied name, a missing name and a stale column list.
+_OUTSIDE_THE_MATRIX = {
+    "natural_join": ("postgres", "SELECT {c} FROM customers NATURAL JOIN products", True),
+    "whole_row_reference": ("postgres", "SELECT {c} FROM customers {c}", True),
+    "star_except": ("bigquery", "SELECT * EXCEPT ({c}) FROM customers", True),
+    "star_exclude": ("snowflake", "SELECT * EXCLUDE ({c}) FROM customers", True),
+    "star_replace": ("bigquery", "SELECT * REPLACE ({c} AS id) FROM customers", True),
+    "star_rename": ("snowflake", "SELECT * RENAME ({c} AS y) FROM customers", True),
+    "star_except_over_derived": ("bigquery", "SELECT * EXCEPT ({c}) FROM (SELECT id FROM customers) d", True),
+    "columns_expression": ("duckdb", "SELECT COLUMNS('{c}') FROM customers", True),
+    "bigquery_backticks": ("bigquery", "SELECT `{c}` FROM customers", True),
+    "mysql_backticks": ("mysql", "SELECT `{c}` FROM customers", True),
+    "tsql_brackets": ("tsql", "SELECT [{c}] FROM customers", True),
+    "table_star_and_column": ("bigquery", "SELECT c.* FROM customers c WHERE c.{c} IS NULL", True),
+    "positional_column": ("snowflake", "SELECT $1 FROM customers WHERE {c} IS NULL", True),
+    "positional_column_of_alias": ("snowflake", "SELECT c.$2 FROM customers c WHERE c.{c} IS NULL", True),
+    "using_unrestricted_side": ("postgres", "SELECT 1 FROM customers c JOIN products p USING ({c})", True),
+    "insert": ("postgres", "INSERT INTO orders (email) SELECT {c} FROM customers", True),
+    "update": ("postgres", "UPDATE customers SET name = {c}", True),
+    "merge": (
+        "postgres",
+        "MERGE INTO orders o USING customers c ON o.customer_id = c.id "
+        "WHEN MATCHED THEN UPDATE SET email = c.{c}",
+        True,
+    ),
+    "lambda_parameter": ("duckdb", "SELECT list_transform([1], {c} -> {c} + 1) FROM customers", False),
+    "cte_column_list": ("postgres", "WITH k({c}) AS (SELECT id FROM customers) SELECT {c} FROM k", False),
+}
+
+
+class TestNameCarryingSyntax:
+    @pytest.mark.parametrize(
+        ("dialect", "template", "refused"), list(_OUTSIDE_THE_MATRIX.values()), ids=list(_OUTSIDE_THE_MATRIX)
+    )
+    def test_a_denied_a_missing_and_an_uncached_name_get_the_same_answer(self, dialect, template, refused):
+        denied = _get_answer(template.format(c="email"), dialect)
+        missing = _get_answer(template.format(c="ssn"), dialect)
+        stale = _get_answer(template.format(c="email"), dialect, table_columns=_STALE_COLUMNS)
+
+        assert (missing != ([], [], [], [])) is refused, missing
+        assert _normalize_name(denied, "email") == _normalize_name(missing, "ssn")
+        assert _normalize_name(stale, "email") == _normalize_name(missing, "ssn")
+
+    @pytest.mark.parametrize(
+        ("dialect", "pseudo_column"),
+        [
+            ("postgres", "ctid"),
+            ("postgres", "xmin"),
+            ("postgres", "oid"),
+            ("oracle", "rowid"),
+            ("oracle", "rownum"),
+            ("sqlite", "rowid"),
+            ("sqlite", "_rowid_"),
+            ("mysql", "_rowid"),
+            ("snowflake", "metadata$filename"),
+        ],
+    )
+    def test_a_pseudo_column_is_refused_like_a_missing_name(self, dialect, pseudo_column):
+        """A pseudo-column is in no column list, so it is refused the way a name no table has is."""
+        pseudo = _get_answer(f"SELECT {pseudo_column} FROM customers", dialect)
+        missing = _get_answer("SELECT ssn FROM customers", dialect)
+
+        assert _normalize_name(pseudo, re.escape(pseudo_column)) == _normalize_name(missing, "ssn")
+        assert missing != ([], [], [], [])
+
+    @pytest.mark.parametrize("dialect", ["postgres", "snowflake", None], ids=str)
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "SELECT 1 FROM customers c JOIN (SELECT 1 AS {c}) s USING ({c})",
+            "SELECT {c}.x FROM customers",
+            "SELECT id FROM customers WHERE {c}.x = 1",
+        ],
+        ids=["using_derived", "struct_field_select", "struct_field_where"],
+    )
+    def test_using_and_struct_fields_do_not_show_which_columns_exist(self, template, dialect):
+        """Round 5 #22 and #23: a column of the table, a hidden one and a missing one read alike."""
+        answers = {
+            name: _normalize_name(_get_answer(template.format(c=name), dialect), name)
+            for name in ("region", "email", "ssn", "zzz")
+        }
+        stale = _normalize_name(
+            _get_answer(template.format(c="email"), dialect, table_columns=_STALE_COLUMNS), "email"
+        )
+
+        assert answers["email"] == answers["ssn"] == answers["zzz"] == stale
+        assert answers["email"] == (["customers.<name>"], [], [], [])
+
+
+_CANARY_QUERIES = [
+    *(
+        pytest.param(
+            template.format(c="region"),
+            "postgres" if dialects is None or "postgres" in dialects else min(dialects, key=str),
+            [],
+            id=name,
+        )
+        for name, (template, dialects) in _NAME_REFERENCES.items()
+        if not name.startswith("struct_field")
+    ),
+    pytest.param(
+        "SELECT region, count(*) AS n FROM customers GROUP BY 1 ORDER BY 2", "postgres", [], id="positions"
+    ),
+    pytest.param(
+        "SELECT lower(name) FROM customers ORDER BY lower(name)", "postgres", [], id="repeated_expression"
+    ),
+    pytest.param("SELECT c.id FROM customers c JOIN orders o USING (id)", "postgres", [], id="using_allowed"),
+    # qualify turns a struct field of a known column into a Dot over a new column.
+    pytest.param("SELECT id FROM customers WHERE region.x = 1", "postgres", ["region.x"], id="struct_field"),
+    pytest.param(
+        "SELECT c.region.x FROM customers c", "postgres", ["c.region.x"], id="struct_field_of_alias"
+    ),
+    pytest.param("SELECT c.email.x FROM customers c", "postgres", ["c.email.x"], id="struct_field_denied"),
+]
+
+
+@pytest.mark.parametrize(("sql", "dialect", "lost"), _CANARY_QUERIES)
+def test_qualification_keeps_the_written_columns_it_is_known_to_keep(sql, dialect, lost):
+    """
+    Canary: the check follows each written column through ``qualify`` by its marker.
+
+    A written column ``qualify`` replaces is checked from its written form instead (see
+    ``TestColumnsQualificationReplaces``). This fails when a sqlglot release changes which columns
+    are replaced, so that change is looked at.
+    """
+    with mock.patch.object(_ColumnReadFinder, "check_lost_columns", autospec=True) as check_lost_columns:
+        _get_answer(sql, dialect)
+
+    check_lost_columns.assert_called_once()
+    assert [column.sql() for column, _ in check_lost_columns.call_args.args[1]] == lost
+
+
+class TestColumnsQualificationReplaces:
+    @staticmethod
+    def _qualify_replacing(replace):
+        def run(expression, **kwargs):
+            return replace(real_qualify(expression, **kwargs))
+
+        return run
+
+    def test_a_replaced_written_column_is_checked_as_written(self):
+        def drop_email(qualified):
+            for column in list(qualified.find_all(exp.Column)):
+                if column.name == "email":
+                    column.replace(exp.Literal.number(1))
+            return qualified
+
+        with mock.patch(
+            "airflow.providers.common.ai.utils.sql_validation.qualify",
+            autospec=True,
+            side_effect=self._qualify_replacing(drop_email),
+        ):
+            found = _find_violations("SELECT id FROM customers WHERE email IS NULL")
+
+        assert found.denied == ["customers.email"]
+
+    def test_a_written_column_with_no_query_left_around_it_is_refused(self):
+        with mock.patch(
+            "airflow.providers.common.ai.utils.sql_validation.qualify",
+            autospec=True,
+            side_effect=self._qualify_replacing(lambda qualified: qualified.copy()),
+        ):
+            found = _find_violations("SELECT id FROM customers WHERE region IS NULL")
+
+        assert found.unverifiable == ["a column reference the check cannot follow"]
 
 
 class TestColumnReadMatrix:
@@ -1467,26 +1779,36 @@ class TestColumnReadMatrix:
     answers differently for the two tells whether the restricted table has a column of that name.
     """
 
-    @pytest.mark.parametrize(("reference", "sql", "dialect"), _build_matrix(_NAME_REFERENCES))
-    def test_a_denied_a_missing_and_an_uncached_name_get_the_same_answer(self, reference, sql, dialect):
+    @pytest.mark.parametrize(("reference", "sql", "dialects"), _build_matrix(_NAME_REFERENCES))
+    def test_a_denied_a_missing_and_an_uncached_name_get_the_same_answer(self, reference, sql, dialects):
         """
         The stale run has ``customers.email`` in the database but not in the cached column list.
 
         Only a bare ``ORDER BY`` name on a dialect that reads it as the output column passes; every
         other cell is refused, so the database never reads ``customers.email`` either way.
         """
-        denied = _find_violations(sql.format(c="email"), dialect=dialect)
-        missing = _find_violations(sql.format(c="ssn"), dialect=dialect)
-        stale = _find_violations(sql.format(c="email"), dialect=dialect, table_columns=_STALE_COLUMNS)
+        wrong = {}
+        for dialect in dialects:
+            denied = _get_answer(sql.format(c="email"), dialect)
+            missing = _get_answer(sql.format(c="ssn"), dialect)
+            stale = _get_answer(sql.format(c="email"), dialect, table_columns=_STALE_COLUMNS)
+            accepted = reference == "order_by_bare" and dialect in _ORDER_BY_OUTPUT_NAME_DIALECTS
+            if (
+                (missing == ([], [], [], [])) is not accepted
+                or _normalize_name(denied, "email") != _normalize_name(missing, "ssn")
+                or _normalize_name(stale, "email") != _normalize_name(missing, "ssn")
+            ):
+                wrong[dialect] = {"email": denied, "ssn": missing, "stale": stale}
 
-        accepted = reference == "order_by_bare" and dialect in _ORDER_BY_OUTPUT_NAME_DIALECTS
-        assert (missing == ([], [], [], [])) is accepted, missing
-        assert _normalize_name(denied, "email") == _normalize_name(missing, "ssn")
-        assert _normalize_name(stale, "email") == _normalize_name(missing, "ssn")
+        assert not wrong
 
-    @pytest.mark.parametrize(("reference", "sql", "dialect"), _build_matrix(_PROJECTION_REFERENCES))
-    def test_a_projection_named_by_position_or_repeated_passes(self, reference, sql, dialect):
-        assert _find_violations(sql, dialect=dialect) == ([], [], [], [])
+    @pytest.mark.parametrize(("reference", "sql", "dialects"), _build_matrix(_PROJECTION_REFERENCES))
+    def test_a_projection_named_by_position_or_repeated_passes(self, reference, sql, dialects):
+        wrong = {
+            dialect: found for dialect in dialects if (found := _get_answer(sql, dialect)) != ([], [], [], [])
+        }
+
+        assert not wrong
 
 
 # sqlglot has no upper bound in pyproject.toml, so an upstream rename or split of an exp class
