@@ -299,6 +299,9 @@ class SendRetryEmail(BaseModel):  # runtime to supervisor; the reply is OKRespon
 
 ## Flows
 
+The first flow shows every `execute_callback` run. The others are examples, one per path, with the
+fields each message carries. Together they use every model in the Schemas section.
+
 A callback through `execute_callback`: an interrupted task, Dag success or failure, a deadline
 alert with an SDK function, or an email.
 
@@ -339,7 +342,7 @@ sequenceDiagram
     SV-->>CO: the callback state from the exit code, recorded with routing on
 ```
 
-A task that succeeds in a Lang SDK Dag. The callables run the same way as above.
+A task that succeeds in a Lang SDK Dag, with a Python reference as its success callback.
 
 ```mermaid
 sequenceDiagram
@@ -354,12 +357,16 @@ sequenceDiagram
     RT->>SV: SucceedTask
     SV->>API: set the task instance to success
     SV->>HP: on_task_instance_success with outlet events
-    RT->>RT: success callbacks, within task_success_overtime
+    RT->>SV: RunPythonCallback(path, kwargs), within task_success_overtime
+    SV->>HP: forward it with the task instance and Dag run
+    HP-->>SV: ok or error
+    SV-->>RT: ok or error
     RT->>SV: exit
     SV->>HP: before_stopping
 ```
 
-A task that fails or goes up for retry in a Lang SDK Dag.
+A task that fails or goes up for retry in a Lang SDK Dag, with `email` set and an SDK function as
+its failure or retry callback.
 
 ```mermaid
 sequenceDiagram
@@ -370,21 +377,31 @@ sequenceDiagram
     SV->>RT: StartupDetails
     RT->>SV: TaskStarted
     SV->>HP: on_starting, on_task_instance_running
-    RT->>RT: on_execute callbacks, then the task function
-    RT->>SV: TaskState or RetryTask
-    SV->>SV: hold the state until the runtime exits
-    SV->>HP: on_task_instance_failed
-    RT->>RT: failure or retry callbacks, within task_success_overtime
-    opt the task asks for an email
-        RT->>SV: SendFailureEmail or SendRetryEmail
-        SV->>HP: forward it
+    RT->>RT: on_execute callbacks, then the task function raises
+    alt failed
+        RT->>SV: TaskState(state=failed, error)
+    else up for retry
+        RT->>SV: RetryTask(error)
     end
+    SV->>SV: hold the state until the runtime exits
+    SV->>HP: on_task_instance_failed with the error
+    RT->>RT: on_failure or on_retry callbacks with CallbackContext, within task_success_overtime
+    alt failed and email_on_failure
+        RT->>SV: SendFailureEmail(addresses, error)
+    else up for retry and email_on_retry
+        RT->>SV: SendRetryEmail(addresses, error)
+    end
+    SV->>HP: forward it with the task instance and Dag run
+    HP->>HP: send the email, logging a delivery failure
+    HP-->>SV: ok
+    SV-->>RT: ok
     RT->>SV: exit
     SV->>API: set the task instance to failed or up for retry
     SV->>HP: before_stopping
 ```
 
-A task end for a stub TaskHandler.
+A stub TaskHandler. Its callbacks, email and listener hooks all run in the Python sidecar, so the
+runtime sends no `RunPythonCallback`, `SendFailureEmail` or `SendRetryEmail`.
 
 ```mermaid
 sequenceDiagram
@@ -398,32 +415,99 @@ sequenceDiagram
     HP->>HP: load the Python Dag at the run's bundle version and dag_rel_path
     HP->>HP: find the stub task and build the full template context
     HP->>HP: on_starting, on_task_instance_running, on_execute callbacks
-    HP-->>SV: ok or error
-    SV-->>RT: ok or error
-    RT->>RT: the handler
-    RT->>SV: SucceedTask, TaskState or RetryTask
-    RT->>SV: RunStubTaskEndHooks with the state and error
-    SV->>HP: forward it
-    HP->>HP: state callbacks, and the email if failed or up for retry
-    HP->>HP: listener success, skipped or failed hook, then before_stopping
-    HP-->>SV: ok or error
-    SV-->>RT: ok or error
-    RT->>SV: exit
+    alt the Dag file does not import or the task is missing
+        HP-->>SV: error
+        SV-->>RT: error
+        RT->>SV: TaskState(state=failed, error), without running the handler
+        SV->>HP: on_task_instance_failed and before_stopping with the placeholder task
+        RT->>SV: exit
+    else ok
+        HP-->>SV: ok
+        SV-->>RT: ok
+        RT->>RT: the handler
+        RT->>SV: SucceedTask, TaskState or RetryTask
+        RT->>SV: RunStubTaskEndHooks(state, error)
+        SV->>HP: forward it
+        HP->>HP: callbacks for the state, and the email if failed or up for retry
+        HP->>HP: listener success, skipped or failed hook, then before_stopping
+        HP-->>SV: ok or error
+        SV-->>RT: ok or error
+        RT->>SV: exit
+    end
     SV->>API: the final state, as in the flows above
 ```
 
-A deadline alert with an SDK function, before `execute_callback`.
+An interrupted task: a heartbeat timeout with routing on, for a task with an `on_retry_callback`
+and `email_on_retry`. The scheduler sends two requests, and each is its own `execute_callback` run.
 
 ```mermaid
 sequenceDiagram
     participant SCH as Scheduler
     participant WK as Worker
+    participant SV as Supervisor
+    participant RT as Lang SDK runtime
+    participant HP as Python sidecar
+    SCH->>SCH: heartbeat timeout, the task goes up for retry
+    SCH->>WK: TaskCallbackRequest(task_callback_type=up_for_retry, msg)
+    WK->>WK: read the context from the callback context endpoint
+    WK->>SV: coordinator.execute_callback(request)
+    SV->>RT: TaskCallbackStartupDetails(ti, ti_context, state=up_for_retry, error)
+    RT->>RT: on_retry callbacks with CallbackContext
+    RT->>SV: exit 0
+    SV-->>WK: callback succeeded
+    SCH->>WK: EmailRequest(email_type=retry, msg)
+    WK->>SV: coordinator.execute_callback(request)
+    SV->>RT: EmailStartupDetails(ti, ti_context, email_type=retry, error)
+    RT->>SV: SendRetryEmail(addresses, error)
+    SV->>HP: forward it with raise_on_error=True
+    HP-->>SV: ok or error
+    SV-->>RT: ok or error
+    RT->>SV: exit 0, or non-zero when the email failed
+    SV-->>WK: callback succeeded or failed
+```
+
+A failed Dag run with routing off, for a Dag whose `on_failure_callback` lists an SDK function and a
+Python reference.
+
+```mermaid
+sequenceDiagram
+    participant SCH as Scheduler
+    participant DP as Dag processor child
+    participant SV as Supervisor
+    participant RT as Lang SDK runtime
+    participant HP as Python sidecar
+    SCH->>DP: DagCallbackRequest(is_failure_callback=True, msg)
+    DP->>SV: coordinator.execute_callback(request)
+    SV->>RT: DagCallbackStartupDetails(dag_run, last_ti, state=failed, reason)
+    RT->>RT: the SDK function with a CallbackContext with the Dag run and reason
+    RT->>SV: RunPythonCallback(path, kwargs)
+    SV->>HP: forward it with the Dag run and last task instance
+    HP->>HP: call it with ti, dag_run, reason and the rest of decision 7's context
+    HP-->>SV: ok or error
+    SV-->>RT: ok or error
+    RT->>SV: exit 0, or non-zero when a callback raised
+    SV-->>DP: exit code, logged on failure, no state recorded
+```
+
+A deadline alert with an SDK function.
+
+```mermaid
+sequenceDiagram
+    participant SCH as Scheduler
+    participant WK as Worker
+    participant SV as Supervisor
+    participant RT as Lang SDK runtime
     SCH->>SCH: create the Dag run, then a deadline and an ExecutorCallback with deadline_alert
     SCH->>SCH: deadline passed, handle_miss puts a context in kwargs
     SCH->>WK: ExecuteCallback with deadline_alert, on the queue of decision 3
     WK->>WK: execute_callback drops the kwargs context
     WK->>WK: read dag_run and deadline from the callback context endpoint
-    WK->>WK: DeadlineCallbackStartupDetails to the runtime
+    WK->>SV: coordinator.execute_callback(request)
+    SV->>RT: DeadlineCallbackStartupDetails(dag_run, deadline_alert_name, deadline=DeadlineInfo(id, deadline_time), kwargs)
+    RT->>RT: find the alert by deadline_alert_name
+    RT->>RT: call its function with a CallbackContext with the Dag run and deadline, and the kwargs
+    RT->>SV: exit 0, or non-zero when it raised or the alert is missing
+    SV-->>WK: callback succeeded or failed
 ```
 
 ## Consequences
