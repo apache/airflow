@@ -26,6 +26,7 @@ export const DagsFilters = () => {
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
   const searchParamKeys: Array<FilterableSearchParamsKeys> = [
+    SearchParamsKeys.BUNDLE_NAME,
     SearchParamsKeys.PAUSED,
     SearchParamsKeys.RUN_STATE,
     SearchParamsKeys.NEEDS_REVIEW,

@@ -153,5 +153,6 @@
     },
     "placeholder": "Sort by"
   },
-  "unfavoriteDag": "Unfavorite $t(common:dag_one)"
+  "unfavoriteDag": "Unfavorite $t(common:dag_one)",
+  "bundle": "Bundle"
 }

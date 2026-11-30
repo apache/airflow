@@ -56,7 +56,7 @@ export const DagCard = ({
   runStateCountsLoading,
   stateCountLimit,
 }: Props) => {
-  const { t: translate } = useTranslation(["common", "dag"]);
+  const { t: translate } = useTranslation(["common", "dag", "dags"]);
   const [latestRun] = dag.latest_dag_runs;
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
   const infoColumns = multiTeamEnabled ? 4 : 3;
@@ -84,6 +84,21 @@ export const DagCard = ({
               {dag.dag_display_name}
             </RouterLink>
           </Tooltip>
+          {dag.bundle_name ? (
+            <Box
+              as="span"
+              bg="bg.subtle"
+              borderRadius="md"
+              color="fg.muted"
+              fontSize="sm"
+              lineHeight="1.2"
+              px="2"
+              py="0.5"
+              whiteSpace="nowrap"
+            >
+              {translate("dags:bundle")}: {dag.bundle_name}
+            </Box>
+          ) : undefined}
           <DagTags tags={dag.tags} />
         </HStack>
         <HStack data-testid="dag-card-actions" gap={1} minHeight="32px">

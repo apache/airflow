@@ -77,6 +77,10 @@ const DagNameCell = ({ row: { original } }: CellProps) => (
   </RouterLink>
 );
 
+const BundleCell = ({ row: { original } }: CellProps) => (
+  <Box whiteSpace="nowrap">{original.bundle_name}</Box>
+);
+
 const ScheduleCell = ({ row: { original } }: CellProps) => (
   <Box whiteSpace="nowrap">
     <Schedule
@@ -202,6 +206,12 @@ export const createColumns = (
     accessorKey: "dag_display_name",
     cell: DagNameCell,
     header: translate("dagId"),
+  },
+  {
+    accessorKey: "bundle_name",
+    cell: BundleCell,
+    enableSorting: false,
+    header: translate("dags:bundle"),
   },
   {
     accessorKey: "timetable_description",
