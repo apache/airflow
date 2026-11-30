@@ -63,8 +63,8 @@ a `.map()`, `.zip()` or `.concat()` result as an expand argument, a mapped upstr
    No language reads another's callable.
 7. **The map-index label is a runtime call, not a template.** `map_index_template` is Jinja and no other language renders it; an SDK sends `SetRenderedMapIndex` instead.
 8. **Reduce is a lazy sequence, never a materialized value.** A downstream consumer reads length and elements on demand, as [`LazyXComSequence`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/task-sdk/src/airflow/sdk/execution_time/lazy_sequence.py#L64) does.
-9. **A mapped Python task, not only a stub, resolves its arguments in the sidecar too, before its task process starts.** The sidecar imports the Dag file and runs the same resolution, and the task process receives the resolved values.
-   A Python task keeps measuring its map length and storing its XComs in its own process.
+9. **Python and Lang-SDK tasks share one resolution module, not one process.** A Python task keeps resolving its arguments in its own task process, and the sidecar runs the same module for a stub task or a Dag definition.
+   A Python task also keeps measuring its map length and storing its XComs in its own process.
 
 ## Context
 
@@ -78,8 +78,8 @@ An SDK owns *what to expand over* and *what to do with one element*, and core ow
 so a mapped task in a loop expands once per iteration with no extra work in the SDK. Task loops
 therefore need no mapping design of their own.
 
-This ADR changes the Lang-SDK path, a Dag definition and a Python Dag with stub TaskHandler, and where a mapped Python task resolves its arguments.
-A Python task keeps measuring its map length and storing its XComs in its own runtime, as today.
+This ADR changes only the Lang-SDK path: a Dag definition, and a Python Dag with stub TaskHandler.
+A Python task keeps resolving its arguments, measuring its map length and storing its XComs in its own runtime, as today, and its resolution moves into the module the sidecar shares.
 
 ## Who runs what
 
@@ -89,8 +89,8 @@ The coordinator only starts the SDK runtime subprocess; the supervisor handles e
 |---|---|---|
 | Scheduler | Python | Counts the expansion and turns the `-1` placeholder into N instances. |
 | API server, Execution API | Python | Forwards a stub task's `_arg_bindings` at `ti_run`. Never resolves a binding or reads an XCom value. |
-| Supervisor | Python, in the worker process | Measures a Lang-SDK producer's map length; for a Python Dag with stub TaskHandler, has the sidecar resolve the bindings before the runtime starts; for a Dag definition, hands the runtime's `ResolveArgBindings` to the sidecar; for a mapped Python task, has the sidecar resolve its arguments before the task process starts; forwards every XCom request. |
-| Python sidecar | Python, one per Lang-SDK or mapped Python task instance, started on the first request that needs it | Resolves a mapped stub's bindings with the Python task runner's code, from the imported Dag file or from the serialized Dag the runtime sends. Runs `[core] xcom_backend`, so a runtime only sends and receives plain values. |
+| Supervisor | Python, in the worker process | Measures a Lang-SDK producer's map length; for a Python Dag with stub TaskHandler, has the sidecar resolve the bindings before the runtime starts; for a Dag definition, hands the runtime's `ResolveArgBindings` to the sidecar; forwards every XCom request. |
+| Python sidecar | Python, one per Lang-SDK task instance, started on the first request that needs it | Resolves a mapped stub's bindings with the Python task runner's code, from the imported Dag file or from the serialized Dag the runtime sends. Runs `[core] xcom_backend`, so a runtime only sends and receives plain values. |
 | SDK runtime | the SDK's own language | Runs the handler. For a Dag definition, sends its serialized Dag to have the bindings resolved and applies its own `map()` callables. Holds the reduce sequence. |
 
 ## Authoring interface
@@ -283,11 +283,8 @@ A callable that raises `AirflowSkipException` skips the instance before the runt
 
 ### A Python task
 
-For a Python task instance with a map index, the supervisor starts the sidecar before the task process.
-The sidecar imports the Dag file, resolves the expand input with `map()` callables applied, and returns the values, which the supervisor passes to the task process in `StartupDetails`.
-The task process then skips its own resolution. A skip or an error from resolution ends the instance as it does today.
-Dag-file code and callables run in the sidecar, not in the supervisor, which holds the task's API token.
-The supervisor keeps heartbeating while the sidecar resolves.
+A Python task starts no sidecar. Its task process resolves the expand input after the fork, as it does today, by calling the same resolution module the sidecar calls.
+Both read XComs through the supervisor, with the requests a Python task already sends.
 
 ### A Dag definition
 
@@ -578,8 +575,8 @@ With the default backend no sidecar starts for XComs.
 The sidecar reads connections and variables through the supervisor's API client, as a Python task does.
 The supervisor measures a value before the backend stores it, and every value read back goes through the backend first, so nothing measures or indexes a storage path.
 A Python task keeps running the backend in its own process.
-Resolving a mapped stub's bindings, or a mapped Python task's arguments, is a second job for the same sidecar, which starts for it whatever the XCom backend.
-It imports the Dag file for a Python Dag with stub TaskHandler or a Python task, never for a Dag definition.
+Resolving a mapped stub's bindings is a second job for the same sidecar, which starts for it whatever the XCom backend.
+It imports the Dag file for a Python Dag with stub TaskHandler only, never for a Dag definition.
 
 ## Runtime steps
 
@@ -597,17 +594,15 @@ What every SDK implements, in order. Nothing here is language-specific.
 
 - **A Python Dag with stub TaskHandler's mapped stub task costs a Dag-file import per instance.** Every instance of a stub task that is mapped or in a mapped task group pays it, not only one that consumes a `map()`;
   any other stub TaskHandler keeps the no-parse path bindings were built to give it. The sidecar executes Dag-file Python on the worker for a task whose body is not Python: the same trust boundary as any Python task there, but a new one for a stub TaskHandler.
+  The user docs will ask authors to keep top-level work in such a Dag file light.
 - **A worker running a Python Dag with stub TaskHandler's mapped stub task needs the Dag file's Python dependencies.** The sidecar imports the Dag file, so every provider and library it imports must be installed on the workers serving that queue,
   which a Lang-SDK worker image did not need before. A missing one fails those instances at run time.
-- **A mapped Python task imports its Dag file twice**, once in the sidecar and once in its task process. A prototype that resolved before the task process started matched today's results on every mapping shape.
-  With a light Dag file the run time did not change. With a Dag file that took 1 s and 200 MB to import, each mapped instance took about 1 s longer and used about 200 MB more memory.
-  The user docs will ask authors to keep top-level work in a Dag file light. Unmapped Python tasks do not change.
 - **A Dag definition's mapped task serializes its Dag once per instance**, in memory and with no extra process, and sends it to the sidecar.
 - **The sidecar resolves the Dag the worker runs.** The scheduler counts from the serialized Dag, and the sidecar resolves from the bundle version the task runs, the pairing a Python task already has.
 - **`map()` callables are serialized as source text for display only.** Core deliberately does not deserialize them ([`SchedulerMapXComArg`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L105-L115)), so an SDK emits its own source the same way and no language has to read another's.
-- **One resolution path serves Python and Lang-SDK tasks.** The sidecar runs the Python task runner's resolution, so a fix to it reaches every SDK.
+- **One resolution module serves Python and Lang-SDK tasks.** A Python task process and the sidecar call the same code, so a fix to it reaches every SDK, and a Python task gains no process or Dag-file import.
   A conformance test resolves every authoring form from the Python Dag with stub TaskHandler and from its serialized form, as a Dag definition sends it, and compares what each instance receives.
-- **The sidecar starts for every Lang-SDK instance whose bindings differ per map index, and for every Python mapped instance**, with the default XCom backend too.
+- **The sidecar starts for every Lang-SDK instance whose bindings differ per map index**, with the default XCom backend too.
   A stub that is neither mapped nor in a mapped task group does not start it.
 
 ## Rejected alternatives
@@ -623,6 +618,9 @@ for API server memory, by computing `upstream_map_indexes` in the Task SDK.
 It is a second schema for data the serialized Dag already holds, copied into every SDK's Dag schema, and it needed the keys of each expand input listed again, because MySQL's JSON column may return them sorted.
 
 **`ti_run` slices the stored serialized Dag for the sidecar.** It adds no schema, but reads the whole serialized Dag on every mapped stub instance start, the load #60803 removed.
+
+**Resolving a mapped Python task in the sidecar before its task process starts.** A prototype matched today's results on every mapping shape,
+but each mapped instance starts one more process and imports its Dag file twice. With a Dag file that took 1 s and 200 MB to import, each instance took about 1 s longer and used about 200 MB more memory, for no gain over sharing the module.
 
 **Resolving a mapped Python task in the supervisor process before its task process starts.** It gives the same results without a sidecar start,
 but runs Dag-file code and `map()` callables in the process that holds the task's API token.
