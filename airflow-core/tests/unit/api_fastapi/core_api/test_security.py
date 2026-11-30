@@ -849,6 +849,14 @@ class TestFastApiSecurity:
             ("https:/\\some_netlock.com", False),
             ("https:\\/some_netlock.com", False),
             ("https%3A%5C%5Csome_netlock.com", False),
+            # slashes after the scheme, which a browser skips to reach the authority
+            ("https:///some_netlock.com", False),
+            ("https:/some_netlock.com", False),
+            ("https%3A%2F%2F%2Fsome_netlock.com", False),
+            # an encoded \ that is not decoded again by the browser the URL is redirected to
+            ("https://requesting_server_base_url.com%5C@some_netlock.com", False),
+            ("https://requesting_server_base_url.com\\@some_netlock.com", False),
+            ("https://requesting_server_base_url.com/some_page", True),
             # a single leading \ still resolves to a same-origin path
             ("\\some_page", True),
             ("/some_page", True),

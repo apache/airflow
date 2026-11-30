@@ -1490,9 +1490,16 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
     # this leads to an inconsistency where python returns a target url with /// as a valid url
     # The same thing also happens with \ where under WHATWG \ are translated to /, including
     # after a scheme, so "https:\\host" is an authority for a browser but a path for urllib.
+    # Callers redirect to the URL as given, which is sent with "\\" quoted and which a browser does
+    # not unquote: in "https://host%5C@other" the authority is "other", so it is checked too.
+    given_url = target_url.strip()
     target_url = unquote(target_url).strip().replace("\\", "/")
-    if target_url.startswith("//"):
-        return False
+    for url in (given_url, target_url):
+        # A browser skips every slash after "http:" or "https:", so "http:///other" names "other",
+        # while urllib reads no authority and urljoin resolves it onto the base.
+        if url.startswith("//") or (urlparse(url).scheme and not urlparse(url).netloc):
+            return False
+    given_netloc = urlparse(given_url).netloc
     for base_url, parsed_base in parsed_bases:
         parsed_target = urlparse(urljoin(base_url, target_url))  # Resolves relative URLs
 
@@ -1508,7 +1515,11 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
             if norm_target != norm_base and not norm_target.startswith(norm_base_with_slash):
                 continue
 
-        if parsed_target.scheme in {"http", "https"} and parsed_target.netloc == parsed_base.netloc:
+        if (
+            parsed_target.scheme in {"http", "https"}
+            and parsed_target.netloc == parsed_base.netloc
+            and given_netloc in ("", parsed_base.netloc)
+        ):
             return True
     return False
 
