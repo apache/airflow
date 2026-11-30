@@ -91,7 +91,6 @@ from airflow.listeners.listener import get_listener_manager
 from airflow.models import Deadline, Log
 from airflow.models.backfill import Backfill
 from airflow.models.base import Base, StringID
-from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import (
     LOOP_DECISION_REASON_KEY,
     SENTINEL_REGION_ID,
@@ -101,8 +100,6 @@ from airflow.models.dynamic_region import (
 from airflow.models.taskinstance import TaskInstance as TI, _add_and_prime_mapped_ti
 from airflow.models.tasklog import LogTemplate
 from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
-from airflow.serialization.decoders import decode_deadline_alert
-from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.serialization.definitions.notset import NOTSET, ArgNotSet, is_arg_set
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_states import SCHEDULEABLE_STATES
@@ -1507,19 +1504,7 @@ class DagRun(Base, LoggingMixin):
 
             if dag.deadline:
                 # The dagrun has succeeded.  If there were any Deadlines for it which were not breached, they are no longer needed.
-                # Entries are deadline_alert ids for DAGs loaded from the database, but encoded deadline
-                # alerts after the in-memory round trip in dag.test(), where there are no rows to look up.
-                deadline_refs = []
-                for entry in dag.deadline:
-                    if isinstance(entry, str):
-                        deadline_refs.append(
-                            DeadlineAlertModel.get_by_id(entry, session=session).reference_class
-                        )
-                    else:
-                        deadline_refs.append(type(decode_deadline_alert(entry).reference))
-
-                if any(ref in SerializedReferenceModels.TYPES.DAGRUN for ref in deadline_refs):
-                    Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
+                Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
 
         # if *all tasks* are deadlocked, the run failed
         elif unfinished.should_schedule and not are_runnable_tasks:
