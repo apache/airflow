@@ -33,6 +33,10 @@ code logins of command-line clients turned on (``cli_authorization_code_enabled`
 ``--integration keycloak`` with another auth manager, Breeze starts and sets up Keycloak, but Airflow keeps
 the auth manager you chose.
 
+The JWT bearer grant on ``/auth/token`` (``jwt_federated_client_ids``) does not work in Breeze and returns 403.
+Keycloak issues tokens for ``http://localhost:48080/realms/airflow``, but Airflow reaches Keycloak at
+``http://keycloak:48080`` and expects that host in the issuer.
+
 Keycloak stores the realm in the Breeze Postgres database. Breeze creates the realm only when it does not
 exist yet, so the changes you make in the admin console are kept until you run ``breeze down``, which removes
 the database volume unless you pass ``--preserve-volumes``.
