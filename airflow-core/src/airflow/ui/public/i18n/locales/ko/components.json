@@ -64,6 +64,7 @@
     "failingWatcher": "{{assetName}}의 {{watcherName}} Watcher가 계속 실패합니다.",
     "types": {
       "asset conflict": "에셋 충돌",
+      "asset partition pending": "대기 중인 파티션된 Dag 실행",
       "duplicate dag id": "중복된 Dag ID",
       "non-existent pool": "존재하지 않는 풀",
       "runtime varying value": "런타임에 변하는 값",
