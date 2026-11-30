@@ -114,6 +114,7 @@ from airflowctl.api.datamodels.generated import (
     TaskResponse,
     TaskStateStoreCollectionResponse,
     TaskStateStoreResponse,
+    TeamName,
     TriggerDAGRunPostBody,
     VariableBody,
     VariableCollectionResponse,
@@ -1213,6 +1214,11 @@ class TestConnectionsOperations:
         [
             pytest.param(
                 ConnectionTestBody(connection_id="conn_id"), {"connection_id": "conn_id"}, id="stored"
+            ),
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id", team_name=TeamName("team_a")),
+                {"connection_id": "conn_id", "team_name": "team_a"},
+                id="stored-in-a-team",
             ),
             pytest.param(
                 ConnectionTestBody.model_validate(

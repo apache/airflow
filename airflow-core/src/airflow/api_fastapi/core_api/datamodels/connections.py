@@ -293,7 +293,7 @@ def _contains_mask(value: Any) -> bool:
         return any(_contains_mask(item) for item in value.values())
     if isinstance(value, list):
         return any(_contains_mask(item) for item in value)
-    return value == _MASK
+    return isinstance(value, str) and _MASK in value
 
 
 class ConnectionTestBody(ConnectionBody):
@@ -308,22 +308,18 @@ class ConnectionTestBody(ConnectionBody):
     conn_type: str | None = None  # type: ignore[assignment]
 
     def is_stored_connection(self) -> bool:
-        """Return True when the request only names the stored connection to test."""
-        return self.model_fields_set == {"connection_id"}
+        """Return True when the request only names the stored connection to test, and maybe its team."""
+        return self.model_fields_set <= {"connection_id", "team_name"}
 
     @model_validator(mode="after")
     def validate_complete_connection(self) -> ConnectionTestBody:
         if self.is_stored_connection():
             return self
-        missing = {
-            "conn_type",
-            "host",
-            "login",
-            "schema_",
-            "port",
-            "password",
-            "extra",
-        } - self.model_fields_set
+        missing = (
+            set(ConnectionBody.model_fields)
+            - {"connection_id", "description", "team_name"}
+            - self.model_fields_set
+        )
         if missing:
             names = sorted(name.rstrip("_") for name in missing)
             raise ValueError(
@@ -332,7 +328,7 @@ class ConnectionTestBody(ConnectionBody):
             )
         if self.conn_type is None:
             raise ValueError("`conn_type` is required to test the connection in the request.")
-        if self.password == _MASK or (self.extra and _contains_mask(json.loads(self.extra))):
+        if _contains_mask(self.password) or (self.extra and _contains_mask(json.loads(self.extra))):
             raise ValueError(
                 f"The connection to test contains masked values (`{_MASK}`). Send only `connection_id` "
                 "to test the stored connection, or include the credentials to test."

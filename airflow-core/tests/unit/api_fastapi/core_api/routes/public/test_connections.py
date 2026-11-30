@@ -1276,19 +1276,25 @@ class TestConnection(TestConnectionEndpoint):
 
     @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
     @conf_vars({("core", "multi_team"): "true"})
-    def test_team_name_does_not_select_the_stored_connection(self, test_client, testing_team):
-        """Only ``connection_id`` asks for the stored connection; its team comes from the
-        metadata DB, never from the request, so adding ``team_name`` makes the body partial."""
-        self.create_connection(team_name=testing_team.name)
-
-        with mock.patch.object(Connection, "test_connection", autospec=True) as mock_test:
+    def test_secrets_only_team_connection_uses_body_team_scope(self, test_client, testing_team):
+        """A connection kept only in a team-aware secrets backend has no metadata DB row to
+        give its team, so the stored connection is authorized and looked up in the body's team."""
+        with (
+            mock.patch.object(
+                Connection,
+                "get_connection_from_secrets",
+                autospec=True,
+                return_value=Connection(conn_id=TEST_CONN_ID, conn_type="sqlite"),
+            ) as mock_secrets,
+            mock.patch.object(Connection, "test_connection", autospec=True, return_value=(True, "mocked")),
+        ):
             response = test_client.post(
                 "/connections/test",
                 json={"connection_id": TEST_CONN_ID, "team_name": testing_team.name},
             )
 
-        assert response.status_code == 422
-        mock_test.assert_not_called()
+        assert response.status_code == 200
+        mock_secrets.assert_called_once_with(TEST_CONN_ID, team_name=testing_team.name)
 
     @skip_if_force_lowest_dependencies_marker
     @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
@@ -1397,6 +1403,13 @@ class TestConnection(TestConnectionEndpoint):
             pytest.param(
                 _build_test_body(conn_type="fs", password="pw", extra=json.dumps({"auth": {"token": "***"}})),
                 id="masked-nested-extra",
+            ),
+            pytest.param(
+                _build_test_body(conn_type="fs", password="Bearer ***"), id="partly-masked-password"
+            ),
+            pytest.param(
+                _build_test_body(conn_type="fs", password="pw", extra=json.dumps({"headers": "Bearer ***"})),
+                id="partly-masked-extra",
             ),
         ],
     )

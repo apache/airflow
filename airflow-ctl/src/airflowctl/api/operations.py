@@ -636,11 +636,11 @@ class ConnectionsOperations(BaseOperations):
         """
         Test a connection.
 
-        With only ``connection_id`` set, the server tests the stored connection. Otherwise it tests
-        exactly this connection, so the fields left unset are sent as null.
+        With only ``connection_id`` (and maybe ``team_name``) set, the server tests the stored
+        connection. Otherwise it tests exactly this connection, so the fields left unset are sent as null.
         """
         body = connection.model_dump(mode="json", by_alias=True, exclude_none=True)
-        if body.keys() != {"connection_id"}:
+        if not body.keys() <= {"connection_id", "team_name"}:
             body = connection.model_dump(mode="json", by_alias=True)
         self.response = self.client.post("connections/test", json=body)
         return validate_response(self.response.content, ConnectionTestResponse)
