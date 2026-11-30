@@ -654,7 +654,7 @@ class TestTaskGroupExternalDependencyTransfer:
 
 
 class CustomWorkflowTaskOperator(DatabricksTaskBaseOperator):
-    """Custom operator subclassing DatabricksTaskBaseOperator for GH-46563 reproduction."""
+    """Custom operator subclassing DatabricksTaskBaseOperator."""
 
     template_fields = ("application_args", "spark_conf")
 
@@ -673,7 +673,7 @@ class CustomWorkflowTaskOperator(DatabricksTaskBaseOperator):
 
 
 class TestWorkflowTemplateFields:
-    """Tests for template field rendering in DatabricksWorkflowTaskGroup members (GH-46563)."""
+    """Tests for template field rendering in DatabricksWorkflowTaskGroup members."""
 
     def test_create_workflow_json_renders_task_operator_template_fields(self):
         """Test that DatabricksTaskOperator task_config is rendered with execution context."""
@@ -708,7 +708,7 @@ class TestWorkflowTemplateFields:
         ]
 
     def test_create_workflow_json_renders_notebook_operator_template_fields(self):
-        """Test that DatabricksNotebookOperator path, source, and params are rendered."""
+        """Test that DatabricksNotebookOperator params are rendered without templating notebook_path or source."""
         with DAG(dag_id="test_dag_nb_op", start_date=DEFAULT_DATE, schedule=None) as dag:
             with DatabricksWorkflowTaskGroup(
                 group_id="test_tg",
@@ -717,29 +717,29 @@ class TestWorkflowTemplateFields:
             ):
                 DatabricksNotebookOperator(
                     task_id="notebook_task",
-                    notebook_path="/notebooks/{{ ds }}/etl",
-                    source="{{ params.source_type }}",
-                    notebook_params={"task_param": "task_{{ ds }}"},
+                    notebook_path="/notebooks/{{ literal_dir }}/etl",
+                    source="WORKSPACE",
+                    notebook_params={"task_param": "task_{{ params.env }}"},
                 )
 
         launch_op = dag.get_task("test_tg.launch")
         context = {
             "ds": "2025-06-15",
-            "params": {"source_type": "WORKSPACE"},
+            "params": {"env": "prod"},
         }
         workflow_json = launch_op.create_workflow_json(context=context)
         tasks = workflow_json["tasks"]
         assert len(tasks) == 1
         nb_task = tasks[0]["notebook_task"]
-        assert nb_task["notebook_path"] == "/notebooks/2025-06-15/etl"
+        assert nb_task["notebook_path"] == "/notebooks/{{ literal_dir }}/etl"
         assert nb_task["source"] == "WORKSPACE"
         assert nb_task["base_parameters"] == {
-            "task_param": "task_2025-06-15",
+            "task_param": "task_prod",
             "group_param": "group_2025-06-15",
         }
 
     def test_create_workflow_json_renders_custom_operator_template_fields(self):
-        """Test that custom DatabricksTaskBaseOperator subclasses render declared template_fields (GH-46563)."""
+        """Test that custom DatabricksTaskBaseOperator subclasses render declared template_fields."""
         with DAG(dag_id="test_dag_custom_op", start_date=DEFAULT_DATE, schedule=None) as dag:
             with DatabricksWorkflowTaskGroup(
                 group_id="test_tg",
@@ -758,6 +758,147 @@ class TestWorkflowTemplateFields:
         assert len(tasks) == 1
         assert tasks[0]["spark_jar_task"]["parameters"] == ["main.jar", "--date", "2025-06-15"]
         assert tasks[0]["spark_jar_task"]["spark_conf"] == {"spark.app.name": "app_2025-06-15"}
+
+    def test_create_workflow_json_renders_templated_retry_settings(self):
+        """Templated retry settings on workflow member tasks render before coercion."""
+        with DAG(dag_id="test_dag_retry_templates", start_date=DEFAULT_DATE, schedule=None) as dag:
+            with DatabricksWorkflowTaskGroup(
+                group_id="test_tg",
+                databricks_conn_id="databricks_conn",
+            ):
+                nb_task = DatabricksNotebookOperator(
+                    task_id="notebook_task",
+                    notebook_path="/notebooks/etl",
+                    source="WORKSPACE",
+                    max_retries="{{ params.max_retries }}",
+                    min_retry_interval_millis="{{ params.min_retry }}",
+                    retry_on_timeout="{{ params.retry_timeout }}",
+                )
+
+        launch_op = dag.get_task("test_tg.launch")
+        workflow_json = launch_op.create_workflow_json(
+            context={"params": {"max_retries": "2", "min_retry": "1500", "retry_timeout": "true"}}
+        )
+        task_payload = workflow_json["tasks"][0]
+        assert task_payload["max_retries"] == 2
+        assert task_payload["min_retry_interval_millis"] == 1500
+        assert task_payload["retry_on_timeout"] is True
+        assert nb_task.max_retries == "{{ params.max_retries }}"
+
+    def test_create_workflow_json_preserves_databricks_references_and_raw_blocks(self):
+        """Databricks dynamic value references and explicit raw blocks survive workflow rendering."""
+        with DAG(dag_id="test_dag_dbx_refs", start_date=DEFAULT_DATE, schedule=None) as dag:
+            with DatabricksWorkflowTaskGroup(
+                group_id="test_tg",
+                databricks_conn_id="databricks_conn",
+            ):
+                DatabricksTaskOperator(
+                    task_id="spark_task",
+                    task_config={
+                        "spark_python_task": {
+                            "python_file": "dbfs:/script.py",
+                            "parameters": [
+                                "{{ job.parameters.my_param }}",
+                                "{{ tasks.prev.values.out }}",
+                                "{{ task.name }}",
+                                "{{ job.run_id }}",
+                                "{{ workspace.id }}",
+                                "{{ (job.start_time - 1.day).iso_date }}",
+                                "{% raw %}{{ job.parameters.escaped }}{% endraw %}",
+                                "{{ params.my_param }}",
+                                "{{ task.task_id }}",
+                            ],
+                        }
+                    },
+                )
+                DatabricksNotebookOperator(
+                    task_id="notebook_task",
+                    notebook_path="/notebooks/etl",
+                    source="WORKSPACE",
+                    notebook_params={
+                        "dbx": "{{ job.parameters.nb_param }}",
+                        "raw": "{% raw %}{{ tasks.a.values.b }}{% endraw %}",
+                        "af": "{{ ds }}",
+                    },
+                )
+
+        launch_op = dag.get_task("test_tg.launch")
+        workflow_json = launch_op.create_workflow_json(
+            context={
+                "ds": "2025-06-15",
+                "params": {"my_param": "run-1"},
+                "task": launch_op,
+            }
+        )
+        tasks = {t["task_key"]: t for t in workflow_json["tasks"]}
+        spark_key = dag.get_task("test_tg.spark_task").databricks_task_key
+        nb_key = dag.get_task("test_tg.notebook_task").databricks_task_key
+
+        assert tasks[spark_key]["spark_python_task"]["parameters"] == [
+            "{{ job.parameters.my_param }}",
+            "{{ tasks.prev.values.out }}",
+            "{{ task.name }}",
+            "{{ job.run_id }}",
+            "{{ workspace.id }}",
+            "{{ (job.start_time - 1.day).iso_date }}",
+            "{{ job.parameters.escaped }}",
+            "run-1",
+            "test_tg.launch",
+        ]
+        assert tasks[nb_key]["notebook_task"]["base_parameters"] == {
+            "dbx": "{{ job.parameters.nb_param }}",
+            "raw": "{{ tasks.a.values.b }}",
+            "af": "2025-06-15",
+        }
+
+    def test_create_workflow_json_escapes_legacy_run_id_with_warning(self, caplog):
+        """Legacy ``{{ run_id }}`` in a workflow member escapes to Databricks and logs a warning."""
+        with DAG(dag_id="test_dag_legacy_run_id", start_date=DEFAULT_DATE, schedule=None) as dag:
+            with DatabricksWorkflowTaskGroup(
+                group_id="test_tg",
+                databricks_conn_id="databricks_conn",
+            ):
+                DatabricksTaskOperator(
+                    task_id="spark_task",
+                    task_config={
+                        "spark_python_task": {
+                            "python_file": "dbfs:/script.py",
+                            "parameters": ["{{ run_id }}", "{{run_id}}", "{{ dag_run.run_id }}"],
+                        }
+                    },
+                )
+                DatabricksNotebookOperator(
+                    task_id="notebook_task",
+                    notebook_path="/notebooks/etl",
+                    source="WORKSPACE",
+                    notebook_params={
+                        "r": "{{ run_id }}",
+                        "explicit_raw": "{% raw %}{{ run_id }}{% endraw %}",
+                    },
+                )
+
+        launch_op = dag.get_task("test_tg.launch")
+        dag_run = MagicMock(run_id="manual__2025-06-15")
+        with caplog.at_level("WARNING"):
+            workflow_json = launch_op.create_workflow_json(
+                context={"run_id": "manual__2025-06-15", "dag_run": dag_run}
+            )
+
+        tasks = {t["task_key"]: t for t in workflow_json["tasks"]}
+        spark_key = dag.get_task("test_tg.spark_task").databricks_task_key
+        nb_key = dag.get_task("test_tg.notebook_task").databricks_task_key
+
+        assert tasks[spark_key]["spark_python_task"]["parameters"] == [
+            "{{ run_id }}",
+            "{{run_id}}",
+            "manual__2025-06-15",
+        ]
+        assert tasks[nb_key]["notebook_task"]["base_parameters"] == {
+            "r": "{{ run_id }}",
+            "explicit_raw": "{{ run_id }}",
+        }
+        assert "{{ job.run_id }}" in caplog.text
+        assert "{{ dag_run.run_id }}" in caplog.text
 
     def test_create_workflow_json_without_context_preserves_unrendered_templates(self):
         """Test that create_workflow_json without context leaves raw templates intact."""
@@ -788,6 +929,7 @@ class TestWorkflowTemplateFields:
                 group_id="test_tg",
                 databricks_conn_id="databricks_conn",
                 notebook_params={"group_param": "group_{{ ds }}"},
+                notebook_packages=[{"pypi": {"package": "numpy"}}],
             ):
                 spark_task = DatabricksTaskOperator(
                     task_id="spark_task",
@@ -800,51 +942,57 @@ class TestWorkflowTemplateFields:
                 )
                 nb_task = DatabricksNotebookOperator(
                     task_id="notebook_task",
-                    notebook_path="/notebooks/{{ ds }}/etl",
+                    notebook_path="/notebooks/etl",
                     source="WORKSPACE",
                     notebook_params={"task_param": "task_{{ ds }}"},
+                    notebook_packages=[{"pypi": {"package": "pandas"}}],
                 )
 
         launch_op = dag.get_task("test_tg.launch")
 
-        # First call with date 1
         wf1 = launch_op.create_workflow_json(context={"ds": "2025-06-15"})
         tasks1 = {t["task_key"]: t for t in wf1["tasks"]}
         assert tasks1[spark_task.databricks_task_key]["spark_python_task"]["parameters"] == [
             "--date",
             "2025-06-15",
         ]
-        assert (
-            tasks1[nb_task.databricks_task_key]["notebook_task"]["notebook_path"]
-            == "/notebooks/2025-06-15/etl"
-        )
         assert tasks1[nb_task.databricks_task_key]["notebook_task"]["base_parameters"] == {
             "task_param": "task_2025-06-15",
             "group_param": "group_2025-06-15",
         }
 
-        # Second call with date 2
         wf2 = launch_op.create_workflow_json(context={"ds": "2025-06-16"})
         tasks2 = {t["task_key"]: t for t in wf2["tasks"]}
         assert tasks2[spark_task.databricks_task_key]["spark_python_task"]["parameters"] == [
             "--date",
             "2025-06-16",
         ]
-        assert (
-            tasks2[nb_task.databricks_task_key]["notebook_task"]["notebook_path"]
-            == "/notebooks/2025-06-16/etl"
-        )
         assert tasks2[nb_task.databricks_task_key]["notebook_task"]["base_parameters"] == {
             "task_param": "task_2025-06-16",
             "group_param": "group_2025-06-16",
         }
 
-        # Verify the task operators on the DAG were not mutated in place with rendered values
-        assert spark_task.task_config["spark_python_task"]["parameters"] == ["--date", "{{ ds }}"]
-        assert nb_task.notebook_path == "/notebooks/{{ ds }}/etl"
-        assert nb_task.notebook_params["task_param"] == "task_{{ ds }}"
+        assert spark_task.task_config == {
+            "spark_python_task": {
+                "python_file": "dbfs:/script.py",
+                "parameters": ["--date", "{{ ds }}"],
+            }
+        }
+        assert nb_task.notebook_params == {"task_param": "task_{{ ds }}"}
+        assert nb_task.notebook_packages == [{"pypi": {"package": "pandas"}}]
 
-        # Verify workflow_run_metadata remains the original unresolved XComArg pointing to launch_op
+        spark_init_kwargs = getattr(spark_task, "_BaseOperator__init_kwargs", None)
+        if spark_init_kwargs is not None:
+            assert spark_init_kwargs["task_config"] == {
+                "spark_python_task": {
+                    "python_file": "dbfs:/script.py",
+                    "parameters": ["--date", "{{ ds }}"],
+                }
+            }
+        nb_init_kwargs = getattr(nb_task, "_BaseOperator__init_kwargs", None)
+        if nb_init_kwargs is not None:
+            assert nb_init_kwargs["notebook_params"] == {"task_param": "task_{{ ds }}"}
+
         assert isinstance(spark_task.workflow_run_metadata, XComArg)
         assert spark_task.workflow_run_metadata == launch_op.output
         assert isinstance(nb_task.workflow_run_metadata, XComArg)
@@ -869,51 +1017,82 @@ class TestWorkflowTemplateFields:
 
         launch_op = dag.get_task("test_tg.launch")
 
-        # Initial wiring from TaskGroup.__exit__ sets workflow_run_metadata to launch_op.output
         assert isinstance(task.workflow_run_metadata, XComArg)
         assert task.workflow_run_metadata == launch_op.output
 
-        # Generating workflow JSON with context renders task_config but excludes workflow_run_metadata
         workflow_json = launch_op.create_workflow_json(context={"ds": "2025-06-15"})
         assert workflow_json["tasks"][0]["spark_python_task"]["parameters"] == ["--date", "2025-06-15"]
 
-        # workflow_run_metadata must remain the original unresolved XComArg pointing to launch_op
         assert isinstance(task.workflow_run_metadata, XComArg)
         assert task.workflow_run_metadata == launch_op.output
 
-    def test_create_workflow_json_does_not_mutate_notebook_params_with_task_group(self):
-        """Test that create_workflow_json does not mutate notebook_params on the task object."""
-        with DAG(dag_id="test_dag_nb_params_mutation", start_date=DEFAULT_DATE, schedule=None) as dag:
+    def test_workflow_external_xcom_arg_wires_launch_upstream_and_resolves(self):
+        """External XComArg in a member field makes launch wait for the producer and resolves it."""
+        with DAG(dag_id="test_dag_xcom_external", start_date=DEFAULT_DATE, schedule=None) as dag:
+            producer = EmptyOperator(task_id="producer")
             with DatabricksWorkflowTaskGroup(
                 group_id="test_tg",
                 databricks_conn_id="databricks_conn",
-                notebook_params={"group_param": "group_{{ ds }}"},
             ):
                 nb_task = DatabricksNotebookOperator(
                     task_id="notebook_task",
                     notebook_path="/notebooks/etl",
                     source="WORKSPACE",
-                    notebook_params={"task_param": "task_{{ ds }}"},
+                    notebook_params={"x": producer.output},
                 )
 
         launch_op = dag.get_task("test_tg.launch")
+        assert "producer" in launch_op.upstream_task_ids
 
-        # Before workflow JSON generation, notebook_params only contains the task-level parameter
-        assert nb_task.notebook_params == {"task_param": "task_{{ ds }}"}
+        mock_ti = MagicMock()
+        mock_ti.xcom_pull.return_value = "from_producer"
+        mock_ti.task = launch_op
 
-        # First call with date 1
-        wf1 = launch_op.create_workflow_json(context={"ds": "2025-06-15"})
-        assert wf1["tasks"][0]["notebook_task"]["base_parameters"] == {
-            "task_param": "task_2025-06-15",
-            "group_param": "group_2025-06-15",
-        }
-        # Verify original task's notebook_params was not mutated to include group_param
-        assert nb_task.notebook_params == {"task_param": "task_{{ ds }}"}
+        workflow_json = launch_op.create_workflow_json(context={"ti": mock_ti, "task": launch_op})
+        assert workflow_json["tasks"][0]["notebook_task"]["base_parameters"] == {"x": "from_producer"}
+        assert isinstance(nb_task.notebook_params["x"], XComArg)
 
-        # Second call with date 2
-        wf2 = launch_op.create_workflow_json(context={"ds": "2025-06-16"})
-        assert wf2["tasks"][0]["notebook_task"]["base_parameters"] == {
-            "task_param": "task_2025-06-16",
-            "group_param": "group_2025-06-16",
-        }
-        assert nb_task.notebook_params == {"task_param": "task_{{ ds }}"}
+    def test_workflow_intra_group_xcom_arg_rejected_at_parse_time(self):
+        """Intra-workflow XComArg in a member field is rejected rather than creating a cycle or None."""
+
+        def _build_dag():
+            with DAG(dag_id="test_dag_xcom_internal", start_date=DEFAULT_DATE, schedule=None):
+                with DatabricksWorkflowTaskGroup(
+                    group_id="test_tg",
+                    databricks_conn_id="databricks_conn",
+                ):
+                    t1 = DatabricksNotebookOperator(
+                        task_id="nb1",
+                        notebook_path="/notebooks/nb1",
+                        source="WORKSPACE",
+                    )
+                    DatabricksNotebookOperator(
+                        task_id="nb2",
+                        notebook_path="/notebooks/nb2",
+                        source="WORKSPACE",
+                        notebook_params={"x": t1.output},
+                    )
+
+        with pytest.raises(AirflowException, match="cannot reference XComArg from workflow task"):
+            _build_dag()
+
+    def test_workflow_unwired_xcom_arg_rejected_at_render_time(self):
+        """An XComArg attached after TaskGroup exit (not upstream of launch) fails loudly."""
+        with DAG(dag_id="test_dag_xcom_unwired", start_date=DEFAULT_DATE, schedule=None) as dag:
+            producer = EmptyOperator(task_id="producer")
+            with DatabricksWorkflowTaskGroup(
+                group_id="test_tg",
+                databricks_conn_id="databricks_conn",
+            ):
+                nb_task = DatabricksNotebookOperator(
+                    task_id="notebook_task",
+                    notebook_path="/notebooks/etl",
+                    source="WORKSPACE",
+                )
+
+        nb_task.notebook_params = {"x": producer.output}
+        launch_op = dag.get_task("test_tg.launch")
+        assert "producer" not in launch_op.upstream_task_ids
+
+        with pytest.raises(AirflowException, match="is not downstream of"):
+            launch_op.create_workflow_json(context={"ti": MagicMock(), "task": launch_op})

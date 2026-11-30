@@ -36,6 +36,7 @@ from airflow.providers.common.compat.sdk import (
     BaseOperatorLink,
     ResumableJobMixin,
     XCom,
+    XComArg,
     conf,
 )
 from airflow.providers.databricks.exceptions import DatabricksApiError, DatabricksOperatorPayloadError
@@ -66,6 +67,7 @@ from airflow.providers.databricks.utils.query_tags import build_query_tags, dict
 from airflow.providers.databricks.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
+    import jinja2
     from pydantic import JsonValue
 
     from airflow.providers.common.compat.sdk import TaskInstanceKey
@@ -173,6 +175,183 @@ _TRIGGER_RULE_TO_DATABRICKS_RUN_IF: dict[str, str] = {
     "none_failed_min_one_success": "NONE_FAILED",
     "always": "ALL_DONE",
 }
+
+# Matches Jinja/raw syntax while respecting boundaries: raw blocks, comments, and control statements
+# take precedence. In expression blocks, \}(?!\}) allows dict literals like {{ {'k': 'v'} }}, and trim
+# tags ({{- and -}}) distinguish Airflow Jinja whitespace trimming from Databricks dynamic values.
+_JINJA_OR_RAW_PATTERN = re.compile(
+    r"(?P<raw>\{%-?\s*raw\s*-?%\}.*?\{%-?\s*endraw\s*-?%\})"
+    r"|(?P<comment>\{#.*?#\})"
+    r"|(?P<stmt>\{%-?.*?-?%\})"
+    r"|(?P<expr>\{\{(?P<trim_l>-?)\s*(?P<inner>(?:[^'\"}]|'[^'\\]*(?:\\.[^'\\]*)*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\"|\}(?!\}))*?)\s*(?P<trim_r>-?)\}\})",
+    re.DOTALL,
+)
+_DATABRICKS_DOTTED_REF_PATTERN = re.compile(
+    r"^(?P<root>job|tasks|workspace|backfill)\."
+    r"|^(?P<input_root>input)(?:\.|$)"
+    r"|^task\.(?:name|run_id|execution_count|repair_count|start_time)(?:\.|$)"
+)
+_DATABRICKS_DATE_ARITH_PATTERN = re.compile(
+    r"^\(\s*(?:(?P<root>job|tasks|backfill)\.|task\.(?:name|run_id|execution_count|repair_count|start_time)(?:\.|\b)|(?P<legacy_root>start_time|start_date)\b)"
+)
+_DATABRICKS_LEGACY_REF_PATTERN = re.compile(
+    r"^(?:job_id|parent_run_id|start_date|start_time|task_key|task_retry_count)$"
+)
+
+
+def _is_databricks_reference(inner: str, *, defined_vars: set[str]) -> bool:
+    """Return True if *inner* is a Databricks dynamic value reference (excluding ``run_id``)."""
+    if match := _DATABRICKS_DOTTED_REF_PATTERN.match(inner):
+        root = match.group("root") or match.group("input_root")
+        return root is None or root not in defined_vars
+    if match := _DATABRICKS_DATE_ARITH_PATTERN.match(inner):
+        root = match.group("root") or match.group("legacy_root")
+        return root is None or root not in defined_vars
+    if _DATABRICKS_LEGACY_REF_PATTERN.match(inner):
+        return inner not in defined_vars
+    return False
+
+
+def _escape_databricks_references(
+    value: Any,
+    *,
+    escape_run_id: bool,
+    logger: Logger,
+    task_id: str,
+    defined_vars: set[str],
+    warned_run_id: list[bool] | None = None,
+) -> Any:
+    """Wrap unescaped Databricks ``{{ ... }}`` references in ``{% raw %}...{% endraw %}`` before Jinja rendering."""
+    if warned_run_id is None:
+        warned_run_id = [False]
+
+    if isinstance(value, str):
+        if "{{" not in value:
+            return value
+
+        def _replace(match: re.Match[str]) -> str:
+            if match.group("raw") or match.group("comment") or match.group("stmt"):
+                return match.group(0)
+            # Databricks dynamic values never use Jinja whitespace trimming ({{- or -}}). If trim markers
+            # are present, treat it as explicit Airflow Jinja and leave it unescaped.
+            if match.group("trim_l") or match.group("trim_r"):
+                return match.group(0)
+            expr = match.group("expr")
+            inner = match.group("inner")
+            if inner == "run_id":
+                if escape_run_id:
+                    if not warned_run_id[0]:
+                        logger.warning(
+                            "Found legacy `{{ run_id }}` template in DatabricksWorkflowTaskGroup task '%s'; "
+                            "escaping it as a Databricks reference. Use `{{ job.run_id }}` for the "
+                            "Databricks job run ID or `{{ dag_run.run_id }}` for the Airflow Dag run ID.",
+                            task_id,
+                        )
+                        warned_run_id[0] = True
+                    return f"{{% raw %}}{expr}{{% endraw %}}"
+                return expr
+            if _is_databricks_reference(inner, defined_vars=defined_vars):
+                return f"{{% raw %}}{expr}{{% endraw %}}"
+            return expr
+
+        return _JINJA_OR_RAW_PATTERN.sub(_replace, value)
+
+    if isinstance(value, dict):
+        return {
+            k: _escape_databricks_references(
+                v,
+                escape_run_id=escape_run_id,
+                logger=logger,
+                task_id=task_id,
+                defined_vars=defined_vars,
+                warned_run_id=warned_run_id,
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _escape_databricks_references(
+                v,
+                escape_run_id=escape_run_id,
+                logger=logger,
+                task_id=task_id,
+                defined_vars=defined_vars,
+                warned_run_id=warned_run_id,
+            )
+            for v in value
+        ]
+    if value.__class__ is tuple:
+        return tuple(
+            _escape_databricks_references(
+                v,
+                escape_run_id=escape_run_id,
+                logger=logger,
+                task_id=task_id,
+                defined_vars=defined_vars,
+                warned_run_id=warned_run_id,
+            )
+            for v in value
+        )
+    if isinstance(value, tuple):
+        return value.__class__(
+            *(
+                _escape_databricks_references(
+                    v,
+                    escape_run_id=escape_run_id,
+                    logger=logger,
+                    task_id=task_id,
+                    defined_vars=defined_vars,
+                    warned_run_id=warned_run_id,
+                )
+                for v in value
+            )
+        )
+    if isinstance(value, set):
+        return {
+            _escape_databricks_references(
+                v,
+                escape_run_id=escape_run_id,
+                logger=logger,
+                task_id=task_id,
+                defined_vars=defined_vars,
+                warned_run_id=warned_run_id,
+            )
+            for v in value
+        }
+    return value
+
+
+def _validate_workflow_xcom_args(
+    operator: DatabricksTaskBaseOperator,
+    fields_to_render: Sequence[str],
+    *,
+    task_dict: dict[str, BaseOperator],
+    context: Context,
+) -> None:
+    """Reject member XComArgs that reference workflow tasks or lack a dependency on the launch task."""
+    launch_task = context.get("task") or getattr(context.get("ti"), "task", None)
+    upstream_ids: set[str] | None = None
+    if isinstance(launch_task, BaseOperator):
+        upstream_ids = launch_task.get_flat_relative_ids(upstream=True)
+
+    for field in fields_to_render:
+        for producer, _ in XComArg.iter_xcom_references(getattr(operator, field, None)):
+            if producer.task_id in task_dict:
+                raise AirflowException(
+                    f"Task {operator.task_id!r} cannot resolve XComArg from workflow task "
+                    f"{producer.task_id!r} in template field {field!r}; workflow tasks run "
+                    "after the launch task creates the Databricks job."
+                )
+            if (
+                isinstance(launch_task, BaseOperator)
+                and upstream_ids is not None
+                and producer.task_id not in upstream_ids
+            ):
+                raise AirflowException(
+                    f"Task {operator.task_id!r} cannot resolve XComArg from task "
+                    f"{producer.task_id!r} in template field {field!r} because launch task "
+                    f"{launch_task.task_id!r} is not downstream of {producer.task_id!r}."
+                )
 
 
 def _handle_databricks_operator_execution(
@@ -2116,6 +2295,31 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
 
         return {task["task_key"]: task for task in sorted_task_runs}[self.databricks_task_key]
 
+    def _escape_template_field(
+        self,
+        field_name: str,
+        context: Context,
+        jinja_env: jinja2.Environment,
+    ) -> None:
+        # Respect DAG or cluster policies that dynamically remove fields from template_fields.
+        if field_name not in self.template_fields:
+            return
+        value = getattr(self, field_name, None)
+        if not value:
+            return
+        defined_vars = set(context) | set(jinja_env.globals)
+        setattr(
+            self,
+            field_name,
+            _escape_databricks_references(
+                value,
+                escape_run_id=self._databricks_workflow_task_group is not None,
+                logger=self.log,
+                task_id=self.task_id,
+                defined_vars=defined_vars,
+            ),
+        )
+
     def _convert_to_databricks_workflow_task(
         self,
         relevant_upstreams: list[str],
@@ -2123,18 +2327,20 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
         context: Context | None = None,
     ) -> dict[str, object]:
         """Convert the operator to a Databricks workflow task that can be a task in a workflow."""
+        operator_proxy = self
         if context is not None:
             fields_to_render = [f for f in self.template_fields if f != "workflow_run_metadata"]
             if fields_to_render:
-                operator_proxy = copy.copy(self)
-                operator_proxy._do_render_template_fields(
-                    operator_proxy, fields_to_render, context, self.get_template_env(), set()
-                )
-                base_task_json = operator_proxy._get_task_base_json()
-            else:
-                base_task_json = self._get_task_base_json()
-        else:
-            base_task_json = self._get_task_base_json()
+                _validate_workflow_xcom_args(self, fields_to_render, task_dict=task_dict, context=context)
+                # prepare_for_execution locks the proxy (_lock_for_execution = True) so attribute updates
+                # during rendering do not write back to _BaseOperator__init_kwargs on the parent task.
+                operator_proxy = self.prepare_for_execution()
+                # Clear metadata on the proxy to avoid premature resolution of the launch task's XComArg;
+                # self.workflow_run_metadata on the DAG remains an unresolved XComArg for member execution.
+                operator_proxy.workflow_run_metadata = None
+                operator_proxy.render_template_fields(context)
+
+        base_task_json = operator_proxy._get_task_base_json()
 
         result = {
             "depends_on": [
@@ -2144,7 +2350,7 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
             ],
             **base_task_json,
             "task_key": self.databricks_task_key,
-            **self._retry_settings(),
+            **operator_proxy._retry_settings(),
         }
 
         trigger_rule_value = (
@@ -2167,14 +2373,14 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
                 self.task_id,
             )
 
-        if self.existing_cluster_id and self.job_cluster_key:
+        if operator_proxy.existing_cluster_id and operator_proxy.job_cluster_key:
             raise ValueError(
                 "Both existing_cluster_id and job_cluster_key are set. Only one can be set per task."
             )
-        if self.existing_cluster_id:
-            result["existing_cluster_id"] = self.existing_cluster_id
-        elif self.job_cluster_key:
-            result["job_cluster_key"] = self.job_cluster_key
+        if operator_proxy.existing_cluster_id:
+            result["existing_cluster_id"] = operator_proxy.existing_cluster_id
+        elif operator_proxy.job_cluster_key:
+            result["job_cluster_key"] = operator_proxy.job_cluster_key
 
         return result
 
@@ -2472,8 +2678,6 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
     """
 
     template_fields = (
-        "notebook_path",
-        "source",
         "notebook_params",
         "workflow_run_metadata",
         "max_retries",
@@ -2577,6 +2781,16 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
             if not exists:
                 self.notebook_packages.append(task_group_package)
 
+    def render_template_fields(
+        self,
+        context: Context,
+        jinja_env: jinja2.Environment | None = None,
+    ) -> None:
+        if not jinja_env:
+            jinja_env = self.get_template_env()
+        self._escape_template_field("notebook_params", context, jinja_env)
+        super().render_template_fields(context, jinja_env=jinja_env)
+
     def _convert_to_databricks_workflow_task(
         self,
         relevant_upstreams: list[str],
@@ -2590,7 +2804,8 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
                 "Calling `_convert_to_databricks_workflow_task` without a parent TaskGroup."
             )
 
-        operator_proxy = copy.copy(self)
+        # Lock a proxy copy so task-group packages and params can be merged without mutating self.
+        operator_proxy = self.prepare_for_execution()
         if hasattr(databricks_workflow_task_group, "notebook_packages"):
             operator_proxy.notebook_packages = list(self.notebook_packages)
             operator_proxy._extend_workflow_notebook_packages(databricks_workflow_task_group)
@@ -2688,6 +2903,16 @@ class DatabricksTaskOperator(DatabricksTaskBaseOperator):
             durable=durable,
             **kwargs,
         )
+
+    def render_template_fields(
+        self,
+        context: Context,
+        jinja_env: jinja2.Environment | None = None,
+    ) -> None:
+        if not jinja_env:
+            jinja_env = self.get_template_env()
+        self._escape_template_field("task_config", context, jinja_env)
+        super().render_template_fields(context, jinja_env=jinja_env)
 
     def _get_task_base_json(self) -> dict[str, Any]:
         """Get task base json to be used for task submissions."""

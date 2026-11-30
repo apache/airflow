@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from mergedeep import merge
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup
+from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup, XComArg
 from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState
 from airflow.providers.databricks.plugins.databricks_workflow import (
     WorkflowJobRepairAllFailedLink,
@@ -315,11 +315,14 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
 
     .. note::
         When the workflow job is created on Databricks by the launch task, member tasks have
-        their declared ``template_fields`` rendered against the launch task's execution context
-        (such as ``{{ ds }}``, ``{{ dag_run }}``, or ``{{ params }}``). Task-scoped expressions
-        requiring an individual member's task instance (such as ``{{ ti }}`` or task-specific
-        XCom pulls) are not supported when defining workflow job tasks, because member task instances
-        do not yet exist at workflow creation time.
+        their declared ``template_fields`` rendered against the launch task's execution context.
+        Because rendering uses the ``<group_id>.launch`` context, ``ti``, ``task``, and task-level
+        ``params`` all belong to the launch task: ``ti.xcom_pull(...)`` only finds tasks that
+        finished before launch, and ``params`` defined only on a member task raise ``UndefinedError``.
+        Databricks dynamic value references in ``DatabricksTaskOperator.task_config`` and
+        ``DatabricksNotebookOperator.notebook_params`` are auto-escaped, and ``{% raw %}`` blocks
+        continue to work. Legacy ``{{ run_id }}`` in a workflow member is escaped as a Databricks
+        reference with a deprecation warning (prefer ``{{ job.run_id }}`` or ``{{ dag_run.run_id }}``).
 
     :param databricks_conn_id: The name of the databricks connection to use.
     :param existing_clusters: A list of existing clusters to use for this workflow.
@@ -402,6 +405,7 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
         )
 
         try:
+            task_set = set(tasks)
             for task in tasks:
                 if not (
                     hasattr(task, "_convert_to_databricks_workflow_task")
@@ -410,6 +414,21 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
                     raise AirflowException(
                         f"Task {task.task_id} does not support conversion to databricks workflow task."
                     )
+
+                # Wire external XComArg producers upstream of the launch task so they complete before launch
+                # creates the Databricks job. Intra-workflow XComArg references are rejected because member
+                # tasks only run after the launch task creates the workflow job.
+                for field in getattr(task, "template_fields", ()):
+                    if field == "workflow_run_metadata":
+                        continue
+                    for producer, _ in XComArg.iter_xcom_references(getattr(task, field, None)):
+                        if producer in task_set or producer is create_databricks_workflow_task:
+                            raise AirflowException(
+                                f"Task {task.task_id!r} cannot reference XComArg from workflow task "
+                                f"{producer.task_id!r} in template field {field!r}; workflow tasks run "
+                                "after the launch task creates the Databricks job."
+                            )
+                        create_databricks_workflow_task.set_upstream(producer)
 
                 task.workflow_run_metadata = create_databricks_workflow_task.output
                 create_databricks_workflow_task.relevant_upstreams.append(task.task_id)

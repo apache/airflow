@@ -26,6 +26,20 @@
 Changelog
 ---------
 
+.. note::
+    Templating behavior in ``DatabricksTaskOperator``, ``DatabricksNotebookOperator``, and
+    ``DatabricksWorkflowTaskGroup`` has been updated:
+
+    - Databricks dynamic value references (e.g. ``{{ job.parameters.x }}``, ``{{ tasks.y.values.z }}``,
+      ``{{ task.name }}``, ``{{ job.run_id }}``) in ``DatabricksTaskOperator.task_config`` and
+      ``DatabricksNotebookOperator.notebook_params`` work as-is without manual escaping.
+    - Explicit ``{% raw %}...{% endraw %}`` blocks continue to work as before.
+    - Legacy ``{{ run_id }}`` means the Databricks run ID inside a ``DatabricksWorkflowTaskGroup``
+      (auto-escaped with a deprecation warning pointing to ``{{ job.run_id }}`` or ``{{ dag_run.run_id }}``)
+      and the Airflow Dag run ID on standalone tasks.
+    - Member ``template_fields`` in a ``DatabricksWorkflowTaskGroup`` are rendered against the launch
+      task's execution context (``ti``, ``task``, and task-level ``params`` belong to ``<group_id>.launch``).
+
 7.25.0
 ......
 
