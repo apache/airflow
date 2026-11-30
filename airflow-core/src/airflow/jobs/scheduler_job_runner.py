@@ -2862,6 +2862,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
           By "next oldest", we mean hasn't been examined/scheduled in the most time.
 
+          If ``scheduler.max_dagruns_per_dag_per_loop`` is set, it also examines up to that many more
+          running Dag Runs of each Dag, so a Dag with many running Dag Runs does not make the other Dags
+          wait behind it.
+
           We don't select all dagruns at once, because the rows are selected with row locks, meaning
           that only one scheduler can "process them", even it is waiting behind other dags. Increasing this
           limit will allow more throughput for smaller DAGs but will likely slow down throughput for larger
@@ -2890,6 +2894,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 DagRun.get_running_dag_runs_to_examine(
                     session=session, eagerly_load_dag_tags=self._dag_tags_in_metrics
                 )
+            )
+            dag_runs += DagRun.get_running_dag_runs_per_dag(
+                session=session,
+                exclude_ids=[dag_run.id for dag_run in dag_runs],
+                eagerly_load_dag_tags=self._dag_tags_in_metrics,
             )
 
             # Team name should be added before listeners are called in _schedule_all_dag_runs()

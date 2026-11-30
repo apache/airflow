@@ -6859,6 +6859,32 @@ class TestSchedulerJob:
 
         session.rollback()
 
+    @pytest.mark.backend("postgres", "mysql")
+    @conf_vars({("scheduler", "use_job_schedule"): "False"})
+    def test_do_scheduling_examines_run_of_dag_behind_a_busy_dag(self, dag_maker, session, monkeypatch):
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 1)
+        monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE", 1)
+        # Hours after DEFAULT_DATE when each running DagRun of the Dag was last examined.
+        for dag_id, examined in {"busy_dag": [0, 1, 9], "dag_behind_it": [5]}.items():
+            with dag_maker(dag_id, session=session):
+                EmptyOperator(task_id="task")
+            for i, hours in enumerate(examined):
+                dr = dag_maker.create_dagrun(
+                    run_id=f"{dag_id}_{i}", logical_date=DEFAULT_DATE + timedelta(days=i)
+                )
+                dr.last_scheduling_decision = DEFAULT_DATE + timedelta(hours=hours)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with mock.patch.object(
+            self.job_runner, "_schedule_all_dag_runs", autospec=True, return_value=[]
+        ) as schedule_all:
+            self.job_runner._do_scheduling(session)
+
+        examined = schedule_all.call_args.args[1]
+        assert [dr.run_id for dr in examined] == ["busy_dag_0", "dag_behind_it_0"]
+        session.rollback()
+
     @conf_vars({("scheduler", "use_job_schedule"): "False"})
     def test_do_scheduling_skips_dag_lookup_for_runs_without_callback(self, dag_maker, session):
         """The callback loop does not load the Dag for runs that produced no callback."""
