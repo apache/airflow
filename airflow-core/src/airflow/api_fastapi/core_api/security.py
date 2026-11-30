@@ -188,8 +188,8 @@ def collect_request_tokens(
     candidates: list[str | None] = []
     if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
         candidates.append(bearer_credentials.credentials)
-    # A browser holding ``_token`` cookies for several paths sends them all, and
-    # ``request.cookies`` keeps only the last one.
+    # A browser holding ``_token`` cookies for several paths sends them all. We can't use
+    # ``request.cookies`` because Starlette only keeps the last one.
     for header in request.headers.getlist("cookie"):
         for chunk in header.split(";"):
             candidates.extend(
