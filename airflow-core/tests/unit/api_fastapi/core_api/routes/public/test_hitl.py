@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from airflow._shared.serialization import CLASSNAME, FORBIDDEN_XCOM_KEYS
 from airflow._shared.timezones.timezone import utc, utcnow
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.core_api.routes.public import hitl as hitl_routes
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
@@ -475,6 +476,27 @@ def park_sample_ti(sample_ti: TaskInstance, session: Session) -> None:
 @pytest.fixture
 def sample_update_payload() -> dict[str, Any]:
     return {"chosen_options": ["Approve"], "params_input": {"input_1": 2}}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails",
+        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails/tries/1",
+        f"/dags/{DAG_ID}/dagRuns/test/hitlDetails",
+    ],
+)
+@mock.patch(
+    "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+    autospec=True,
+)
+def test_hitl_get_requires_task_instance_read(mock_is_authorized_dag, test_client, url):
+    """The responses embed the task instance, so they need the access the task instance routes need."""
+    mock_is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+        access_entity is not DagAccessEntity.TASK_INSTANCE
+    )
+
+    assert test_client.get(url).status_code == 403
 
 
 class TestUpdateHITLDetailEndpoint:
