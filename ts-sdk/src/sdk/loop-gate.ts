@@ -22,6 +22,7 @@
 
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { getArgNames } from "./arg-names.js";
+import { errorMessage, errorStack } from "./error-message.js";
 import type { LoopDecision, UntilCallable } from "./loop.js";
 import {
   brandOperator,
@@ -79,7 +80,7 @@ async function executeLoopGate(
     try {
       args = await op.resolveArgs(getArgNames(until));
     } catch (err) {
-      return op.fail((err as Error).message ?? String(err), {
+      return op.fail(errorMessage(err), {
         logEvent: "Cannot bind this task's call arguments",
       });
     }
@@ -89,8 +90,8 @@ async function executeLoopGate(
     } catch (err) {
       // A handler that destructured an argument under a name nothing folds to gets no error of its
       // own, so say what it was called with.
-      return op.fail((err as Error).message ?? String(err), {
-        logFields: { stack: (err as Error).stack ?? null, bound_args: Object.keys(args) },
+      return op.fail(errorMessage(err), {
+        logFields: { stack: errorStack(err), bound_args: Object.keys(args) },
       });
     }
     try {
@@ -98,7 +99,7 @@ async function executeLoopGate(
     } catch (err) {
       // The handler would return the same value again, so a retry cannot help, as Python's
       // AirflowFailException for a malformed LoopDecision has it.
-      return op.fail((err as Error).message, { retry: false });
+      return op.fail(errorMessage(err), { retry: false });
     }
     if (!decision.stop && loop.index >= loop.max_iterations) {
       // Python raises LoopMaxIterationsExceeded, an AirflowFailException, which is never retried.

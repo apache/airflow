@@ -77,6 +77,7 @@ import {
   type TaskScope,
 } from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import { errorMessage, errorStack } from "../sdk/error-message.js";
 
 export const ABORT_GRACE_PERIOD_MS = 30_000;
 export const COORDINATOR_RESPONSE_TIMEOUT_MS = 30_000;
@@ -381,7 +382,7 @@ async function handleTask(
   try {
     task = getBundleTask(bundle, ti.dag_id, ti.task_id);
   } catch (err) {
-    return fail((err as Error).message ?? String(err), undefined, (err as Error).stack ?? null);
+    return fail(errorMessage(err), undefined, errorStack(err));
   }
 
   if (!task) {
@@ -431,11 +432,7 @@ async function handleTask(
         );
     }
   } catch (err) {
-    return fail(
-      errorMessage(err),
-      undefined,
-      ((err as { stack?: unknown } | null | undefined)?.stack as string | undefined) ?? null,
-    );
+    return fail(errorMessage(err), undefined, errorStack(err));
   }
 }
 
@@ -514,7 +511,7 @@ async function runHandler(
     logs.error("Task failed", {
       task_id: ctx.taskId,
       error: message,
-      stack: (err as { stack?: unknown } | null | undefined)?.stack ?? null,
+      stack: errorStack(err),
       // A handler that destructured a bound argument under a name nothing
       // folds to gets no error of its own, so a failing task says what its
       // call actually delivered.
@@ -564,12 +561,6 @@ function buildFailureResponse(
     end_date: endDate,
     ...(loopDecision !== undefined && { loop_decision: loopDecision }),
   };
-}
-
-// User code can throw anything, including undefined, null or an Error from another realm.
-function errorMessage(err: unknown): string {
-  const message = (err as { message?: unknown } | null | undefined)?.message;
-  return typeof message === "string" ? message : String(err);
 }
 
 function responseType(body: unknown): string {

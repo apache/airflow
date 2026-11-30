@@ -32,6 +32,7 @@ import {
 import { brand, DUPLICATE_COPY_HINT, hasBrand } from "./brand.js";
 import type { JsonValue } from "./client-types.js";
 import { buildDagGraph } from "./dag-graph.js";
+import { errorMessage } from "./error-message.js";
 import type { UntilCallable } from "./loop.js";
 import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
@@ -1571,10 +1572,9 @@ export class Dag {
         // registered and leave it half added.
         gateTask = (factory as (inputs?: unknown) => TaskRef)(loop.inputs);
       } catch (err) {
-        throw new Error(
-          `The gate of Loop "${groupId}" cannot be added: ` + (err as Error).message,
-          { cause: err },
-        );
+        throw new Error(`The gate of Loop "${groupId}" cannot be added: ` + errorMessage(err), {
+          cause: err,
+        });
       }
       this.#loops.set(
         groupId,
