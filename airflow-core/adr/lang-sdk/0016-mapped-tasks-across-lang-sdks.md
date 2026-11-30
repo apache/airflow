@@ -62,14 +62,14 @@ It also moves per-map-index resolution, which 0007 placed at `ti_run`, to the wo
    For a Dag definition the runtime sends the serialized Dag it already writes for the Dag processor, and the sidecar rebuilds the task from it.
    Either way the sidecar runs the resolution module of decision 9 and reads values through the XCom backend.
    No SDK re-implements element selection or cross-product arithmetic, and `ti_run` neither resolves a binding nor reads an XCom value.
-6. **Only a Dag definition's `map()` callables run outside the sidecar, applied to the element the sidecar picked.** Selection and transformation separate: [`_MapResult`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L398) indexes first, then applies the callables.
+6. **Only a Dag definition's `map()` callables run outside the sidecar, applied to the element the sidecar picked.** Python keeps selection and transformation apart: [`_MapResult`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L392) indexes first, then applies the callables.
    In a Python Dag with stub TaskHandler the callables are Python, so the sidecar applies them while it resolves, as a Python task does.
    A Dag definition's callables are its runtime's, so the sidecar leaves the outermost `map()` to the runtime, which applies its own closures.
    No language reads another's callable.
 7. **The map-index label is a runtime call, not a template.** `map_index_template` is Jinja and no other language renders it; an SDK sends `SetRenderedMapIndex` instead.
-8. **Reduce is a lazy sequence, never a materialized value.** A downstream consumer reads length and elements on demand, as [`LazyXComSequence`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/task-sdk/src/airflow/sdk/execution_time/lazy_sequence.py#L64) does.
+8. **Reduce is a lazy sequence, never a materialized value.** A downstream consumer reads length and elements on demand, as [`LazyXComSequence`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/execution_time/lazy_sequence.py#L64) does.
 9. **Python and Lang-SDK tasks share one resolution module, each in its own process.** A Python task keeps resolving its arguments in its own task process, and the sidecar calls the same module for a stub task or a Dag definition.
-   The module is the Task SDK's expand-input resolution: the `resolve` methods of `DictOfListsExpandInput`, `ListOfDictsExpandInput` and `MappedArgument`, which `MappedOperator._expand_mapped_kwargs` calls today.
+   The module is the Task SDK's expand-input resolution: the `resolve` methods of `DictOfListsExpandInput`, `ListOfDictsExpandInput` and `MappedArgument`, which `MappedOperator._expand_mapped_kwargs` and template rendering call today.
    Only the sidecar adds the Lang-SDK steps: rebuilding a Dag definition's task from JSON, taking off the outermost `map()`, and writing `apply_map`, `kwarg`, `fallback` and `spread`.
    A Python task also keeps measuring its map length and storing its XComs in its own process.
 
@@ -96,7 +96,7 @@ The coordinator only starts the SDK runtime subprocess; the supervisor handles e
 |---|---|---|
 | Scheduler | Python | Counts the expansion and turns the `-1` placeholder into N instances. |
 | API server, Execution API | Python | Forwards a stub task's `_arg_bindings` at `ti_run`, where it never resolves a binding or reads an XCom value. |
-| Supervisor | Python, in the worker process | Measures a Lang-SDK producer's map length; for a mapped instance of a Python Dag with stub TaskHandler, has the sidecar resolve the bindings before the runtime starts, and reports a skip or failure from it; for a Dag definition, hands the runtime's `ResolveArgBindings` to the sidecar; forwards every XCom request. |
+| Supervisor | Python, in the worker process | Measures a Lang-SDK producer's map length; for a mapped instance of a Python Dag with stub TaskHandler, has the sidecar resolve the bindings before the runtime receives `StartupDetails`, and reports a skip or failure from it; for a Dag definition, hands the runtime's `ResolveArgBindings` to the sidecar; forwards every XCom request. |
 | Python sidecar | Python, one per Lang-SDK task instance, started on the first request that needs it | Resolves a mapped stub's bindings with the module of decision 9, from the imported Dag file or from the serialized Dag the runtime sends. Runs `[core] xcom_backend`, so a runtime only sends and receives plain values. |
 | SDK runtime | the SDK's own language | Runs the handler. For a Dag definition, sends its serialized Dag to have the bindings resolved and applies its own `map()` callables. Holds the reduce sequence. |
 
@@ -168,7 +168,7 @@ run.
 Two details an SDK emitter has to get right:
 
 - The outer `type` is the expand input's: `expand()` writes `dict-of-lists`, and `expand_kwargs()` writes `list-of-dicts`, whose value can be an `xcomref`. The inner `type` is the XCom argument's, one of `map`, `zip` and `concat`; a plain argument omits it.
-- Only the outermost argument is wrapped in `xcomref`. A nested one — `map`'s `arg`, `zip`'s and `concat`'s `args` — is the bare dict, because [`serialize_xcom_arg`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L590) recurses without re-wrapping.
+- Only the outermost argument is wrapped in `xcomref`. A nested one — `map`'s `arg`, `zip`'s and `concat`'s `args` — is the bare dict, because [`serialize_xcom_arg`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L587) recurses without re-wrapping.
 
 A `map()` callable is stored as source text, one string per callable in call order: Python writes
 `inspect.getsource(f)`, an SDK writes its own equivalent — `fn.toString()` in TypeScript. Core never
@@ -237,13 +237,13 @@ The sidecar resolves them with the module of decision 9, on the real task or the
 A parameter that resolution leaves unbound takes `default`, and with no `default` it fails the task. Only `expand_kwargs()` can leave a parameter unbound until run time, so only it needs that fallback.
 A `kwargs` entry resolves from the same expand input to this index's dict, sent with `spread` set.
 
-Parse time emits `param` just twice: for a mapped stub's parameters, and for a group member's
-argument that names its group. A Dag definition's own task called through `expand_kwargs()` writes
-`param` for its `partial()` arguments and one `kwargs` entry, last, for the rest. A member's other arguments are ordinary `literal`, `xcom` or `sequence`
+Parse time emits `param` in three cases: for a mapped stub's parameters, for a group member's
+argument that names its group, and for the `partial()` arguments of a Dag definition's own task
+called through `expand_kwargs()`, which also writes one `kwargs` entry, last, for the rest. A member's other arguments are ordinary `literal`, `xcom` or `sequence`
 entries, and its unbound parameters take their defaults at parse time, because that
 fallback does not vary by index.
 
-A Python Dag with stub TaskHandler's runtime never receives `param` or `kwargs`: the sidecar resolves them before the runtime starts.
+A Python Dag with stub TaskHandler's runtime never receives `param` or `kwargs`: the sidecar resolves them before the runtime receives `StartupDetails`.
 A Dag definition's runtime does receive them, and sends `ResolveArgBindings` before it binds anything, getting back a `kwargs` entry as a binding with `spread`.
 Nor is the kind in the Dag always the kind on the wire: an argument naming a task in
 the same mapped group is `sequence`, that producer being expanded itself, and the sidecar narrows it
@@ -329,24 +329,48 @@ The sidecar needs the task, its task groups and the tasks it reads. It gets them
 
 | Authoring mode | Where the task comes from |
 |---|---|
-| Python Dag with stub TaskHandler | The sidecar imports the Dag file from the pinned bundle, as a Python task's runtime does, and takes the real task. The supervisor asks for it before the runtime starts, for every instance with a map index of 0 or more. |
-| Dag definition | The runtime sends `ResolveArgBindings` with its serialized Dag, the JSON it writes for the Dag processor, for every instance with a map index of 0 or more. The sidecar rebuilds the task as Task SDK objects, with a placeholder operator for each upstream task and the task groups around them. |
+| Python Dag with stub TaskHandler | The sidecar imports the Dag file from the pinned bundle, as a Python task's runtime does, and takes the real task. The supervisor asks for it before the runtime receives `StartupDetails`, for every instance with a map index of 0 or more and `_arg_bindings`. |
+| Dag definition | The runtime sends `ResolveArgBindings` with its serialized Dag, the JSON it writes for the Dag processor, for every instance with a map index of 0 or more and `_arg_bindings`. The sidecar rebuilds the task as Task SDK objects, with a placeholder operator for each upstream task and the task groups around them. |
 
 The supervisor tells the two apart as the coordinator does when it launches the task: a file that a coordinator's Dag importer claims is a Dag definition.
 The sidecar then resolves the expand input with the module of decision 9, as a Python task does, but without the template rendering that `render_template_fields` adds.
 A stub task's `partial()` literals therefore stay literal, as they do for an unmapped stub.
-A mapped task group member or a reduce consumer is not a mapped operator, so for its arguments the sidecar calls `XComArg.resolve` and `MappedArgument.resolve` directly, the calls template rendering makes for a Python task.
+A mapped task group member is not a mapped operator, so for its arguments the sidecar calls `XComArg.resolve` and `MappedArgument.resolve` directly, the calls template rendering makes for a Python task.
 It reads values with the requests a Python task sends, `GetXCom`, `GetXComCount`, `GetXComSequenceItem` and `GetTICount`.
 The supervisor answers them with the stored row, and the sidecar runs the XCom backend's deserialize itself, so the supervisor never calls back into a sidecar that is busy resolving.
 An argument the sidecar cannot resolve, such as a missing key or an index past the end, fails the task with the error a Python task would raise, and follows the task's retries as that error does.
 A mismatch with the stored bindings fails without retry, since a retry resolves the same Dag.
+A mapped instance with no `_arg_bindings`, such as one serialized before this change, keeps ignoring its arguments and starts no sidecar to resolve them.
 
 Resolving is a new job on the sidecar protocol of #75184, beside the XCom backend calls.
-That protocol widens: today the sidecar can send only XCom backend results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above.
-The supervisor sends the task instance, its run context, and the Dag source: the bundle path for a Python Dag with stub TaskHandler, or the serialized Dag the runtime sent.
-The sidecar answers `ArgBindingsResult` or an `ErrorResponse`.
+That protocol widens: today the sidecar can send only its XCom backend call handshake and results, `GetConnection`, `GetVariable` and `MaskSecret`, and resolving adds the four requests above.
+The supervisor sends `ResolveTaskArgs`, and the sidecar answers `ArgBindingsResult` or `ArgBindingsFailed`:
+
+```python
+class ResolveTaskArgs(BaseModel):
+    """Supervisor to sidecar: resolve this instance's arguments."""
+
+    type: Literal["ResolveTaskArgs"] = "ResolveTaskArgs"
+    ti: TaskInstance
+    ti_context: TIRunContext
+
+    dag_file: str | None = None
+    """A Python Dag with stub TaskHandler: the Dag file in the pinned bundle."""
+
+    dag: dict[str, JsonValue] | None = None
+    """A Dag definition: the serialized Dag its runtime sent."""
+
+
+class ArgBindingsFailed(BaseModel):
+    type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
+    outcome: Literal["skip", "fail", "fail_without_retry"]
+    error: str
+```
+
+`skip` comes from a Python `map()` callable that raised `AirflowSkipException`, `fail_without_retry` from a mismatch with the stored bindings, and `fail` from any other error.
+The supervisor acts on it for a Python Dag with stub TaskHandler, and forwards it to a Dag definition's runtime, which ends the task the same way.
 The supervisor waits for the answer inside its usual loop, so heartbeats keep running while the sidecar imports and resolves.
-The 60 s limit on an XCom backend call does not apply, because a Dag-file import can take longer. The task's `execution_timeout` bounds resolution instead, and a sidecar that exits before it answers fails the task as an `ErrorResponse` does.
+The 60 s limit on a backend call the supervisor makes before the task starts does not apply, because a Dag-file import can take longer. The task's `execution_timeout` bounds resolution instead, and a sidecar that exits before it answers fails the task, with retries, as `fail` does.
 
 Resolution reads key order from the Dag the worker runs, never from storage, where MySQL may sort JSON keys.
 So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes them in declaration or insertion order, the same on every serialization.
@@ -393,7 +417,7 @@ sequenceDiagram
     API-->>Sup: arg_bindings as stored, no arithmetic
     Sup->>RT: start task
     RT->>Sup: ResolveArgBindings with its serialized Dag
-    Sup->>Side: resolve_bindings
+    Sup->>Side: ResolveTaskArgs
     Side->>Side: rebuild the task with placeholder upstreams
     Side->>API: get upstream XComs (through Supervisor)
     API-->>Side: stored rows
@@ -461,7 +485,7 @@ class ResolvedLiteralArgBinding(LiteralArgBinding):
 
 `map()` is elementwise, so taking it off cannot move an index. Over a dict it gives each index its `(key, value)` pair, as a dict expanded directly does, so the runtime receives that pair as a two-item array with `apply_map`.
 Python's `expand_kwargs()` needs a dict after the callables, so over a `map()` the sidecar resolves the wrapped element instead and leaves the key to the runtime, through `kwarg` and `fallback`.
-A failure comes back as an `ErrorResponse`, and fails the task.
+A failure comes back as `ArgBindingsFailed`, and the runtime ends the task as its `outcome` says.
 
 ### Both modes
 
@@ -492,7 +516,7 @@ Each change ships behind an Execution API version with a mirrored supervisor wir
                                                    get_task_map_length ──▶ (region, 0..N-1)
 ```
 
-[`get_task_map_length`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L150)
+[`get_task_map_length`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L150)
 reads `xcom.mapped_length` for an unmapped producer and counts rows for a mapped one. `zip` takes
 the `min` of its arguments, or the `max` when a fill value is set; `concat` takes the sum; `map`
 delegates to the argument it wraps, because it is elementwise and cannot change the count.
@@ -587,7 +611,7 @@ dag.task(transform).partial({ region: "eu" }).expand({ row: rows.map(clean) });
 
 Every SDK follows one order: the callables, then `kwarg`, then `fallback`.
 With `.expandKwargs(rows.map(toKwargs))` the callables build each instance's dict, and each parameter takes its `kwarg` from it.
-A `spread` binding has no parameter name, so the runtime finds its callables as its task's one `expand_kwargs()` input.
+A binding with `kwarg` or `spread` takes its callables from its task's one `expand_kwargs()` input, not by the binding's name.
 `toKwargs` runs once per instance: a runtime reuses the result across parameters.
 
 **Case B: a Python Dag, so the callable is Python.** The same Dag, authored in Python with the body in TypeScript:
@@ -613,7 +637,7 @@ export async function transform({ region, row }: { region: string; row: string }
 ```
    ti_run  ──▶  arg_bindings: [{ name: "region", kind: "param" }, { name: "row", kind: "param" }]
                      │
-   SUPERVISOR        ├─ a Python Dag with stub TaskHandler: hand the bindings to the Python sidecar before the runtime starts
+   SUPERVISOR        ├─ a Python Dag with stub TaskHandler: hand the bindings to the Python sidecar before StartupDetails
                      │
    PYTHON SIDECAR    ├─ import the Dag file from the pinned bundle
                      ├─ resolve transform at index 2, as a Python task does
@@ -625,7 +649,7 @@ export async function transform({ region, row }: { region: string; row: string }
 
 Either way the handler receives a finished value, and no callable crosses the wire.
 A `map()` callable may skip its instance, as a Python one does by raising `AirflowSkipException`.
-A Python callable's skip skips the instance before the runtime starts; a runtime handles a skip from its own callables like a skip raised by the handler.
+A Python callable's skip skips the instance before the runtime receives `StartupDetails`; a runtime handles a skip from its own callables like a skip raised by the handler.
 Any other error fails the task.
 
 ### Reduce
@@ -689,9 +713,9 @@ What every SDK implements, in order. Nothing here is language-specific.
 - **A worker running a mapped stub task of a Python Dag with stub TaskHandler needs the Dag file's Python dependencies.** The sidecar imports the Dag file, so every provider and library it imports must be installed on the workers serving that queue, which a Lang-SDK worker image did not need before. A missing one fails those instances at run time.
 - **A Dag definition's mapped task serializes its Dag once per instance**, in memory and with no extra process, and sends it to the sidecar.
 - **The sidecar resolves the Dag the worker runs.** The scheduler counts from the serialized Dag, and the sidecar resolves from the bundle version the task runs, the pairing a Python task already has. A Dag definition whose bindings disagree with the stored ones fails the task.
-- **`map()` callables are serialized as source text for display only.** Core deliberately does not deserialize them ([`SchedulerMapXComArg`](https://github.com/apache/airflow/blob/27b8c82f54d44830176eb049f2e42916c7849bb0/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L105-L115)), so an SDK emits its own source the same way and no language has to read another's.
+- **`map()` callables are serialized as source text for display only.** Core deliberately does not deserialize them ([`SchedulerMapXComArg`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L105-L115)), so an SDK emits its own source the same way and no language has to read another's.
 - **One resolution module serves Python and Lang-SDK tasks.** A Python task process and the sidecar call the same code, so a fix to it reaches every SDK, and a Python task gains no process or Dag-file import. A conformance test resolves every authoring form from a Python Dag with stub TaskHandler and from its serialized form, as a Dag definition sends it, and compares what each instance receives.
-- **The sidecar starts for every Lang-SDK instance with a map index of 0 or more**, with the default XCom backend too. A stub that is neither mapped nor in a mapped task group does not start it.
+- **The sidecar starts for every Lang-SDK instance with a map index of 0 or more and `_arg_bindings`**, with the default XCom backend too. A stub that is neither mapped nor in a mapped task group does not start it.
 
 ## Rejected alternatives
 
