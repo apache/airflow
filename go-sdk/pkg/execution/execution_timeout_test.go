@@ -31,7 +31,6 @@ import (
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/internal/contexttest"
-	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
@@ -213,6 +212,76 @@ func TestServeFailsATaskAtItsExecutionTimeoutEndToEnd(t *testing.T) {
 	}
 }
 
+// TestServeDoesNotTimeTheReturnValuePushEndToEnd pins that only the task function counts against
+// the execution_timeout: a task that returns in time succeeds even when pushing its return value
+// takes longer than the timeout.
+func TestServeDoesNotTimeTheReturnValuePushEndToEnd(t *testing.T) {
+	task, err := bundle.NewTaskFunction(func(contexttest.Context) (string, error) {
+		return "done", nil
+	})
+	require.NoError(t, err)
+
+	requests, terminal := serveTask(t, "task", task, nil, map[string]any{
+		"execution_timeout": 0.05,
+	}, func(request map[string]any) map[string]any {
+		if request["type"] == "SetXCom" {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return nil
+	})
+
+	assert.Equal(t, "SucceedTask", terminal["type"])
+	require.Len(t, requests, 2)
+	assert.Equal(t, "SetExecutionTimeout", requests[0]["type"])
+	assert.Equal(t, "SetXCom", requests[1]["type"])
+	assert.Equal(t, "return_value", requests[1]["key"])
+}
+
+// TestServeRecoversAPanicUnderAnExecutionTimeoutEndToEnd pins that a task that panics while its
+// execution_timeout runs fails, as it does without one, instead of crashing the runtime.
+func TestServeRecoversAPanicUnderAnExecutionTimeoutEndToEnd(t *testing.T) {
+	for _, shouldRetry := range []bool{true, false} {
+		t.Run(fmt.Sprintf("should_retry=%t", shouldRetry), func(t *testing.T) {
+			task, err := bundle.NewTaskFunction(func(contexttest.Context) error {
+				panic("boom")
+			})
+			require.NoError(t, err)
+
+			_, terminal := serveTask(t, "task", task, nil, map[string]any{
+				"execution_timeout": 30,
+				"should_retry":      shouldRetry,
+			}, answerAll)
+
+			if shouldRetry {
+				assert.Equal(t, "RetryTask", terminal["type"])
+				assert.Equal(t, "panic: boom", terminal["retry_reason"])
+			} else {
+				assert.Equal(t, "TaskState", terminal["type"])
+				assert.Equal(t, "failed", terminal["state"])
+			}
+		})
+	}
+}
+
+// newEnabledTimeout returns a timeout of seconds and the task's context it cancels, with a
+// supervisor that accepts SetExecutionTimeout.
+func newEnabledTimeout(
+	t *testing.T,
+	stop context.Context,
+	seconds float64,
+) (context.Context, bundle.ExecutionTimeout) {
+	t.Helper()
+	var responses bytes.Buffer
+	require.NoError(t, writeFrame(&responses, encodeResponseFrame(t, 0, map[string]any{}, nil)))
+	client := NewCoordinatorClient(
+		NewCoordinatorComm(&responses, io.Discard, discardLogger()),
+		testTIID,
+	)
+	ctx, timeout, err := resolveExecutionTimeout(stop, seconds, discardLogger(), client)
+	require.NoError(t, err)
+	return ctx, timeout
+}
+
 // TestEnabledExecutionTimeoutReportsAtTheSupervisorStop pins that the runtime waits for a task that
 // ignores its ctx after the timeout until the supervisor's SIGTERM, and then reports the timeout
 // without waiting for the task any longer.
@@ -221,61 +290,47 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 	defer sigterm()
 	release := make(chan struct{})
 	defer close(release)
-	results := make(chan any, 1)
+	_, timeout := newEnabledTimeout(t, stop, 0.01)
+	errs := make(chan error, 1)
 	go func() {
-		results <- enabledExecutionTimeout{
-			seconds:     0.01,
-			shouldRetry: true,
-			logger:      discardLogger(),
-			client:      newAcceptingTimeoutClient(t),
-		}.run(stop, func(context.Context) any {
-			<-release
-			return succeedTask()
-		})
+		errs <- timeout.Run(func() { <-release })
 	}()
 
 	select {
-	case <-results:
+	case <-errs:
 		t.Fatal("the timeout was reported before the supervisor's SIGTERM")
 	case <-time.After(100 * time.Millisecond):
 	}
 	sigterm()
 
 	select {
-	case result := <-results:
-		assertRetryTask(t, result, "task timed out after 0.01 seconds")
+	case err := <-errs:
+		assert.ErrorIs(t, err, sdk.TaskTimeout)
+		assert.EqualError(t, err, "task timed out after 0.01 seconds")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the runtime kept waiting for the task after the supervisor's SIGTERM")
 	}
 }
 
-// TestEnabledExecutionTimeoutKeepsTheResultOnAStopBeforeTheTimeout pins that a SIGTERM before the
-// timeout is not reported as a timeout: the runtime waits for the task and returns its result.
-func TestEnabledExecutionTimeoutKeepsTheResultOnAStopBeforeTheTimeout(t *testing.T) {
+// TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout pins that a SIGTERM before the
+// timeout is not reported as a timeout: the runtime waits for the task and keeps its outcome.
+func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testing.T) {
 	stop, sigterm := context.WithCancel(context.Background())
-	// run sends SetExecutionTimeout on stop first, so the SIGTERM must come after the task starts.
+	ctx, timeout := newEnabledTimeout(t, stop, 3600)
+	// Run sends SetExecutionTimeout on stop first, so the SIGTERM must come after the task starts.
 	started := make(chan struct{})
 	causes := make(chan error, 1)
 	// The task cannot return before the test closes cleanedUp, so the runtime sees the cancelled
 	// ctx first and takes the branch that waits for the task.
 	cleanedUp := make(chan struct{})
-	results := make(chan any, 1)
+	errs := make(chan error, 1)
 	go func() {
-		results <- enabledExecutionTimeout{
-			seconds:     3600,
-			shouldRetry: true,
-			logger:      discardLogger(),
-			client:      newAcceptingTimeoutClient(t),
-		}.run(
-			stop,
-			func(ctx context.Context) any {
-				close(started)
-				<-ctx.Done()
-				causes <- context.Cause(ctx)
-				<-cleanedUp
-				return succeedTask()
-			},
-		)
+		errs <- timeout.Run(func() {
+			close(started)
+			<-ctx.Done()
+			causes <- context.Cause(ctx)
+			<-cleanedUp
+		})
 	}()
 
 	<-started
@@ -284,23 +339,27 @@ func TestEnabledExecutionTimeoutKeepsTheResultOnAStopBeforeTheTimeout(t *testing
 	close(cleanedUp)
 
 	select {
-	case result := <-results:
-		assert.IsType(t, genmodels.SucceedTask{}, result)
+	case err := <-errs:
+		assert.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("the runtime did not return the task's result")
+		t.Fatal("the runtime did not return after the task")
 	}
 }
 
-// newAcceptingTimeoutClient returns a client whose supervisor accepts the first request, the
-// SetExecutionTimeout that enabledExecutionTimeout.run sends.
-func newAcceptingTimeoutClient(t *testing.T) *CoordinatorClient {
-	t.Helper()
-	var responses bytes.Buffer
-	require.NoError(t, writeFrame(&responses, encodeResponseFrame(t, 0, map[string]any{}, nil)))
-	return NewCoordinatorClient(
-		NewCoordinatorComm(&responses, io.Discard, discardLogger()),
-		testTIID,
-	)
+func panicWithBoom() { panic("boom") }
+
+// TestEnabledExecutionTimeoutRaisesAPanicInTheCaller pins that a panic in the task function, which
+// Run calls in another goroutine, reaches the caller with the stack where it happened.
+func TestEnabledExecutionTimeoutRaisesAPanicInTheCaller(t *testing.T) {
+	_, timeout := newEnabledTimeout(t, context.Background(), 3600)
+	defer func() {
+		p, ok := recover().(*taskPanic)
+		require.True(t, ok, "Run did not raise the task's panic")
+		assert.Equal(t, "boom", p.value)
+		assert.Contains(t, string(p.stack), "panicWithBoom")
+	}()
+	_ = timeout.Run(panicWithBoom)
+	t.Fatal("Run returned after the task panicked")
 }
 
 func TestSecondsToDuration(t *testing.T) {

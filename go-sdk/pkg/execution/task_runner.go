@@ -19,6 +19,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -41,7 +42,7 @@ import (
 // is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
 // delete an XCom, cannot resolve the execution_timeout, finds it has already elapsed, or
 // arg_bindings is invalid, the task fails without running. A task that runs past its
-// execution_timeout fails; see enabledExecutionTimeout.run.
+// execution_timeout fails; see enabledExecutionTimeout.Run.
 //
 // The supervisor owns the Execution-API state transitions, so the runtime only
 // invokes the user's task function and returns its terminal response.
@@ -117,9 +118,9 @@ func RunTask(
 		}
 	}
 
-	timeout, err := resolveExecutionTimeout(
+	ctx, timeout, err := resolveExecutionTimeout(
+		ctx,
 		details.TIContext.ExecutionTimeout,
-		details.TIContext.ShouldRetry,
 		logger,
 		client,
 	)
@@ -132,9 +133,7 @@ func RunTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return timeout.run(ctx, func(ctx context.Context) any {
-		return runTask(ctx, task, details, client, logger)
-	})
+	return runTask(ctx, task, details, client, timeout, logger)
 }
 
 func runTask(
@@ -142,11 +141,19 @@ func runTask(
 	task bundle.Task,
 	details *genmodels.StartupDetails,
 	client *CoordinatorClient,
+	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
 ) any {
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
-		return runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)
+		var result any
+		err := timeout.Run(func() {
+			result = runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)
+		})
+		if err != nil {
+			return failTaskWithError(ctx, logger, details.TIContext.ShouldRetry, err)
+		}
+		return result
 	}
 
 	args, err := convertArgBindings(details.TIContext.ArgBindings)
@@ -159,7 +166,7 @@ func runTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return executeTask(ctx, task, args, details.TIContext.ShouldRetry, logger)
+	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
 }
 
 func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
@@ -170,6 +177,16 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 		MapIndex:  mapIndexPtr(details.TI.MapIndex),
 		TryNumber: details.TI.TryNumber,
 	}
+}
+
+// failTaskWithError logs err and returns the terminal body of a task that fails with it.
+func failTaskWithError(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
+	if errors.Is(err, sdk.TaskTimeout) {
+		logger.ErrorContext(ctx, "Task timed out", "error", err)
+	} else {
+		logger.ErrorContext(ctx, "Task failed", "error", err)
+	}
+	return failTask(shouldRetry, err)
 }
 
 // failTask returns the terminal body of a task that fails with err: RetryTask when
@@ -289,14 +306,19 @@ func executeTask(
 	ctx context.Context,
 	task bundle.Task,
 	args []binding.Arg,
+	timeout bundle.ExecutionTimeout,
 	shouldRetry bool,
 	logger *slog.Logger,
 ) (result any) {
 	defer func() {
 		if r := recover(); r != nil {
+			stack := debug.Stack()
+			if p, ok := r.(*taskPanic); ok {
+				r, stack = p.value, p.stack
+			}
 			logger.Error("Recovered panic in task",
 				"error", r,
-				"stack", string(debug.Stack()),
+				"stack", string(stack),
 			)
 			if shouldRetry {
 				result = genmodels.RetryTask{
@@ -312,21 +334,8 @@ func executeTask(
 		}
 	}()
 
-	err := task.Execute(ctx, logger, args)
-	if err != nil {
-		logger.ErrorContext(ctx, "Task failed", "error", err)
-		// A task that fails when ti_context.should_retry is set is reported as
-		// UP_FOR_RETRY via RetryTask; otherwise it terminates as FAILED.
-		if shouldRetry {
-			return genmodels.RetryTask{
-				EndDate:     genmodels.Time(time.Now().UTC()),
-				RetryReason: err.Error(),
-			}
-		}
-		return genmodels.TaskState{
-			State:   genmodels.TaskStateStateFailed,
-			EndDate: genmodels.TimePtr(time.Now().UTC()),
-		}
+	if err := task.Execute(ctx, logger, args, timeout); err != nil {
+		return failTaskWithError(ctx, logger, shouldRetry, err)
 	}
 
 	return succeedTask()
