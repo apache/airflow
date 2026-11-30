@@ -212,21 +212,16 @@ or its equivalent in the runtime's language, not a missing default: a parameter 
 `None` is common in Python. So a writer emits `default` whenever the sidecar may read it, `null`
 included, a reader tells the two cases apart by the key and not by its value, and anything that
 reads and rewrites an entry keeps the key's presence. The Python models below do so by dumping with
-`exclude_unset=True`, since a model field cannot otherwise tell an absent key from `null`. For a stub paired with a task handler, only
-the stub's default counts. One declared only in the handler does not, even where the two are written
-in the same language, because the stub is the signature the call is checked against. A Dag
-definition's own task has no stub, so its handler is the signature and its defaults apply, which the
-`kwargs` entry below relies on.
+`exclude_unset=True`, since a model field cannot otherwise tell an absent key from `null`. Which
+signature's default counts is in *Which signature a call is checked against* below.
 
 `expand_kwargs()` is the one form that needs every parameter's real name when the Dag is written,
 because each instance's dict is matched against `name` by key. A stub always has them. A Dag
 definition's own task may not: a TypeScript handler's argument type is erased, so a call whose dicts
 come from an upstream names no keys. Such a task writes a single `kwargs` entry in place of a `param`
 per expanded parameter. The sidecar still picks this index's dict, and the runtime spreads it into the
-handler's arguments beside the `partial()` ones. A key the dict leaves out takes the handler's own
-default; a key `partial()` also sets fails the instance, as Python's `mapping already partial` does;
-and a key the handler does not take is passed on with the rest, since the runtime has no parameter
-list to check it against. A runtime that binds by position cannot spread a dict either, so an SDK
+handler's arguments beside the `partial()` ones. Its keys follow *Which signature a call is
+checked against* below, with the handler as the signature. A runtime that binds by position cannot spread a dict either, so an SDK
 that writes synthetic names, as Go writes `arg0`, `arg1`, … since a Go function keeps no parameter
 names at run time, offers `expandKwargs` only for a handler whose names it can read, such as the
 fields of a struct argument.
@@ -250,6 +245,27 @@ the same mapped group is `sequence`, that producer being expanded itself, and th
 to this index's row. After resolution a runtime never binds an `xcom`: the sidecar reads it and returns a `literal`.
 
 With no `_arg_bindings` at all, a stub task keeps its older behaviour of ignoring call arguments.
+
+#### Which signature a call is checked against
+
+A stub task's call is checked against the stub, even where its task handler is written in the same
+language, so only the stub's defaults count; one declared only in the handler does not. A Dag
+definition's own task has no stub, so its handler is the signature and its defaults apply.
+
+Under `expand_kwargs()`, that signature decides each instance's dict as a whole:
+
+- A parameter the dict leaves out takes its `partial()` value or the signature's default, and fails
+  the instance with neither, as a missing argument does in Python.
+- A key that is no parameter, or that names a parameter `partial()` sets, fails the instance, as
+  Python's constructor and `mapping already partial` do. With `strict=False`, a key naming a
+  `partial()` parameter replaces its value instead, as Python's `expand_kwargs(..., strict=False)`
+  does. Only a Python Dag's stub can set it; `spread` is always strict.
+
+The sidecar checks the dict against the `param` entries when it resolves them, in the order Python
+does. When a Dag definition's `map()` builds the dict, the sidecar cannot see its keys, so the runtime
+checks them after its callables: a key that no `kwarg` binding names fails the instance (step 4).
+With `spread`, the runtime fails a key that `partial()` sets and passes the rest on to the handler,
+whose runtime rejects an unknown one as far as it can.
 
 ## What the Execution API sends
 
@@ -296,9 +312,11 @@ class ParamArgBinding(_ArgBindingBase):
 
 
 class KwargsArgBinding(BaseModel):
-    """A Dag definition's own task only: this index's ``expand_kwargs()`` dict.
+    """
+    A Dag definition's own task only: this index's ``expand_kwargs()`` dict.
 
-    Has no name; the binding it resolves to is named ``**``."""
+    Has no name; the binding it resolves to is named ``**``.
+    """
 
     kind: Literal["kwargs"]
 
@@ -313,14 +331,21 @@ TaskArgBinding = Annotated[
 class TIRunContext(BaseModel):
     ...
     arg_bindings: list[TaskArgBinding] | None = None
-    """The task's ``_arg_bindings`` entries, as the Dag processor wrote them. For a mapped instance
-    of a Python Dag with stub TaskHandler, the supervisor replaces them with the sidecar's
-    ``LiteralArgBinding`` and ``XComSequenceArgBinding`` results before ``StartupDetails``."""
+    """
+    The task's ``_arg_bindings`` entries, as the Dag processor wrote them.
+
+    For a mapped instance of a Python Dag with stub TaskHandler, the supervisor replaces them with
+    the sidecar's ``LiteralArgBinding`` and ``XComSequenceArgBinding`` results before ``StartupDetails``.
+    """
 
     needs_mapped_length: bool | None = None
-    """Set only for a Lang-SDK task: True when its return value is expanded over downstream, so the
-    supervisor has to measure it. Derived from ``not is_mapped(task) and any(task.iter_mapped_dependants())``.
-    None for a Python task, which measures its own."""
+    """
+    Whether the supervisor has to measure this task's return value.
+
+    Set only for a Lang-SDK task: True when its return value is expanded over downstream. Derived
+    from ``not is_mapped(task) and any(task.iter_mapped_dependants())``. None for a Python task,
+    which measures its own.
+    """
 ```
 
 ## What the sidecar resolves
@@ -465,15 +490,27 @@ class ResolvedLiteralArgBinding(LiteralArgBinding):
     """Run this argument's ``map()`` callables on the value (decision 6)."""
 
     kwarg: str | None = None
-    """``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables."""
+    """
+    ``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables.
+
+    Set for a parameter ``partial()`` does not set, and with ``strict=False`` for one it does too.
+    """
 
     fallback: JsonValue | None = None
-    """The value when ``kwarg`` is missing: the ``partial()`` value or the signature default.
-    Present exactly when there is one, as with ``default``, so it is dumped with ``exclude_unset=True``."""
+    """
+    The value when the dict has no ``kwarg`` key.
+
+    The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
+    there is one, as with ``default``, so it is dumped with ``exclude_unset=True``.
+    """
 
     spread: bool = False
-    """``expand_kwargs()`` only: the value, after any ``map()`` callables, is a dict the runtime
-    spreads into the handler's arguments. ``name`` is then ``**``."""
+    """
+    ``expand_kwargs()`` on a Dag definition's own task only: spread the value into the arguments.
+
+    The value, after any ``map()`` callables, is a dict the runtime spreads into the handler's
+    arguments. ``name`` is then ``**``.
+    """
 ```
 
 | The resolved argument | The runtime receives |
@@ -518,9 +555,10 @@ Each change ships behind an Execution API version with a mirrored supervisor wir
 ```
 
 [`get_task_map_length`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L150)
-reads `xcom.mapped_length` for an unmapped producer and counts rows for a mapped one. `zip` takes
-the `min` of its arguments, or the `max` when a fill value is set; `concat` takes the sum; `map`
-delegates to the argument it wraps, because it is elementwise and cannot change the count.
+reads `xcom.mapped_length` for an unmapped producer and counts the non-null rows of a mapped one
+(see *Read path*). `zip` takes the `min` of its arguments, or the `max` when a fill value is set;
+`concat` takes the sum; `map` delegates to the argument it wraps, because it is elementwise and
+cannot change the count.
 
 ### Acting on `needs_mapped_length`
 
@@ -555,7 +593,7 @@ What the sidecar reads for each authoring form, and what the runtime receives.
 |---|---|---|
 | `.expand({ row: ["a", "b"] })` | nothing: the element is in the expand input | `literal` |
 | `.expand({ row: rows })` | `rows`, then element `i` | `literal`: element `i` of the row |
-| `.expand({ row: mappedUpstream })` | row `i` | `literal`: that row |
+| `.expand({ row: mappedUpstream })` | the producer's `i`-th non-null row, in map-index order | `literal`: that row |
 | `.expand({ a: …, b: … })` | each argument's element, picked as Python picks a cross product | one `literal` per argument |
 | `.partial({ region: … })` | the literal, or the upstream's whole value | the same value at every index |
 | `.expandKwargs(rows)` | element `i`, then each parameter's key, else its fallback | one `literal` per parameter |
@@ -569,8 +607,8 @@ What the sidecar reads for each authoring form, and what the runtime receives.
 
 An element of a dict expanded directly is its `(key, value)` pair in the stored value's order, the pair a Python task reading the same XCom gets.
 A runtime receives it as a two-item array, such as `["uk", 3]`.
-With `.expandKwargs(…)`, a parameter missing from this index's dict takes its `partial()` value or its default, and fails the task with neither, as a missing argument does in Python.
-With `spread`, a key missing from the dict is left to the handler's own default.
+A mapped producer's null result gives the consumer no instance, so instance `i` reads the producer's `i`-th non-null row in map-index order rather than producer map index `i`, as Python's lazy sequence does. A Python producer writes no row for `None`. A Lang-SDK producer can store a null row ([#77281](https://github.com/apache/airflow/pull/77281)), so the map length the server counts and the sequence reads both have to leave such rows out. Neither does yet: the count is `count(map_index)` over every row, and the reads filter only SQL `NULL`, not a JSON `null` value.
+With `.expandKwargs(…)`, each key of this index's dict follows *Which signature a call is checked against*.
 
 ### Acting on `expanded_ti_count`
 
@@ -703,7 +741,7 @@ What every SDK implements, in order. Nothing here is language-specific.
 1. Read `ti.map_index` and `ti_context.expanded_ti_count` from `StartupDetails`. A `map_index` of `-1` means the task is not mapped.
 2. For a Dag definition's task with a `map_index` of 0 or more and bindings, send `ResolveArgBindings` with the serialized Dag, and use the bindings it returns. On `ArgBindingsFailed`, end the task as its `outcome` says. A stub task of a Python Dag with stub TaskHandler gets its bindings already resolved, and never receives `param` or `kwargs`.
 3. Take each binding for this map index: a `literal`, or a `sequence` for a reduce. A kind from this ADR that the SDK does not implement, or a set field it does not know, such as `apply_map`, fails the task before the handler runs, without retry, since a retry would get the same binding.
-4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback`; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
+4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback` or when the dict has a key no `kwarg` binding names; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
 5. Optionally send `SetRenderedMapIndex` to label the instance.
 6. Run the handler with that one element.
 7. Push the return value. The supervisor adds the map length; the SDK sends none.
