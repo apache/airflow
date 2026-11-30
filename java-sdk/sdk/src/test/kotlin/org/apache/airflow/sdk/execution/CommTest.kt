@@ -41,7 +41,7 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
-import org.msgpack.value.ValueFactory
+import org.msgpack.value.ValueFactory.{newBoolean, newInteger, newString}
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.OffsetDateTime
