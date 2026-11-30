@@ -518,56 +518,46 @@ guidance, and the planned strategic and tactical improvements.
 Dag processor HTTP client credentials
 -------------------------------------
 
-Set ``[dag_processor] use_execution_api = True`` to run ``airflow dag-processor`` with
-authenticated HTTP requests. Job registration, heartbeats, completion, bundle secret
-lookups, bundle metadata, result publication, and callback and priority delivery then use
-the Execution API. The API client is created
-in the processor process, after any daemon or hot-reload fork. The setting defaults to
-``False``, preserving the in-process API and database-backed Job lifecycle.
-Configure credentials separately with ``[dag_processor] execution_api_token_file``;
-the token file is currently the supported credential source. Setting a token file alone
-does not enable API mode.
+Set ``[dag_processor] use_execution_api = True`` to run ``airflow dag-processor`` without metadata
+database access. Job registration, heartbeats, completion, bundle secrets and metadata, result
+publication, and delivery of callback and priority requests then use the Execution API. The
+setting defaults to ``False``. Configure the credential with
+``[dag_processor] execution_api_token_file``; setting a token file alone does not enable API mode.
 
-Run catalog synchronization and token provisioning on a trusted host. Catalog synchronization
-requires database access and the deployment's Fernet key when it signs bundle URLs. Token
-provisioning requires the API's JWT signing keys and bundle-name configuration, but does not
-access the metadata database. Synchronize the configured bundle catalog and provision a
-separate token file for each processor::
+Provisioning
+^^^^^^^^^^^^
+
+Run catalog synchronization and token provisioning on a trusted host, and provision a separate
+token file for each processor::
 
     airflow dag-processor-sync-bundles
     airflow dag-processor-token --token-file /run/airflow/processor.jwt --bundle-name dags-folder --rotate
 
-``dag-processor-sync-bundles`` synchronizes every configured bundle and deactivates catalog
-entries for bundles that are no longer configured. On a host that configures only some of the
-deployment's bundles, pass ``--keep-unconfigured-bundles`` so the other bundles' entries stay
-active. It always uses the metadata database, even when ``use_execution_api`` is enabled, and
-exits without starting a processor. It exits with an error naming any configured bundle it could
-not provision, for example because the bundle could not be constructed; processors refuse to start
-without it.
+Catalog synchronization needs database access, and the deployment's Fernet key when it signs
+bundle URLs. Repeat it when bundle configuration changes. It deactivates catalog entries for
+bundles that are no longer configured; on a host that configures only some of the deployment's
+bundles, pass ``--keep-unconfigured-bundles``. It exits with an error naming any configured bundle
+it could not provision, and processors refuse to start without it.
 
-The token command writes the token atomically. A new file is readable only by its owner, and replacing
-an existing file keeps its mode and group, so grant the processor read access once. ACLs are not
-carried over. Keep the provisioner running and mount its directory rather than a single file so
-token replacement stays visible. Each processor process needs its own session. Restarting the
-provisioner with the same token file and bundles keeps that session, so running processors keep
-their Jobs.
+Token provisioning needs the API's JWT signing keys but not the metadata database. The command
+writes the token atomically and keeps an existing file's mode and group, so grant the processor
+read access once. Keep the provisioner running and mount its directory rather than a single file,
+so token replacement stays visible. Each processor process needs its own session.
 
-Configure ``[core] execution_api_server_url`` to reach the API server, and start the
-processor::
+Point the processor at the API server with ``[core] execution_api_server_url`` and start it::
 
     AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API=True \
     AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/processor.jwt \
         airflow dag-processor --bundle-name dags-folder
 
-The processor does not need metadata database credentials, the Fernet key, or API signing
-keys. Remove them from its environment and mounted configuration, and block its database
-network path. Enabling the setting alone does not remove existing credentials or isolate
-code from other secrets on the processor host. Catalog synchronization is a trusted
-deployment operation: repeat it when bundle configuration changes. It loads provider
-classes for bundle URLs; the API server does not construct bundles or access their sources.
-The processor does not use the shared SDK secret cache in this mode, even when
-``[secrets] use_cache`` is enabled, because SDK cache lookups do not include the bundle
-identity that the API uses for authorization.
+The processor does not need metadata database credentials, the Fernet key, or API signing keys.
+Enabling the setting does not remove them: take them out of its environment and mounted
+configuration, and block its database network path. With the standard image, also set
+``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE`` and ``_AIRFLOW_WWW_USER_CREATE``
+unset, so the entrypoint does not check or change the database.
+
+Credentials
+^^^^^^^^^^^
 
 The three credentials have different issuers and permissions:
 
@@ -581,212 +571,69 @@ The three credentials have different issuers and permissions:
   relative file location. It permits parse-time requests, including callback-context reads,
   but cannot manage Jobs or exchange tokens. It cannot outlive its parent Job credential.
 
-Registration retries keep the same registration UUID. A new process uses a new UUID;
-it cannot replace a session's Job while that Job is alive. Ending or replacing the Job
-invalidates its runtime credentials.
+Ending or replacing the Job invalidates its runtime credentials. A request header cannot override
+the parsing token's signed bundle. Connection and Variable access uses the bundle's current team,
+so the API server needs the same ``[dag_processor] dag_bundle_config_list`` as the processor. A
+``dag_parse`` token can also write and delete Variables, as a parsing subprocess can without this
+client. ``Variable.set`` upserts on the key alone, so in multi-team mode a write can overwrite
+another team's Variable with the same key, as it can with task tokens.
 
-The client selects the bundle with ``use_bundle`` and a parsing attempt with ``use_parse``.
-A request header cannot override the parsing token's signed bundle.
-Connection and Variable access uses the bundle's current team. A registered Job's teams come from
-``[dag_processor] dag_bundle_config_list`` on the API server, so it needs the same bundle-to-team
-configuration as the processor. A ``dag_parse`` token can also write and delete Variables, as a
-parsing subprocess can without this client. ``Variable.set`` upserts on the key alone, so in
-multi-team mode a write can overwrite another team's Variable with the same key, as it can with task
-tokens.
+The processor does not use the shared SDK secret cache in this mode, even when
+``[secrets] use_cache`` is enabled, because SDK cache lookups do not include the bundle identity
+that the API uses for authorization.
 
-For each ``dag_parse`` token, the manager chooses the bundle, bundle-relative file location,
-and parsing-attempt UUID.
+Operating the processor
+^^^^^^^^^^^^^^^^^^^^^^^
 
-The manager publishes completed imports through ``POST /jobs/{job_id}/parse-results``
-using its Job credential. Parsing tokens cannot publish. A request contains one file or
-container's serialized Dags, diagnostics, source text (or an explicit unavailable marker),
-and the bundle version captured at dispatch. The API never reads the processor's source
-paths. It checks bundle access, existing Dag ownership and team-scoped plugin classes
-before deserializing results and rechecks ownership on the rows used for persistence.
-A Dag can move between files within its bundle. Recovery from a removed bundle is
-limited to stale legacy rows with neither a relative file location nor a Dag version.
+- Set ``[dag_processor] job_heartbeat_timeout`` above ``[scheduler] job_heartbeat_sec`` plus the
+  longest single bundle operation: constructing all configured bundles at startup; initializing,
+  refreshing, listing or warming the importers of one bundle; or preparing one callback's bundle
+  version. Set it for the scheduler as well as the processor: once a Job goes that long without a
+  heartbeat, the scheduler's next cleanup ends it and releases its claimed work, and a processor
+  that could not reach the API for that long stops.
+- Keep ``[dag_processor] health_check_threshold`` the same for the API server and the processor,
+  and above five times ``[workers] execution_api_timeout`` plus three seconds, with scheduling
+  margin.
+- ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
+  requires a recent API heartbeat. Both read ``[dag_processor] health_check_file`` without
+  querying the database. Processors that share an ``AIRFLOW_HOME`` need distinct health files.
+- A restart request, a replaced Job or a retired registration stops parsing. The deployment's
+  process supervisor must restart the command.
 
-Each request carries an attempt UUID and a dispatch sequence within its Job. A publication
-receipt and the metadata writes commit together. Replaying the latest identical request returns
-the saved receipt; conflicting payloads and superseded sequences are rejected. Publication
-receipts retain one entry per Job and source and are removed with Job cleanup. There is no total
-ordering between different Jobs publishing a source without versioning; an already-accepted
-request's retry does not overwrite another Job's result. Listener side effects are not
-transactional and may repeat after a failed transaction.
+Callbacks are delivered at least once. An acknowledgment confirms delivery, not successful
+execution of user code, so a crash after a callback's side effect can repeat it.
 
-Publication and inventory request bodies are limited to 16 MiB, and the API refuses a
-larger body before reading the rest of it. A rejected publication does not fall back
-to direct database writes, and does not prevent other files from being processed. Transport
-failures and server errors are retried; exhausting those retries preserves the last accepted
-result. When the API refuses a result for its content, or the result is over the limit, the
-processor publishes an import error for the file instead, so the problem is visible. It does the
-same when a parse leaves no result to publish: the parsing process exits without one, exceeds
-``[dag_processor] dag_file_processor_timeout``, or has an Execution API request fail while parsing.
-Dags whose definition path matches an import error from a completed parse are marked stale until
-a later parse publishes them again. The import errors the processor publishes in place of a result
-instead carry ``result_unavailable=True``: their Dags keep scheduling until their last successful
-parse is older than ``[dag_processor] stale_dag_threshold``, configured on the API server.
-Dags missing from an accepted parse are marked stale at once: the
-publication is atomic, so there is no gap between file and Dag parse times to wait out. For a
-container-level error, missing member Dags are marked stale only when their last successful
-parse is older than ``[dag_processor] stale_dag_threshold``, using the server's clock. Invalid ``access_control`` produces an import error with both
-current and supported older FAB releases. Permission backend failures remain retryable
-server errors. Empty imports still publish a receipt and clear the file's earlier import
-errors. A bundle refresh, including one forced by a parse request, waits for that bundle's
-active imports instead of discarding them; only initializing a bundle again invalidates and
-requeues older in-flight results from that manager.
+The API checks bundle access and Dag ownership before accepting a result and never reads the
+processor's source paths. Publication and inventory bodies are limited to 16 MiB. When the API
+refuses a result for its content or size, the processor publishes an import error for the file
+instead.
 
-Inventories report discovered definitions and sources whose discovery failed separately.
-Failed sources preserve their existing definitions and diagnostics, including archive members;
-other sources still undergo deletion reconciliation. Each inventory carries the previously
-observed server revision; conflicting refreshes must
-rediscover before retrying. Imports carry the accepted revision, so an older snapshot cannot
-publish after a changed inventory. Only accepted publications establish missing Dags within
-a file; rejected requests and incomplete discovery do not establish absence. Every
-``[scheduler] parsing_cleanup_interval``, the scheduler marks the Dags of inactive bundles stale,
-removes stale warnings, and ends expired processor Jobs, in bounded batches and in
-both modes.
+Isolated deployment example
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Callback and priority requests remain stored while claimed. A lost claim response or
-acknowledgment can be retried. Claims use increasing sequences per Job and work type; the
-client waits for a claim response before sending the next sequence for that type.
-A processor finishing a ``--num-runs`` run replays unanswered claims without taking new work.
-If it cannot resolve a claim within ``[dag_processor] job_heartbeat_timeout``, the Job fails.
-It gives up, without acknowledging, claims it cannot complete because their bundle failed to
-refresh; they become available again once its Job ends.
-Retrying an empty claim remains empty, even if work arrives
-afterward, and retrying an older claim cannot consume newly requested work. Requests from a
-retired Job become available to another processor. A callback acknowledgment confirms
-delivery, not successful execution of user code. As with other at-least-once delivery, a crash
-after a callback's side effect and before acknowledgment can repeat that side effect. A file's
-callbacks run together in one child process. After preparing each callback's context, the child
-requests permission from the manager immediately before calling user code. The manager
-acknowledges a claim once it has sent that permission or the child confirmed the target was
-absent; a permission it cannot send leaves the callback to be retried. This also applies during
-graceful shutdown. A file that fails to import confirms its targets absent, as when the processor
-reads callbacks from the database, unless an Execution API request failed and could have hidden
-them.
-
-If preparation fails or the child exits before either outcome, the manager retries that callback
-with backoff for up to ``[dag_processor] job_heartbeat_timeout``. Once that deadline expires,
-the claim stays unacknowledged until the Job ends and another processor can reclaim it.
-
-Priority requests are assigned
-to an import started after their requested refresh. Only that import's publication or terminal
-failure acknowledges the request; an older in-flight import cannot consume it. Discovery after
-the requested refresh can also acknowledge a request if it confirms the definition is absent.
-A new request for a file already being imported remains pending for a subsequent import,
-even if the earlier import has not yet been acknowledged.
-
-The manager retains a bounded queue of pending publications. Each loop allows one second for
-publications and one second for acknowledgments. A transient publication failure that will
-be retried ends the publication pass. A transient acknowledgment failure moves that claim to
-the back of the queue, so the processor can acknowledge other work within the same time budget.
-Connecting is limited to a second, but a publication, inventory, work claim or acknowledgment
-waits up to ``[workers] execution_api_timeout`` for its response. The API server
-commits each of them before it responds, so a request that gave up sooner would be sent again
-and take just as long. Retries keep the same payload and identity while
-heartbeats and subprocess supervision continue between attempts. Pending results
-count against parsing capacity. Failed publication attempts throttle reparsing but
-do not advance the timestamps used to detect stale Dags.
-
-The returned ``dag_parse`` token binds these identifiers to the processor's session and
-Job. It authorizes parse-time operations within that bundle and has no Job-management or
-token-exchange access. A bundle header cannot override its signed bundle. The token expires
-no later than the management credential; ending or replacing the Job invalidates it.
-The supervisor caches it for the attempt and attempts renewal at 80% of its lifetime.
-Transient early-renewal failures leave the existing token usable until expiry.
-
-Parse-time requests use ``[workers] execution_api_timeout`` (five seconds by default),
-unless the request specifies a timeout. Required parsing-token exchanges and expired
-Job-token renewals use the same timeout. Each makes one attempt without retry sleeps in
-the manager loop; optional early token renewal caps each HTTP timeout phase at one second.
-
-Heartbeats are sent at most once every ``[scheduler] job_heartbeat_sec``. Besides each loop, the
-processor sends one if it is due before each bundle is initialized, refreshed and listed, before
-each bundle's importers are warmed, and before each callback's bundle is prepared. A check made
-just before a heartbeat is due sends nothing, so the Job can go up to one interval plus the stretch
-that follows without a heartbeat. Transient API failures are retried on the next heartbeat interval.
-Once a Job has gone
-``[dag_processor] job_heartbeat_timeout`` without a recorded heartbeat, the scheduler's next cleanup (every
-``[scheduler] parsing_cleanup_interval``) ends it and releases its claimed work, and a processor
-that could not reach the API for that long stops. Set the timeout above ``job_heartbeat_sec``
-plus the longest stretch between those checks: constructing all configured bundles at startup,
-initializing, refreshing and listing one bundle, warming one bundle's importers, or preparing one
-callback's bundle version. Set it for the scheduler as well as the
-processor: the scheduler's value decides when the Job ends. The processor's local health file
-records when the processor last checked its heartbeat, which liveness reads, and when an API heartbeat
-last succeeded, which readiness also reads, so ``health_check_threshold`` and the probes' failure
-budgets must cover the same time. Likewise, the API server reads
-``[dag_processor] health_check_threshold`` to decide whether a session's previous Job is still
-alive, so keep it the same for the API server and the processor. A restart request, replaced Job, or retired
-registration also stops parsing and terminates its children. The deployment's process
-supervisor must restart the command, which creates a new registration. After a crash,
-registration retries ``job_running`` with backoff for up to the health-check threshold
-plus one heartbeat interval, retaining the same registration ID while waiting for the old
-Job to expire.
-Failed runs attempt to record failure without masking the original error; completion
-failures after a successful run are reported to the caller.
-
-Use ``airflow dag-processor --check-health`` for local liveness and ``--check-ready`` for
-local liveness plus a recent API heartbeat. Both read ``[dag_processor] health_check_file``
-without querying the database. If multiple processors share an ``AIRFLOW_HOME``, configure a distinct
-writable health file for each processor and point its probe at the same file. With the default path,
-a healthy sibling can overwrite the heartbeat of a stalled processor. A paused
-manager fails liveness even while the API remains healthy; a transient API outage affects
-readiness without immediately failing liveness. While the API is slow, each request can wait up
-to ``[workers] execution_api_timeout``. While the manager answers its parsing processes' requests,
-it refreshes the health file once a second has passed, so a slow request is always followed by a
-refresh. One loop also makes up to five requests of its own (a heartbeat, two work claims, a
-publication and an acknowledgment). Publication and acknowledgment each keep sending for up to
-one second, and waiting for parsing processes can take another second without a refresh, so keep
-``health_check_threshold`` above five times that timeout plus three seconds, with additional
-scheduling margin.
-
-Set ``CONNECTION_CHECK_MAX_COUNT=0`` in the processor container too: the standard image
-entrypoint otherwise checks the database before starting the command. Do not set
-``_AIRFLOW_DB_MIGRATE`` or ``_AIRFLOW_WWW_USER_CREATE`` in that container.
-
-Isolated deployment examples
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The following examples run only the processor, alongside an existing trusted deployment.
-Use an image containing processor API support; this feature targets Airflow 3.5.
-Synchronize the bundle catalog and run token provisioning in the trusted deployment as
-described above. Keep the token provisioner running, and mount its directory rather than
-a single file so atomic token replacement remains visible.
-
-Before starting the isolated processor, stop the trusted deployment's processor for the bundles
-being moved. If that processor must continue serving other bundles, restrict it with
-``--bundle-name`` to those other bundles. This prevents conflicting inventory reconciliation
-and keeps Dag code for the moved bundles out of the database-credentialed processor.
-
-For Compose, use the :download:`standalone processor definition <dag-processor-api/docker-compose.yaml>`
-as its own project, rather than merging it with the quick-start file. It has no shared
-``env_file``, server configuration mount, or dependency on a database/migration service.
-It serves ``dags-folder`` from its own ``./dags`` directory. Disable the quick-start deployment's
-``airflow-dag-processor`` service unless it is restricted to other bundles: processors that
-reconcile different file sets for the same bundle mark each other's missing Dags stale.
-Create its ``tokens``, ``dags``, and ``logs`` directories with permissions for the configured
-container user; provision ``tokens/processor.jwt``. Set ``AIRFLOW_IMAGE_NAME`` to the image
-with API support. Create an internal network and attach only the API server and processor::
+The :download:`standalone processor definition <dag-processor-api/docker-compose.yaml>` runs only
+the processor next to an existing trusted deployment, serving ``dags-folder`` from its own
+``./dags`` directory. Run it as its own Compose project, not merged with the quick-start file.
+Stop the trusted deployment's processor for the bundles being moved, or restrict it with
+``--bundle-name`` to the others: processors that reconcile different file sets for the same bundle
+mark each other's missing Dags stale. Provision ``tokens/processor.jwt``, set
+``AIRFLOW_IMAGE_NAME`` to an image with processor API support, and attach only the API server and
+the processor to an internal network::
 
     docker network create --internal dag-processor-api
     docker network connect --alias airflow-apiserver dag-processor-api <api-server-container>
     docker compose -p dag-processor-api -f docker-compose.yaml up -d
 
-The API server keeps its existing database network. The processor joins only
-``dag-processor-api``. Verify readiness with ``docker compose -p dag-processor-api
--f docker-compose.yaml exec dag-processor airflow dag-processor --check-ready``.
-The examples do not grant provider credentials through environment variables; bundle
-Connection lookups use the API. Review any image customizations, added mounts, or environment
-settings for server credentials before deployment.
+Verify readiness with ``docker compose -p dag-processor-api -f docker-compose.yaml exec
+dag-processor airflow dag-processor --check-ready``.
 
-The token carries file and attempt identity, but the API does not currently use them
-for access checks or request attribution. Connection and Variable permissions remain
-bundle/team based. Archives retain one file identity under the current processor model.
-This exchange does not isolate hostile code from credentials accessible on the processor
-host. The process and deployment limitations described above still apply.
+Limitations
+^^^^^^^^^^^
+
+The token carries file and attempt identity, but the API does not currently use them for access
+checks or request attribution. Connection and Variable permissions remain bundle and team based.
+This exchange does not isolate hostile code from credentials accessible on the processor host;
+the process and deployment limitations described above still apply.
 
 
 Workload Isolation and Current Limitations

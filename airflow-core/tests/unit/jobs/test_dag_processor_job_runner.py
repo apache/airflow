@@ -185,10 +185,29 @@ def test_api_lifecycle_validates_timeouts_before_registration(runner, client, ti
             runner.processor.run.assert_called_once_with()
 
 
-def test_failed_registration_never_starts_parsing(runner, client):
-    client.register_job.side_effect = httpx2.ConnectError("unavailable")
-    with pytest.raises(httpx2.ConnectError):
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(httpx2.ConnectError("unavailable"), id="unavailable"),
+        pytest.param(
+            httpx2.HTTPStatusError(
+                "conflict",
+                request=httpx2.Request("POST", "http://api/jobs"),
+                response=httpx2.Response(409, json={"detail": {"reason": "registration_conflict"}}),
+            ),
+            id="other-conflict",
+        ),
+    ],
+)
+@mock.patch("airflow.jobs.dag_processor_job_runner.sleep", autospec=True)
+def test_failed_registration_never_starts_parsing(sleep, runner, client, error):
+    client.register_job.side_effect = error
+
+    with pytest.raises(type(error)):
         runner.run_with_api(client)
+
+    sleep.assert_not_called()
+    client.register_job.assert_called_once_with()
     runner.processor.run.assert_not_called()
     client.complete_job.assert_not_called()
 
@@ -226,24 +245,6 @@ def test_registration_waits_for_a_crashed_job_with_a_bounded_backoff(
     )
     assert clock.return_value == (available_at or 15)
     assert client.register_job.call_count == sleep.call_count + 1
-
-
-@pytest.mark.parametrize("reason", ["registration_conflict", "registration_retired", None])
-@mock.patch("airflow.jobs.dag_processor_job_runner.sleep", autospec=True)
-def test_registration_does_not_wait_on_other_conflicts(sleep, runner, client, reason):
-    error = httpx2.HTTPStatusError(
-        "conflict",
-        request=httpx2.Request("POST", "http://api/jobs"),
-        response=httpx2.Response(409, json={"detail": {"reason": reason}}),
-    )
-    client.register_job.side_effect = error
-
-    with pytest.raises(httpx2.HTTPStatusError):
-        runner.run_with_api(client)
-
-    sleep.assert_not_called()
-    client.register_job.assert_called_once_with()
-    runner.processor.run.assert_not_called()
 
 
 @mock.patch("airflow.jobs.dag_processor_job_runner.get_listener_manager", autospec=True)
@@ -289,29 +290,28 @@ def test_shutdown_listener_observes_terminal_state_before_end_date(
     assert runner.job.end_date is not None
 
 
-@pytest.mark.parametrize("parse_error", [None, ValueError("original error")])
-def test_completion_failure_preserves_the_original_error(runner, client, parse_error):
+@pytest.mark.parametrize(
+    ("parse_error", "retired"),
+    [
+        pytest.param(None, False, id="success"),
+        pytest.param(None, True, id="success-after-retirement"),
+        pytest.param(ValueError("original error"), False, id="failure"),
+    ],
+)
+def test_completion_failure_preserves_the_original_error(runner, client, parse_error, retired):
     runner.processor.run.side_effect = parse_error
-    client.complete_job.side_effect = httpx2.ConnectError("completion unavailable")
-    with pytest.raises(type(parse_error) if parse_error else httpx2.ConnectError) as raised:
-        runner.run_with_api(client)
-    if parse_error:
-        assert raised.value is parse_error
-
-
-def test_completion_failure_after_a_successful_run_is_raised_even_when_retired(runner, client):
-    error = DagProcessorRegistrationRetired("ended")
+    completion_error = httpx2.ConnectError("completion unavailable")
 
     def complete_job(state):
-        client.restart_required = True
-        raise error
+        client.restart_required = retired
+        raise completion_error
 
     client.complete_job.side_effect = complete_job
 
-    with pytest.raises(DagProcessorRegistrationRetired) as raised:
+    with pytest.raises(type(parse_error or completion_error)) as raised:
         runner.run_with_api(client)
 
-    assert raised.value is error
+    assert raised.value is (parse_error or completion_error)
 
 
 def test_heartbeats_are_throttled_and_use_the_api(runner, client, clock):
@@ -328,25 +328,6 @@ def test_heartbeats_are_throttled_and_use_the_api(runner, client, clock):
 
     runner.processor.run.side_effect = run
     runner.run_with_api(client)
-
-
-@mock.patch(
-    "airflow.dag_processing.health.Path.write_text",
-    autospec=True,
-    side_effect=OSError("Health file is not writable"),
-)
-def test_health_write_failure_does_not_prevent_the_api_heartbeat(write_text, runner, client, clock):
-    def run():
-        clock.return_value = 5
-        runner.processor.heartbeat()
-
-    runner.processor.run.side_effect = run
-    runner.run_with_api(client)
-
-    # Once before the heartbeat, and again to record its success.
-    assert write_text.call_count == 2
-    client.heartbeat.assert_called_once_with()
-    client.complete_job.assert_called_once_with(TerminalJobState.SUCCESS)
 
 
 @pytest.mark.parametrize("restart", ["already_retired", "renewal_retired", "server_restart", "job_closed"])

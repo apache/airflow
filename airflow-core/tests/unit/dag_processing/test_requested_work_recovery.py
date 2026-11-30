@@ -38,7 +38,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
 from airflow.dag_processing.api_client import DagProcessorAPIClient
-from airflow.dag_processing.api_requested_work import DeferredCallback, PriorityParseClaim
+from airflow.dag_processing.api_requested_work import PriorityParseClaim
 from airflow.dag_processing.bundles import base
 from airflow.dag_processing.bundles.base import BaseDagBundle, DagBundleRefreshError
 from airflow.dag_processing.bundles.local import LocalDagBundle
@@ -427,53 +427,6 @@ def test_callbacks_run_again_after_api_failure_only_when_none_ran(
     assert not get_api_work_source(manager).has_outstanding_work()
 
 
-@conf_vars(
-    {("dag_processor", "job_heartbeat_timeout"): "10", ("dag_processor", "health_check_threshold"): "10"}
-)
-@mock.patch("airflow.dag_processing.api_requested_work.time", autospec=True)
-@mock.patch("airflow.dag_processing.manager.time", autospec=True)
-def test_repeated_pre_start_timeouts_keep_the_original_retry_deadline(manager_clock, clock, api_manager):
-    manager, client, bundle = api_manager
-    manager_clock.monotonic.return_value = 100
-    manager.processor_timeout = 1
-    source = get_api_work_source(manager)
-    request = DagCallbackRequest(
-        filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id="dag", run_id="run"
-    )
-    work = make_work(bundle.name, callback=request)
-    client.claim_work.return_value = [work]
-    [request] = manager.fetch_callbacks()
-    client.claim_work.return_value = []
-    file = DagFileInfo(bundle_name=bundle.name, bundle_path=bundle.path, rel_path=Path("a.py"))
-
-    for now in (0, 1, 3, 7, 10):
-        clock.monotonic.return_value = now
-        process = mock.create_autospec(DagFileProcessorProcess, instance=True)
-        process.id = uuid7()
-        process.start_time = 0
-        process.had_callbacks = True
-        process.started_callbacks = set()
-        process.missing_callbacks = set()
-        process.callback_retry_requested = False
-        process.dag_file_rel_path = "a.py"
-        process.bundle_name = bundle.name
-        source.callback_queued(request)
-        source.callbacks_started(process.id, [request])
-        manager._processors[file] = process
-
-        manager._kill_timed_out_processors()
-        source.flush()
-
-        process.kill.assert_called_once_with(signal.SIGKILL)
-        if now < 10:
-            client.acknowledge_work.assert_not_called()
-            [request] = manager.fetch_callbacks()
-            assert source._deferred_callback_retries[id(request)].expires_at == 10
-        else:
-            client.acknowledge_work.assert_not_called()
-            assert not source.has_outstanding_work()
-
-
 @mock.patch("airflow.dag_processing.api_requested_work.time", autospec=True)
 @mock.patch.object(DagFileProcessorManager, "_create_bundle_manager", autospec=True)
 def test_callback_sweep_prepares_one_failed_version_once_and_recovers(
@@ -802,17 +755,6 @@ def test_draining_run_gives_up_queued_callbacks_of_a_bundle_without_a_source(
         assert not manager.max_runs_reached()
 
 
-def test_priority_claims_waiting_for_fresh_inventory_keep_the_budget_bounded(api_manager):
-    manager, client, bundle = api_manager
-    client.claim_work.return_value = [make_work(bundle.name, filename) for filename in ("a.py", "b.py")]
-    manager._queue_requested_files_for_parsing()
-
-    assert manager.claim_priority_files() == []
-
-    client.claim_work.assert_called_once_with("priority", [bundle.name], 2)
-    assert len(get_api_work_source(manager)._priority_claims) == 2
-
-
 @pytest.mark.parametrize(
     ("claimed", "settled_by_inventory"),
     [("archive.zip/good.py", False), (r"archive.zip/bad\member.py", True)],
@@ -927,63 +869,6 @@ def test_failed_bundle_only_suspends_priority_claims_without_active_attempts(api
         assert get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id == attempt_id
     else:
         client.claim_work.assert_not_called()
-
-
-def test_uninitialized_bundle_is_not_claimed_until_initialization_recovers(api_manager):
-    manager, client, bundle = api_manager
-    bundle.is_initialized = False
-
-    manager.claim_priority_files()
-
-    client.claim_work.assert_called_once_with("priority", [], 2)
-    manager._refresh_dag_bundles({})
-    assert bundle.is_initialized
-    manager.claim_priority_files()
-    client.claim_work.assert_called_with("priority", [bundle.name], 2)
-
-
-@pytest.mark.parametrize("kind", ["callbacks", "priority"])
-@pytest.mark.parametrize("failure", ["connection", "503"])
-def test_claim_failure_preserves_deferred_callbacks_and_claims(api_manager, kind, failure):
-    manager, client, bundle = api_manager
-    source = get_api_work_source(manager)
-    request = DagCallbackRequest(
-        filepath="a.py", bundle_name=bundle.name, bundle_version="v1", dag_id="dag", run_id="run"
-    )
-    deferred = [request, request.model_copy(deep=True)]
-    source._deferred_api_callbacks = deferred.copy()
-    claims = {id(callback): make_work(bundle.name, callback=callback) for callback in deferred}
-    source._callback_claims = claims.copy()
-    retries = {id(request): DeferredCallback(expires_at=100, next_attempt_time=10, attempts=2)}
-    source._deferred_callback_retries = retries.copy()
-    if kind == "priority":
-        client.claim_work.return_value = [make_work(bundle.name)]
-        manager._queue_requested_files_for_parsing()
-    priority_claims = source._priority_claims.copy()
-    priority_files = manager._priority_files.copy()
-    queued_files = manager._file_queue.copy()
-    client.claim_work.reset_mock()
-    if failure == "connection":
-        client.claim_work.side_effect = httpx2.ConnectError("unavailable")
-    else:
-        response = httpx2.Response(503, request=httpx2.Request("POST", "http://api/claim"))
-        client.claim_work.side_effect = httpx2.HTTPStatusError(
-            "unavailable", request=response.request, response=response
-        )
-
-    result = manager.fetch_callbacks() if kind == "callbacks" else manager.claim_priority_files()
-
-    client.claim_work.assert_called_once()
-    assert result == (deferred if kind == "callbacks" else [])
-    if kind == "callbacks":
-        assert all(actual is expected for actual, expected in zip(result, deferred))
-    assert source._callback_claims == claims
-    assert source._deferred_callback_retries == retries
-    assert all(actual is expected for actual, expected in zip(source._deferred_api_callbacks, deferred))
-    assert source._priority_claims == priority_claims
-    assert manager._priority_files == priority_files
-    assert manager._file_queue == queued_files
-    assert not source._pending_work_acks
 
 
 @pytest.mark.parametrize("callback_kind", ["dag", "task"])

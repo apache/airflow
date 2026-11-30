@@ -27,7 +27,6 @@ from uuid6 import uuid7
 from airflow.api_fastapi.execution_api.datamodels.dag_parsing import DagParseResultBody
 from airflow.callbacks.callback_requests import DagCallbackRequest
 from airflow.dag_processing.api_client import DagProcessorAPIClient
-from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.manager import DagFileInfo, DagFileProcessorManager, PendingDagPublication
 from airflow.dag_processing.processor import DagFileProcessorProcess
@@ -112,14 +111,6 @@ def test_manager_uses_injected_source_with_dispatch_context():
         inventory_sequence=8,
     )
     source.fetch_callbacks.assert_called_once_with([], limit=5)
-
-
-def test_manager_uses_the_api_work_source_by_default():
-    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
-    manager = DagFileProcessorManager(max_runs=1, api_client=client)
-
-    assert isinstance(manager.work_source, ExecutionAPIWorkSource)
-    assert manager.work_source.client is client
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

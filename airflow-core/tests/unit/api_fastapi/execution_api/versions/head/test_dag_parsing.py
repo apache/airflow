@@ -1726,6 +1726,7 @@ def test_requested_work_claim_survives_response_loss_and_ack_replay(client, sess
     assert first.status_code == 200, first.json()
     assert len(first.json()) == 1
     assert client.post(f"{base}/claim", json=claim).json() == first.json()
+    assert client.post(f"{base}/claim", json={**claim, "replay_only": True}).json() == first.json()
     assert (
         client.post(f"{base}/claim", json={**claim, "claim_id": str(uuid7()), "claim_sequence": 2}).json()
         == []
@@ -1993,20 +1994,6 @@ def test_drain_replay_before_original_claim_leaves_queued_work_unclaimed(
     assert queued.processor_job_id is None
     fresh = client.post(url, json={**original, "claim_id": str(uuid7()), "claim_sequence": 3})
     assert [item["id"] for item in fresh.json()] == [str(queued.id)]
-
-
-@pytest.mark.parametrize("kind", ["callbacks", "priority"])
-def test_drain_replay_after_original_claim_returns_its_work(client, job, create_requested_work, kind):
-    queued = create_requested_work(kind)
-    url = f"/execution/jobs/{job.id}/requested-work/{kind}/claim"
-    original = {"claim_id": str(uuid7()), "claim_sequence": 1, "bundle_names": ["bundle"]}
-
-    claimed = client.post(url, json=original)
-    replayed = client.post(url, json={**original, "replay_only": True})
-
-    assert [item["id"] for item in claimed.json()] == [str(queued.id)]
-    assert replayed.status_code == 200, replayed.json()
-    assert replayed.json() == claimed.json()
 
 
 @pytest.mark.parametrize("kind", ["callbacks", "priority"])

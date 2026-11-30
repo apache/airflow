@@ -361,19 +361,26 @@ def test_verbose_logging_in_both_modes(
         root_logger.setLevel(original_level)
 
 
-@pytest.mark.parametrize("api_mode", [False, True])
+@pytest.mark.parametrize(
+    ("api_mode", "flags", "deactivate_missing"),
+    [
+        (False, [], True),
+        (True, [], True),
+        (False, ["--keep-unconfigured-bundles"], False),
+    ],
+)
 @mock.patch.object(
     dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
 )
 @mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
 @mock.patch.object(DagProcessorJobRunner, "_execute", autospec=True)
 def test_catalog_command_uses_database_without_starting_a_processor(
-    execute, sync, configured_names, api_mode
+    execute, sync, configured_names, api_mode, flags, deactivate_missing
 ):
-    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles"])
+    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles", *flags])
     with conf_vars({("dag_processor", "use_execution_api"): str(api_mode)}):
         args.func(args)
-    sync.assert_called_once()
+    sync.assert_called_once_with(mock.ANY, deactivate_missing=deactivate_missing)
     assert sync.call_args.args[0].api_client is None
     execute.assert_not_called()
 
@@ -397,21 +404,6 @@ def test_action_log_keeps_the_command_name(
     args = cli_parser.get_parser().parse_args([command])
     args.func(args)
     assert on_pre_execution.call_args.kwargs["sub_command"] == expected_event
-
-
-@pytest.mark.parametrize(
-    ("flags", "deactivate_missing"), [([], True), (["--keep-unconfigured-bundles"], False)]
-)
-@mock.patch.object(
-    dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
-)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
-def test_catalog_provisioning_keeps_unconfigured_bundles_only_when_asked(
-    sync, configured_names, flags, deactivate_missing
-):
-    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles", *flags])
-    args.func(args)
-    sync.assert_called_once_with(mock.ANY, deactivate_missing=deactivate_missing)
 
 
 @pytest.mark.parametrize("api_mode", [False, True])

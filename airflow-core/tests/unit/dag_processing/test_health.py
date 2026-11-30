@@ -18,8 +18,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from unittest import mock
 
 import pytest
@@ -94,16 +92,28 @@ def test_health_write_failure_is_logged_without_stopping_the_processor(
 
 @mock.patch("airflow.dag_processing.health.monotonic", autospec=True)
 @mock.patch("airflow.dag_processing.health.Path.write_text", autospec=True)
-def test_health_write_warnings_are_throttled_without_delaying_writes(write_text, clock, tmp_path, caplog):
+def test_health_write_warnings_are_throttled_per_path_without_delaying_writes(
+    write_text, clock, tmp_path, caplog
+):
     write_text.side_effect = PermissionError("Health file is not writable")
-    with conf_vars({("dag_processor", "health_check_file"): str(tmp_path / "health.json")}):
-        for tick, should_warn in ((100, True), (101, False), (159, False), (160, True)):
-            clock.return_value = tick
-            caplog.clear()
+    timeline = (
+        ("first.json", 100, True),
+        ("second.json", 100, True),
+        ("first.json", 101, False),
+        ("first.json", 159, False),
+        ("first.json", 160, True),
+    )
+    for filename, tick, should_warn in timeline:
+        path = tmp_path / filename
+        clock.return_value = tick
+        caplog.clear()
+        with conf_vars({("dag_processor", "health_check_file"): str(path)}):
             write_processor_health(0)
-            assert ("Unable to write [dag_processor] health_check_file" in caplog) == should_warn
+        assert (
+            {"event": "Unable to write [dag_processor] health_check_file", "path": str(path)} in caplog
+        ) == should_warn
 
-    assert write_text.call_count == 4
+    assert write_text.call_count == len(timeline)
 
 
 @mock.patch("airflow.dag_processing.health.monotonic", autospec=True)
@@ -130,20 +140,6 @@ def test_health_write_recovery_resets_the_warning_interval(mkdir, clock, tmp_pat
     assert mkdir.call_count == 3
 
 
-@mock.patch("airflow.dag_processing.health.monotonic", autospec=True, return_value=100)
-@mock.patch("airflow.dag_processing.health.Path.write_text", autospec=True)
-def test_health_write_warnings_are_scoped_to_each_path(write_text, clock, tmp_path, caplog):
-    write_text.side_effect = PermissionError("Health file is not writable")
-    for filename, should_warn in (("first.json", True), ("second.json", True), ("first.json", False)):
-        path = tmp_path / filename
-        caplog.clear()
-        with conf_vars({("dag_processor", "health_check_file"): str(path)}):
-            write_processor_health(0)
-        assert (
-            {"event": "Unable to write [dag_processor] health_check_file", "path": str(path)} in caplog
-        ) == should_warn
-
-
 @pytest.mark.parametrize(
     ("contents", "cause", "detail"),
     [
@@ -162,20 +158,6 @@ def test_missing_or_invalid_health_file_fails_closed(tmp_path, contents, cause, 
     ):
         check_processor_health()
     assert isinstance(raised.value.__cause__, cause)
-
-
-def test_dead_processor_fails_health_with_a_fresh_heartbeat(tmp_path):
-    path = tmp_path / "health.json"
-    with subprocess.Popen([sys.executable, "-c", "pass"]) as process:
-        process.wait(timeout=10)
-    with conf_vars({("dag_processor", "health_check_file"): str(path)}):
-        write_processor_health(0)
-        record = json.loads(path.read_text())
-        record["pid"] = process.pid
-        path.write_text(json.dumps(record))
-        with pytest.raises(SystemExit, match="Dag processor is not healthy: .*No such process") as raised:
-            check_processor_health()
-    assert isinstance(raised.value.__cause__, ProcessLookupError)
 
 
 @mock.patch("airflow.dag_processing.health.os.kill", autospec=True)

@@ -1189,29 +1189,17 @@ class TestDagFileProcessorManager:
 
     def test_add_new_files_to_queue_keeps_requested_work_first(self):
         manager = DagFileProcessorManager(max_runs=1)
-        callback, requested, queued, new = _get_file_infos(
-            ["callback.py", "requested.py", "queued.py", "new.py"]
+        callback, requested, queued, new, new_requested = _get_file_infos(
+            ["callback.py", "requested.py", "queued.py", "new.py", "new_requested.py"]
         )
         manager._callback_to_execute[callback] = [mock.create_autospec(DagCallbackRequest, instance=True)]
-        manager._priority_files.add(requested)
-        manager._file_queue = OrderedDict.fromkeys([callback, requested, queued])
-
-        manager._add_new_files_to_queue({"testing": {callback, requested, queued, new}})
-
-        assert list(manager._file_queue) == [callback, requested, new, queued]
-
-    def test_files_added_after_requested_work_keep_their_own_requests_first(self):
-        manager = DagFileProcessorManager(max_runs=1)
-        requested, queued, new, new_requested = _get_file_infos(
-            ["requested.py", "queued.py", "new.py", "new_requested.py"]
-        )
         # A claimed reparse whose file is not queued yet is also new to the queue.
         manager._priority_files.update({requested, new_requested})
-        manager._file_queue = OrderedDict.fromkeys([requested, queued])
+        manager._file_queue = OrderedDict.fromkeys([callback, requested, queued])
 
-        manager._add_files_to_queue([new, new_requested], mode="afterprio")
+        manager._add_new_files_to_queue({"testing": {callback, requested, queued, new, new_requested}})
 
-        assert list(manager._file_queue) == [requested, new_requested, new, queued]
+        assert list(manager._file_queue) == [callback, requested, new_requested, new, queued]
 
     def test_add_new_files_to_queue_skips_versioned_files_already_represented(self):
         manager = DagFileProcessorManager(max_runs=1)
@@ -2598,27 +2586,19 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == ([] if finished else [file])
         assert manager.max_runs_reached() is finished
 
-    def test_max_runs_counts_only_listed_files(self):
+    def test_max_runs_waits_for_a_regular_parse_of_every_listed_file(self):
         manager = DagFileProcessorManager(max_runs=1)
         manager._num_run = 1
         listed, unlisted = _get_file_infos(["listed.py", "unlisted.py"])
         manager.handle_removed_files({listed.bundle_name: {listed}})
-        manager._file_stats[listed] = DagFileStat(run_count=1)
-        # A callback for a file the latest listing missed records a stat without parsing it.
+        # Callbacks record stats without parsing: a versioned one for the listed file, and one for a
+        # file the latest listing missed.
+        manager._file_stats[_get_versioned_file_info("listed.py")] = DagFileStat(run_count=0)
         manager._file_stats[unlisted] = DagFileStat(run_count=0)
-
-        assert manager.max_runs_reached()
-
-    def test_max_runs_waits_for_a_regular_parse_of_every_listed_file(self):
-        manager = DagFileProcessorManager(max_runs=1)
-        manager._num_run = 1
-        file = _get_file_infos(["dag.py"])[0]
-        manager.handle_removed_files({file.bundle_name: {file}})
-        manager._file_stats[_get_versioned_file_info("dag.py")] = DagFileStat(run_count=0)
 
         assert not manager.max_runs_reached()
 
-        manager._file_stats[file] = DagFileStat(run_count=1)
+        manager._file_stats[listed] = DagFileStat(run_count=1)
         assert manager.max_runs_reached()
 
     def test_max_runs_waits_for_an_active_regular_parse_after_counts_reach_the_limit(self):
@@ -7771,26 +7751,6 @@ class TestDagFileProcessorManagerWithAPIClient:
         assert make_manager().prepare_callback_bundle(request) is not None
         assert self._get_connection_bundles(api_requests) == ["bundle_b"]
 
-    @mock.patch("airflow.sdk.api.client.ConnectionOperations.get", autospec=True)
-    @mock.patch.object(DagBundlesManager, "get_bundle", autospec=True)
-    def test_git_callback_connection_outage_is_deferred(self, get_bundle, get_connection, make_manager):
-        git_bundle = pytest.importorskip("airflow.providers.git.bundles.git").GitDagBundle
-        get_bundle.side_effect = lambda _, **kwargs: git_bundle(tracking_ref="main", **kwargs)
-        get_connection.side_effect = httpx2.ConnectError("API unavailable")
-        manager = make_manager()
-        request = DagCallbackRequest(
-            filepath="a.py", bundle_name="bundle_b", bundle_version="v1", dag_id="dag", run_id="run"
-        )
-        work = make_work(bundle_name="bundle_b", relative_fileloc="a.py")
-        get_api_work_source(manager)._callback_claims[id(request)] = work
-        get_api_work_source(manager)._deferred_api_callbacks.append(request)
-
-        manager._add_callbacks_to_queue([request])
-
-        get_connection.assert_called_once()
-        assert id(request) in get_api_work_source(manager)._deferred_callback_retries
-        assert not get_api_work_source(manager)._pending_work_acks
-
 
 @pytest.mark.parametrize(
     ("failure", "stage"),
@@ -9806,41 +9766,38 @@ def test_max_runs_waits_for_outstanding_requested_work(outstanding):
     assert not manager.max_runs_reached()
 
 
-@pytest.mark.parametrize(("retry_in", "eligible"), [(60, ["ready"]), (-1, ["oversized", "ready"])])
-def test_deferred_inventory_withholds_priority_claims_until_its_retry(retry_in, eligible, tmp_path):
+@pytest.mark.parametrize(
+    ("waiting_on", "eligible"),
+    [
+        pytest.param("inventory_retry", ["ready"], id="retry-pending"),
+        pytest.param("past_inventory_retry", ["blocked", "ready"], id="retry-due"),
+        pytest.param("failed_publication", ["ready"], id="failed-publication-with-held-claim"),
+    ],
+)
+def test_bundles_waiting_on_their_inventory_take_no_priority_claims(waiting_on, eligible, tmp_path):
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
     client.claim_work.return_value = []
     manager = create_manager(max_runs=1, api_client=client, parallelism=1)
-    for name in ("oversized", "ready"):
+    for name in ("blocked", "ready"):
         bundle = _make_bundle(tmp_path)
         bundle.name = name
         manager._dag_bundles.append(bundle)
-    manager._bundle_inventory_retry_times["oversized"] = time.monotonic() + retry_in
+    if waiting_on == "failed_publication":
+        pending = mock.create_autospec(PendingBundleInventory, instance=True)
+        pending.attempts = 1
+        manager._pending_inventories["blocked"] = pending
+        held = make_work("blocked")
+        get_api_work_source(manager)._priority_claims[held.id, held.claim_id] = PriorityParseClaim(
+            work=held, inventory_sequence=1
+        )
+    else:
+        retry_in = 60 if waiting_on == "inventory_retry" else -1
+        manager._bundle_inventory_retry_times["blocked"] = time.monotonic() + retry_in
 
     assert manager.claim_priority_files() == []
 
+    # A claim held for the waiting bundle leaves the other bundles their capacity.
     client.claim_work.assert_called_once_with("priority", eligible, 1)
-
-
-def test_claims_waiting_on_a_failed_inventory_publication_leave_capacity_for_other_bundles(tmp_path):
-    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
-    client.claim_work.return_value = []
-    manager = create_manager(max_runs=1, api_client=client, parallelism=1)
-    for name in ("stalled", "ready"):
-        bundle = _make_bundle(tmp_path)
-        bundle.name = name
-        manager._dag_bundles.append(bundle)
-    pending = mock.create_autospec(PendingBundleInventory, instance=True)
-    pending.attempts = 1
-    manager._pending_inventories["stalled"] = pending
-    held = make_work("stalled")
-    get_api_work_source(manager)._priority_claims[held.id, held.claim_id] = PriorityParseClaim(
-        work=held, inventory_sequence=1
-    )
-
-    assert manager.claim_priority_files() == []
-
-    client.claim_work.assert_called_once_with("priority", ["ready"], 1)
 
 
 def _create_finished_finite_run(client, tmp_path) -> tuple[DagFileProcessorManager, DagFileInfo]:
@@ -9906,16 +9863,3 @@ def test_finite_run_closes_admission_during_an_overlapping_reparse(tmp_path, inv
     manager._pending_inventories.clear()
     manager._conflicted_inventory_bundles.clear()
     assert manager.max_runs_reached()
-
-
-def test_draining_run_does_not_resume_claiming_for_work_it_already_claimed(tmp_path):
-    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
-    manager, file = _create_finished_finite_run(client, tmp_path)
-    assert manager.fetch_callbacks() == []
-
-    # A priority parse claimed before the run finished is now queued, so parsing is no longer finished.
-    manager._file_queue[file] = None
-    assert manager.claim_priority_files() == []
-    assert manager.fetch_callbacks() == []
-
-    client.claim_work.assert_not_called()

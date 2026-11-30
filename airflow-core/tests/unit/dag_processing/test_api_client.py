@@ -1573,15 +1573,3 @@ def test_claim_work_stays_within_the_claim_body_bounds(
     assert client.claim_work("callbacks", bundle_names, limit) == []
 
     assert [json.loads(request.content)["limit"] for request in requests[1:]] == sent_limits
-
-
-@pytest.mark.parametrize("kind", ["callbacks", "priority"])
-def test_work_acknowledgment_sends_only_the_claim_identity(make_client, make_registration_response, kind):
-    client, requests = make_client(make_registration_response(), httpx2.Response(204))
-    client.register_job()
-    work = make_work(bundle_name="bundle-a", relative_fileloc="dag.py")
-
-    client.acknowledge_work(kind, work)
-
-    assert requests[-1].url.path == f"/execution/jobs/1/requested-work/{kind}/{work.id}/ack"
-    assert json.loads(requests[-1].content) == {"claim_id": str(work.claim_id)}

@@ -2938,7 +2938,7 @@ class TestDagFileProcessorProcess:
         )
 
     @patch.object(supervisor.WatchedSubprocess, "_handle_request", autospec=True)
-    def test_standalone_dag_bag_requests_do_not_load_the_api_client(self, handle_request, proc, monkeypatch):
+    def test_default_mode_requests_do_not_load_the_api_client(self, handle_request, proc, monkeypatch):
         monkeypatch.setitem(sys.modules, "airflow.dag_processing.api_client", None)
         msg = GetVariable(key="my_key")
 

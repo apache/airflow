@@ -26,7 +26,7 @@ from uuid6 import uuid7
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance, TIRunContext
 from airflow.callbacks.callback_requests import DagCallbackRequest, EmailRequest, TaskCallbackRequest
 from airflow.dag_processing.api_client import DagProcessorAPIClient
-from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
+from airflow.dag_processing.api_requested_work import DeferredCallback, ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.local import LocalDagBundle
 
 from tests_common.test_utils.config import conf_vars
@@ -513,6 +513,22 @@ def test_claim_failure_retains_outstanding_work(api_source, caplog, kind, failur
     source, client, bundle = api_source
     if kind == "callbacks":
         request, _ = _claim_callback(source, client, bundle)
+        client.claim_work.return_value = [
+            make_work(
+                bundle.name,
+                callback=DagCallbackRequest(
+                    filepath="b.py",
+                    bundle_name=bundle.name,
+                    bundle_version=None,
+                    dag_id="test",
+                    run_id="retry",
+                ),
+            )
+        ]
+        _, retrying = source.fetch_callbacks([bundle], limit=2)
+        source._deferred_callback_retries[id(retrying)] = DeferredCallback(
+            expires_at=100, attempts=2, next_attempt_time=10
+        )
     else:
         client.claim_work.return_value = [make_work(bundle.name)]
         file = _claim_priority(source, bundle)[0]
@@ -520,8 +536,12 @@ def test_claim_failure_retains_outstanding_work(api_source, caplog, kind, failur
     client.claim_work.side_effect = failure
 
     if kind == "callbacks":
-        assert source.fetch_callbacks([bundle], limit=2) == [request]
+        held = source.fetch_callbacks([bundle], limit=2)
+        assert [id(callback) for callback in held] == [id(request), id(retrying)]
         assert source.has_callback_claim(request)
+        assert source._deferred_callback_retries == {
+            id(retrying): DeferredCallback(expires_at=100, attempts=2, next_attempt_time=10)
+        }
     else:
         assert _claim_priority(source, bundle) == []
         assert source.has_priority_request(file)
