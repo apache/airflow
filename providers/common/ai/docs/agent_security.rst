@@ -152,7 +152,8 @@ No single layer is sufficient on its own. They work together.
        :ref:`allowed-columns-enforcement`.
      - Fail-closed, but only as exact as the SQL parser. Not a security boundary -- the
        database's column privileges or masking policies are. Table comments and database
-       error text are not filtered.
+       error text are not filtered. Column lists are read once per toolset, so recreate it
+       after a schema change.
    * - **SQLToolset: max_rows / max_result_bytes**
      - Bounds a query result by rows (default 50) and by serialized size
        (default 64 KiB), preventing the agent from pulling entire tables into
@@ -273,17 +274,23 @@ through an alias.
 Whatever cannot be resolved to a table is rejected rather than allowed: ``SELECT *`` on a
 restricted table, an ambiguous bare column, a quoted column identifier, a ``NATURAL JOIN``,
 a whole-row reference, and ``DESCRIBE`` or a write that reaches a restricted table. The
-rejection reads the same whether a column is denied or does not exist, on every dialect. An
-output alias used anywhere but a bare ``ORDER BY`` is refused when a restricted table is in
-scope, because the database may read it as a column; write the expression or its position
-(a bare ``ORDER BY`` name passes only on dialects verified to read it as the output column,
-see :ref:`sql-toolset-allowed-columns`). A ``*`` in a query over a
+rejection reads the same whether a column is denied or does not exist, in the positions,
+nested queries and dialects listed in :ref:`sql-toolset-allowed-columns`. In a query that reaches a
+restricted table, an output alias used anywhere but a bare ``ORDER BY`` is refused, at any
+depth, including inside a derived table, a CTE or a ``LATERAL`` subquery, because the
+database may read it as a column; write the expression or its position, which passes on
+every dialect (a bare ``ORDER BY`` name passes only on dialects verified to read it as the
+output column, and after a set operation, where it can only name a result column). A bare
+column name is refused when a restricted table it could be read from does not allow it, even
+if another table has that column; qualify it. A ``*`` in a query over a
 restricted table is refused wherever it sits, apart from ``COUNT(*)``, and so is a
 DuckDB ``COLUMNS(...)`` expression.
 
 Like ``allowed_tables``, this is an application-level guardrail and not a boundary:
 combine it with the database's column-level ``GRANT`` or masking policies. Table comments
-are not filtered. See :ref:`sql-toolset-allowed-columns` for the configuration.
+are not filtered. The column lists are read once per toolset, so after a schema change the
+database can resolve a query differently from the check; create a new toolset. See
+:ref:`sql-toolset-allowed-columns` for the configuration.
 
 ``HookToolset`` guidelines
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

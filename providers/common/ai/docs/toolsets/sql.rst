@@ -249,28 +249,43 @@ column and pass. These legitimate shapes are refused too, because the check cann
 from a read:
 
 - ``EXISTS (SELECT * FROM customers ...)``: write ``SELECT 1`` instead.
-- An output alias used anywhere but a bare ``ORDER BY``, in a query that has a restricted table
-  in scope: ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a window or an ``ORDER BY``
-  expression, as in ``SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1``. This holds
-  on every dialect. A database may read the name as a column instead of the alias, so the
-  check cannot tell the two apart. Group, filter or sort by the expression itself or by its
-  position (``GROUP BY 1``). The same query over a table with no ``allowed_columns`` entry
-  passes.
+- An output alias used anywhere but a bare ``ORDER BY``, in a query that reaches a restricted
+  table: ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, ``DISTINCT ON``, ``JOIN ... ON``, a
+  window, an ``ORDER BY`` expression, a later item of the select list, or a subquery that
+  refers to an alias of a query around it, as in ``SELECT count(*) AS n FROM customers GROUP BY
+  id HAVING n > 1``. This holds on every dialect and at any depth, inside a derived table, a
+  CTE or a ``LATERAL`` subquery too. A database may read the name as a column instead of the
+  alias, so the check cannot tell the two apart. Group, filter or sort by the expression
+  itself or by its position (``GROUP BY 1``, ``ORDER BY 2``), which passes on every dialect.
+  The same query over tables with no ``allowed_columns`` entry passes.
 - A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
   DuckDB, which read it as the output column, and is refused on a dialect where that was not
   verified, or when the dialect is unknown. An ``ORDER BY`` expression such as
-  ``lower(email)`` is refused everywhere, because it reads the column.
+  ``lower(email)`` is refused everywhere, because it reads the column. The ``ORDER BY`` of a set
+  operation (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited
+  by dialect.
+- A bare column name that a restricted table at the same level, or at a level the name could
+  be looked up in, does not allow, even when another table or a subquery in ``FROM`` has that
+  column: ``SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id`` is refused,
+  although only ``orders`` has ``amount``. Whether it passed would otherwise show whether
+  ``customers`` has an ``amount`` column. Qualify it: ``o.amount``.
 
-The refusal names the column, and the sentence is the same whether the column is denied or
-does not exist on the restricted table, qualified or not, on every dialect and in every
-position, so a refusal does not show which columns a restricted table has. The only thing a
-refusal adds for an output alias is a hint to write the expression or its position instead,
-and the hint depends on the name being an alias, not on any column. It does not hide a name
-the agent supplied, and an error from the database itself is passed through (see below):
+The refusal names the column, and whether a query is refused, and with which sentence, is
+the same whether the column is denied or does not exist on the restricted table, qualified or
+not. The tests check this for a name in the select list, ``WHERE``, ``GROUP BY``, ``HAVING``,
+``QUALIFY``, ``DISTINCT ON``, ``ORDER BY``, a window, ``JOIN ... ON`` and a correlated
+subquery; at the top level, inside a derived table, a CTE, a ``LATERAL``, ``EXISTS``, ``IN``
+or scalar subquery or a ``UNION`` branch, and inside any two of those nested; on the
+PostgreSQL, MySQL, SQLite, DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server, Redshift
+and Databricks dialects and with no known dialect. So a refusal does not show which columns
+a restricted table has. The only thing a refusal adds for an output alias is a hint to write
+the expression or its position instead, and the hint depends on the name being an alias,
+not on any column. It does not hide a name the agent supplied, and an error from the
+database itself is passed through (see below):
 
 .. code-block:: text
 
-    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query.
+    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query. A column written without a table alias is checked against every restricted table it could be read from, so qualify a column of another table or subquery with its alias.
 
 A query that reaches only unrestricted tables is checked against nothing and never touches
 the database for it. The first query that reaches a restricted table reads the columns of
@@ -294,9 +309,10 @@ column's contents in a table comment.
 
     Snowflake and other warehouses offer masking policies for the same purpose. Database
     errors are passed through as they are, so an error text can still name a column. The
-    columns of a restricted table are read once per toolset. A column added to it later is not
-    in that list, so a query that reads it is refused, even if ``allowed_columns`` names it,
-    until a new toolset reads the table again.
+    column lists are read once per toolset. Any schema change after that, adding, dropping or
+    renaming a column, on a restricted table or on any other table, can make the database
+    resolve a query differently from the check, up to reading a denied column. Create a new
+    toolset after a schema change.
     Column names are matched with Unicode case folding, which can be wider than the database's
     own rule (PostgreSQL folds only ASCII), so two columns that differ only in such a case
     count as one name.
