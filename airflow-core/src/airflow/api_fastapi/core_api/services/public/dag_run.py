@@ -66,6 +66,7 @@ from airflow.models.task_coordinates import (
     enclosing_loop,
     public_map_index_expression,
 )
+from airflow.models.task_state_store import delete_task_state_of_run
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, xcom_entity
 from airflow.utils.session import create_session_async
@@ -540,6 +541,7 @@ class BulkDagRunService(BulkService[BulkDAGRunBody]):
                         }
                     )
                     continue
+                delete_task_state_of_run(dag_run.id, session=self.session)
                 self.session.delete(dag_run)
                 results.success.append(f"{dag_id}.{run_id}")
         except HTTPException as e:
