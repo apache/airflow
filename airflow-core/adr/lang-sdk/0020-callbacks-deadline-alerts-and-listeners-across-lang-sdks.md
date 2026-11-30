@@ -34,7 +34,7 @@ and retry emails never fire on a Lang SDK task's own run for the same reason. De
 be authored in a Lang SDK.
 
 This ADR fixes the contract every SDK shares. Each SDK records its own spelling in its own ADR:
-[TypeScript](../../../ts-sdk/adr/0005-callbacks-and-deadline-alerts-authoring-interface.md),
+[TypeScript](../../../ts-sdk/adr/0006-callbacks-and-deadline-alerts-authoring-interface.md),
 [Go](../../../go-sdk/adr/0011-callbacks-and-deadline-alerts-authoring-interface.md) and
 [Java](../../../java-sdk/adr/0005-callbacks-and-deadline-alerts-authoring-interface.md).
 

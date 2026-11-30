@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0005: TypeScript Authoring Interface for Callbacks and Deadline Alerts
+# ADR-0006: TypeScript Authoring Interface for Callbacks and Deadline Alerts
 
 ## Status
 
