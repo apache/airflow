@@ -630,6 +630,11 @@ class SecretsMasker(logging.Filter):
         if isinstance(secret, dict):
             for k, v in secret.items():
                 self.add_mask(v, k)
+        elif isinstance(secret, (int, float)) and not isinstance(secret, bool):
+            # json.loads() hands a numeric secret (a PIN, an account id, a numeric API key) over as
+            # an int or a float, and it reaches the log as its str() form. bool is excluded: True and
+            # False are not secrets, and a pattern for them would rewrite unrelated log text.
+            self.add_mask(str(secret), name)
         elif isinstance(secret, str):
             if not secret:
                 return
