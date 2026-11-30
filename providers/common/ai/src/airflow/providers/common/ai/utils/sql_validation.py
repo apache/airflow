@@ -671,7 +671,7 @@ class _ColumnReadFinder:
                 self.denied.add(name)
             elif column.table and (written is None or written.qualified):
                 self._check_qualified_column(column, scope)
-            elif not self._names_output_column(column, name, scope, added=written is None):
+            elif not self._is_output_column_name(column, name, scope, added=written is None):
                 self._resolve_bare_column(name, scope)
 
     def check_lost_columns(self, lost: Sequence[tuple[exp.Column, Sequence[exp.Expr]]]) -> None:
@@ -712,7 +712,7 @@ class _ColumnReadFinder:
                 return
         self._resolve_bare_column(parts[0].casefold(), scope)
 
-    def _names_output_column(self, column: exp.Column, name: str, scope: Scope, *, added: bool) -> bool:
+    def _is_output_column_name(self, column: exp.Column, name: str, scope: Scope, *, added: bool) -> bool:
         """Report whether a bare ``column`` can only be an output column of its own query."""
         query = scope.expression
         if name not in _get_output_names(scope):
@@ -864,12 +864,12 @@ def find_qualifiers_read_as_columns(statement: exp.Expr, names: Collection[str])
     found = set()
     for column in statement.find_all(exp.Column):
         qualifier = column.parts[0].name.casefold()
-        if column.table and qualifier in names and not _names_a_source_around(column, qualifier):
+        if column.table and qualifier in names and not _is_source_name_in_scope(column, qualifier):
             found.add(qualifier)
     return sorted(found)
 
 
-def _names_a_source_around(column: exp.Column, name: str) -> bool:
+def _is_source_name_in_scope(column: exp.Column, name: str) -> bool:
     """Report whether ``name`` is a table, subquery or CTE read by a query around ``column``, not its own."""
     ancestors = _list_ancestors(column)
     # A CTE can hang on a set operation as well as on a SELECT.

@@ -687,7 +687,7 @@ _MATRIX_DIALECTS = [
 ]
 
 
-def _find_violations(sql: str, *, dialect: str = "postgres", schema: str | None = None, **overrides):
+def _find_violations(sql: str, *, dialect: str | None = "postgres", schema: str | None = None, **overrides):
     """Check ``sql`` against ``customers`` allowing everything but ``email``; ``orders`` is unrestricted."""
     kwargs = {
         "column_policy": {(None, schema, "customers"): _ALLOWED_CUSTOMER_COLUMNS},
@@ -827,6 +827,16 @@ class TestFindColumnViolations:
                 "an Insert statement on customers",
             ),
             (
+                "WITH d AS (DELETE FROM customers RETURNING id) SELECT id FROM d",
+                "unverifiable",
+                "a Delete statement on customers",
+            ),
+            (
+                "WITH u AS (UPDATE customers SET name = 'x' RETURNING email) SELECT email FROM u",
+                "unverifiable",
+                "an Update statement on customers",
+            ),
+            (
                 "SELECT id FROM customers JOIN orders ON customers.id = orders.customer_id",
                 "ambiguous",
                 "id",
@@ -915,6 +925,8 @@ class TestFindColumnViolations:
             "delete",
             "alter",
             "insert_select",
+            "nested_delete_in_cte",
+            "nested_update_in_cte",
             "ambiguous_join_on_visible_column",
             "ambiguous_self_join_allowed_col",
             "having_ambiguous_bare",
@@ -1711,9 +1723,10 @@ _ISOLATION_DIALECTS = ("postgres", None, "snowflake")
 def _list_isolation_cases() -> list:
     cases = []
     for name, (template, dialects) in {**_NAME_REFERENCES, **_PROJECTION_REFERENCES}.items():
-        run = [d for d in _ISOLATION_DIALECTS if dialects is None or d in dialects] or [
-            min(dialects, key=str)
-        ]
+        if dialects is None:
+            run = list(_ISOLATION_DIALECTS)
+        else:
+            run = [d for d in _ISOLATION_DIALECTS if d in dialects] or [min(dialects, key=str)]
         cases.append(pytest.param(template, run, id=name))
     for name, (dialect, template, _) in _OUTSIDE_THE_MATRIX.items():
         cases.append(pytest.param(template, [dialect], id=name))
