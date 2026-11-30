@@ -579,9 +579,8 @@ Operating the processor
   than ``job_heartbeat_timeout``: a higher value stops the processor from starting and makes the
   API server refuse its registration.
 - ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
-  requires a recent API heartbeat. Both work only with ``use_execution_api`` enabled and read
-  ``[dag_processor] health_check_file`` without querying the database. Processors that share an
-  ``AIRFLOW_HOME`` need distinct health files.
+  requires a recent API heartbeat. Both read ``[dag_processor] health_check_file`` without
+  querying the database. Processors that share an ``AIRFLOW_HOME`` need distinct health files.
 - A restart request, a replaced Job or a retired registration stops parsing. The deployment's
   process supervisor must restart the command.
 
@@ -683,12 +682,9 @@ All JWT-related configuration parameters:
    * - ``[execution_api] jwt_audience``
      - ``urn:airflow.apache.org:task``
      - Audience claim for Execution API tokens.
-   * - ``[dag_processor] use_execution_api``
-     - ``False``
-     - Run the Dag processor through the Execution API instead of the metadata database.
    * - ``[dag_processor] execution_api_token_file``
      - None
-     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. Required when ``use_execution_api`` is enabled.
+     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. The processor does not start without it.
 
 .. important::
 
