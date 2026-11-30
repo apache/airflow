@@ -30,6 +30,7 @@ import os
 import random
 import selectors
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -3606,6 +3607,54 @@ def test_kill_drains_pending_log_uploads(jobless_supervisor, mocker):
     factory.close.assert_called_once()
     with pytest.raises(RuntimeError):
         jobless_supervisor._log_upload_executor.submit(lambda: None)
+
+
+def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
+    """A forced kill drops queued uploads instead of draining the pool.
+
+    The second exit signal asks for an immediate exit, so kill(SIGKILL) must
+    return while uploads are still blocked, and the queued upload never runs:
+    those logs are not uploaded.
+    """
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    release_uploads = threading.Event()
+    workers_started = [threading.Event() for _ in range(4)]
+
+    def blocked_upload(started: threading.Event) -> None:
+        started.set()
+        release_uploads.wait(timeout=10)
+
+    workers = [
+        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
+    ]
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    try:
+        # Every pool worker is busy, so the trigger's upload can only queue.
+        for started in workers_started:
+            assert started.wait(timeout=10)
+
+        jobless_supervisor.logger_cache[7] = factory
+        jobless_supervisor.finalize_trigger_log(7)
+        (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
+
+        jobless_supervisor.kill(signal.SIGKILL)
+
+        # kill() returned while every worker was still blocked: it did not
+        # wait for the pool to drain. The queued upload was cancelled, and
+        # the pool is shut down behind it.
+        assert not any(worker.done() for worker in workers)
+        assert queued.cancelled()
+        with pytest.raises(RuntimeError):
+            jobless_supervisor._log_upload_executor.submit(lambda: None)
+    finally:
+        release_uploads.set()
+        for worker in workers:
+            worker.result(timeout=10)
+
+    # The queued upload never runs, even once every worker is free again.
+    factory.upload_to_remote.assert_not_called()
 
 
 def test_finished_trigger_message_during_kill_still_uploads(jobless_supervisor, mocker):
