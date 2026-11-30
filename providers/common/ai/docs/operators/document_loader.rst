@@ -96,9 +96,14 @@ characters. If a skipped table is nested inside a cell, only that table is left
 out.
 
 Reading stops with a warning once the text passes about 10,000,000 characters,
-or the document has more than 1,000,000 paragraphs and table cells, including
-those in tables. The text read up to that point is kept, and the rest of the
-document is left out.
+or the document has more than 1,000,000 elements: paragraphs, runs of text,
+hyperlinks, tables, table rows and cells, including the empty cells that pad out
+a row. The text read up to that point is kept, the rest of the document is left
+out, and the document's metadata gets ``"truncated": True``. A table that reading
+stops inside is left out whole, together with the rows already read from it, so a
+document laid out inside one table comes back empty. The text of a table skipped
+for being longer than about 1,000,000 characters still counts toward the
+10,000,000.
 
 .. note::
 

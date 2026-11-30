@@ -57,10 +57,11 @@ _DOCX_TABLE_MAX_COLUMNS = 1000
 _DOCX_TABLE_MAX_CHARS = 1_000_000
 
 # Unlike the table limits above, these end the whole document: the text read so far is kept and
-# the rest is left out with a warning. Each paragraph and cell is counted as it is read, since an
-# empty one adds no text but still takes 10-30 us; real documents have up to tens of thousands.
+# the rest is left out with a warning. python-docx handles each paragraph, run, hyperlink, table,
+# row and cell in Python, at about 10 us each even when it holds no text, so each is counted as an
+# element before it is walked. The largest of about 2,300 real documents has 87,000 elements.
 _DOCX_MAX_CHARS = 10_000_000
-_DOCX_MAX_PARAGRAPHS_AND_CELLS = 1_000_000
+_DOCX_MAX_ELEMENTS = 1_000_000
 
 
 class _DocxLimitReachedError(Exception):
@@ -68,21 +69,43 @@ class _DocxLimitReachedError(Exception):
 
 
 class _DocxBudget:
-    """Count the characters, paragraphs and cells read from a DOCX against the document limits."""
+    """Count the characters and elements read from a DOCX against the document limits."""
 
     def __init__(self) -> None:
-        self.chars = 0
-        self.paragraphs_and_cells = 0
+        from docx.oxml.ns import nsmap
+        from lxml import etree
 
-    def charge(self, chars: int, *, paragraphs_and_cells: int = 1) -> None:
+        self.chars = 0
+        self.elements = 0
+        # Paragraph.text runs an XPath query for each w:r and w:hyperlink child and each w:r in a
+        # hyperlink, so they are counted in C before it is read. The children of a run cost about
+        # 0.4 us each and are not counted. The counts are added rather than taken over a union,
+        # which libxml2 merges in quadratic time: 7M runs in hyperlinks took 98 s to count that way.
+        self._count_paragraph_parts = etree.XPath(
+            "count(w:r) + count(w:hyperlink) + count(w:hyperlink/w:r)", namespaces=nsmap
+        )
+        # Rows and their cells are walked before any is read: once to find the column count of a
+        # table without w:tblGrid, and once per row to sum the w:gridSpan of its cells.
+        self._count_rows_and_cells = etree.XPath("count(w:tr) + count(w:tr/w:tc)", namespaces=nsmap)
+
+    def charge(self, *, chars: int = 0, elements: int = 0) -> None:
         self.chars += chars
-        self.paragraphs_and_cells += paragraphs_and_cells
+        self.elements += elements
         if self.chars > _DOCX_MAX_CHARS:
             raise _DocxLimitReachedError(f"its text exceeds {_DOCX_MAX_CHARS} characters")
-        if self.paragraphs_and_cells > _DOCX_MAX_PARAGRAPHS_AND_CELLS:
+        if self.elements > _DOCX_MAX_ELEMENTS:
             raise _DocxLimitReachedError(
-                f"it has more than {_DOCX_MAX_PARAGRAPHS_AND_CELLS} paragraphs and table cells"
+                f"it has more than {_DOCX_MAX_ELEMENTS} paragraphs, runs, tables, rows and cells"
             )
+
+    def charge_table(self, table: Table) -> None:
+        self.charge(elements=1 + int(self._count_rows_and_cells(table._tbl)))
+
+    def get_paragraph_text(self, paragraph: Paragraph) -> str:
+        self.charge(elements=1 + int(self._count_paragraph_parts(paragraph._p)))
+        text = paragraph.text
+        self.charge(chars=len(text))
+        return text
 
 
 class DocumentLoaderOperator(BaseOperator):
@@ -513,6 +536,7 @@ class DocumentLoaderOperator(BaseOperator):
         doc = Document(stream)
         budget = _DocxBudget()
         blocks = []
+        metadata: dict[str, Any] = {}
         try:
             for block in doc.iter_inner_content():
                 if isinstance(block, Table):
@@ -523,14 +547,14 @@ class DocumentLoaderOperator(BaseOperator):
                         continue
                     text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
                 else:
-                    text = block.text
-                    budget.charge(len(text))
+                    text = budget.get_paragraph_text(block)
                 if text.strip():
                     blocks.append(text)
         except _DocxLimitReachedError as e:
             self.log.warning("Stopped reading %s because %s; the rest is left out.", source_hint, e)
+            metadata["truncated"] = True
         text = "\n\n".join(blocks)
-        return [{"text": text, "metadata": {}}]
+        return [{"text": text, "metadata": metadata}]
 
     def _get_docx_table_rows_or_none(
         self,
@@ -566,6 +590,7 @@ class DocumentLoaderOperator(BaseOperator):
         budget: _DocxBudget,
         source_hint: str,
     ) -> list[list[str]]:
+        budget.charge_table(table)
         # w:gridBefore and w:gridAfter come straight from the XML and can be any integer, so the
         # empty cells added for them only fill the row up to the column count.
         try:
@@ -618,9 +643,8 @@ class DocumentLoaderOperator(BaseOperator):
                         )
                     text = above[offset][0]
                     # The repeated text was counted where it was read, but appears again here.
-                    budget.charge(len(text))
+                    budget.charge(chars=len(text))
                 else:
-                    budget.charge(0)
                     text = self._get_docx_cell_text(
                         cell_cls(tc, table),
                         table_cls,
@@ -635,10 +659,13 @@ class DocumentLoaderOperator(BaseOperator):
                 cells += [text] + [""] * (span - 1)
                 offset += span
             cells += [""] * grid_after
+            # The padding and the extra columns of a w:gridSpan are built as empty cells, so they
+            # count as cells too; the w:tc elements were counted with the table.
+            budget.charge(elements=len(cells) - len(tcs))
             # Merges starting in a row that is left out for being empty still continue below it.
             above = current
             if any(cells):
-                budget.charge(3 * len(cells), paragraphs_and_cells=0)
+                budget.charge(chars=3 * len(cells))
                 char_count += sum(map(len, cells)) + 3 * len(cells)
                 if char_count > _DOCX_TABLE_MAX_CHARS:
                     raise ValueError(
@@ -669,8 +696,7 @@ class DocumentLoaderOperator(BaseOperator):
             else:
                 if TYPE_CHECKING:
                     assert isinstance(item, Paragraph)
-                text = " ".join(item.text.split())
-                budget.charge(len(text))
+                text = " ".join(budget.get_paragraph_text(item).split())
             if text:
                 parts.append(text)
         return " ".join(parts)
