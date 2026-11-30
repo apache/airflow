@@ -252,6 +252,33 @@ def sample_hitl_detail(sample_ti: TaskInstance, session: Session) -> HITLDetail:
 
 
 @pytest.fixture
+def sample_hitl_detail_with_schema(sample_ti: TaskInstance, session: Session) -> HITLDetail:
+    hitl_detail_model = HITLDetail(
+        ti_id=sample_ti.id,
+        options=["Approve", "Reject"],
+        subject="This is subject",
+        body="this is body",
+        defaults=["Approve"],
+        multiple=False,
+        # As Param.serialize() stores it. The schema carries its own "default" and "description".
+        params={
+            "replicas": {
+                "value": 3,
+                "description": "How many replicas to start",
+                "schema": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "n"},
+                "source": "task",
+            },
+            "note": {"value": "", "description": None, "schema": {"type": "string"}, "source": "task"},
+        },
+        assignees=None,
+    )
+    session.add(hitl_detail_model)
+    session.commit()
+
+    return hitl_detail_model
+
+
+@pytest.fixture
 def sample_hitl_detail_non_respondent(sample_ti: TaskInstance, session: Session) -> HITLDetail:
     hitl_detail_model = HITLDetail(
         ti_id=sample_ti.id,
@@ -427,6 +454,7 @@ def expected_sample_hitl_detail_dict(sample_ti: TaskInstance) -> dict[str, Any]:
             "task_id": TASK_ID,
             "team_name": None,
             "state_reason": None,
+            "retry_at": None,
             "trigger": None,
             "triggerer_job": None,
             "try_number": 0,
@@ -461,6 +489,14 @@ def _assert_sample_audit_log(audit_log: Log) -> None:
     }
 
     assert json.loads(audit_log.extra) == expected_extra
+
+
+@pytest.fixture
+def park_sample_ti(sample_ti: TaskInstance, session: Session) -> None:
+    ti = session.get(TIModel, sample_ti.id)
+    assert ti is not None
+    ti.state = TaskInstanceState.AWAITING_INPUT
+    session.commit()
 
 
 @pytest.fixture
@@ -514,7 +550,7 @@ class TestUpdateHITLDetailEndpoint:
             assert verify_session.get(HITLDetail, current.id) is None
 
     @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0), tick=False)
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.user.SimpleAuthManagerUser.get_display_name",
         return_value="Jane Doe",
@@ -534,7 +570,7 @@ class TestUpdateHITLDetailEndpoint:
         assert response.json()["responded_by"] == {"id": "test", "name": "Jane Doe"}
 
     @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0), tick=False)
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_respond_200_with_existing_response(
         self,
         test_client: TestClient,
@@ -598,6 +634,52 @@ class TestUpdateHITLDetailEndpoint:
         assert refreshed.next_method == "execute_complete"
         assert "event" in (refreshed.next_kwargs or {})
 
+    @pytest.mark.parametrize(
+        ("next_method", "resumed_offset", "expected_status"),
+        [
+            pytest.param(None, None, 200, id="first-run"),
+            pytest.param(
+                "resume_after_tool_approval", timedelta(minutes=-5), 200, id="resumed-run-asked-again"
+            ),
+            pytest.param("execute_complete", timedelta(minutes=5), 409, id="resumed-after-a-timeout"),
+        ],
+    )
+    @pytest.mark.usefixtures("sample_hitl_detail")
+    def test_response_to_a_running_task_is_stored_while_it_waits(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_update_payload: dict[str, Any],
+        sample_ti: TaskInstance,
+        session: Session,
+        next_method: str | None,
+        resumed_offset: timedelta | None,
+        expected_status: int,
+    ) -> None:
+        detail = session.scalar(select(HITLDetail).where(HITLDetail.ti_id == sample_ti.id))
+        ti = session.get(TIModel, sample_ti.id)
+        assert detail is not None
+        assert ti is not None
+        ti.state = TaskInstanceState.RUNNING
+        ti.next_method = next_method
+        # start_date comes from the worker's clock, which can run ahead of the API server's.
+        ti.start_date = detail.created_at + timedelta(seconds=2)
+        # The server stamps scheduled_dttm when it resumes a task.
+        ti.scheduled_dttm = None if resumed_offset is None else detail.created_at + resumed_offset
+        session.commit()
+
+        response = test_client.patch(f"{sample_ti_url_identifier}/hitlDetails", json=sample_update_payload)
+
+        assert response.status_code == expected_status
+        session.expire_all()
+        refreshed_detail = session.scalar(select(HITLDetail).where(HITLDetail.ti_id == sample_ti.id))
+        refreshed_ti = session.get(TIModel, sample_ti.id)
+        assert refreshed_detail is not None
+        assert refreshed_ti is not None
+        assert refreshed_detail.response_received is (expected_status == 200)
+        # The running task picks the answer up itself, so the response never resumes it.
+        assert refreshed_ti.state == TaskInstanceState.RUNNING
+
     @pytest.mark.usefixtures("sample_hitl_detail")
     def test_should_respond_400_for_invalid_option(
         self,
@@ -612,7 +694,69 @@ class TestUpdateHITLDetailEndpoint:
         assert response.status_code == 400
         assert "Invalid options" in response.json()["detail"]
 
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        ("params_input", "expected_detail"),
+        [
+            pytest.param(
+                {"replicas": 50, "note": "load test"},
+                "Invalid input for param replicas: 50 is greater than the maximum of 10",
+                id="value-outside-schema",
+            ),
+            pytest.param(
+                {"replicas": "five", "note": "load test"},
+                "Invalid input for param replicas: 'five' is not of type 'integer'",
+                id="value-of-wrong-type",
+            ),
+            pytest.param(
+                {"replicas": 5},
+                "params_input ['replicas'] does not match params ['note', 'replicas'].",
+                id="missing-param",
+            ),
+            pytest.param(
+                {"replicas": 5, "note": "load test", "color": "red"},
+                "params_input ['color', 'note', 'replicas'] does not match params ['note', 'replicas'].",
+                id="unknown-param",
+            ),
+        ],
+    )
+    def test_should_respond_400_for_invalid_params_input(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+        expected_detail: str,
+    ) -> None:
+        """Write-side validation rejects a params_input that HITLOperator.validate_params_input would fail."""
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"].startswith(expected_detail)
+
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        "params_input",
+        [
+            pytest.param({"replicas": 5, "note": "load test"}, id="valid-values"),
+            pytest.param({}, id="no-params-input"),
+        ],
+    )
+    def test_should_accept_params_input_that_passes_its_schema(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+    ) -> None:
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 200
+        assert response.json()["params_input"] == params_input
+
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_validate_against_row_refreshed_under_lock(
         self,
         test_client: TestClient,
@@ -666,7 +810,7 @@ class TestUpdateHITLDetailEndpoint:
         assert "reserved serialization keys" in detail
         assert reserved_key in detail
 
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_respond_200_for_json_string_holding_a_reserved_key(
         self,
         test_client: TestClient,
@@ -725,7 +869,7 @@ class TestUpdateHITLDetailEndpoint:
         assert "event" in (resumed.next_kwargs or {})
 
     @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0), tick=False)
-    @pytest.mark.usefixtures("sample_hitl_detail_respondent")
+    @pytest.mark.usefixtures("sample_hitl_detail_respondent", "park_sample_ti")
     def test_should_respond_200_to_assigned_users(
         self,
         test_client: TestClient,
@@ -818,7 +962,7 @@ class TestUpdateHITLDetailEndpoint:
         assert response.json() == {"detail": expected_hitl_detail_not_found_error_msg}
 
     @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0), tick=False)
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_respond_409(
         self,
         test_client: TestClient,
@@ -853,6 +997,117 @@ class TestUpdateHITLDetailEndpoint:
         }
 
     @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.parametrize(
+        "state",
+        [
+            None,
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.QUEUED,
+            TaskInstanceState.RUNNING,
+            TaskInstanceState.FAILED,
+        ],
+    )
+    def test_a_response_to_a_task_no_longer_waiting_is_refused(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_update_payload: dict[str, Any],
+        sample_ti: TaskInstance,
+        session: Session,
+        state: TaskInstanceState | None,
+    ) -> None:
+        ti = session.get(TIModel, sample_ti.id)
+        assert ti is not None
+        ti.state = state
+        ti.next_method = "execute_complete"
+        ti.next_kwargs = {}
+        session.commit()
+
+        response = test_client.patch(f"{sample_ti_url_identifier}/hitlDetails", json=sample_update_payload)
+
+        assert response.status_code == 409
+        assert response.json() == {
+            "detail": (
+                "The Task Instance is no longer waiting for a response, so this Human-in-the-loop "
+                "response was not recorded."
+            )
+        }
+        session.expire_all()
+        detail = session.get(HITLDetail, sample_ti.id)
+        assert detail is not None
+        assert not detail.response_received
+        assert detail.responded_at is None
+        assert detail.responded_by is None
+        assert detail.chosen_options is None
+        refreshed = session.get(TIModel, sample_ti.id)
+        assert refreshed is not None
+        assert refreshed.state == state
+        assert refreshed.next_kwargs == {}
+
+    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.parametrize("state", [TaskInstanceState.AWAITING_INPUT, TaskInstanceState.DEFERRED])
+    def test_a_response_to_a_waiting_task_is_recorded_and_resumes_it(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_update_payload: dict[str, Any],
+        sample_ti: TaskInstance,
+        session: Session,
+        state: TaskInstanceState,
+    ) -> None:
+        ti = session.get(TIModel, sample_ti.id)
+        assert ti is not None
+        ti.state = state
+        ti.next_method = "execute_complete"
+        ti.next_kwargs = {}
+        session.commit()
+
+        response = test_client.patch(f"{sample_ti_url_identifier}/hitlDetails", json=sample_update_payload)
+
+        assert response.status_code == 200
+        session.expire_all()
+        detail = session.get(HITLDetail, sample_ti.id)
+        assert detail is not None
+        assert detail.response_received
+        assert detail.chosen_options == ["Approve"]
+        refreshed = session.get(TIModel, sample_ti.id)
+        assert refreshed is not None
+        assert refreshed.state == TaskInstanceState.SCHEDULED
+        assert "event" in (refreshed.next_kwargs or {})
+
+    @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0, tzinfo=utc), tick=False)
+    @pytest.mark.usefixtures("sample_hitl_detail")
+    def test_a_response_after_trigger_timeout_is_accepted_while_still_awaiting_input(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_update_payload: dict[str, Any],
+        sample_ti: TaskInstance,
+        session: Session,
+    ) -> None:
+        """The gate looks at state only: the scheduler has not timed the task out yet, so it is still waiting."""
+        ti = session.get(TIModel, sample_ti.id)
+        assert ti is not None
+        ti.state = TaskInstanceState.AWAITING_INPUT
+        ti.next_method = "execute_complete"
+        ti.next_kwargs = {}
+        ti.trigger_timeout = datetime(2025, 7, 2, 0, 0, 0, tzinfo=utc)
+        session.commit()
+
+        response = test_client.patch(f"{sample_ti_url_identifier}/hitlDetails", json=sample_update_payload)
+
+        assert response.status_code == 200
+        session.expire_all()
+        detail = session.get(HITLDetail, sample_ti.id)
+        assert detail is not None
+        assert detail.response_received
+        assert detail.chosen_options == ["Approve"]
+        refreshed = session.get(TIModel, sample_ti.id)
+        assert refreshed is not None
+        assert refreshed.state == TaskInstanceState.SCHEDULED
+        assert "event" in (refreshed.next_kwargs or {})
+
+    @pytest.mark.usefixtures("sample_hitl_detail")
     def test_a_response_for_a_replaced_request_is_refused(
         self,
         test_client: TestClient,
@@ -880,7 +1135,7 @@ class TestUpdateHITLDetailEndpoint:
         assert unanswered is not None
         assert not unanswered.response_received
 
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_a_stale_response_to_an_answered_request_reports_it_answered(
         self,
         test_client: TestClient,
@@ -921,7 +1176,7 @@ class TestUpdateHITLDetailEndpoint:
 
         assert response.status_code == 422
 
-    @pytest.mark.usefixtures("sample_hitl_detail")
+    @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_a_response_naming_the_waiting_request_is_applied(
         self,
         test_client: TestClient,

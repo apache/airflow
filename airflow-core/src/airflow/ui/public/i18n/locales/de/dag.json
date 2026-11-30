@@ -85,6 +85,8 @@
     "upcomingCount_other": "{{count, number}} bevorstehende Fristen"
   },
   "extraLinks": "Extra Links",
+  "failingWatcherTriggers_one": "{{count, number}} fehlgeschlagene Benachrichtigung",
+  "failingWatcherTriggers_other": "{{count, number}} fehlgeschlagene Benachrichtigungen",
   "grid": {
     "buttons": {
       "newerRuns": "Neuere Läufe",
@@ -113,8 +115,10 @@
     "noTryNumber": "Keine Versuchsnummer",
     "search": {
       "matchCount": "{{current, number}} von {{total, number}}",
+      "nextMatch": "Nächster Treffer",
       "noMatches": "Keine Treffer",
-      "placeholder": "Protokolle durchsuchen..."
+      "placeholder": "Protokolle durchsuchen...",
+      "previousMatch": "Voriger Treffer"
     },
     "settings": "Protokoll-Ansicht",
     "tryNotStarted": "Dieser Versuch ist nicht gestartet.",
@@ -302,7 +306,6 @@
     "title": "Task Status Zwischenspeicher"
   },
   "versions": {
-    "aboutThisComparison": "Über diesen Vergleich",
     "base": "Vergleichen von",
     "categories": {
       "asset": "Datensatz (Asset)",
@@ -342,12 +345,15 @@
     "maxChanges": "Maximale Änderungen",
     "maxChangesDefault": "Standard",
     "noChanges": "Es gibt keinen Unterschied zwischen diesen Versionen.",
-    "observedStateBoundary": "Vergleicht aktuell gespeichterte Dagversionen. Quellcodevergleich ist nicht verfügbar für alte Versionen; Code-Tab nutzen um Quellcode zu vergleichen.",
     "operations": {
       "added": "Hinzugefügt",
       "changed": "Geändert",
       "removed": "Entfernt"
     },
+    "pathOccurrences_one": "{{count, number}} Änderung in diesem Pfad",
+    "pathOccurrences_other": "{{count, number}} Änderungen in diesem Pfad",
+    "pathOccurrencesAtLeast_one": "Mindestens {{count, number}} Änderungen in diesem Pfad",
+    "pathOccurrencesAtLeast_other": "Mindestens {{count, number}} Änderungen in diesem Pfad",
     "record_one": "Datensatz",
     "record_other": "Datensätze",
     "schemaChange": "Serialisierte Struktur {{baseSchema}} → {{targetSchema}}",
