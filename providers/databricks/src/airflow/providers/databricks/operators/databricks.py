@@ -100,6 +100,8 @@ ACTIVE_RUN_LIFE_CYCLE_STATES = (
 )
 # Databricks repairs failed or canceled runs. A SKIPPED run, or one that never started for another
 # reason (e.g. MAXIMUM_CONCURRENT_RUNS_REACHED), has nothing to repair, so it gets a fresh run.
+# See: https://docs.databricks.com/aws/en/jobs/repair-job-failures
+# and the run state values in https://docs.databricks.com/api/workspace/jobs/getrun
 REPAIRABLE_RUN_LIFE_CYCLE_STATES = ("TERMINATED", "INTERNAL_ERROR")
 REPAIRABLE_RUN_RESULT_STATES = ("FAILED", "TIMEDOUT", "CANCELED")
 

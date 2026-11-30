@@ -169,7 +169,7 @@ attempt does depends on the state of the Databricks run at that point:
    * - Succeeded
      - Triggers a new job run.
      - Returns right away without triggering another one.
-   * - Failed or canceled
+   * - Failed, timed out or canceled
      - Triggers a new job run.
      - Repairs the run (Airflow 3.5+), except in the cases listed above, which trigger a new job run.
 
