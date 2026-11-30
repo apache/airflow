@@ -27,8 +27,8 @@ Proposed.
 
 The shared contract for assets, timetables and Python references is in
 [`airflow-core/adr/lang-sdk/0019`](../../airflow-core/adr/lang-sdk/0019-assets-and-timetables-across-lang-sdks.md).
-This ADR records the Java spelling of it on the interface surface (`DagDef`) and on the annotation
-surface of [ADR-0002](0002-native-dag-interface.md).
+This ADR records the Java spelling of it on the interface surface (`DagDef`) and on the
+`@Airflow` annotation surface.
 
 ## Decision
 
@@ -53,7 +53,9 @@ surface of [ADR-0002](0002-native-dag-interface.md).
    `@Airflow.Dag` keeps taking a cron expression or preset. The processor rejects a class that sets
    both, or a method that is not static, takes arguments or returns another type.
 7. **`TaskRef` gets `inlets(AssetLike...)` and `outlets(AssetLike...)`.** On the annotation surface
-   the wiring view returns the same `TaskRef`, so they apply inside `depends()`.
+   the wiring view of an `@Airflow.Task` method returns the same `TaskRef`, so they apply inside
+   `depends()`. `ConditionRef` and `SwitchRef`, which wrap their `TaskRef`, get the same two
+   methods.
 8. **Outlet and triggering events are on `Context`; inlet events and the asset state store are on
    `Client`**, the two arguments `Task.execute` already receives. The asset state store mirrors
    `TaskStateStore` without retention, which the asset messages do not carry. Lookups that may find
@@ -423,8 +425,13 @@ public class CronReport { /* ... */ }
 
 - Existing `config("schedule", "...")` calls and `@Airflow.Dag(schedule = "...")` attributes keep
   working.
+- `@Airflow.Schedule` is generated with the other annotations in `sdk/build.gradle.kts`, and the
+  annotation processor adds it to its supported annotation types.
 - `outletEvents` for an asset outside the task's outlets, and `add` on a non-alias accessor,
   throw. These land after the Python change that makes the same cases raise.
-- `add` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
+- `assetStateStore` throws for an asset outside the task's inlets and outlets, as Python raises
+  `KeyError`.
+- `add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
+  round trip to normalize it.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
   from core ADR-0019 catch that in CI.

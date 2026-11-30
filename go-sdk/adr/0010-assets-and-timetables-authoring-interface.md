@@ -46,7 +46,10 @@ This ADR records the Go spelling of it.
    is a valid setting that differs from unset, such as `RunOffset *int`, as in the generated
    `DagSpec`. Otherwise the zero value means unset.
 4. **`DagSpec.Schedule` changes from `string` to `airflow.Timetable`.** `schedule.Literal("@daily")`
-   wraps a cron expression or preset and keeps today's meaning of a string schedule. This breaks
+   wraps a cron expression or preset and keeps today's meaning of a string schedule: it returns the
+   envelope the serializer writes for that string today (`NullTimetable` for `""`, `OnceTimetable`,
+   `ContinuousTimetable` or `CronTriggerTimetable`), and the schedule checks, including
+   `@continuous` with `MaxActiveRuns`, still run on it. This breaks
    `Schedule: "@daily"`, which is acceptable while the SDK is experimental, and lets the compiler
    reject any other type.
 5. **`TaskSpec` gets `Inlets` and `Outlets`.**
@@ -71,8 +74,8 @@ type AssetLike interface {                                 // Asset, AssetRef, A
     AssetExpression
     AssetKey() sdk.AssetKey
 }
-type AssetExpression interface{ assetExpression() }       // AssetLike, or AllOf / AnyOf
-type Timetable interface{ TimetableJSON() any }         // a cron or preset string, or {"__type", "__var"}
+type AssetExpression interface{ AssetExpressionJSON() map[string]any }  // AssetLike, or AllOf / AnyOf
+type Timetable interface{ TimetableJSON() map[string]any }              // {"__type", "__var"}
 type PartitionMapper interface{ PartitionMapperJSON() map[string]any }  // {"__type", "__var"}
 type Trigger interface{ TriggerJSON() map[string]any }                  // {"classpath", "kwargs", "queue"}
 
@@ -139,7 +142,7 @@ type InletEventQueryParams struct {
 type InletEventAccessor interface {
     Query(ctx context.Context, params ...InletEventQueryParams) ([]AssetEvent, error)
     // First returns the oldest event and Last the newest, or nil when there is none. Both
-    // return an error when params sets Order or Limit.
+    // return an error when params sets Limit or sets Order to Descending.
     First(ctx context.Context, params ...InletEventQueryParams) (*AssetEvent, error)
     Last(ctx context.Context, params ...InletEventQueryParams) (*AssetEvent, error)
 }
@@ -458,9 +461,16 @@ func load(actx airflow.Context) error {
 - Every existing `Schedule: "..."` must become `Schedule: schedule.Literal("...")`. The schema that
   `internal/genspec` injects for `schedule`, its test and the field's doc comment change with it.
 - Every fake `sdk.Client`, such as in tests, gains the `AssetClient` methods.
+- `internal/genspec` stops excluding `inlets` and `outlets`, and the serializer encodes them.
+  `serializeTimetable`, `checkSchedule` and `checkDagSpec`, which take a string today, take a
+  `Timetable`. The spec copy gains an interface case, since it returns interface values as they
+  are, so the `Extra` maps and `Watchers` inside an asset and a `Timetable` would stay shared.
+- `AssetStateStore` returns an error for an asset outside the task's inlets and outlets, as Python
+  raises `KeyError`.
 - The accessor returns an error for an asset outside the task's outlets, and for `Add` on a non-alias
   accessor. These land after the Python change that makes the same cases
   raise.
-- `Add` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
+- `Add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
+  round trip to normalize it.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
   from core ADR-0019 catch that in CI.
