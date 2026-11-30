@@ -6701,6 +6701,14 @@ class TestTriggerDagRunOperator:
         mock_supervisor_comms.send.assert_any_call(msg)
 
 
+TERMINAL_STATE_CASES = [
+    pytest.param(lambda: "success", "success", id="success"),
+    pytest.param(lambda: (_ for _ in ()).throw(AirflowSkipException()), "skipped", id="skipped"),
+    pytest.param(lambda: (_ for _ in ()).throw(AirflowFailException("fail")), "failed", id="failed"),
+    pytest.param(lambda: 1 / 0, "failed", id="zero_division"),
+]
+
+
 class TestTaskInstanceMetrics:
     def test_ti_start_metric_emitted(self, create_runtime_ti, mock_supervisor_comms):
         """Test that ti.start metric is emitted at the beginning of task."""
@@ -6720,15 +6728,7 @@ class TestTaskInstanceMetrics:
                 tags={"dag_id": ti.dag_id, "task_id": ti.task_id, "run_type": "manual"},
             )
 
-    @pytest.mark.parametrize(
-        ("task_callable", "expected_state"),
-        [
-            pytest.param(lambda: "success", "success", id="success"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowSkipException()), "skipped", id="skipped"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowFailException("fail")), "failed", id="failed"),
-            pytest.param(lambda: 1 / 0, "failed", id="zero_division"),
-        ],
-    )
+    @pytest.mark.parametrize(("task_callable", "expected_state"), TERMINAL_STATE_CASES)
     def test_ti_finish_metric_emitted_for_terminal_states(
         self, task_callable, expected_state, create_runtime_ti, mock_supervisor_comms
     ):
@@ -6756,26 +6756,21 @@ class TestTaskInstanceMetrics:
                 },
             )
 
-    @pytest.mark.parametrize(
-        ("task_callable", "expected_state"),
-        [
-            pytest.param(lambda: "success", "success", id="success"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowSkipException()), "skipped", id="skipped"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowFailException("fail")), "failed", id="failed"),
-        ],
-    )
+    @pytest.mark.parametrize(("task_callable", "expected_state"), TERMINAL_STATE_CASES)
     def test_task_duration_metric_emitted_for_terminal_states(
-        self, task_callable, expected_state, create_runtime_ti, mock_supervisor_comms
+        self, task_callable, expected_state, create_runtime_ti, mock_supervisor_comms, time_machine
     ):
         """task.duration is emitted for every terminal state — success, skipped, failed."""
         task = PythonOperator(task_id="test", python_callable=task_callable)
         ti = create_runtime_ti(task=task)
+        time_machine.move_to(ti.start_date + timedelta(seconds=5), tick=False)
 
         context = ti.get_template_context()
         with mock.patch("airflow.sdk._shared.observability.metrics.stats._get_backend") as mock_get_backend:
             backend = mock.MagicMock(spec=StatsLogger)
             mock_get_backend.return_value = backend
             state, _, error = run(ti, context=context, log=mock.MagicMock())
+            assert state == expected_state
             finalize(ti, state=state, context=context, log=mock.MagicMock(), error=error)
 
             # verify task.duration was emitted in tagged format
@@ -6786,6 +6781,7 @@ class TestTaskInstanceMetrics:
                 f"Expected exactly 1 task.duration emit for state={expected_state}, "
                 f"got {len(task_duration_calls)}"
             )
+            assert task_duration_calls[0].args[1] == 5000.0
             assert task_duration_calls[0].kwargs.get("tags") == {
                 "dag_id": ti.dag_id,
                 "task_id": ti.task_id,
@@ -6795,7 +6791,7 @@ class TestTaskInstanceMetrics:
             # registry's legacy_name derivation in metrics_template.yaml. dag_id and
             # task_id are consumed by the legacy name, leaving run_type as a tag.
             backend.timing.assert_any_call(
-                f"dag.{ti.dag_id}.{ti.task_id}.duration", mock.ANY, tags={"run_type": "manual"}
+                f"dag.{ti.dag_id}.{ti.task_id}.duration", 5000.0, tags={"run_type": "manual"}
             )
 
     def test_operator_successes_metrics_emitted(self, create_runtime_ti, mock_supervisor_comms):
