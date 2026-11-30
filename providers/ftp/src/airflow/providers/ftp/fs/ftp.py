@@ -32,7 +32,7 @@ schemes = ["ftp"]
 _LISTINGS_EXPIRY_SECONDS = 10
 
 
-class _AirflowFTPFileSystem(FTPFileSystem):
+class _LongLivedFTPFileSystem(FTPFileSystem):
     """
     ``FTPFileSystem`` that honors the ``passive`` extra and recovers from a dropped control connection.
 
@@ -103,7 +103,7 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         manual_options = storage_options or {}
         if not manual_options.get("host"):
             raise ValueError("An FTP path needs a connection id, for example ftp://my_conn@/path/to/file.")
-        return _AirflowFTPFileSystem(**manual_options)
+        return _LongLivedFTPFileSystem(**manual_options)
 
     conn = BaseHook.get_connection(conn_id)
     extras = conn.extra_dejson
@@ -121,4 +121,4 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
     options.update(storage_options or {})
     if not options["host"]:
         raise ValueError(f"FTP connection {conn_id!r} has no host to connect to.")
-    return _AirflowFTPFileSystem(**options)
+    return _LongLivedFTPFileSystem(**options)

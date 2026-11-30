@@ -22,10 +22,10 @@ from unittest import mock
 import pytest
 from fsspec.implementations.ftp import FTPFileSystem
 
-from airflow.providers.ftp.fs.ftp import _AirflowFTPFileSystem, get_fs, schemes
+from airflow.providers.ftp.fs.ftp import _LongLivedFTPFileSystem, get_fs, schemes
 
 TEST_CONN_ID = "ftp_fs_test_conn"
-FS_CLASS = "airflow.providers.ftp.fs.ftp._AirflowFTPFileSystem"
+FS_CLASS = "airflow.providers.ftp.fs.ftp._LongLivedFTPFileSystem"
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ class TestFtpFilesystem:
         ],
     )
     def test_reconnects_when_the_server_dropped_the_connection(self, mock_connect, method, args):
-        fs = _AirflowFTPFileSystem(host="testhost")
+        fs = _LongLivedFTPFileSystem(host="testhost")
         fs.ftp.voidcmd.side_effect = ftplib.error_temp("421 Timeout.")
 
         with mock.patch.object(FTPFileSystem, method, autospec=True) as parent_method:
@@ -176,7 +176,7 @@ class TestFtpFilesystem:
     )
     @mock.patch.object(FTPFileSystem, "ls", autospec=True)
     def test_reconnects_on_any_dropped_connection_error(self, _mock_parent_ls, mock_connect, error):
-        fs = _AirflowFTPFileSystem(host="testhost")
+        fs = _LongLivedFTPFileSystem(host="testhost")
         fs.ftp.voidcmd.side_effect = error
 
         fs.ls("/data")
@@ -186,7 +186,7 @@ class TestFtpFilesystem:
     @mock.patch.object(FTPFileSystem, "ls", autospec=True)
     def test_reconnects_after_a_failed_reconnect(self, _mock_parent_ls, mock_connect):
         """A reconnect that failed leaves an unconnected ``ftplib.FTP`` with no socket behind."""
-        fs = _AirflowFTPFileSystem(host="testhost")
+        fs = _LongLivedFTPFileSystem(host="testhost")
         fs.ftp.sock = None
 
         fs.ls("/data")
@@ -196,7 +196,7 @@ class TestFtpFilesystem:
 
     @pytest.mark.parametrize("method", ["ls", "_open"])
     def test_keeps_a_live_connection(self, mock_connect, method):
-        fs = _AirflowFTPFileSystem(host="testhost")
+        fs = _LongLivedFTPFileSystem(host="testhost")
 
         with mock.patch.object(FTPFileSystem, method, autospec=True):
             getattr(fs, method)("/data")
@@ -205,7 +205,7 @@ class TestFtpFilesystem:
         assert mock_connect.call_count == 1
 
     def test_ls_does_not_check_the_connection_on_a_cache_hit(self, mock_connect):
-        fs = _AirflowFTPFileSystem(host="testhost")
+        fs = _LongLivedFTPFileSystem(host="testhost")
         fs.dircache["/data"] = [("file.csv", {"name": "/data/file.csv", "size": 1, "type": "file"})]
 
         assert fs.ls("/data", detail=False) == ["file.csv"]
