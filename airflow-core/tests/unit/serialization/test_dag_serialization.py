@@ -2045,11 +2045,11 @@ class TestStringifiedDAGs:
     def test_teardown_mapped_serialization(self, dag_maker):
         with dag_maker() as dag:
 
-            @teardown(on_failure_fail_dagrun=True, on_success_succeed_dagrun=False)
+            @teardown(on_failure_fail_dagrun=True)
             def mytask(val=None):
                 print(1)
 
-            mytask.expand(val=[1, 2, 3])
+            mytask.expand(val=[1, 2, 3]).as_teardown(on_success_succeed_dagrun=False)
 
         task = dag.task_group.children["mytask"]
         assert task.partial_kwargs["is_teardown"] is True

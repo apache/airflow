@@ -5156,6 +5156,52 @@ def test_teardown_on_success_succeed_dagrun(
     assert session.scalar(select(DagRun)).state == expected
 
 
+
+def test_strict_teardown_with_lenient_sibling_preserves_upstream_failure(dag_maker, session):
+    with dag_maker():
+
+        @setup
+        def create():
+            print(1)
+
+        @task
+        def work():
+            print(1)
+
+        @teardown(on_failure_fail_dagrun=True, on_success_succeed_dagrun=False)
+        def strict_cleanup():
+            print(1)
+
+        @teardown(on_failure_fail_dagrun=True, on_success_succeed_dagrun=True)
+        def lenient_cleanup():
+            print(1)
+
+        create_task = create()
+        work_task = work()
+        strict_task = strict_cleanup()
+        lenient_task = lenient_cleanup()
+
+        create_task >> work_task
+        work_task >> [strict_task, lenient_task]
+
+    dr = dag_maker.create_dagrun()
+    for task_id, state in (
+        ("create", State.SUCCESS),
+        ("work", State.FAILED),
+        ("strict_cleanup", State.SUCCESS),
+        ("lenient_cleanup", State.SUCCESS),
+    ):
+        ti = dr.get_task_instance(task_id=task_id)
+        ti.state = state
+        session.merge(ti)
+
+    session.flush()
+    dr.update_state()
+    session.flush()
+
+    assert session.scalar(select(DagRun)).state == DagRunState.FAILED
+
+
 def test_work_task_failure_when_setup_teardown_are_successful(dag_maker, session):
     with dag_maker():
 

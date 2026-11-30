@@ -149,7 +149,7 @@ Continuing with the example above, if you want the run's success to depend on ``
 With ``on_failure_fail_dagrun=True`` the teardown alone decides the Dag run state: if ``run_query`` fails but
 ``delete_cluster`` succeeds, the run is marked successful. To also keep failures of the tasks before the
 teardown, set ``on_success_succeed_dagrun=False``. The run then fails when the teardown fails **or** when any
-task before it failed, and succeeds only when both succeed:
+relevant upstream leaf task failed, and succeeds only when both succeed:
 
 .. code-block:: python
 

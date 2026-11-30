@@ -1332,10 +1332,32 @@ class DagRun(Base, LoggingMixin):
             for x in dag.tasks
             if x.is_teardown and x.on_failure_fail_dagrun and not x.on_success_succeed_dagrun
         }
-        if strict_teardowns:
-            leaf_task_ids |= effective_leaf_ids(
-                lambda t: counts_for_state(t) and t.task_id not in strict_teardowns
-            )
+        for teardown_id in strict_teardowns:
+            teardown_task = dag.get_task(teardown_id)
+
+            # Only consider upstream tasks when this strict teardown is an effective
+            # leaf. A downstream counted task means the teardown is not terminal.
+            if any(counts_for_state(dag.get_task(task_id)) for task_id in teardown_task.downstream_task_ids):
+                continue
+
+            # Restrict the calculation to this teardown's ancestors. Sibling
+            # teardown branches must not hide failures on this branch.
+            upstream_ids = set()
+            pending = list(teardown_task.upstream_task_ids)
+            while pending:
+                task_id = pending.pop()
+                if task_id in upstream_ids:
+                    continue
+                upstream_ids.add(task_id)
+                pending.extend(dag.get_task(task_id).upstream_task_ids)
+
+            for task_id in upstream_ids:
+                task = dag.get_task(task_id)
+                if counts_for_state(task) and not any(
+                    downstream_id in upstream_ids and counts_for_state(dag.get_task(downstream_id))
+                    for downstream_id in task.downstream_task_ids
+                ):
+                    leaf_task_ids.add(task_id)
         if not leaf_task_ids:
             # can happen if dag is exclusively teardown tasks
             leaf_task_ids = {x.task_id for x in dag.tasks if not x.downstream_list}

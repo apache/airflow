@@ -193,7 +193,7 @@ class AbstractOperator(Templater, DAGNode):
         """
         Whether a successful teardown alone may mark the dagrun as successful.
 
-        If ``False`` (together with ``on_failure_fail_dagrun=True``), failed tasks upstream of
+        If ``False`` (together with ``on_failure_fail_dagrun=True``), failed leaf tasks upstream of
         the teardown still fail the dagrun even when the teardown succeeds.
 
         :meta private:
