@@ -2579,8 +2579,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     self._create_dagruns_for_dags(guard, session)
                 except DagRunDiscardedError as e:
                     # Rolling back below discards every Dag run created so far in this loop and releases the
-                    # DagModel row locks, so creating more could race another scheduler; stop here. The other
-                    # Dags' runs are created again next loop.
+                    # DagModel row locks, so creating more could race another scheduler; stop here. The next
+                    # loop creates the discarded runs again, unless the same alert ends that loop too.
                     self.log.exception(
                         "A deadline alert broke the scheduler's session; no more Dag runs are "
                         "created in this loop",

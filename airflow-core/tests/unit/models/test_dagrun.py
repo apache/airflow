@@ -2274,8 +2274,9 @@ class TestDagRun:
         self, mock_variable_get, _, mock_stats_incr, session, deadline_test_dag
     ):
         """A reference that gets hold of the scheduler's session can roll back and close it underneath
-        the handler, detaching every ORM instance. The skip path must still log and count without touching ORM state, and the
-        discarded Dag run must surface as an error rather than being returned as created."""
+        the handler, detaching every ORM instance. The skip path must still log and count without touching
+        ORM state, and the discarded Dag run must surface as an error rather than being returned as
+        created."""
         scheduler_dag = deadline_test_dag(
             deadline=DeadlineAlert(
                 reference=DeadlineReference.FIXED_DATETIME(
@@ -2590,7 +2591,7 @@ class TestDagRun:
         [
             # The guard rejects the commit and the reference rolls back.
             pytest.param(_commit_callers_session_and_roll_back_on_error, id="commit_then_rollback"),
-            # The guard rejects the commit and nothing rolls back, yet the Dag must still stop.
+            # The guard rejects the commit and nothing rolls back, yet the Dag run is still discarded.
             pytest.param(_commit_callers_session_directly, id="commit_directly"),
             pytest.param(_roll_back_callers_transaction_in_the_driver, id="rollback_by_the_database"),
             pytest.param(_fail_flush_on_callers_session, id="failed_flush"),

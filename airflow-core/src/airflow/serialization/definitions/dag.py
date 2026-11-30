@@ -1030,8 +1030,8 @@ class SerializedDAG:
 
                 # Alerts get their own session, but one that gets hold of the scheduler's session some
                 # other way, or shares it on a single-connection pool, can still roll it back, discarding
-                # the pending Dag run. Carrying on would add Deadlines that violate the dagrun_id foreign key, and
-                # returning normally would let the caller treat the missing run as created.
+                # the pending Dag run. Carrying on would add Deadlines that violate the dagrun_id foreign
+                # key, and returning normally would let the caller treat the missing run as created.
                 if is_dagrun_discarded():
                     stats.incr("deadline_alerts.deadline_creation_failed", tags=metrics_tags)
                     raise build_discarded_error(alert_id)
