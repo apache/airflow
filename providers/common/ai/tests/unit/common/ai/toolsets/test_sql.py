@@ -1928,3 +1928,391 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
         _run_query(ts, sql)
 
         _assert_executed(ts._hook, sql)
+
+
+_CUSTOMER_COLUMNS = [
+    {"name": "id", "type": "INTEGER"},
+    {"name": "name", "type": "VARCHAR"},
+    {"name": "email", "type": "VARCHAR", "comment": "contact SENTINEL-EMAIL"},
+    {"name": "region", "type": "VARCHAR"},
+]
+_ORDER_COLUMNS = [
+    {"name": "id", "type": "INTEGER"},
+    {"name": "customer_id", "type": "INTEGER"},
+    {"name": "amount", "type": "NUMERIC"},
+    {"name": "email", "type": "VARCHAR"},
+]
+
+
+def _make_column_toolset(**kwargs) -> SQLToolset:
+    """A toolset that may read every column of ``orders`` but not ``customers.email``."""
+    kwargs.setdefault("allowed_tables", ["customers", "orders"])
+    kwargs.setdefault("allowed_columns", {"customers": ["id", "name", "region"]})
+    ts = SQLToolset("pg_default", **kwargs)
+    ts._hook = _make_mock_db_hook(
+        table_names=["customers", "orders"], records=[(1,)], last_description=[("id",)]
+    )
+    ts._hook.dialect_name = "postgresql"
+    columns = {"customers": _CUSTOMER_COLUMNS, "orders": _ORDER_COLUMNS}
+    ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+    return ts
+
+
+# One query per way a denied read is reported; the full matrix is in test_sql_validation.py.
+_DENIED_QUERIES = pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT email FROM customers", "customers.email"),
+        ("SELECT id FROM customers WHERE email IS NOT NULL", "customers.email"),
+        (
+            "WITH c AS (SELECT email AS e FROM customers) SELECT 1 FROM c WHERE e IS NOT NULL",
+            "customers.email",
+        ),
+        ("SELECT * FROM customers", "SELECT * on customers"),
+        ("SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id", "email"),
+    ],
+    ids=["select_list", "where", "cte_alias", "star", "ambiguous"],
+)
+
+
+class TestSQLToolsetAllowedColumns:
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"allowed_columns": {"customers": ["id"]}}, "requires allowed_tables"),
+            ({"allowed_columns": {}}, "requires allowed_tables"),
+            (
+                {"allowed_tables": ["customers"], "allowed_columns": {"secrets": ["id"]}},
+                "'secrets'.*not in allowed_tables",
+            ),
+            (
+                {
+                    "allowed_tables": ["customers"],
+                    "schema": "public",
+                    "allowed_columns": {"customers": ["id"], "public.customers": ["id"]},
+                },
+                "same table twice.*'customers'.*'public.customers'",
+            ),
+            (
+                {"allowed_tables": ["customers"], "allowed_columns": {"customers": "id"}},
+                "must be a list of column names",
+            ),
+            (
+                {"allowed_tables": ["customers"], "allowed_columns": {"customers": [1]}},
+                "must be a list of column names",
+            ),
+            (
+                {"allowed_tables": ["customers"], "allowed_columns": {"customers": None}},
+                "must be a list of column names",
+            ),
+            (
+                {"allowed_tables": ["customers"], "allowed_columns": {"customers": 5}},
+                "must be a list of column names",
+            ),
+            (
+                {
+                    "allowed_tables": ["customers", "public.customers"],
+                    "allowed_columns": {"customers": ["id"]},
+                },
+                "'customers' both with and without a schema",
+            ),
+            (
+                {
+                    "allowed_tables": ["customers", "public.customers"],
+                    "allowed_columns": {"public.customers": ["id"]},
+                },
+                "'customers' both with and without a schema",
+            ),
+            (
+                {
+                    "allowed_tables": ["customers", "public.customers"],
+                    "allowed_columns": {"customers": ["id"], "public.customers": ["id", "email"]},
+                },
+                "'customers' both with and without a schema",
+            ),
+        ],
+        ids=[
+            "without_allowed_tables",
+            "empty_dict_without_allowed_tables",
+            "key_not_allowed",
+            "duplicate_key",
+            "str_value",
+            "non_str_column",
+            "none_value",
+            "int_value",
+            "bare_spelling_only",
+            "qualified_spelling_only",
+            "spellings_with_different_columns",
+        ],
+    )
+    def test_init_rejects(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            SQLToolset("pg_default", **kwargs)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"allowed_tables": ["customers"], "allowed_columns": {"CUSTOMERS": ["ID"]}},
+            {
+                "allowed_tables": ["customers"],
+                "schema": "public",
+                "allowed_columns": {"public.customers": ["id"]},
+            },
+            {"allowed_tables": ["customers"], "allowed_columns": {"customers": []}},
+            {
+                "allowed_tables": ["customers", "public.customers"],
+                "allowed_columns": {"customers": ["id"], "public.customers": ["id"]},
+            },
+            {
+                "allowed_tables": ["customers", "public.customers"],
+                "schema": "public",
+                "allowed_columns": {"customers": ["id"]},
+            },
+            {
+                "allowed_tables": ["customers", "other.customers"],
+                "schema": "public",
+                "allowed_columns": {"customers": ["id"]},
+            },
+        ],
+        ids=[
+            "upper_key",
+            "qualified_key_default_schema",
+            "empty_list",
+            "both_spellings_narrowed",
+            "both_spellings_are_one_table_with_a_schema",
+            "same_name_in_another_schema",
+        ],
+    )
+    def test_init_accepts(self, kwargs):
+        SQLToolset("pg_default", **kwargs)
+
+    @_DENIED_QUERIES
+    def test_query_rejects_denied_read(self, sql, expected):
+        ts = _make_column_toolset()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, sql)
+
+        assert expected in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
+    @_DENIED_QUERIES
+    def test_check_query_rejects_denied_read(self, sql, expected):
+        ts = _make_column_toolset()
+
+        result = _run_check(ts, sql)
+
+        assert result["valid"] is False
+        assert expected in result["error"]
+        ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("denied", "missing"),
+        [
+            ("SELECT c.email FROM customers c", "SELECT c.ssn FROM customers c"),
+            ("SELECT email FROM customers", "SELECT ssn FROM customers"),
+            (
+                "SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id",
+                "SELECT ssn FROM customers JOIN orders ON customers.id = orders.customer_id",
+            ),
+            (
+                "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.email IS NULL",
+                "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.ssn IS NULL",
+            ),
+            (
+                "SELECT 1 FROM orders o, customers c WHERE email IS NULL",
+                "SELECT 1 FROM orders o, customers c WHERE ssn IS NULL",
+            ),
+            (
+                "WITH c AS (SELECT id FROM customers) SELECT email FROM c",
+                "WITH c AS (SELECT id FROM customers) SELECT ssn FROM c",
+            ),
+        ],
+        ids=["qualified", "bare", "bare_beside_unrestricted_table", "join_where", "cross_join", "cte"],
+    )
+    def test_denial_does_not_reveal_whether_a_column_exists(self, denied, missing):
+        messages = []
+        for sql in (denied, missing):
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(_make_column_toolset(), sql)
+            messages.append(exc_info.value.message)
+
+        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+        assert "not allowed or do not exist" in messages[0]
+
+    def test_denial_names_the_prefixed_get_schema_tool(self):
+        ts = _make_column_toolset(tool_prefix="pg")
+
+        with pytest.raises(ModelRetry, match="Use pg_get_schema to see the columns you may query"):
+            _call_prefixed(ts, "pg_query", {"sql": "SELECT email FROM customers"})
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) FROM customers",
+            "SELECT id, name FROM customers WHERE region = 'x' ORDER BY name",
+            "SELECT * FROM orders",
+            "SELECT email FROM orders",
+            "SELECT ID, Name FROM customers",
+        ],
+        ids=["count_star", "allowed_columns_only", "star_on_unrestricted", "email_on_unrestricted", "case"],
+    )
+    def test_query_accepts_allowed_read(self, sql):
+        ts = _make_column_toolset()
+
+        assert "rows" in json.loads(_run_query(ts, sql))
+        _assert_executed(ts._hook, sql)
+
+    def test_empty_column_list_is_count_only(self):
+        ts = _make_column_toolset(allowed_columns={"customers": []})
+
+        assert "rows" in json.loads(_run_query(ts, "SELECT count(*) FROM customers"))
+        with pytest.raises(ModelRetry, match="customers.id"):
+            _run_query(ts, "SELECT id FROM customers")
+
+    def test_describe_on_restricted_table_is_refused(self):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = None
+
+        with pytest.raises(ModelRetry, match="a Describe statement on customers"):
+            _run_query(ts, "DESCRIBE customers")
+        ts._hook.run.assert_not_called()
+
+    def test_describe_on_unrestricted_table_runs(self):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = None
+
+        assert "rows" in json.loads(_run_query(ts, "DESCRIBE orders"))
+        _assert_executed(ts._hook, "DESCRIBE orders")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "UPDATE customers SET name = email",
+            "DELETE FROM customers WHERE email LIKE 'a%'",
+            "INSERT INTO orders (email) SELECT email FROM customers",
+        ],
+        ids=["update_set", "delete_where", "insert_select"],
+    )
+    def test_writes_reading_denied_column_are_refused(self, sql):
+        ts = _make_column_toolset(allow_writes=True)
+
+        with pytest.raises(ModelRetry, match="cannot be checked against allowed_columns"):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+
+    def test_write_on_unrestricted_table_runs(self):
+        ts = _make_column_toolset(allow_writes=True)
+
+        _run_query(ts, "DELETE FROM orders WHERE email IS NULL")
+
+        _assert_executed(ts._hook, "DELETE FROM orders WHERE email IS NULL")
+
+    def test_no_introspection_without_restricted_table(self):
+        ts = _make_column_toolset()
+
+        _run_query(ts, "SELECT email FROM orders")
+
+        ts._hook.get_table_columns_with_comments.assert_not_called()
+        ts._hook.inspector.get_table_names.assert_not_called()
+
+    def test_introspection_is_cached(self):
+        ts = _make_column_toolset()
+
+        _run_query(ts, "SELECT id FROM customers")
+        _run_query(ts, "SELECT name FROM customers")
+
+        assert ts._hook.get_table_columns_with_comments.call_args_list == [call("customers", schema=None)]
+        ts._hook.inspector.get_table_names.assert_called_once()
+
+    def test_introspection_connection_lost_raises(self):
+        ts = _make_column_toolset()
+        ts._hook.get_table_columns_with_comments.side_effect = OperationalError(
+            "SELECT 1", {}, sqlite3.OperationalError("disk I/O error"), connection_invalidated=True
+        )
+
+        with pytest.raises(SQLToolsetConnectionError, match="disk I/O error"):
+            _run_query(ts, "SELECT id FROM customers")
+        ts._hook.run.assert_not_called()
+
+    def test_introspection_failure_is_retried(self):
+        ts = _make_column_toolset()
+        ts._hook.get_table_columns_with_comments.side_effect = RuntimeError("permission denied")
+
+        with pytest.raises(
+            ModelRetry, match="Could not read the columns of table customers.*permission denied"
+        ):
+            _run_query(ts, "SELECT id FROM customers")
+        ts._hook.run.assert_not_called()
+
+    def test_restricted_table_missing_from_database_is_refused(self):
+        ts = _make_column_toolset()
+        ts._hook.inspector.get_table_names.return_value = ["orders"]
+
+        with pytest.raises(ModelRetry, match="Table customers was not found in the database"):
+            _run_query(ts, "SELECT id FROM customers")
+
+    def test_check_query_reports_invalid_when_database_unreachable(self):
+        ts = _make_column_toolset()
+        ts._hook.get_table_columns_with_comments.side_effect = OperationalError(
+            "SELECT 1", {}, sqlite3.OperationalError("disk I/O error"), connection_invalidated=True
+        )
+
+        result = _run_check(ts, "SELECT id FROM customers")
+
+        assert result["valid"] is False
+        assert "disk I/O error" in result["error"]
+
+    def test_get_schema_hides_denied_columns(self):
+        ts = _make_column_toolset()
+
+        raw = _call(ts, "get_schema", {"table_name": "customers"})
+
+        assert [c["name"] for c in json.loads(raw)["columns"]] == ["id", "name", "region"]
+        assert "email" not in raw
+        assert "SENTINEL-EMAIL" not in raw
+
+    def test_get_schema_leaves_unrestricted_tables_whole(self):
+        ts = _make_column_toolset()
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "orders"}))
+
+        assert [c["name"] for c in data["columns"]] == ["id", "customer_id", "amount", "email"]
+
+    def test_get_schema_wide_summary_hides_denied_columns(self):
+        columns = [
+            {"name": "id", "type": "INTEGER"},
+            {"name": "name", "type": "VARCHAR"},
+            {"name": "email", "type": "CITEXT"},
+            {"name": "region", "type": "VARCHAR"},
+        ]
+        ts = _make_column_toolset(max_columns=2)
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
+
+        raw = _call(ts, "get_schema", {"table_name": "customers"})
+        data = json.loads(raw)
+
+        assert data["truncated"] is True
+        assert data["column_count"] == 3
+        assert "CITEXT" not in data["type_histogram"]
+        assert "email" not in [c["name"] for c in data["sample_columns"]]
+        assert "email" not in raw
+
+    def test_get_schema_name_contains_counts_only_allowed(self):
+        ts = _make_column_toolset()
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers", "name_contains": "mail"}))
+
+        assert data["column_count"] == 0
+        assert data["total_columns"] == 3
+        assert "No columns match" in data["hint"]
+
+    def test_search_tables_never_returns_column_comments(self):
+        """Guards an invariant rather than new behaviour: search reads table comments only."""
+        ts = _make_column_toolset(search_backend=_FakeSearchBackend([("customers", "the customers")]))
+
+        raw = _call(ts, "search_tables", {"query": "customers"})
+
+        assert json.loads(raw) == {"tables": [{"name": "customers", "comment": "the customers"}]}
+        assert "SENTINEL-EMAIL" not in raw
+        ts._hook.get_table_columns_with_comments.assert_not_called()

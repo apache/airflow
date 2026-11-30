@@ -144,6 +144,15 @@ No single layer is sufficient on its own. They work together.
        ``allowed_functions``. Fail-closed, but only as exact as the SQL parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
+   * - **SQLToolset: allowed_columns**
+     - With ``allowed_tables``, narrows the agent to some columns of a listed table.
+       ``get_schema`` shows only those columns, and ``query`` and ``check_query`` refuse a
+       query whose result depends on any other column of that table: in the select list,
+       but also in ``WHERE``, ``JOIN``, ``GROUP BY``, a window or a CTE alias. See
+       :ref:`allowed-columns-enforcement`.
+     - Fail-closed, but only as exact as the SQL parser. Not a security boundary -- the
+       database's column privileges or masking policies are. Table comments and database
+       error text are not filtered.
    * - **SQLToolset: max_rows / max_result_bytes**
      - Bounds a query result by rows (default 50) and by serialized size
        (default 64 KiB), preventing the agent from pulling entire tables into
@@ -247,6 +256,32 @@ Defense in depth: the allow-list contains the agent's *intent* (and gives it a
 correctable error), while the database role is the boundary that holds even if
 the agent reaches data the parser cannot see. The connection should use a
 database user with the minimum privileges required.
+
+.. _allowed-columns-enforcement:
+
+How ``allowed_columns`` is enforced
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``allowed_columns`` narrows the tables on the ``allowed_tables`` list further, to some of
+their columns. ``get_schema`` leaves the other columns out, and ``query`` and
+``check_query`` resolve every column a query references to its table with sqlglot's
+qualification and scope analysis, then reject the query if the result depends on a column
+the table does not allow. That covers the select list and also ``WHERE``, ``JOIN``,
+``GROUP BY``, ``ORDER BY``, windows, subqueries, set operations, and a CTE column reached
+through an alias.
+
+Whatever cannot be resolved to a table is rejected rather than allowed: ``SELECT *`` on a
+restricted table, an ambiguous bare column, a quoted column identifier, a ``NATURAL JOIN``,
+a whole-row reference, and ``DESCRIBE`` or a write that reaches a restricted table. The
+rejection reads the same whether a column is denied or does not exist, except that on a dialect
+which accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL) whether such an alias is
+accepted shows whether the restricted table has a column of that name. A ``*`` in a query over a
+restricted table is refused wherever it sits, apart from ``COUNT(*)``, and so is a
+DuckDB ``COLUMNS(...)`` expression.
+
+Like ``allowed_tables``, this is an application-level guardrail and not a boundary:
+combine it with the database's column-level ``GRANT`` or masking policies. Table comments
+are not filtered. See :ref:`sql-toolset-allowed-columns` for the configuration.
 
 ``HookToolset`` guidelines
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
