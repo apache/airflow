@@ -154,7 +154,7 @@ func (s *TaskSuite) TestExecuteBindsAirflowContext() {
 	)
 	ctx = context.WithValue(ctx, probeKey, "probe-value")
 	logger := slog.New(logging.NewTeeLogger())
-	s.Require().NoError(task.Execute(ctx, logger, nil))
+	s.Require().NoError(task.Execute(ctx, logger, nil, NoExecutionTimeout))
 
 	s.Same(logger, got.Logger())
 	s.Equal(ctx.Value(sdkcontext.SdkClientContextKey), got.Client())
@@ -186,6 +186,7 @@ func (s *TaskSuite) TestExecuteBindsDataParameters() {
 			binding.LiteralArg{Value: "uk"},
 			binding.LiteralArg{Value: map[string]any{"k": "v"}},
 		},
+		NoExecutionTimeout,
 	)
 	s.Require().NoError(err)
 	s.Equal("uk", gotCountry)
@@ -199,7 +200,10 @@ func (s *TaskSuite) TestExecuteWithoutSpecFailsForDataParameters() {
 	s.Require().NoError(err)
 
 	err = task.Execute(
-		withTaskClient(context.Background()), slog.New(logging.NewTeeLogger()), nil,
+		withTaskClient(context.Background()),
+		slog.New(logging.NewTeeLogger()),
+		nil,
+		NoExecutionTimeout,
 	)
 	if s.Assert().Error(err) {
 		s.Contains(err.Error(), "argument count mismatch")
@@ -219,6 +223,7 @@ func (s *TaskSuite) TestExecuteArityMismatch() {
 			binding.LiteralArg{Value: "uk"},
 			binding.LiteralArg{Value: "de"},
 		},
+		NoExecutionTimeout,
 	)
 	if s.Assert().Error(err) {
 		s.Contains(err.Error(), "argument count mismatch")
@@ -230,7 +235,12 @@ func (s *TaskSuite) TestExecuteRequiresCoordinatorClient() {
 	task, err := NewTaskFunction(func(contexttest.Context) error { return nil })
 	s.Require().NoError(err)
 
-	err = task.Execute(context.Background(), slog.New(logging.NewTeeLogger()), nil)
+	err = task.Execute(
+		context.Background(),
+		slog.New(logging.NewTeeLogger()),
+		nil,
+		NoExecutionTimeout,
+	)
 	if s.Assert().Error(err) {
 		s.Contains(err.Error(), "coordinator SDK client is missing")
 	}
@@ -266,6 +276,17 @@ func (c *recordingClient) PushXCom(
 	return nil
 }
 
+func (c *recordingClient) GetXCom(
+	_ context.Context,
+	_, _, taskID string,
+	_ *int,
+	key string,
+	_ any,
+) (any, error) {
+	c.calls = append(c.calls, fmt.Sprintf("GetXCom %s %s", taskID, key))
+	return "upstream", nil
+}
+
 func (c *recordingClient) skip(_ context.Context, taskIDs []string) error {
 	c.calls = append(c.calls, fmt.Sprintf("SkipDownstreamTasks %v", taskIDs))
 	return c.skipErr
@@ -275,6 +296,17 @@ func (c *recordingClient) skip(_ context.Context, taskIDs []string) error {
 // context has no task instance. When canSkip is false, the context has no function to skip
 // tasks with.
 func runTask(task Task, client *recordingClient, ti, canSkip bool) error {
+	return runTaskWithTimeout(task, client, ti, canSkip, nil, NoExecutionTimeout)
+}
+
+// runTaskWithTimeout is runTask with args and an execution timeout.
+func runTaskWithTimeout(
+	task Task,
+	client *recordingClient,
+	ti, canSkip bool,
+	args []binding.Arg,
+	timeout ExecutionTimeout,
+) error {
 	ctx := context.WithValue(
 		context.Background(),
 		sdkcontext.SdkClientContextKey,
@@ -290,8 +322,74 @@ func runTask(task Task, client *recordingClient, ti, canSkip bool) error {
 	if canSkip {
 		ctx = WithSkipDownstreamTasks(ctx, client.skip)
 	}
-	return task.Execute(ctx, slog.New(logging.NewTeeLogger()), nil)
+	return task.Execute(ctx, slog.New(logging.NewTeeLogger()), args, timeout)
 }
+
+// recordingTimeout records where Run starts and ends in the client's calls.
+type recordingTimeout struct {
+	client *recordingClient
+}
+
+func (r recordingTimeout) Run(call func()) error {
+	r.client.calls = append(r.client.calls, "timeout starts")
+	call()
+	r.client.calls = append(r.client.calls, "timeout ends")
+	return nil
+}
+
+// Only the task function runs under the execution timeout. Resolving its arguments, pushing its
+// return value and skipping downstream tasks run outside it, as in the Python task runner.
+func (s *TaskSuite) TestExecuteTimesOnlyTheTaskFunction() {
+	client := &recordingClient{}
+	task, err := NewPositionalBranchFunction(
+		func(_ contexttest.Context, upstream string) (bool, error) {
+			client.calls = append(client.calls, "fn "+upstream)
+			return false, nil
+		},
+		func(any) (any, []string, error) { return "chosen", []string{"load"}, nil },
+	)
+	s.Require().NoError(err)
+
+	s.Require().NoError(runTaskWithTimeout(
+		task,
+		client,
+		true,
+		true,
+		[]binding.Arg{binding.XComArg{Kind: "xcom", Name: "upstream", TaskID: "extract"}},
+		recordingTimeout{client: client},
+	))
+
+	s.Equal([]string{
+		"GetXCom extract return_value",
+		"timeout starts",
+		"fn upstream",
+		"timeout ends",
+		"PushXCom decide return_value chosen",
+		"PushXCom decide skipmixin_key map[skipped:[load]]",
+		"SkipDownstreamTasks [load]",
+	}, client.calls)
+}
+
+// When the execution timeout cannot apply, the task function does not run and nothing is pushed.
+func (s *TaskSuite) TestExecuteDoesNotRunTheTaskFunctionWhenTheTimeoutFails() {
+	ran := false
+	task, err := NewTaskFunction(func(contexttest.Context) (string, error) {
+		ran = true
+		return "done", nil
+	})
+	s.Require().NoError(err)
+	client := &recordingClient{}
+
+	err = runTaskWithTimeout(task, client, true, false, nil, failingTimeout{})
+
+	s.EqualError(err, "supervisor refused")
+	s.False(ran)
+	s.Empty(client.calls)
+}
+
+type failingTimeout struct{}
+
+func (failingTimeout) Run(func()) error { return errors.New("supervisor refused") }
 
 // The task pushes the value that decide returns, not the result of fn.
 func (s *TaskSuite) TestBranchFunctionPushesTheValueAndSkipsTheTasksThatDecideReturns() {

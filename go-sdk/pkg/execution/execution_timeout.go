@@ -23,112 +23,121 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime/debug"
 	"time"
 
+	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
-// executionTimeout is a task's execution_timeout.
-type executionTimeout interface {
-	run(stop context.Context, task func(ctx context.Context) any) any
-}
-
 // resolveExecutionTimeout reads ti_context.execution_timeout. As in Python, zero means no timeout
-// and a negative value has already elapsed.
+// and a negative value has already elapsed. It also returns the task's context, derived from stop,
+// which the timeout cancels with sdk.TaskTimeout as the cause.
 func resolveExecutionTimeout(
+	stop context.Context,
 	fromContext any,
-	shouldRetry bool,
 	logger *slog.Logger,
 	client *CoordinatorClient,
-) (executionTimeout, error) {
+) (context.Context, bundle.ExecutionTimeout, error) {
 	if fromContext == nil {
-		return disabledExecutionTimeout{}, nil
+		return stop, bundle.NoExecutionTimeout, nil
 	}
 	seconds, ok := ifaceFloat(fromContext)
 	switch {
 	case !ok:
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"ti_context.execution_timeout has unexpected wire shape %T",
 			fromContext,
 		)
 	case seconds == 0:
-		return disabledExecutionTimeout{}, nil
+		return stop, bundle.NoExecutionTimeout, nil
 	case seconds < 0:
-		return nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
+		return nil, nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
 	}
-	return enabledExecutionTimeout{
-		seconds:     seconds,
-		shouldRetry: shouldRetry,
-		logger:      logger,
-		client:      client,
+	ctx, cancel := context.WithCancelCause(stop)
+	return ctx, enabledExecutionTimeout{
+		seconds: seconds,
+		logger:  logger,
+		client:  client,
+		stop:    stop,
+		ctx:     ctx,
+		cancel:  cancel,
 	}, nil
 }
 
-type disabledExecutionTimeout struct{}
-
-func (disabledExecutionTimeout) run(stop context.Context, task func(ctx context.Context) any) any {
-	return task(stop)
-}
-
 type enabledExecutionTimeout struct {
-	seconds     float64
-	shouldRetry bool
-	logger      *slog.Logger
-	client      *CoordinatorClient
+	seconds float64
+	logger  *slog.Logger
+	client  *CoordinatorClient
+	stop    context.Context
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
 }
 
-// run arms the supervisor, which sends SIGTERM killed_task_cleanup_time after the timeout, and
-// fails the task without running it if the supervisor rejects that. It cancels the task's ctx
-// with sdk.TaskTimeout at the timeout, then waits until the task returns or the supervisor's
-// SIGTERM cancels stop. The task fails with the timeout either way.
-func (t enabledExecutionTimeout) run(stop context.Context, task func(ctx context.Context) any) any {
+// Run arms the supervisor, which sends SIGTERM killed_task_cleanup_time after the timeout, and
+// does not call call if the supervisor rejects that. At the timeout it cancels the task's ctx
+// with sdk.TaskTimeout, then waits until call returns or the supervisor's SIGTERM cancels stop.
+// A panic in call is raised again in the caller's goroutine.
+func (t enabledExecutionTimeout) Run(call func()) error {
 	_, err := t.client.comm.Communicate(
-		stop,
+		t.stop,
 		genmodels.SetExecutionTimeout{TimeoutSeconds: t.seconds},
 	)
 	if err != nil {
-		t.logger.Error("Unable to apply execution_timeout", "error", err)
-		return failTask(t.shouldRetry, err)
+		return fmt.Errorf("applying execution_timeout: %w", err)
 	}
 
 	timeoutErr := fmt.Errorf("%w after %g seconds", sdk.TaskTimeout, t.seconds)
-	ctx, cancel := context.WithTimeoutCause(stop, secondsToDuration(t.seconds), timeoutErr)
-	defer cancel()
-
-	done := make(chan taskOutcome, 1)
+	timer := time.AfterFunc(secondsToDuration(t.seconds), func() { t.cancel(timeoutErr) })
+	done := make(chan *taskPanic, 1)
 	go func() {
-		result := task(ctx)
-		// Whichever cancels ctx first wins, so after this the timer cannot change the cause.
-		cancel()
-		done <- taskOutcome{result, errors.Is(context.Cause(ctx), sdk.TaskTimeout)}
+		defer func() {
+			if r := recover(); r != nil {
+				done <- &taskPanic{value: r, stack: debug.Stack()}
+				return
+			}
+			done <- nil
+		}()
+		call()
 	}()
 
 	select {
-	case outcome := <-done:
-		if !outcome.timedOut {
-			return outcome.result
+	case p := <-done:
+		// Stop fails only when the timer has fired, so the task cannot time out after this.
+		if timer.Stop() {
+			p.raise()
+			return nil
 		}
-	case <-ctx.Done():
-		if !errors.Is(context.Cause(ctx), sdk.TaskTimeout) {
-			// A SIGTERM before the timeout, or the task has just returned: wait for its result.
-			return (<-done).result
+	case <-t.ctx.Done():
+		if !errors.Is(context.Cause(t.ctx), sdk.TaskTimeout) {
+			// A SIGTERM before the timeout: the task's own outcome stands.
+			timer.Stop()
+			(<-done).raise()
+			return nil
 		}
 		t.logger.Warn("Task reached its execution_timeout; waiting for it to stop",
 			"timeout_seconds", t.seconds,
 		)
 		select {
 		case <-done:
-		case <-stop.Done():
+		case <-t.stop.Done():
 		}
 	}
-	t.logger.Error("Task timed out", "error", timeoutErr)
-	return failTask(t.shouldRetry, timeoutErr)
+	return timeoutErr
 }
 
-type taskOutcome struct {
-	result   any
-	timedOut bool
+// taskPanic carries a panic in the task function, with the stack where it happened, out of the
+// goroutine that Run calls it in.
+type taskPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *taskPanic) raise() {
+	if p != nil {
+		panic(p)
+	}
 }
 
 // maxDurationSeconds is the longest timeout time.Duration can hold, about 292 years.

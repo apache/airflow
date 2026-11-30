@@ -482,6 +482,8 @@ When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.T
 has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return.
 It fails with the timeout whatever it returns, and retries if it has retries. A value it returns after the timeout
 is not pushed as an XCom. A task that has not returned by then is reported as timed out and its process is stopped.
+As in Python, only the task function counts against the timeout: reading its arguments from upstream XComs,
+pushing its return value and skipping downstream tasks do not.
 
 ``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
 or ``len`` to check for configuration entries, or :ref:`read the conf into a struct <go-sdk/dag-run-conf>` with

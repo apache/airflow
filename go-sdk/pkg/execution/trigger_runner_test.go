@@ -663,6 +663,11 @@ func TestTriggerDagRunResumeUsesTheStatesOfTheTask(t *testing.T) {
 }
 
 func TestTriggerTaskExecuteIsNeverCalled(t *testing.T) {
-	err := (&bundle.TriggerTask{}).Execute(context.Background(), nil, nil)
+	err := (&bundle.TriggerTask{}).Execute(
+		context.Background(),
+		nil,
+		nil,
+		bundle.NoExecutionTimeout,
+	)
 	assert.ErrorContains(t, err, "run by the runtime")
 }

@@ -34,7 +34,31 @@ import (
 // authors do not implement this directly. airflow.TaskHandler, airflow.DagRef.Task,
 // airflow.DagRef.If and airflow.DagRef.Switch wrap a plain Go function into a Task.
 type Task interface {
-	Execute(ctx context.Context, logger *slog.Logger, args []binding.Arg) error
+	Execute(
+		ctx context.Context,
+		logger *slog.Logger,
+		args []binding.Arg,
+		timeout ExecutionTimeout,
+	) error
+}
+
+// ExecutionTimeout runs the task function under the task's execution_timeout. As in the Python
+// task runner, only the task function counts against the timeout: resolving its arguments,
+// pushing its return value and skipping downstream tasks do not.
+type ExecutionTimeout interface {
+	// Run calls call. It returns an error wrapping sdk.TaskTimeout when call runs past the
+	// timeout, or the error that kept it from applying the timeout, in which case call does not run.
+	Run(call func()) error
+}
+
+// NoExecutionTimeout runs the task function without a timeout.
+var NoExecutionTimeout ExecutionTimeout = noExecutionTimeout{}
+
+type noExecutionTimeout struct{}
+
+func (noExecutionTimeout) Run(call func()) error {
+	call()
+	return nil
 }
 
 // Bundle looks up a registered task by dag_id and task_id. The coordinator
@@ -137,6 +161,7 @@ func (f *taskFunction) Execute(
 	ctx context.Context,
 	logger *slog.Logger,
 	args []binding.Arg,
+	timeout ExecutionTimeout,
 ) error {
 	sdkClient, err := clientFrom(ctx)
 	if err != nil {
@@ -152,7 +177,12 @@ func (f *taskFunction) Execute(
 	if err != nil {
 		return err
 	}
-	return f.call(ctx, sdkClient, reflectArgs, logger, branch)
+	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
+	var retValues []reflect.Value
+	if err := timeout.Run(func() { retValues = f.fn.Call(reflectArgs) }); err != nil {
+		return err
+	}
+	return f.handleResults(ctx, sdkClient, retValues, logger, branch)
 }
 
 func clientFrom(ctx context.Context) (sdk.Client, error) {
@@ -163,16 +193,13 @@ func clientFrom(ctx context.Context) (sdk.Client, error) {
 	return client, nil
 }
 
-func (f *taskFunction) call(
+func (f *taskFunction) handleResults(
 	ctx context.Context,
 	sdkClient sdk.Client,
-	reflectArgs []reflect.Value,
+	retValues []reflect.Value,
 	logger *slog.Logger,
 	branch *branchRun,
 ) error {
-	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
-	retValues := f.fn.Call(reflectArgs)
-
 	var err error
 	if errResult := retValues[len(retValues)-1].Interface(); errResult != nil {
 		var ok bool
