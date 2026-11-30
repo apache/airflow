@@ -33,10 +33,14 @@ extras are supported:
 * ``passive`` - set to ``false`` to use active mode. Passive mode is on by default.
 * ``encoding`` - encoding of the file names on the server, for example ``cp1251``.
 
+See :doc:`/connections/ftp` for details.
+
 FTPS is not supported. A copy between two paths of the same connection is not supported either,
 since FTP has no server-side copy. A move within the connection works, as it is a rename.
 
-See :doc:`/connections/ftp` for details.
+Folder listings, file sizes included, are cached for 10 seconds. A file that another client creates,
+changes or deletes in that time can take that long to show up, and reading a file it rewrote can
+return only the cached number of bytes. Call ``path.fs.invalidate_cache()`` to see the current state.
 
 Example
 -------

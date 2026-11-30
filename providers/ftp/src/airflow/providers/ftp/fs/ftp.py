@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 schemes = ["ftp"]
 
+_LISTINGS_EXPIRY_SECONDS = 10
+
 
 class _AirflowFTPFileSystem(FTPFileSystem):
     """
@@ -39,11 +41,14 @@ class _AirflowFTPFileSystem(FTPFileSystem):
     read fails, so calls on a connection the server has dropped fail or return wrong results. The
     methods below therefore check the connection before they send a command and reconnect when it
     is gone, including after a reconnect that failed and left an unconnected ``ftplib.FTP`` behind.
-    Reads and writes on a file that is already open are not covered.
+    Reads and writes on a file that is already open are not covered. Folder listings expire after a
+    few seconds by default for the same reason, as fsspec would otherwise keep them for the life of
+    the process and never see files that another client creates.
     """
 
-    def __init__(self, *args: Any, passive: bool = True, **kwargs: Any) -> None:
-        self.passive = passive
+    def __init__(self, *args: Any, passive: bool | str = True, **kwargs: Any) -> None:
+        self.passive = _get_passive_mode({"passive": passive})
+        kwargs.setdefault("listings_expiry_time", _LISTINGS_EXPIRY_SECONDS)
         super().__init__(*args, **kwargs)
 
     def _connect(self) -> None:
@@ -108,6 +113,7 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         "port": conn.port or 21,
         "username": conn.login,
         "password": conn.password,
+        "passive": extras.get("passive", True),
     }
     if encoding := extras.get("encoding"):
         options["encoding"] = encoding
@@ -115,6 +121,4 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
     options.update(storage_options or {})
     if not options["host"]:
         raise ValueError(f"FTP connection {conn_id!r} has no host to connect to.")
-    passive = _get_passive_mode(options) if "passive" in options else _get_passive_mode(extras)
-    options.pop("passive", None)
-    return _AirflowFTPFileSystem(passive=passive, **options)
+    return _AirflowFTPFileSystem(**options)

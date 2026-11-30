@@ -213,12 +213,26 @@ class TestFtpFilesystem:
         fs.ftp.voidcmd.assert_not_called()
 
     @pytest.mark.parametrize(("value", "passive"), [(False, False), ("false", False), (True, True)])
-    @mock.patch(FS_CLASS, autospec=True)
-    def test_get_fs_passive_from_storage_options(self, mock_ftp_fs, ftp_connection, value, passive):
+    @pytest.mark.parametrize(
+        "conn_id", [pytest.param(TEST_CONN_ID, id="connection"), pytest.param(None, id="no-connection")]
+    )
+    def test_passive_from_storage_options(self, mock_connect, ftp_connection, conn_id, value, passive):
         ftp_connection("ftp://testuser:testpass@testhost")
 
-        get_fs(conn_id=TEST_CONN_ID, storage_options={"passive": value})
+        fs = get_fs(conn_id=conn_id, storage_options={"host": "testhost", "passive": value})
 
-        mock_ftp_fs.assert_called_once_with(
-            passive=passive, host="testhost", port=21, username="testuser", password="testpass"
-        )
+        fs.ftp.set_pasv.assert_called_once_with(passive)
+
+    @pytest.mark.parametrize(
+        ("storage_options", "expiry"),
+        [
+            pytest.param({}, 10, id="default"),
+            pytest.param({"listings_expiry_time": 60}, 60, id="storage-option"),
+        ],
+    )
+    def test_listings_expire(self, mock_connect, ftp_connection, storage_options, expiry):
+        ftp_connection("ftp://testuser:testpass@testhost")
+
+        fs = get_fs(conn_id=TEST_CONN_ID, storage_options=storage_options)
+
+        assert fs.dircache.listings_expiry_time == expiry
