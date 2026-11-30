@@ -29,6 +29,7 @@ try:
         SQLSafetyError,
         collect_table_references,
         find_column_violations,
+        find_qualifiers_read_as_columns,
         has_bare_column_beside_other_sources,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
@@ -1007,6 +1008,19 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             if any(has_bare_column_beside_other_sources(statement, bare_denied) for statement in statements)
             else ""
         )
+        qualifiers = sorted(
+            {
+                name
+                for statement in statements
+                for name in find_qualifiers_read_as_columns(statement, bare_denied)
+            }
+        )
+        qualifier_hint = (
+            f" {', '.join(qualifiers)} does not name a table or subquery the query can read where it is "
+            "used as a qualifier, so it was checked as a column."
+            if qualifiers
+            else ""
+        )
         if unverifiable:
             raise SQLSafetyError(
                 f"Query uses a construct that cannot be checked against allowed_columns: "
@@ -1022,7 +1036,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             raise SQLSafetyError(
                 f"Query reads columns that are not allowed or do not exist: "
                 f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query.{qualify_hint}"
-                f"{alias_hint}"
+                f"{qualifier_hint}{alias_hint}"
             )
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:

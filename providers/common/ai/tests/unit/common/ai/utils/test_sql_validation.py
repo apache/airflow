@@ -1395,9 +1395,9 @@ _LATERAL_DIALECTS = frozenset(
     {"postgres", None, "mysql", "duckdb", "snowflake", "trino", "oracle", "databricks"}
 )
 _ORDER_BY_OUTPUT_NAME_DIALECTS = frozenset({"postgres", "mysql", "sqlite", "duckdb"})
-# Pairs of wrappers run on these only, and only for references every dialect has: the check is
-# the same code on every dialect, and the dialect-specific part (parsing, the ORDER BY dialects,
-# dialect-only syntax) is covered by the single wrappers.
+# Pairs of wrappers run on these only (those of them a reference's syntax exists in): the check is
+# the same code on every dialect, and the dialect-specific part (parsing, the ORDER BY dialects) is
+# covered by the single wrappers.
 _PAIRWISE_DIALECTS = ("postgres", None, "snowflake")
 
 # Each query reaches the restricted ``customers`` and refers to ``{c}`` where a database may read it as
@@ -1528,6 +1528,13 @@ _SINGLE_NESTINGS: list[tuple[str, ...]] = [(), *((name,) for name in _WRAPPERS)]
 _PAIR_NESTINGS: list[tuple[str, ...]] = [
     (outer, inner) for outer in _WRAPPERS for inner in _WRAPPERS if outer != inner
 ]
+# Dialect-specific references take each wrapper next to the one after it in _WRAPPERS, in both
+# orders: every wrapper is inside and outside another in both orders, at a third of the cost.
+_ROTATION_PAIR_NESTINGS: list[tuple[str, ...]] = [
+    pair
+    for outer, inner in zip(_WRAPPERS, [*list(_WRAPPERS)[1:], next(iter(_WRAPPERS))])
+    for pair in ((outer, inner), (inner, outer))
+]
 
 
 def _get_matrix_skip_reason(
@@ -1551,14 +1558,15 @@ def _build_matrix(references: dict[str, tuple[str, frozenset[str | None] | None]
     One case per reference and nesting, holding the dialects it runs on.
 
     The dialects of a cell run in one case, which keeps the run short; a failure names them.
-    Dialects left out are those :func:`_get_matrix_skip_reason` gives a reason for.
+    Dialects left out are those :func:`_get_matrix_skip_reason` gives a reason for, and a cell
+    no dialect runs is not generated.
     """
     params = []
     for reference, (template, dialects) in references.items():
-        layouts = [(_SINGLE_NESTINGS, _MATRIX_DIALECTS)]
-        if dialects is None:
-            layouts.append((_PAIR_NESTINGS, _PAIRWISE_DIALECTS))
-        for nestings, matrix_dialects in layouts:
+        for nestings, matrix_dialects in (
+            (_SINGLE_NESTINGS, _MATRIX_DIALECTS),
+            (_PAIR_NESTINGS if dialects is None else _ROTATION_PAIR_NESTINGS, _PAIRWISE_DIALECTS),
+        ):
             for nesting in nestings:
                 sql = template
                 for wrapper in reversed(nesting):
@@ -1568,15 +1576,10 @@ def _build_matrix(references: dict[str, tuple[str, frozenset[str | None] | None]
                     for d in matrix_dialects
                     if _get_matrix_skip_reason(reference, dialects, nesting, d) is None
                 ]
-                params.append(
-                    pytest.param(
-                        reference,
-                        sql,
-                        run,
-                        id=f"{reference}-{'+'.join(nesting) or 'top'}",
-                        marks=[] if run else [pytest.mark.skip(reason="no dialect has this cell")],
+                if run:
+                    params.append(
+                        pytest.param(reference, sql, run, id=f"{reference}-{'+'.join(nesting) or 'top'}")
                     )
-                )
     return params
 
 
@@ -1675,10 +1678,10 @@ class TestNameCarryingSyntax:
         ids=["using_derived", "struct_field_select", "struct_field_where"],
     )
     def test_using_and_struct_fields_do_not_show_which_columns_exist(self, template, dialect):
-        """Round 5 #22 and #23: a column of the table, a hidden one and a missing one read alike."""
+        """A hidden column, a name no table has and a column the cached list lacks read alike."""
         answers = {
             name: _normalize_name(_get_answer(template.format(c=name), dialect), name)
-            for name in ("region", "email", "ssn", "zzz")
+            for name in ("email", "ssn", "zzz")
         }
         stale = _normalize_name(
             _get_answer(template.format(c="email"), dialect, table_columns=_STALE_COLUMNS), "email"
@@ -1686,6 +1689,62 @@ class TestNameCarryingSyntax:
 
         assert answers["email"] == answers["ssn"] == answers["zzz"] == stale
         assert answers["email"] == (["customers.<name>"], [], [], [])
+
+
+# Sets of columns customers has besides the allowed ones. The check must not see any of them, so
+# each set gets exactly the answer the first does: this fails if a hidden column reaches sqlglot
+# or the check, for example by reading ``table_columns`` before it is filtered.
+_HIDDEN_COLUMN_SETS = [
+    [],
+    ["email"],
+    ["email", "ssn"],
+    ["email", "ssn", "ctid", "xmin", "oid", "rowid", "_rowid_", "l", "n", "x", "zzz", "domain"],
+]
+_ISOLATION_DIALECTS = ("postgres", None, "snowflake")
+
+
+def _list_isolation_cases() -> list:
+    cases = []
+    for name, (template, dialects) in {**_NAME_REFERENCES, **_PROJECTION_REFERENCES}.items():
+        run = [d for d in _ISOLATION_DIALECTS if dialects is None or d in dialects] or [
+            min(dialects, key=str)
+        ]
+        cases.append(pytest.param(template, run, id=name))
+    for name, (dialect, template, _) in _OUTSIDE_THE_MATRIX.items():
+        cases.append(pytest.param(template, [dialect], id=name))
+    for name, template in {
+        "own_alias_as_qualifier": "SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS n FROM products GROUP BY l.n) l",
+        "struct_field_of_alias_select": "SELECT c.{c}.x FROM customers c",
+        "using_two_tables": "SELECT 1 FROM customers c JOIN orders o USING ({c})",
+        "pseudo_column": "SELECT ctid, rowid, {c} FROM customers",
+        "star_over_customers": "SELECT * FROM customers",
+        "qualified_hidden": "SELECT c.{c} FROM customers c JOIN orders o ON o.customer_id = c.id",
+    }.items():
+        cases.append(pytest.param(template, list(_ISOLATION_DIALECTS), id=name))
+    return cases
+
+
+@pytest.mark.parametrize(("template", "dialects"), _list_isolation_cases())
+def test_columns_the_check_must_not_see_change_nothing(template, dialects):
+    wrong = []
+    for dialect in dialects:
+        for name in ("email", "ssn"):
+            sql = template.format(c=name)
+            answers = [
+                _get_answer(
+                    sql,
+                    dialect,
+                    table_columns={
+                        **{(None, None, table): columns for table, columns in _COLUMNS.items()},
+                        (None, None, "customers"): ["id", "name", "region", *hidden],
+                    },
+                )
+                for hidden in _HIDDEN_COLUMN_SETS
+            ]
+            if any(answer != answers[0] for answer in answers[1:]):
+                wrong.append((dialect, name, answers))
+
+    assert not wrong
 
 
 _CANARY_QUERIES = [

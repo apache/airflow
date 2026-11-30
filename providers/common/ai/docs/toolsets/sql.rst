@@ -275,7 +275,12 @@ the query is checked: neither sqlglot nor the check ever sees their names. Wheth
 is refused, and the sentence it gets, therefore depends only on the query, the allowed
 columns and the columns of the unrestricted tables, never on which other columns a restricted
 table has. When sqlglot cannot analyze a query that reaches a restricted table, the refusal is
-one fixed sentence, not sqlglot's message, which could name a column. The tests check that a
+one fixed sentence, ``Query could not be checked against allowed_columns``, not sqlglot's
+message, which could name a column. It appears when sqlglot cannot parse or qualify a
+construct, for example some ``PIVOT`` or ``LATERAL`` forms, dialect-specific syntax, the same
+alias used twice in one ``FROM``, or a ``JOIN ... USING`` name that one side does not have.
+Rewrite such a query with plainer SQL and give every table an alias that each column is
+qualified with. The tests check that a
 denied column, a name no table has and a column missing from the cached list get the same
 answer for a name in the select list, ``WHERE``, ``GROUP BY`` (including ``GROUPING SETS``,
 ``ROLLUP`` and ``CUBE``), ``HAVING``, ``QUALIFY``, ``DISTINCT ON``, ``ORDER BY``, a window or
@@ -289,9 +294,11 @@ Redshift and Databricks dialects and with no known dialect; and, for the referen
 dialect has, inside every ordered pair of two of those wrappers on PostgreSQL, Snowflake and
 with no known dialect. A name that an unrestricted table in the query also has can get a
 different answer, because that table is known to the agent anyway. The only thing a refusal
-adds for an output alias is a hint to write the expression or its position instead, and the
-only thing it adds for a bare column in a query that reads more than one source is a hint to
-qualify it; both depend on how the query is written. A refusal does not hide a name the agent
+adds for an output alias is a hint to write the expression or its position instead, for a
+bare column in a query that reads more than one source a hint to qualify it, and for a
+qualifier that names no table or subquery (``l.n`` inside the ``LATERAL`` subquery ``l``, or a
+struct field ``address.city``) a note that it was checked as a column; all three depend on how
+the query is written. A refusal does not hide a name the agent
 supplied, and an error from the database itself is passed through (see below):
 
 .. code-block:: text

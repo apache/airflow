@@ -2302,6 +2302,63 @@ class TestSQLToolsetAllowedColumns:
         assert messages[0] == messages[1] == messages[2]
         assert "customers.column" in messages[0]
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT email FROM customers",
+            "SELECT ssn FROM customers c JOIN orders o ON o.customer_id = c.id",
+            "SELECT count(*) AS ssn FROM customers GROUP BY id HAVING ssn > 1",
+            "SELECT 1 FROM customers c JOIN (SELECT 1 AS email) s USING (email)",
+            "SELECT email.x FROM customers",
+            "SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS n FROM orders GROUP BY l.n) l",
+            "SELECT 1 FROM customers a JOIN customers a ON true",
+            "SELECT ctid FROM customers",
+        ],
+        ids=["bare", "beside_join", "alias", "using", "struct_field", "own_alias", "uncheckable", "pseudo"],
+    )
+    def test_columns_the_agent_may_not_see_do_not_change_the_message(self, sql):
+        messages = []
+        for hidden in ([], ["email"], ["email", "ssn", "ctid", "l", "n", "x"]):
+            ts = _make_column_toolset()
+            columns = {
+                "customers": [{"name": name, "type": "TEXT"} for name in ("id", "name", "region", *hidden)],
+                "orders": _ORDER_COLUMNS,
+            }
+            ts._hook.get_table_columns_with_comments.side_effect = (
+                lambda table, schema=None, columns=columns: columns[table]
+            )
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(ts, sql)
+            messages.append(exc_info.value.message)
+
+        assert messages[0] == messages[1] == messages[2]
+
+    def test_a_qualifier_that_names_no_source_is_explained(self):
+        messages = []
+        for name in ("email", "ssn"):
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(
+                    _make_column_toolset(),
+                    f"SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS {name} FROM orders GROUP BY l.{name}) l",
+                )
+            messages.append(exc_info.value.message)
+
+        assert "customers.l" in messages[0]
+        assert "l does not name a table or subquery the query can read" in messages[0]
+        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["SELECT email.email FROM customers email", "SELECT c.email FROM customers c"],
+        ids=["alias_named_like_the_column", "table_alias"],
+    )
+    def test_a_qualifier_that_names_a_table_gets_no_explanation(self, sql):
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(_make_column_toolset(), sql)
+
+        assert "customers.email" in exc_info.value.message
+        assert "does not name a table or subquery" not in exc_info.value.message
+
     def test_empty_column_list_is_count_only(self):
         ts = _make_column_toolset(allowed_columns={"customers": []})
 
