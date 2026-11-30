@@ -290,8 +290,8 @@ class SerializedDagModel(Base):
     This feature is controlled by:
 
     * ``[core] min_serialized_dag_update_interval = 30`` (s):
-      serialized DAGs are updated in DB when a file gets processed by scheduler,
-      to reduce DB write rate, there is a minimal interval of updating serialized DAGs.
+      minimum interval between updates of a serialized Dag within the same bundle version,
+      to reduce DB write rate. A new bundle version is always written.
     * ``[dag_processor] refresh_interval = 300`` (s):
       interval of deleting serialized DAGs in DB when the files are deleted, suggest
       to use a smaller interval such as 60
@@ -637,7 +637,7 @@ class SerializedDagModel(Base):
         :param bundle_name: bundle name of the DAG
         :param bundle_version: bundle version of the DAG
         :param version_data: optional structured data associated with this version
-        :param min_update_interval: minimal interval in seconds to update serialized DAG
+        :param min_update_interval: minimum interval in seconds between updates within the same bundle version
         :param dag_source_code: Source code read by the Dag importer; read from ``fileloc`` when not given
         :param session: ORM Session
         :param _prefetched: Pre-fetched metadata to skip per-DAG queries; used by bulk callers
@@ -649,15 +649,14 @@ class SerializedDagModel(Base):
                 dag.dag_id, DagWriteMetadata(last_updated=None, dag_hash=None, dag_version=None)
             )
 
-        # Checks if (Current Time - Time when the DAG was written to DB) < min_update_interval
-        # If Yes, does nothing
-        # If No or the DAG does not exists, updates / writes Serialized DAG to DB
-        if min_update_interval is not None:
-            if (
-                _prefetched.last_updated is not None
-                and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
-            ):
-                return False
+        # Never throttle a new bundle version: DagModel and DagCode already point at it.
+        if (
+            min_update_interval is not None
+            and _prefetched.last_updated is not None
+            and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
+            and (_prefetched.dag_version is None or _prefetched.dag_version.bundle_version == bundle_version)
+        ):
+            return False
 
         log.debug("Checking if DAG (%s) changed", dag.dag_id)
         serialized_dag_hash = _prefetched.dag_hash
