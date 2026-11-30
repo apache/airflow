@@ -54,6 +54,8 @@ from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
 from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.sdk import AirflowFailException
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
+
 pytest.importorskip("git")
 pytest.importorskip("airflow.providers.git.hooks.git")
 
@@ -386,6 +388,10 @@ class TestAirflowSkillsRun:
         assert "- alpha: the alpha skill" in instructions
         assert "- beta: the beta skill" in instructions
 
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
     @pytest.mark.asyncio
     async def test_inherit_env_names_the_worker_has_not_set_are_logged_once_per_run(
         self, tmp_path, monkeypatch, caplog
