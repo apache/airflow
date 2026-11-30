@@ -1950,12 +1950,11 @@ def _make_column_toolset(**kwargs) -> SQLToolset:
     kwargs.setdefault("allowed_tables", ["customers", "orders"])
     kwargs.setdefault("allowed_columns", {"customers": ["id", "name", "region"]})
     ts = SQLToolset("pg_default", **kwargs)
-    ts._hook = _make_mock_db_hook(
-        table_names=["customers", "orders"], records=[(1,)], last_description=[("id",)]
-    )
-    ts._hook.dialect_name = "postgresql"
+    hook = _make_mock_db_hook(table_names=["customers", "orders"], records=[(1,)], last_description=[("id",)])
+    hook.dialect_name = "postgresql"
     columns = {"customers": _CUSTOMER_COLUMNS, "orders": _ORDER_COLUMNS}
-    ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+    hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+    ts._hook = hook
     return ts
 
 

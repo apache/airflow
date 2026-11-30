@@ -474,10 +474,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 entry_schema, sep, table = entry.rpartition(".")
                 if sep:
                     qualified_schemas.add(entry_schema)
-                    canonical.add(self._canonical_ref("", entry_schema, table))
+                    canonical.add(self._build_canonical_ref("", entry_schema, table))
                 else:
                     include_default = True
-                    canonical.add(self._canonical_ref("", self._schema, entry))
+                    canonical.add(self._build_canonical_ref("", self._schema, entry))
             self._allowed_canonical = frozenset(canonical)
             self._qualified_schemas = frozenset(qualified_schemas)
             self._include_default_schema = include_default
@@ -505,7 +505,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         entries: dict[tuple[str | None, str | None, str], str] = {}
         for entry, columns in allowed_columns.items():
             entry_schema, sep, table = entry.rpartition(".")
-            key = self._canonical_ref("", entry_schema if sep else self._schema, table)
+            key = self._build_canonical_ref("", entry_schema if sep else self._schema, table)
             if key not in (self._allowed_canonical or ()):
                 raise ValueError(f"allowed_columns names {entry!r}, which is not in allowed_tables.")
             if key in policy:
@@ -540,7 +540,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         return policy
 
     @staticmethod
-    def _canonical_ref(
+    def _build_canonical_ref(
         catalog: str | None, schema: str | None, table: str
     ) -> tuple[str | None, str | None, str]:
         """Normalise a ``(catalog, schema, table)`` reference to its case-folded comparison key."""
@@ -554,7 +554,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         """Membership test for a resolved ``(catalog, schema, table)`` reference (allow-all when unset)."""
         if self._allowed_canonical is None:
             return True
-        return self._canonical_ref(catalog, schema, table) in self._allowed_canonical
+        return self._build_canonical_ref(catalog, schema, table) in self._allowed_canonical
 
     @property
     def id(self) -> str:
@@ -711,7 +711,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         seen: set[tuple[str | None, str | None, str]] = set()
 
         def add(schema: str | None, name: str, display: str) -> None:
-            key = self._canonical_ref("", schema, name)
+            key = self._build_canonical_ref("", schema, name)
             if self._is_ref_allowed("", schema, name) and key not in seen:
                 seen.add(key)
                 tables.append((schema, name, display))
@@ -829,7 +829,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         self._get_inspector()
         hook = self._get_db_hook()
         columns = hook.get_table_columns_with_comments(table, schema=schema)
-        if (allowed := self._column_policy.get(self._canonical_ref("", schema, table))) is not None:
+        if (allowed := self._column_policy.get(self._build_canonical_ref("", schema, table))) is not None:
             columns = [column for column in columns if column["name"].casefold() in allowed]
         table_comment: str | None = None
         # Broad on purpose: a hook-level failure reading only the comment must not
@@ -968,7 +968,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             return
         scan = collect_table_references(statements, allowed_functions=self._allowed_functions)
         keys = {
-            self._canonical_ref(catalog, schema or self._schema, table)
+            self._build_canonical_ref(catalog, schema or self._schema, table)
             for catalog, schema, table in scan.tables
         }
         if keys.isdisjoint(self._column_policy):
@@ -1045,7 +1045,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             return self._table_column_names[key]
         if self._reflected_tables is None:
             self._reflected_tables = {
-                self._canonical_ref("", schema, name): (schema, name)
+                self._build_canonical_ref("", schema, name): (schema, name)
                 for schema, name, _ in self._find_allowed_tables()
             }
         display = ".".join(part for part in key if part)
