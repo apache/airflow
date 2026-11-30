@@ -38,11 +38,9 @@ const DAG_RUN_STATES: ReadonlySet<string> = new Set<DagRunState>([
 export interface TriggerDagRunSpec {
   /** Identifier of the Dag to trigger. */
   readonly dagId: string;
-  /** Run ID for the triggered run; generated from runAfter or logicalDate when unset. */
+  /** Run ID for the triggered run; generated from runAfter or the trigger time when unset. */
   readonly runId?: string;
-  /** Logical date of the triggered run; null creates a run without a logical date. */
-  readonly logicalDate?: Date | null;
-  /** Earliest time at which the triggered run may start. */
+  /** Earliest time at which the triggered run may start; its UTC year must be from 1 to 9999. */
   readonly runAfter?: Date;
   /** Configuration the triggered run is started with. */
   readonly conf?: Readonly<Record<string, JsonValue>>;
@@ -74,7 +72,6 @@ export interface TriggerDagRunSpec {
 export interface TriggerDagRunTask extends Operator<void, void> {
   readonly dagId: string;
   readonly runId: string | undefined;
-  readonly logicalDate: Date | null | undefined;
   readonly runAfter: Date | undefined;
   readonly conf: Readonly<Record<string, JsonValue>> | undefined;
   readonly resetDagRun: boolean;
@@ -91,7 +88,6 @@ export interface TriggerDagRunTask extends Operator<void, void> {
 const OPTION_NAMES: ReadonlySet<string> = new Set<keyof TriggerDagRunSpec>([
   "dagId",
   "runId",
-  "logicalDate",
   "runAfter",
   "conf",
   "resetDagRun",
@@ -132,6 +128,12 @@ function checkDate(name: string, value: unknown, allowNull = false): void {
   if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
     throw new Error(`triggerDagRun(...) option "${name}" must be a valid Date`);
   }
+  const year = value.getUTCFullYear();
+  if (year < 1 || year > 9999) {
+    throw new Error(
+      `triggerDagRun(...) option "${name}" has UTC year ${year}; expected a year from 1 to 9999`,
+    );
+  }
 }
 
 /**
@@ -158,7 +160,6 @@ export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
   }
   checkType("runId", options["runId"], "string");
   checkType("note", options["note"], "string");
-  checkDate("logicalDate", options["logicalDate"], true);
   checkDate("runAfter", options["runAfter"]);
   for (const flag of [
     "resetDagRun",
@@ -178,10 +179,6 @@ export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
   const task: TriggerDagRunTask = {
     dagId: options["dagId"],
     runId: (options["runId"] as string | undefined) || undefined,
-    logicalDate:
-      options["logicalDate"] instanceof Date
-        ? new Date(options["logicalDate"].getTime())
-        : (options["logicalDate"] as null | undefined),
     runAfter:
       options["runAfter"] instanceof Date ? new Date(options["runAfter"].getTime()) : undefined,
     conf: conf as TriggerDagRunTask["conf"],

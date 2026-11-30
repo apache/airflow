@@ -327,7 +327,12 @@ Triggering another Dag
 
     const triggered = dag.task(
       "trigger_downstream",
-      triggerDagRun({ dagId: "downstream_etl", conf: { source: "ts_etl" }, waitForCompletion: true }),
+      triggerDagRun({
+        dagId: "downstream_etl",
+        runAfter: new Date("2027-01-01T06:00:00Z"),
+        conf: { source: "ts_etl" },
+        waitForCompletion: true,
+      }),
     )();
 
     triggered.after(loaded);
@@ -336,6 +341,11 @@ The task has no handler to take an id from, so it needs one, and it takes no inp
 the options of Python's ``TriggerDagRunOperator``, such as ``conf``, ``waitForCompletion``, ``deferrable``,
 ``pokeInterval``, ``allowedStates`` and ``failedStates``. Values are sent as written, so Jinja in ``conf`` is
 not rendered.
+
+``runAfter`` sets the earliest time the triggered Dag may start. It is sent as a UTC ISO timestamp without Jinja
+rendering. When set, the triggered run has no logical date; if ``runId`` is unset, its generated ID is
+``manual__<runAfter ISO timestamp>_<8 random characters>``. When ``runAfter`` is omitted, the logical date remains
+the time the task runs, and Airflow defaults ``run_after`` to that time.
 
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.

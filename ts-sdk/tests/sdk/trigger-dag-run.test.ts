@@ -70,7 +70,6 @@ describe("triggerDagRun", () => {
       operatorName: "TriggerDagRunOperator",
       dagId: "downstream_etl",
       runId: undefined,
-      logicalDate: undefined,
       runAfter: undefined,
       conf: undefined,
       resetDagRun: false,
@@ -141,6 +140,15 @@ describe("triggerDagRun", () => {
 
     expect(dag.taskIds).toEqual(["trigger_downstream"]);
   });
+
+  it.each(["0001-01-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z"])(
+    "accepts runAfter with UTC year %s",
+    (value) => {
+      expect(() =>
+        triggerDagRun({ dagId: "downstream_etl", runAfter: new Date(value) }),
+      ).not.toThrow();
+    },
+  );
 
   it("serializes as a TypeScript task, drawn as TriggerDagRunOperator", () => {
     const { dag } = triggered({ waitForCompletion: true, pokeInterval: 30 });
@@ -299,14 +307,19 @@ describe("triggerDagRun", () => {
       ["a non-string runId", { runId: 7 }, /"runId" must be a string/],
       ["a conf that is an array", { conf: [1] }, /"conf" must be an object/],
       [
-        "a non-Date logicalDate",
-        { logicalDate: "2026-01-01" },
-        /"logicalDate" must be a valid Date/,
-      ],
-      [
         "an invalid Date runAfter",
         { runAfter: new Date("invalid") },
         /"runAfter" must be a valid Date/,
+      ],
+      [
+        "a runAfter with UTC year 0",
+        { runAfter: new Date("0000-01-01T00:00:00.000Z") },
+        /"runAfter" has UTC year 0; expected a year from 1 to 9999/,
+      ],
+      [
+        "a runAfter with UTC year 10000",
+        { runAfter: new Date("+010000-01-01T00:00:00.000Z") },
+        /"runAfter" has UTC year 10000; expected a year from 1 to 9999/,
       ],
     ])("%s", (_label, spec, error) => {
       expect(() =>

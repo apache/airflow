@@ -65,7 +65,7 @@ A Dag also has order-only dependencies (`before` and `after`), task groups, bran
 [guide](https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html)
 for all of them.
 
-To trigger another Dag with a specific logical date and earliest start time:
+To trigger another Dag with an earliest start time:
 
 ```ts
 import { triggerDagRun } from "apache-airflow-ts-sdk";
@@ -73,14 +73,13 @@ import { triggerDagRun } from "apache-airflow-ts-sdk";
 dag.task(
   triggerDagRun({
     dagId: "report",
-    logicalDate: new Date("2026-10-01T00:00:00Z"),
     runAfter: new Date("2026-10-01T06:00:00Z"),
   }),
   { taskId: "trigger_report" },
 )();
 ```
 
-When neither date is supplied, `logicalDate` defaults to the current time. Supplying only `runAfter`, or setting `logicalDate`: `null`, creates a run without a logical date. Dates are serialized as UTC ISO timestamps. If `runAfter` is omitted, Airflow defaults it to the current time. Jinja templates are not evaluated.
+When `runAfter` is set, the triggered run has no logical date and gets a generated run ID based on `runAfter` with an eight-character random suffix. Its UTC year must be from 1 to 9999. When `runAfter` is omitted, the run's logical date is the time the task executes and Airflow defaults its `run_after` to that time. Dates are sent as UTC ISO timestamps; Jinja templates are not evaluated.
 
 ## Implementing stub tasks of a Python Dag
 

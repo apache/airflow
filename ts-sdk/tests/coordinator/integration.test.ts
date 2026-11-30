@@ -1042,51 +1042,20 @@ describe("coordinator runtime integration", () => {
 
     it.each([
       {
-        name: "logicalDate and runAfter",
-        logicalDate: new Date("2026-10-01T00:00:00.000Z"),
+        name: "runAfter set",
         runAfter: new Date("2026-10-01T06:00:00.000Z"),
-        expectedLogicalDate: "2026-10-01T00:00:00.000Z",
-        expectedRunAfter: "2026-10-01T06:00:00.000Z",
-        expectedRunId: "manual__2026-10-01T06:00:00+00:00",
-      },
-      {
-        name: "logicalDate without runAfter",
-        logicalDate: new Date("2026-10-01T00:00:00.000Z"),
-        expectedLogicalDate: "2026-10-01T00:00:00.000Z",
-        expectedRunId: "manual__2026-10-01T00:00:00+00:00",
-      },
-      {
-        name: "null logicalDate without runAfter",
-        logicalDate: null,
-        expectedLogicalDate: null,
-        expectedRunIdPattern:
-          /^manual__\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00_[A-Za-z0-9]{8}$/,
-      },
-      {
-        name: "null logicalDate and runAfter",
-        logicalDate: null,
-        runAfter: new Date("2026-10-01T06:00:00.000Z"),
-        expectedLogicalDate: null,
         expectedRunAfter: "2026-10-01T06:00:00.000Z",
         expectedRunIdPattern: /^manual__2026-10-01T06:00:00\+00:00_[A-Za-z0-9]{8}$/,
       },
       {
-        name: "omitted logicalDate and runAfter",
+        name: "runAfter omitted",
         expectedLogicalDatePattern: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
         expectedRunIdPattern: /^manual__\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/,
-      },
-      {
-        name: "omitted logicalDate with runAfter",
-        runAfter: new Date("2026-10-01T06:00:00.000Z"),
-        expectedLogicalDate: null,
-        expectedRunAfter: "2026-10-01T06:00:00.000Z",
-        expectedRunIdPattern: /^manual__2026-10-01T06:00:00\+00:00_[A-Za-z0-9]{8}$/,
       },
     ])("$name", async (testCase) => {
       testDag.task(
         triggerDagRun({
           dagId: "downstream",
-          ...(testCase.logicalDate === undefined ? {} : { logicalDate: testCase.logicalDate }),
           ...(testCase.runAfter === undefined ? {} : { runAfter: testCase.runAfter }),
         }),
         { taskId: "trigger" },
@@ -1101,18 +1070,14 @@ describe("coordinator runtime integration", () => {
       if (testCase.expectedLogicalDatePattern !== undefined) {
         expect(request["logical_date"]).toMatch(testCase.expectedLogicalDatePattern);
       } else {
-        expect(request["logical_date"]).toBe(testCase.expectedLogicalDate);
+        expect(request["logical_date"]).toBeNull();
       }
       if (testCase.expectedRunAfter === undefined) {
         expect(request).not.toHaveProperty("run_after");
       } else {
         expect(request["run_after"]).toBe(testCase.expectedRunAfter);
       }
-      if (testCase.expectedRunIdPattern !== undefined) {
-        expect(request["run_id"]).toMatch(testCase.expectedRunIdPattern);
-      } else {
-        expect(request["run_id"]).toBe(testCase.expectedRunId);
-      }
+      expect(request["run_id"]).toMatch(testCase.expectedRunIdPattern);
     });
 
     it.each([

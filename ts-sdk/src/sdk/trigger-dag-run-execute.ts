@@ -35,17 +35,12 @@ export async function executeTriggerDagRun(
   op: OperatorContext,
 ): Promise<OperatorOutcome> {
   const { client, logs } = op;
-  const logicalDate =
-    trigger.logicalDate === undefined
-      ? trigger.runAfter === undefined
-        ? new Date()
-        : null
-      : trigger.logicalDate;
+  const runDate = trigger.runAfter ?? new Date();
+  const logicalDate = trigger.runAfter === undefined ? runDate : null;
   const runAfter = trigger.runAfter?.toISOString();
   const runId =
     trigger.runId ??
-    `manual__${pythonIsoformat(runAfter ? trigger.runAfter! : (logicalDate ?? new Date()))}` +
-      (logicalDate === null ? `_${randomString(8)}` : "");
+    `manual__${pythonIsoformat(runDate)}` + (logicalDate === null ? `_${randomString(8)}` : "");
 
   if (trigger.failWhenDagIsPaused && (await client.isDagPaused(trigger.dagId))) {
     return op.fail(`Dag ${trigger.dagId} is paused`);
