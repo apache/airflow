@@ -3249,7 +3249,9 @@ class TestTriggerRunner:
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
 
-    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(self, session) -> None:
+    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
+        self, session, cap_structlog, mocker
+    ) -> None:
         """CancelledError propagates even if on_kill() raises."""
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
@@ -3262,11 +3264,22 @@ class TestTriggerRunner:
         mock_trigger.on_kill = AsyncMock(side_effect=RuntimeError("external API down"))
         mock_trigger.cleanup = AsyncMock()
 
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
         mock_trigger.on_kill.assert_awaited_once()
         mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "on_kill() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("on_kill() raised an exception",)
+        assert spy_awarning.call_args.kwargs["name"] == "mock_name"
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
+        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "external API down"
 
     def test_run_trigger_cleanup_exception_logged_and_not_reraised(
         self, session, cap_structlog, mocker

@@ -2219,8 +2219,8 @@ class TriggerRunner:
                         # while on_kill() was running). Swallow it so the outer
                         # CancelledError (variable `e`) can be re-raised below.
                         pass
-                    except Exception:
-                        await self.log.awarning("on_kill() raised an exception", name=name, exc_info=True)
+                    except Exception as err:
+                        await self.log.awarning("on_kill() raised an exception", name=name, exc_info=err)
                 span.set_status(Status(StatusCode.OK), description=str(e))
                 raise
             except Exception as e:
