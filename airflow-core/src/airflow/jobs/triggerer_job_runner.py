@@ -1024,16 +1024,29 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Wrap the run loop. Subclasses can override to install setup/teardown."""
         yield
 
-    def kill(self, *args: Any, **kwargs: Any) -> None:
-        """Terminate the subprocess, then drain pending log uploads."""
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ) -> None:
+        """Terminate the subprocess, then settle pending log uploads."""
         try:
-            super().kill(*args, **kwargs)
+            super().kill(signal_to_send, escalation_delay, force)
         finally:
-            # kill() is the last point that services subprocess requests, so a
-            # finished-trigger message can still arrive until it returns. Drain
-            # the pool only once it has, or a late finalize_trigger_log would
-            # submit to a shut-down executor and lose the log.
-            self._log_upload_executor.shutdown(wait=True)
+            if signal_to_send == signal.SIGKILL:
+                # A forced exit (a second exit signal) must not wait on the
+                # pool: drop the queued uploads instead of draining them, and
+                # accept that those logs are not uploaded. The operator asked
+                # for an immediate exit; draining could hold it for as long as
+                # the slowest store takes to work through the queue.
+                self._log_upload_executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                # kill() is the last point that services subprocess requests, so a
+                # finished-trigger message can still arrive until it returns. Drain
+                # the pool only once it has, or a late finalize_trigger_log would
+                # submit to a shut-down executor and lose the log.
+                self._log_upload_executor.shutdown(wait=True)
 
     def should_stop(self) -> bool:
         """Return True when the run loop should exit."""
