@@ -435,6 +435,9 @@ class ColumnScan(NamedTuple):
     #: Constructs whose column reads cannot be traced (``SELECT *`` on a restricted table, a
     #: quoted column identifier, a statement that is not a query).
     unverifiable: list[str]
+    #: Names in ``denied`` or ``ambiguous`` that are an output alias of their SELECT, read as a
+    #: column outside a bare ORDER BY. Whether the name is a column of any table plays no part.
+    output_aliases: list[str]
 
 
 def _get_table_key(table: exp.Table, default_schema: str | None) -> _TableKey:
@@ -553,6 +556,13 @@ def _get_qualified_key(table: exp.Table) -> _TableKey:
     return (catalog, None if schema == _DEFAULT_SCHEMA_PLACEHOLDER else schema, name)
 
 
+# Dialects where a bare name in ORDER BY is the output column of that name, not an input column.
+# PostgreSQL and MySQL document it; SQLite and DuckDB were run against a table with a same-named
+# column. The sqlglot name of an unresolved dialect is ``None``, which is not in the set: the
+# name is then read as a column, so a restricted table's column is not hidden behind an alias.
+_ORDER_BY_OUTPUT_NAME_DIALECTS: frozenset[str] = frozenset({"postgres", "mysql", "sqlite", "duckdb"})
+
+
 class _ColumnReadFinder:
     """Settles, for one qualified statement, which column reads a restricted table does not allow."""
 
@@ -563,10 +573,7 @@ class _ColumnReadFinder:
         scope_by_node: Mapping[int, Scope],
         dialect: str | None,
     ) -> None:
-        # PostgreSQL reads a bare name in HAVING, WHERE or a window as a column, and in GROUP BY
-        # prefers a column to an output alias; the dialect is unknown when the connection could
-        # not be resolved.
-        self._prefers_columns_to_aliases = dialect in (None, "postgres")
+        self._orders_by_output_name = dialect in _ORDER_BY_OUTPUT_NAME_DIALECTS
         self._column_policy = column_policy
         self._mapped_names = mapped_names
         self._scope_by_node = scope_by_node
@@ -639,20 +646,28 @@ class _ColumnReadFinder:
 
         A subquery sees its own sources first and then those of every enclosing query, so a
         correlated ``HAVING email`` over an unrelated table still reads the outer
-        ``customers.email``. A name that no query has is an output alias, which reads nothing
-        itself, or an error; only when a restricted table is in scope is it reported.
+        ``customers.email``. A name that no query has, or that is only an output alias of the
+        select, is reported whenever a restricted table is in scope: a database may read the
+        name as a column the cached column list does not know, and whether an alias were
+        accepted would show whether the restricted table has a column of that name. The one
+        exception is a bare name in ORDER BY on a dialect known to read it as the output column.
         """
         select = scope.expression
         output_names = _get_output_names(scope)
-        # A bare name in ORDER BY points at an output column, which is checked where it is selected.
+        is_alias = name in output_names and not _is_projection(column, select)
         ordered = column.parent
         if (
-            isinstance(ordered, exp.Ordered)
+            self._orders_by_output_name
+            and isinstance(ordered, exp.Ordered)
             and isinstance(ordered.parent, exp.Order)
             and ordered.parent.parent is select
             and name in output_names
         ):
             return
+        self._report_unresolved_column(name, scope, is_alias=is_alias)
+
+    def _report_unresolved_column(self, name: str, scope: Scope, *, is_alias: bool) -> None:
+        """Record what a bare ``name`` reads when it is denied, ambiguous or unknown."""
         restricted: list[exp.Table] = []
         level: Scope | None = scope
         while level is not None:
@@ -671,12 +686,8 @@ class _ColumnReadFinder:
                     self.ambiguous.add(name)
                 return
             level = level.parent
-        if name in output_names and not _is_projection(column, select):
-            # Whether the database reads the name as an alias or as a column the cached column
-            # list does not know cannot be told apart on PostgreSQL, and whether an alias is
-            # accepted would show if the restricted table has a column of that name.
-            if not (self._prefers_columns_to_aliases and restricted):
-                return
+        if is_alias and not restricted:
+            return
         if restricted:
             for table in restricted:
                 self.denied.add(f"{table.name.casefold()}.{name}")
@@ -686,6 +697,28 @@ class _ColumnReadFinder:
             self.ambiguous.add(name)
         elif not (len(sources) == 1 and isinstance(sources[0], exp.Table)):
             self.denied.add(name)
+
+    def find_output_aliases(self, qualified: exp.Expr) -> set[str]:
+        """
+        Return the reported names that are also an output alias where they are used.
+
+        Decided by the name and its position alone, never by whether a table has such a column,
+        and over every column whichever way it was resolved, so that it cannot tell the two apart.
+        """
+        reported = {entry.rsplit(".", 1)[-1] for entry in (*self.denied, *self.ambiguous)}
+        aliases: set[str] = set()
+        for column in qualified.find_all(exp.Column):
+            name = column.name.casefold()
+            scope = _find_enclosing_scope(column, self._scope_by_node)
+            if (
+                name in reported
+                and scope is not None
+                and isinstance(scope.expression, exp.Select)
+                and name in _get_output_names(scope)
+                and not _is_projection(column, scope.expression)
+            ):
+                aliases.add(name)
+        return aliases
 
 
 def _describe_statement(statement: exp.Expr, where: str) -> str:
@@ -720,9 +753,11 @@ def find_column_violations(
     table is reported, never allowed: this is a guardrail, so a doubt means refuse.
 
     A column that is denied and one that does not exist on a restricted table are reported
-    the same way. The one exception is an output alias in ``HAVING`` or ``QUALIFY`` on a
-    dialect that accepts one (everything but PostgreSQL): the alias passes when no table has
-    that name, so whether it passes tells whether the restricted table has such a column.
+    the same way, and so is an output alias used where the database may read it as a column
+    (``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a window, an ``ORDER BY`` expression)
+    in a query that has a restricted table in scope, so the result never tells whether the
+    restricted table has a column of a given name. Only a bare ``ORDER BY`` name passes, and
+    only on a dialect known to read it as the output column.
 
     :param statement: One parsed statement. It is not modified; the work runs on copies.
     :param column_policy: Allowed column names (case-folded) of each restricted table.
@@ -734,15 +769,15 @@ def find_column_violations(
     """
     restricted = _find_restricted_tables(statement, column_policy, default_schema)
     if not restricted:
-        return ColumnScan([], [], [])
+        return ColumnScan([], [], [], [])
     where = ", ".join(restricted)
 
     # DESCRIBE, EXPLAIN and DML can read a column (``UPDATE t SET a = secret``) through scopes
     # qualification is not verified to cover, so they are refused outright.
     if not isinstance(statement, exp.Query):
-        return ColumnScan([], [], [_describe_statement(statement, where)])
+        return ColumnScan([], [], [_describe_statement(statement, where)], [])
     if (nested := next((n for n in statement.walk() if isinstance(n, _DML_TYPES)), None)) is not None:
-        return ColumnScan([], [], [_describe_statement(nested, where)])
+        return ColumnScan([], [], [_describe_statement(nested, where)], [])
 
     unverifiable: set[str] = set()
     if _has_quoted_column_identifier(statement):
@@ -783,7 +818,12 @@ def find_column_violations(
     except SqlglotError as e:
         raise SQLSafetyError(f"Query could not be checked against allowed_columns: {e}") from e
     unverifiable.update(finder.unverifiable)
-    return ColumnScan(sorted(finder.denied), sorted(finder.ambiguous), sorted(unverifiable))
+    return ColumnScan(
+        sorted(finder.denied),
+        sorted(finder.ambiguous),
+        sorted(unverifiable),
+        sorted(finder.find_output_aliases(qualified)),
+    )
 
 
 def validate_sql(

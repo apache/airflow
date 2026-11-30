@@ -249,25 +249,24 @@ column and pass. These legitimate shapes are refused too, because the check cann
 from a read:
 
 - ``EXISTS (SELECT * FROM customers ...)``: write ``SELECT 1`` instead.
-- On PostgreSQL, and when the dialect cannot be resolved, an output alias used in ``GROUP BY``,
-  ``HAVING`` or a window in a query over a restricted table, such as
-  ``SELECT count(*) AS n FROM customers GROUP BY n``. PostgreSQL reads a name there as a column
-  first, so the check does too. Group by the expression or its position instead.
-- An ``ORDER BY`` expression over a name that is also a denied column, such as
-  ``SELECT id AS email FROM customers ORDER BY lower(email)``. A bare output name in
-  ``ORDER BY`` (``ORDER BY n``, or ``ORDER BY email`` over ``id AS email``) passes.
-
-On a dialect that accepts an output alias in ``HAVING`` or ``QUALIFY`` (MySQL, SQLite,
-Snowflake and others, but not PostgreSQL), an alias that no table has passes
-(``HAVING n > 1`` over ``count(*) AS n``).
+- An output alias used anywhere but a bare ``ORDER BY``, in a query that has a restricted table
+  in scope: ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a window or an ``ORDER BY``
+  expression, as in ``SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1``. This holds
+  on every dialect. A database may read the name as a column instead of the alias, so the
+  check cannot tell the two apart. Group, filter or sort by the expression itself or by its
+  position (``GROUP BY 1``). The same query over a table with no ``allowed_columns`` entry
+  passes.
+- A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
+  DuckDB, which read it as the output column, and is refused on a dialect where that was not
+  verified, or when the dialect is unknown. An ``ORDER BY`` expression such as
+  ``lower(email)`` is refused everywhere, because it reads the column.
 
 The refusal names the column, and the sentence is the same whether the column is denied or
-does not exist on the restricted table, qualified or not. One thing can still show whether
-the restricted table has a column of a given name, and no row data goes with it: on a dialect
-that accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL), a query using
-``count(*) AS name ... HAVING name > 1`` is refused when the restricted table has a column
-called ``name`` and accepted when no table does. The refusal does not hide a name the agent
-supplied, and an error from the database itself is passed through (see below):
+does not exist on the restricted table, qualified or not, on every dialect and in every
+position, so a refusal does not show which columns a restricted table has. The only thing a
+refusal adds for an output alias is a hint to write the expression or its position instead,
+and the hint depends on the name being an alias, not on any column. It does not hide a name
+the agent supplied, and an error from the database itself is passed through (see below):
 
 .. code-block:: text
 
@@ -295,9 +294,9 @@ column's contents in a table comment.
 
     Snowflake and other warehouses offer masking policies for the same purpose. Database
     errors are passed through as they are, so an error text can still name a column. The
-    columns of a restricted table are read once per toolset, so a column added to it later is
-    guarded as an ordinary missing name only where a query cannot hide it behind an output alias
-    (PostgreSQL and an unresolved dialect refuse the alias; other dialects do not).
+    columns of a restricted table are read once per toolset. A column added to it later is not
+    in that list, so a query that reads it is refused, even if ``allowed_columns`` names it,
+    until a new toolset reads the table again.
     Column names are matched with Unicode case folding, which can be wider than the database's
     own rule (PostgreSQL folds only ASCII), so two columns that differ only in such a case
     count as one name.
