@@ -72,6 +72,54 @@ class DeadlineDagRunProtocol(Protocol):
     queued_at: datetime | None
 
 
+def _extract_static_mapper_keys(mapper: Any) -> list[str]:
+    """Return statically declared downstream partition keys for mappers without upstream schedules."""
+    from airflow.partition_mappers.allowed_key import AllowedKeyMapper
+    from airflow.partition_mappers.base import RollupMapper
+    from airflow.partition_mappers.chain import ChainMapper
+    from airflow.partition_mappers.fixed_key import FixedKeyMapper
+
+    if isinstance(mapper, FixedKeyMapper):
+        return [mapper.downstream_key]
+    if isinstance(mapper, AllowedKeyMapper):
+        return list(mapper.allowed_keys)
+    if isinstance(mapper, RollupMapper):
+        return _extract_static_mapper_keys(mapper.upstream_mapper)
+    if isinstance(mapper, ChainMapper):
+        keys: list[str | None] = []
+        for child in mapper.mappers:
+            keys = list(_apply_partition_mapper(child, keys))
+        return [k for k in keys if k is not None]
+    return []
+
+
+def _apply_partition_mapper(mapper: Any, upstream_keys: Sequence[str | None]) -> list[str]:
+    """Map resolved upstream partition keys through a PartitionMapper."""
+    concrete_keys = [k for k in upstream_keys if k is not None]
+    if not concrete_keys:
+        return _extract_static_mapper_keys(mapper)
+
+    results: list[str] = []
+    seen: set[str] = set()
+    for up_key in concrete_keys:
+        try:
+            mapped = mapper.to_downstream(up_key)
+        except (ValueError, TypeError):
+            logger.debug(
+                "Could not map upstream partition key %r using %s",
+                up_key,
+                type(mapper).__name__,
+                exc_info=True,
+            )
+            continue
+        mapped_items = [mapped] if isinstance(mapped, str) else list(mapped)
+        for item in mapped_items:
+            if isinstance(item, str) and item not in seen:
+                seen.add(item)
+                results.append(item)
+    return results
+
+
 def _get_evaluation_kwargs(reference: Any, evaluator: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Return the evaluation arguments accepted by a deadline reference."""
     required_kwargs: set[str] | None = getattr(reference, "required_kwargs", None)
@@ -290,21 +338,131 @@ class Deadline(Base):
         return self.missed and self.resolved_at is None
 
     @classmethod
-    def _discover_asset_partition_keys(cls, *, session: Session, asset_id: int) -> list[str | None]:
-        from airflow.models.asset import AssetEvent
+    def _get_asset_dag_ids(cls, *, session: Session, asset_id: int, is_producer: bool) -> list[str]:
+        from airflow.models.asset import DagScheduleAssetReference, TaskOutletAssetReference
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.models.serialized_dag import SerializedDagModel
+
+        ref_model = TaskOutletAssetReference if is_producer else DagScheduleAssetReference
+        dag_ids = set(session.scalars(select(ref_model.dag_id).where(ref_model.asset_id == asset_id)).all())
+        dag_ids.update(
+            session.scalars(
+                select(SerializedDagModel.dag_id)
+                .join(DeadlineAlert, DeadlineAlert.serialized_dag_id == SerializedDagModel.id)
+                .where(DeadlineAlert.asset_id == asset_id, DeadlineAlert.is_producer.is_(is_producer))
+            ).all()
+        )
+        return sorted(dag_ids)
+
+    @classmethod
+    def _discover_asset_partition_keys(
+        cls,
+        *,
+        session: Session,
+        asset_id: int,
+        deadline_time: datetime | None = None,
+        now: datetime | None = None,
+        _visited_asset_ids: set[int] | None = None,
+    ) -> list[str | None]:
+        from airflow.models.asset import AssetModel, resolve_ref_to_asset
+        from airflow.models.serialized_dag import SerializedDagModel
+        from airflow.partition_mappers.allowed_key import AllowedKeyMapper
+        from airflow.partition_mappers.base import RollupMapper
+        from airflow.partition_mappers.fixed_key import FixedKeyMapper
+        from airflow.partition_mappers.window import SegmentWindow
+        from airflow.serialization.definitions.assets import SerializedAssetNameRef, SerializedAssetUriRef
+        from airflow.timetables.simple import PartitionedAssetTimetable
+        from airflow.timetables.trigger import CronPartitionTimetable
+
+        visited = set(_visited_asset_ids or ())
+        if asset_id in visited:
+            return []
+        visited.add(asset_id)
+
+        target_dt = timezone.coerce_datetime(deadline_time or now or timezone.utcnow())
 
         keys: list[str] = []
         seen: set[str] = set()
-        event_keys = session.scalars(
-            select(AssetEvent.partition_key)
-            .where(AssetEvent.asset_id == asset_id, AssetEvent.partition_key.isnot(None))
-            .distinct()
-            .order_by(AssetEvent.partition_key.asc())
-        ).all()
-        for k in event_keys:
-            if k is not None and k not in seen:
-                seen.add(k)
-                keys.append(k)
+
+        def _record(key: str) -> None:
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+
+        has_unpartitioned_producer = False
+        for dag_id in cls._get_asset_dag_ids(session=session, asset_id=asset_id, is_producer=True):
+            sdag = SerializedDagModel.get(dag_id=dag_id, session=session)
+            if sdag is None:
+                continue
+            timetable = sdag.dag.timetable
+            if not timetable.partitioned:
+                has_unpartitioned_producer = True
+                continue
+            if isinstance(timetable, CronPartitionTimetable):
+                run_date = timetable._align_to_prev(target_dt)
+                _, part_key = timetable._get_partition_info(run_date=run_date)
+                _record(part_key)
+                continue
+            if not isinstance(timetable, PartitionedAssetTimetable):
+                continue
+
+            upstream_specs: list[tuple[int | None, Any]] = []
+            for unique_key, _ in timetable.asset_condition.iter_assets():
+                up_asset_id = session.scalar(
+                    select(AssetModel.id).where(
+                        AssetModel.name == unique_key.name, AssetModel.uri == unique_key.uri
+                    )
+                )
+                mapper = timetable.get_partition_mapper(name=unique_key.name, uri=unique_key.uri)
+                upstream_specs.append((up_asset_id, mapper))
+            for s_asset_ref in timetable.asset_condition.iter_asset_refs():
+                if isinstance(s_asset_ref, SerializedAssetNameRef):
+                    up_asset = resolve_ref_to_asset(name=s_asset_ref.name, session=session)
+                    mapper = timetable.get_partition_mapper(name=s_asset_ref.name)
+                elif isinstance(s_asset_ref, SerializedAssetUriRef):
+                    up_asset = resolve_ref_to_asset(uri=s_asset_ref.uri, session=session)
+                    mapper = timetable.get_partition_mapper(uri=s_asset_ref.uri)
+                else:
+                    continue
+                upstream_specs.append((up_asset.id if up_asset is not None else None, mapper))
+
+            for up_asset_id, mapper in upstream_specs:
+                up_keys: list[str | None] = (
+                    cls._discover_asset_partition_keys(
+                        session=session,
+                        asset_id=up_asset_id,
+                        deadline_time=target_dt,
+                        now=now,
+                        _visited_asset_ids=visited,
+                    )
+                    if up_asset_id is not None
+                    else []
+                )
+                for mapped_key in _apply_partition_mapper(mapper, up_keys):
+                    _record(mapped_key)
+
+        if keys:
+            return list(keys)
+
+        if not has_unpartitioned_producer:
+            asset = session.get(AssetModel, asset_id)
+            if asset is not None:
+                for dag_id in cls._get_asset_dag_ids(session=session, asset_id=asset_id, is_producer=False):
+                    sdag = SerializedDagModel.get(dag_id=dag_id, session=session)
+                    if sdag is None or not isinstance(sdag.dag.timetable, PartitionedAssetTimetable):
+                        continue
+                    mapper = sdag.dag.timetable.get_partition_mapper(name=asset.name, uri=asset.uri)
+                    if isinstance(mapper, AllowedKeyMapper):
+                        for allowed_key in mapper.allowed_keys:
+                            _record(allowed_key)
+                    elif (
+                        isinstance(mapper, RollupMapper)
+                        and isinstance(mapper.upstream_mapper, FixedKeyMapper)
+                        and isinstance(mapper.window, SegmentWindow)
+                    ):
+                        for expected_key in sorted(mapper.to_upstream(mapper.upstream_mapper.downstream_key)):
+                            _record(expected_key)
+
         return list(keys) if keys else [None]
 
     @classmethod
@@ -419,6 +577,7 @@ class Deadline(Base):
             seen_pool_keys.add(pool_key)
 
             latest_event = None
+            partition_keys: list[str | None] = [None]
             if alert.asset_id is not None:
                 asset = session.get(AssetModel, alert.asset_id)
                 if asset is None or not asset.active:
@@ -430,7 +589,6 @@ class Deadline(Base):
                     .limit(1)
                 )
                 anchor = latest_event.timestamp if latest_event is not None else alert.created_at
-                partition_keys = cls._discover_asset_partition_keys(session=session, asset_id=alert.asset_id)
             else:
                 if alert.serialized_dag_id is None:
                     continue
@@ -445,7 +603,6 @@ class Deadline(Base):
                     if latest_run is not None
                     else alert.created_at
                 )
-                partition_keys = [None]
 
             deadline_time: datetime | None = None
             if alert.cron:
@@ -459,6 +616,14 @@ class Deadline(Base):
 
             if deadline_time is None:
                 continue
+
+            if alert.asset_id is not None:
+                partition_keys = cls._discover_asset_partition_keys(
+                    session=session,
+                    asset_id=alert.asset_id,
+                    deadline_time=deadline_time,
+                    now=current_time,
+                )
 
             for part_key in partition_keys:
                 existing = session.scalar(

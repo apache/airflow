@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import AssetManager
@@ -253,6 +253,251 @@ class TestAssetDeadlineLifecycle:
 
         deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
         assert len(deadlines) == 1
+
+    def test_expected_partition_scheduled_before_any_event_arrives(self, session):
+        """An expected partition key from a producer's CronPartitionTimetable gets a deadline before arrival."""
+        from airflow.sdk import CronPartitionTimetable
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="partitioned_producer", bundle_name="dags-folder"))
+        asset_model = AssetModel(name="daily_part", uri="s3://bucket/daily_part", active=AssetActive())
+        session.add(asset_model)
+        session.flush()
+
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="part_sla")
+        part_asset = Asset(name="daily_part", uri="s3://bucket/daily_part", deadline=dl_def)
+
+        with DAG(
+            dag_id="partitioned_producer",
+            schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC", key_format="%Y-%m-%d"),
+            start_date=datetime(2026, 1, 1),
+        ) as producer_dag:
+            _DummyOperator(task_id="produce", outlets=[part_asset])
+
+        ser_producer = LazyDeserializedDAG(data=DagSerialization.to_dict(producer_dag))
+        SerializedDagModel.write_dag(ser_producer, bundle_name="dags-folder", session=session)
+        session.flush()
+
+        # Clear the deadline scheduled at write_dag time (for utcnow) to test an explicit window.
+        session.execute(delete(Deadline).where(Deadline.asset_id == asset_model.id))
+        alert = session.scalar(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id))
+        assert alert is not None
+        window_now = timezone.datetime(2026, 11, 15, 8, 0, 0)
+        alert.created_at = timezone.datetime(2026, 11, 15, 7, 0, 0)
+        session.flush()
+
+        created = Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id, now=window_now)
+        assert created == 1
+
+        deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
+        assert len(deadlines) == 1
+        assert deadlines[0].partition_key == "2026-11-15"
+        assert deadlines[0].deadline_time == timezone.datetime(2026, 11, 15, 9, 0, 0)
+
+    def test_historical_delivered_partitions_not_rescheduled_on_subsequent_windows(self, session):
+        """Delivered historical AssetEvent.partition_key values must not be re-scheduled on later windows."""
+        from airflow.models.asset import AssetEvent
+        from airflow.sdk import CronPartitionTimetable
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="hist_part_producer", bundle_name="dags-folder"))
+        asset_model = AssetModel(name="hist_part", uri="s3://bucket/hist_part", active=AssetActive())
+        session.add(asset_model)
+        session.flush()
+
+        # Seed previously delivered historical partitions.
+        session.add_all(
+            [
+                AssetEvent(
+                    asset_id=asset_model.id,
+                    partition_key="2026-11-13",
+                    timestamp=timezone.datetime(2026, 11, 13, 8, 30, 0),
+                ),
+                AssetEvent(
+                    asset_id=asset_model.id,
+                    partition_key="2026-11-14",
+                    timestamp=timezone.datetime(2026, 11, 14, 8, 30, 0),
+                ),
+            ]
+        )
+        session.flush()
+
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="hist_sla")
+        part_asset = Asset(name="hist_part", uri="s3://bucket/hist_part", deadline=dl_def)
+
+        with DAG(
+            dag_id="hist_part_producer",
+            schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC", key_format="%Y-%m-%d"),
+            start_date=datetime(2026, 1, 1),
+        ) as producer_dag:
+            _DummyOperator(task_id="produce", outlets=[part_asset])
+
+        ser_producer = LazyDeserializedDAG(data=DagSerialization.to_dict(producer_dag))
+        SerializedDagModel.write_dag(ser_producer, bundle_name="dags-folder", session=session)
+        session.flush()
+        session.execute(delete(Deadline).where(Deadline.asset_id == asset_model.id))
+        session.flush()
+
+        # On 2026-11-15 before 09:00, only 2026-11-15 is expected — never 2026-11-13 or 2026-11-14.
+        created = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=asset_model.id,
+            now=timezone.datetime(2026, 11, 15, 8, 0, 0),
+        )
+        assert created == 1
+        deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
+        assert [(d.partition_key, d.deadline_time) for d in deadlines] == [
+            ("2026-11-15", timezone.datetime(2026, 11, 15, 9, 0, 0))
+        ]
+
+        # Once 2026-11-15 arrives, advancing to the 2026-11-16 window schedules only 2026-11-16.
+        session.add(
+            AssetEvent(
+                asset_id=asset_model.id,
+                partition_key="2026-11-15",
+                timestamp=timezone.datetime(2026, 11, 15, 8, 45, 0),
+            )
+        )
+        session.flush()
+
+        created_next = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=asset_model.id,
+            now=timezone.datetime(2026, 11, 16, 8, 0, 0),
+        )
+        assert created_next == 1
+        all_deadlines = session.scalars(
+            select(Deadline).where(Deadline.asset_id == asset_model.id).order_by(Deadline.deadline_time.asc())
+        ).all()
+        assert [(d.partition_key, d.deadline_time) for d in all_deadlines] == [
+            ("2026-11-15", timezone.datetime(2026, 11, 15, 9, 0, 0)),
+            ("2026-11-16", timezone.datetime(2026, 11, 16, 9, 0, 0)),
+        ]
+
+    def test_partition_mapper_on_partitioned_asset_producer_resolves_expected_key(self, session):
+        """A PartitionedAssetTimetable producer maps upstream timetable keys through its PartitionMapper."""
+        from airflow.models.asset import TaskOutletAssetReference
+        from airflow.sdk import CronPartitionTimetable, PartitionedAssetTimetable, StartOfMonthMapper
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add_all(
+            [
+                DagModel(dag_id="raw_daily_producer", bundle_name="dags-folder"),
+                DagModel(dag_id="monthly_rollup_producer", bundle_name="dags-folder"),
+            ]
+        )
+        raw_model = AssetModel(name="raw_daily", uri="s3://bucket/raw_daily", active=AssetActive())
+        monthly_model = AssetModel(name="monthly_agg", uri="s3://bucket/monthly_agg", active=AssetActive())
+        session.add_all([raw_model, monthly_model])
+        session.flush()
+
+        raw_asset = Asset(name="raw_daily", uri="s3://bucket/raw_daily")
+        monthly_dl = AssetDeadline(
+            cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="month_sla"
+        )
+        monthly_asset = Asset(name="monthly_agg", uri="s3://bucket/monthly_agg", deadline=monthly_dl)
+
+        with DAG(
+            dag_id="raw_daily_producer",
+            schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC", key_format="%Y-%m-%d"),
+            start_date=datetime(2026, 1, 1),
+        ) as raw_dag:
+            _DummyOperator(task_id="produce_raw", outlets=[raw_asset])
+
+        with DAG(
+            dag_id="monthly_rollup_producer",
+            schedule=PartitionedAssetTimetable(
+                assets=raw_asset,
+                partition_mapper_config={raw_asset: StartOfMonthMapper(input_format="%Y-%m-%d")},
+            ),
+            start_date=datetime(2026, 1, 1),
+        ) as monthly_dag:
+            _DummyOperator(task_id="produce_monthly", outlets=[monthly_asset])
+
+        session.add(
+            TaskOutletAssetReference(
+                asset_id=raw_model.id, dag_id="raw_daily_producer", task_id="produce_raw"
+            )
+        )
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(raw_dag)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(monthly_dag)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        session.execute(delete(Deadline).where(Deadline.asset_id == monthly_model.id))
+        alert = session.scalar(select(DeadlineAlert).where(DeadlineAlert.asset_id == monthly_model.id))
+        assert alert is not None
+        alert.created_at = timezone.datetime(2026, 11, 15, 7, 0, 0)
+        session.flush()
+
+        created = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=monthly_model.id,
+            now=timezone.datetime(2026, 11, 15, 8, 0, 0),
+        )
+        assert created == 1
+        deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == monthly_model.id)).all()
+        assert len(deadlines) == 1
+        assert deadlines[0].partition_key == "2026-11"
+
+    def test_unpartitioned_producer_falls_back_to_none_partition_key(self, session):
+        """An unpartitioned producer Dag schedules a single deadline with partition_key=None."""
+        from airflow.models.asset import AssetEvent
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="unpart_producer", bundle_name="dags-folder"))
+        asset_model = AssetModel(name="unpart_asset", uri="s3://bucket/unpart_asset", active=AssetActive())
+        session.add(asset_model)
+        session.flush()
+
+        session.add(
+            AssetEvent(
+                asset_id=asset_model.id,
+                partition_key="legacy-manual-key",
+                timestamp=timezone.datetime(2026, 11, 14, 8, 0, 0),
+            )
+        )
+        session.flush()
+
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="unpart_sla")
+        unpart_asset = Asset(name="unpart_asset", uri="s3://bucket/unpart_asset", deadline=dl_def)
+
+        with DAG(
+            dag_id="unpart_producer",
+            schedule="@daily",
+            start_date=datetime(2026, 1, 1),
+        ) as producer_dag:
+            _DummyOperator(task_id="produce", outlets=[unpart_asset])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(producer_dag)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+        session.execute(delete(Deadline).where(Deadline.asset_id == asset_model.id))
+        session.flush()
+
+        created = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=asset_model.id,
+            now=timezone.datetime(2026, 11, 15, 8, 0, 0),
+        )
+        assert created == 1
+        deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
+        assert len(deadlines) == 1
+        assert deadlines[0].partition_key is None
 
 
 class TestAssetDeadlinesEndpoint:
