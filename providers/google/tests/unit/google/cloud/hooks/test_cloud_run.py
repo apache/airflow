@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock
 import pytest
 from google.api_core.client_options import ClientOptions
 from google.cloud.run_v2 import (
+    CancelExecutionRequest,
     CreateJobRequest,
     CreateServiceRequest,
     DeleteJobRequest,
@@ -55,6 +56,7 @@ REGION = "region1"
 JOB_NAME = "job1"
 SERVICE_NAME = "service1"
 OPERATION_NAME = "operationname"
+EXECUTION_NAME = f"projects/{PROJECT_ID}/locations/{REGION}/jobs/{JOB_NAME}/executions/{JOB_NAME}-abc12"
 USE_REGIONAL_ENDPOINT = True
 BASE_STRING = "airflow.providers.google.common.hooks.base_google.{}"
 
@@ -347,6 +349,35 @@ class TestCloudRunHook:
         mock_jobs_client.assert_called_once()
         call_kwargs = mock_jobs_client.call_args[1]
         assert "transport" not in call_kwargs
+
+    @pytest.mark.parametrize("transport", ["rest", None])
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_run.ExecutionsClient", autospec=True)
+    def test_get_executions_client(self, mock_executions_client_cls, transport):
+        hook = CloudRunHook(transport=transport)
+        hook.get_credentials = mock.MagicMock(return_value=mock.sentinel.credentials)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            client = hook.get_executions_client(location=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT)
+
+        assert client is mock_executions_client_cls.return_value
+        client_kwargs = mock_executions_client_cls.call_args.kwargs
+        assert client_kwargs["credentials"] is mock.sentinel.credentials
+        assert client_kwargs["client_options"].api_endpoint == f"{REGION}-run.googleapis.com:443"
+        assert client_kwargs.get("transport") == transport
+
+    @mock.patch.object(CloudRunHook, "get_executions_client", autospec=True)
+    def test_cancel_execution(self, mock_get_executions_client, cloud_run_hook):
+        result = cloud_run_hook.cancel_execution(
+            execution_name=EXECUTION_NAME, region=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+        )
+
+        mock_get_executions_client.assert_called_once_with(
+            cloud_run_hook, location=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+        )
+        client = mock_get_executions_client.return_value
+        client.cancel_execution.assert_called_once_with(request=CancelExecutionRequest(name=EXECUTION_NAME))
+        assert result is client.cancel_execution.return_value
+        result.result.assert_not_called()
 
     def _mock_pager(self, number_of_jobs):
         mock_pager = []

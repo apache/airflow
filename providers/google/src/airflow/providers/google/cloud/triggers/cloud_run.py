@@ -25,6 +25,7 @@ from google.api_core.exceptions import (
     Aborted,
     DeadlineExceeded,
     GatewayTimeout,
+    GoogleAPICallError,
     InternalServerError,
     ResourceExhausted,
     ServiceUnavailable,
@@ -32,7 +33,7 @@ from google.api_core.exceptions import (
 from google.cloud.run_v2 import Execution
 
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.google.cloud.hooks.cloud_run import CloudRunAsyncHook
+from airflow.providers.google.cloud.hooks.cloud_run import CloudRunAsyncHook, CloudRunHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 DEFAULT_BATCH_LOCATION = "us-central1"
@@ -86,6 +87,10 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
     :param transport: Optional. The transport to use for API requests. Can be 'rest' or 'grpc'.
         Defaults to 'grpc'. Use 'rest' if gRPC is not available or fails in your environment
         (e.g., Docker containers with certain network configurations).
+    :param cancel_on_kill: If True (default), cancel the job execution when the user acts on the
+        deferred task (mark failed, clear or mark success).
+    :param execution_name: Optional. Full resource name of the job execution to cancel on kill.
+        If not set, it is read from the operation.
     """
 
     def __init__(
@@ -100,6 +105,8 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         polling_period_seconds: float = 10,
         timeout: float | None = None,
         transport: Literal["rest", "grpc"] | None = None,
+        cancel_on_kill: bool = True,
+        execution_name: str | None = None,
     ):
         super().__init__()
         self.project_id = project_id
@@ -112,6 +119,8 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         self.impersonation_chain = impersonation_chain
         self.use_regional_endpoint = use_regional_endpoint
         self.transport = transport
+        self.cancel_on_kill = cancel_on_kill
+        self.execution_name = execution_name
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize class arguments and classpath."""
@@ -128,6 +137,8 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
                 "impersonation_chain": self.impersonation_chain,
                 "use_regional_endpoint": self.use_regional_endpoint,
                 "transport": self.transport,
+                "cancel_on_kill": self.cancel_on_kill,
+                "execution_name": self.execution_name,
             },
         )
 
@@ -234,6 +245,45 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
                 "status": RunJobStatus.TIMEOUT.value,
                 "job_name": self.job_name,
             }
+        )
+
+    async def on_kill(self) -> None:
+        """Cancel the job execution when the user acts on the deferred task."""
+        if not self.cancel_on_kill:
+            return
+        try:
+            execution_name = self.execution_name or await self._get_running_execution_name()
+            if not execution_name:
+                return
+            self.log.info("Cancelling Cloud Run job execution %s.", execution_name)
+            # Building the sync hook loads the connection and credentials; keep that off the event loop.
+            await asyncio.to_thread(self._cancel_execution, execution_name)
+        except GoogleAPICallError:
+            self.log.exception("Failed to cancel the Cloud Run job execution. It may still be running.")
+
+    async def _get_running_execution_name(self) -> str | None:
+        """Return the operation's full execution name; ``None`` if it is done or names no execution."""
+        operation = await self._get_async_hook().get_operation(
+            operation_name=self.operation_name,
+            location=self.location,
+            use_regional_endpoint=self.use_regional_endpoint,
+        )
+        if operation.done:
+            return None
+        execution_pb = Execution.pb(Execution())
+        if operation.metadata.Unpack(execution_pb) and execution_pb.name:
+            return execution_pb.name
+        return None
+
+    def _cancel_execution(self, execution_name: str) -> None:
+        CloudRunHook(
+            gcp_conn_id=self.gcp_conn_id,
+            impersonation_chain=self.impersonation_chain,
+            transport=self.transport,
+        ).cancel_execution(
+            execution_name=execution_name,
+            region=self.location,
+            use_regional_endpoint=self.use_regional_endpoint,
         )
 
     def _get_async_hook(self) -> CloudRunAsyncHook:
