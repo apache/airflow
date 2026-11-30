@@ -146,12 +146,14 @@ wait without holding a worker slot, and what clearing a task does. The colours m
        class removed removed
        class waiting waiting
 
-``success``, ``failed``, ``skipped``, ``upstream_failed`` and ``removed`` are final states. A task leaves them only when
-it is cleared or marked by hand, or, for ``removed``, when the task is added back to the Dag. A ``scheduled`` task waits
-for a free slot before it is queued. A task with nothing to run, such as a bare ``EmptyOperator``, goes straight from
-``none`` to ``success``. Each time a task comes back to the scheduler, for example after a retry delay, the
-scheduler makes the same decisions as for a new task, so it can still end up ``upstream_failed``, ``skipped`` or
-``removed``.
+``success``, ``failed``, ``skipped``, ``upstream_failed`` and ``removed`` are final states. A task in one of them runs
+again only when it is cleared or, for ``removed``, when the task is added back to the Dag. Its state can still change
+without a run, for example when it is marked by hand or when the task is removed from the Dag. A ``scheduled`` task
+waits for a free slot before it is queued. A ``queued`` task that no worker starts in time goes back to ``scheduled``,
+and fails if that keeps happening (see :ref:`troubleshooting-task-stuck-queued`). A task with nothing to run, such as a
+bare ``EmptyOperator``, goes straight from ``none`` to ``success``. Each time a task comes back to the scheduler, for
+example after a retry delay, the scheduler makes the same decisions as for a new task, so it can still end up
+``upstream_failed``, ``skipped`` or ``removed``.
 
 A :doc:`deferred <../authoring-and-scheduling/deferring>` task waits for a trigger in the triggerer and holds no worker
 slot. When the trigger fires, errors or times out, the task resumes on a worker, unless the trigger
