@@ -497,9 +497,11 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     Dag-level arguments (schedule, tags, default queue, and so on) can be set on a Dag definition.
 
 ``timetable`` (MAY †)
-    A Dag definition can be scheduled by any of Airflow's built-in timetable classes (those in
-    ``airflow.timetables``), not only by a cron expression or preset passed as the schedule, and
-    can reference a custom timetable from an Airflow plugin. A timetable runs in the scheduler,
+    A Dag definition can be scheduled by any of Airflow's built-in time-based timetables, such as
+    ``CronTriggerTimetable``, ``DeltaDataIntervalTimetable`` or ``EventsTimetable``, including
+    hybrids such as ``AssetOrTimeSchedule``. A cron expression or preset passed as the schedule
+    is not enough. The SDK can also reference a custom timetable from an Airflow plugin.
+    Scheduling only on asset events is ``asset-scheduling``. A timetable runs in the scheduler,
     so a Language SDK never defines one.
 
 ``task-args`` (MUST †)
