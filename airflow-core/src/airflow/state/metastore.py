@@ -482,7 +482,7 @@ class MetastoreBackend(BaseStoreBackend):
                 TaskStateStoreModel.key == key,
             )
         )
-        return row
+        return row.value if row is not None else None
 
     async def _aset_task_state_store(
         self,
