@@ -482,7 +482,9 @@ or ``len`` to check for configuration entries, or :ref:`read the conf into a str
 typed fields.
 
 A value the task returns becomes its ``return_value`` XCom. A function that returns only ``error`` pushes nothing.
-A nil pointer or nil interface stores null, and a nil slice or map is pushed as an empty list or mapping.
+A nil pointer or nil interface stores null. A nil slice or map is pushed as an empty one, which stores an empty
+list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose type has its own ``MarshalJSON``
+method is not replaced, so that method decides what is stored. A nil ``json.RawMessage`` stores null.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:

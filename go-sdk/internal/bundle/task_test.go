@@ -19,6 +19,7 @@ package bundle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -527,6 +528,19 @@ func (s *TaskSuite) TestPushesANilCollectionResultAsEmpty() {
 			s.Equal(tt.want, client.values[sdk.XComReturnValueKey])
 		})
 	}
+}
+
+// A type with its own MarshalJSON decides how its nil value is written, so it is pushed as it is.
+func (s *TaskSuite) TestPushesANilMarshalerResultUnchanged() {
+	task, err := NewTaskFunction(
+		func(contexttest.Context) (json.RawMessage, error) { return nil, nil },
+	)
+	s.Require().NoError(err)
+
+	client := &recordingClient{}
+	s.Require().NoError(runTask(task, client, true, false))
+
+	s.Equal(json.RawMessage(nil), client.values[sdk.XComReturnValueKey])
 }
 
 // A function that returns only an error has no result, so it pushes nothing.
