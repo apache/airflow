@@ -1863,6 +1863,17 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Run only the Lang-SDK XCom e2e tests when the coordinator XCom backend changes",
         ),
         pytest.param(
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar changes",
+        ),
+        pytest.param(
             ("task-sdk/src/airflow/sdk/bases/xcom.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",

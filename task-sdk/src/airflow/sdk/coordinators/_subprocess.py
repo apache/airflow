@@ -60,13 +60,8 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._xcom_backend import (
-    XComBackendCall,
-    XComBackendError,
-    XComBackendProcess,
-    runs_in_helper,
-    send_unless_exited,
-)
+from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
+from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendError, runs_in_sidecar
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
@@ -126,15 +121,12 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subprocess")
 
-# How long the supervisor waits for an XCom backend call it cannot service from its request loop.
-_XCOM_BACKEND_CALL_TIMEOUT = 60.0
+_SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
 
 
 class _TaskStoppedError(Exception):
-    """The task was stopped while the supervisor waited for an XCom backend call, which may have failed."""
-
     def __init__(self, error: str | None) -> None:
         super().__init__(error)
         self.error = error
@@ -611,7 +603,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # If the runtime sends it, the clock restarts from that message.
         self._arm_execution_timeout()
 
-    _xcom_backend: XComBackendProcess | None = attrs.field(default=None, init=False)
+    _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -642,7 +634,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     )
                 )
                 if purge is not None:
-                    self._run_xcom_backend_call(purge)
+                    self._run_sidecar_call(purge)
             except _TaskStoppedError as e:
                 if self._terminal_state == SERVER_TERMINATED:
                     # wait() reports that the server stopped this try.
@@ -706,41 +698,31 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         try:
             super()._monitor_subprocess()
         finally:
-            self._stop_xcom_backend()
+            self._stop_sidecar()
 
-    def _start_xcom_backend_call(
-        self, call: XComBackendCall, finish: Callable[[XComBackendResult], None]
-    ) -> None:
-        """Send ``call`` to the XCom backend process, which starts on the first call it handles."""
-        if self._xcom_backend is not None and not self._xcom_backend.can_run_a_call:
-            self._stop_xcom_backend()
-        if self._xcom_backend is None:
-            self._xcom_backend = XComBackendProcess.start(
+    def _start_sidecar_call(self, call: BaseModel, finish: Callable[[Any], None]) -> None:
+        if self._sidecar is not None and not self._sidecar.can_run_a_call:
+            self._stop_sidecar()
+        if self._sidecar is None:
+            self._sidecar = PythonSidecar.start(
                 id=self.id,
                 client=self.client,
                 logger=self.process_log,
                 selector=self.selector,
             )
-        self._xcom_backend.send_call(call, finish)
+        self._sidecar.send_call(call, finish)
 
-    def _stop_xcom_backend(self) -> None:
-        """Stop the XCom backend process, so that the next call starts one that can answer it."""
-        if (backend := self._xcom_backend) is not None:
-            self._xcom_backend = None
-            backend.stop()
+    def _stop_sidecar(self) -> None:
+        if (sidecar := self._sidecar) is not None:
+            self._sidecar = None
+            sidecar.stop()
 
-    def _call_xcom_backend(
+    def _call_sidecar(
         self,
         call: XComBackendCall,
         then: Callable[[XComBackendResult], RequestResult],
         req_id: int,
     ) -> ResponseSent:
-        """
-        Answer request ``req_id`` with ``then(result)`` once the XCom backend has run ``call``.
-
-        The request loop keeps servicing the task while the call runs. A call that fails fails the request.
-        """
-
         def answer(resp: BaseModel | None, error: ErrorResponse | None, **dump_opts: bool) -> None:
             if not send_unless_exited(self, resp, req_id, error, **dump_opts):
                 self.process_log.warning(
@@ -758,10 +740,10 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             else:
                 answer(resp, None, **dump_opts)
 
-        self._start_xcom_backend_call(call, finish)
+        self._start_sidecar_call(call, finish)
         return ResponseSent.ALREADY_SENT
 
-    def _run_xcom_backend_call(self, call: XComBackendCall) -> None:
+    def _run_sidecar_call(self, call: XComBackendCall) -> None:
         """
         Run ``call`` and wait for it, for a caller with no request loop to return to.
 
@@ -769,16 +751,16 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         :raises XComBackendError: when the call fails or is not answered in time.
         """
         answer: list[XComBackendResult] = []
-        self._start_xcom_backend_call(call, answer.append)
-        deadline = time.monotonic() + _XCOM_BACKEND_CALL_TIMEOUT
+        self._start_sidecar_call(call, answer.append)
+        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
         # The task has not started, so it has no requests to read.
         while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
             self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
             self._send_heartbeat_if_needed()
-        error = answer[0].error if answer else "The XCom backend did not answer in time"
+        error = answer[0].error if answer else "The Python sidecar did not answer in time"
         if not answer:
             # The process is still running the call.
-            self._stop_xcom_backend()
+            self._stop_sidecar()
         if self._is_stopped():
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(error)
@@ -793,7 +775,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self, msg: SetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
         xcom = _get_xcom_backend()
-        if not (is_stored_through_backend(msg.key) and not _is_extra_link(msg.key) and runs_in_helper(xcom)):
+        if not (is_stored_through_backend(msg.key) and not _is_extra_link(msg.key) and runs_in_sidecar(xcom)):
             return handle_set_xcom(self.client, msg)
         ti = cast("_OwnTaskInstance", self.ti)
         if is_own_xcom(ti, msg.dag_id, msg.run_id, msg.task_id, msg.resolved_map_index):
@@ -806,7 +788,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             error = _build_request_error(build_loop_error(xcom, f"Task {msg.task_id!r}"))
             self.send_msg(None, request_id=req_id, error=error)
             return ResponseSent.ALREADY_SENT
-        return self._call_xcom_backend(
+        return self._call_sidecar(
             XComBackendCall.store(coordinate, msg.resolved_map_index, msg.key, msg.value),
             lambda stored: handle_set_xcom(self.client, msg.model_copy(update={"value": stored.value})),
             req_id,
@@ -826,7 +808,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 return result, dump_opts
         if not _is_loaded_through_backend():
             return XComResult(key=msg.key, value=stored), {}
-        return self._call_xcom_backend(
+        return self._call_sidecar(
             XComBackendCall(hook=hook, key=msg.key, value=stored),
             lambda loaded: (XComResult(key=msg.key, value=loaded.value), {}),
             req_id,
@@ -838,7 +820,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         result, dump_opts = handle_get_xcom_sequence_item(self.client, msg)
         if not (isinstance(result, XComSequenceIndexResult) and _is_loaded_through_backend()):
             return result, dump_opts
-        return self._call_xcom_backend(
+        return self._call_sidecar(
             XComBackendCall(hook="load", key=msg.key, value=result.root),
             lambda loaded: (XComSequenceIndexResult(root=loaded.value), dump_opts),
             req_id,
@@ -850,7 +832,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         result, dump_opts = handle_get_xcom_sequence_slice(self.client, msg)
         if not (isinstance(result, XComSequenceSliceResult) and result.root and _is_loaded_through_backend()):
             return result, dump_opts
-        return self._call_xcom_backend(
+        return self._call_sidecar(
             XComBackendCall(hook="load_many", key=msg.key, value=result.root),
             lambda loaded: (
                 XComSequenceSliceResult(root=cast("list[JsonValue]", loaded.value)),
@@ -866,7 +848,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if purge is None:
             return result
         # A failed purge fails the request, as XCom.delete does.
-        return self._call_xcom_backend(purge, lambda _: result, req_id)
+        return self._call_sidecar(purge, lambda _: result, req_id)
 
     def _delete_xcom(self, msg: DeleteXCom) -> tuple[RequestResult, XComBackendCall | None]:
         """
@@ -875,7 +857,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         The read is not guarded, as in ``XCom.delete``, since skipping the purge would silently leave the
         stored data behind.
         """
-        if not runs_in_helper(_get_xcom_backend()):
+        if not runs_in_sidecar(_get_xcom_backend()):
             return handle_delete_xcom(self.client, msg), None
         row, _ = handle_get_xcom(
             self.client,
@@ -923,7 +905,7 @@ def _get_xcom_backend() -> type[BaseXCom]:
 
 
 def _is_loaded_through_backend() -> bool:
-    return runs_in_helper(_get_xcom_backend())
+    return runs_in_sidecar(_get_xcom_backend())
 
 
 def _is_extra_link(key: str) -> bool:
