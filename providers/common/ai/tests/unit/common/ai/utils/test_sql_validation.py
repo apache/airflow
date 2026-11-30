@@ -24,6 +24,7 @@ from airflow.providers.common.ai.utils.sql_validation import (
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
     collect_table_references,
+    find_column_violations,
     parse_sql,
     resolve_sqlglot_dialect,
     validate_sql,
@@ -650,6 +651,561 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect=dialect))
         assert scan.tables == []
         assert scan.unverifiable_sources
+
+
+_COLUMNS = {
+    "customers": ["id", "name", "email", "region"],
+    "orders": ["id", "customer_id", "amount", "email"],
+    "products": ["id", "sku"],
+}
+_ALLOWED_CUSTOMER_COLUMNS = frozenset({"id", "name", "region"})
+
+
+def _find_violations(sql: str, *, dialect: str = "postgres", schema: str | None = None, **overrides):
+    """Check ``sql`` against ``customers`` allowing everything but ``email``; ``orders`` is unrestricted."""
+    kwargs = {
+        "column_policy": {(None, schema, "customers"): _ALLOWED_CUSTOMER_COLUMNS},
+        "table_columns": {(None, schema, table): columns for table, columns in _COLUMNS.items()},
+        "default_schema": schema,
+        "dialect": dialect,
+    }
+    return find_column_violations(parse_sql(sql, dialect=dialect)[0], **{**kwargs, **overrides})
+
+
+class TestFindColumnViolations:
+    @pytest.mark.parametrize(
+        ("sql", "bucket", "entry"),
+        [
+            ("SELECT email FROM customers", "denied", "customers.email"),
+            ("SELECT c.email FROM customers c", "denied", "customers.email"),
+            ("SELECT id FROM customers WHERE email IS NOT NULL", "denied", "customers.email"),
+            (
+                "SELECT region FROM customers GROUP BY region HAVING max(email) > ''",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT o.id FROM orders o JOIN customers c ON c.email = o.email",
+                "denied",
+                "customers.email",
+            ),
+            ("SELECT count(*) FROM customers GROUP BY email", "denied", "customers.email"),
+            ("SELECT id FROM customers ORDER BY email", "denied", "customers.email"),
+            ("SELECT DISTINCT ON (email) id FROM customers", "denied", "customers.email"),
+            ("SELECT count(DISTINCT email) FROM customers", "denied", "customers.email"),
+            (
+                "SELECT customers.id FROM customers JOIN orders USING (email)",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT orders.id FROM orders JOIN customers USING (email)",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT id, row_number() OVER (PARTITION BY email) FROM customers",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT id, row_number() OVER (ORDER BY email) FROM customers",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT CASE WHEN email LIKE '%x' THEN 1 ELSE 0 END FROM customers",
+                "denied",
+                "customers.email",
+            ),
+            ("SELECT length(email) FROM customers", "denied", "customers.email"),
+            ("SELECT x FROM (SELECT email AS x FROM customers) s", "denied", "customers.email"),
+            (
+                "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers c WHERE c.email = o.email)",
+                "denied",
+                "customers.email",
+            ),
+            ("SELECT (SELECT max(email) FROM customers) FROM orders", "denied", "customers.email"),
+            (
+                "WITH c AS (SELECT email FROM customers) SELECT count(*) FROM c",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "WITH c AS (SELECT email AS e FROM customers) SELECT 1 FROM c WHERE e IS NOT NULL",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT email FROM customers UNION SELECT email FROM orders",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT email FROM orders UNION SELECT email FROM customers",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT email FROM customers UNION SELECT email FROM orders ORDER BY email",
+                "denied",
+                "customers.email",
+            ),
+            # An output alias that is also a denied column name must not hide the column.
+            (
+                "SELECT id AS email FROM customers GROUP BY id HAVING email IS NOT NULL",
+                "denied",
+                "customers.email",
+            ),
+            ("SELECT id AS email FROM customers ORDER BY lower(email)", "denied", "customers.email"),
+            ("SELECT id AS email FROM customers WHERE email IS NOT NULL", "denied", "customers.email"),
+            ("SELECT ssn FROM customers", "denied", "customers.ssn"),
+            ("SELECT * FROM customers", "unverifiable", "SELECT * on customers"),
+            ("SELECT c.* FROM customers c", "unverifiable", "SELECT * on customers"),
+            (
+                "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id",
+                "unverifiable",
+                "SELECT * on customers",
+            ),
+            ("SELECT count(c.*) FROM customers c", "unverifiable", "SELECT * on customers"),
+            (
+                "WITH c AS (SELECT * FROM customers) SELECT id FROM c",
+                "unverifiable",
+                "SELECT * on customers",
+            ),
+            ("SELECT count(DISTINCT *) FROM customers", "unverifiable", "SELECT * on customers"),
+            ("SELECT c FROM customers c", "unverifiable", "whole-row reference to customers"),
+            ("SELECT row_to_json(c) FROM customers c", "unverifiable", "whole-row reference"),
+            (
+                "SELECT customers.id FROM customers NATURAL JOIN orders",
+                "unverifiable",
+                "NATURAL JOIN",
+            ),
+            ('SELECT "email" FROM customers', "unverifiable", "quoted column identifier"),
+            (
+                'SELECT customers.id FROM customers JOIN orders USING ("id")',
+                "unverifiable",
+                "quoted column identifier",
+            ),
+            ("DESCRIBE customers", "unverifiable", "Describe statement on customers"),
+            ("UPDATE customers SET name = email", "unverifiable", "an Update statement on customers"),
+            (
+                "DELETE FROM customers WHERE email LIKE 'a%'",
+                "unverifiable",
+                "a Delete statement on customers",
+            ),
+            ("ALTER TABLE customers DROP COLUMN name", "unverifiable", "an Alter statement on customers"),
+            (
+                "INSERT INTO orders (email) SELECT email FROM customers",
+                "unverifiable",
+                "an Insert statement on customers",
+            ),
+            (
+                "SELECT id FROM customers JOIN orders ON customers.id = orders.customer_id",
+                "ambiguous",
+                "id",
+            ),
+            (
+                "SELECT name FROM customers a JOIN customers b ON a.id = b.id",
+                "ambiguous",
+                "name",
+            ),
+            # Unqualified columns under HAVING are missing from sqlglot's Scope.columns.
+            (
+                "SELECT count(*) FROM customers a JOIN customers b ON a.id = b.id HAVING max(name) > ''",
+                "ambiguous",
+                "name",
+            ),
+            # A denied name is reported as denied even when another table has it too, and a name no
+            # table has is reported the same way, so the report does not say which columns exist.
+            (
+                "SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT count(*) FROM customers a JOIN customers b ON a.id = b.id HAVING max(email) > ''",
+                "denied",
+                "customers.email",
+            ),
+            (
+                "SELECT ssn FROM customers JOIN orders ON customers.id = orders.customer_id",
+                "denied",
+                "customers.ssn",
+            ),
+            ("SELECT c.ssn FROM customers c", "denied", "customers.ssn"),
+            (
+                "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.ssn IS NULL",
+                "denied",
+                "customers.ssn",
+            ),
+            (
+                "WITH c AS (SELECT id FROM customers) SELECT ssn FROM c",
+                "denied",
+                "ssn",
+            ),
+        ],
+        ids=[
+            "select_list",
+            "select_alias_qualified",
+            "where",
+            "having",
+            "join_on",
+            "group_by",
+            "order_by",
+            "distinct_on",
+            "count_distinct",
+            "using_restricted_left",
+            "using_restricted_right",
+            "window_partition",
+            "window_order",
+            "case_expr",
+            "function_arg",
+            "derived_table",
+            "correlated_exists",
+            "scalar_subquery",
+            "cte_body",
+            "cte_alias",
+            "union_left",
+            "union_right",
+            "union_order_by",
+            "alias_hides_denied_in_having",
+            "alias_hides_denied_in_order_by_expression",
+            "alias_hides_denied_in_where",
+            "nonexistent",
+            "star",
+            "table_star",
+            "star_over_join",
+            "count_table_star",
+            "star_in_cte",
+            "count_distinct_star",
+            "whole_row",
+            "whole_row_function",
+            "natural_join",
+            "quoted_column",
+            "quoted_using",
+            "describe",
+            "update",
+            "delete",
+            "alter",
+            "insert_select",
+            "ambiguous_join_on_visible_column",
+            "ambiguous_self_join_allowed_col",
+            "having_ambiguous_bare",
+            "denied_name_also_in_unrestricted_table",
+            "having_denied_bare_in_self_join",
+            "nonexistent_in_join",
+            "nonexistent_qualified",
+            "nonexistent_qualified_in_where",
+            "nonexistent_over_cte",
+        ],
+    )
+    def test_rejects(self, sql, bucket, entry):
+        found = _find_violations(sql)
+
+        assert any(entry in item for item in getattr(found, bucket)), found
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) FROM customers",
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM customers)",
+            "SELECT id, name FROM customers",
+            "SELECT id FROM customers WHERE name = 'a'",
+            "SELECT region FROM customers GROUP BY region HAVING max(name) > ''",
+            "SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id",
+            "SELECT customers.name FROM customers JOIN orders USING (id)",
+            "SELECT DISTINCT region FROM customers GROUP BY region ORDER BY region",
+            "SELECT id, row_number() OVER (PARTITION BY region ORDER BY name) FROM customers",
+            "SELECT CASE WHEN lower(name) = 'a' THEN 1 END FROM customers",
+            "WITH c AS (SELECT id AS k FROM customers) SELECT k FROM c UNION SELECT id FROM orders",
+            "WITH c AS (SELECT id FROM customers) SELECT * FROM c",
+            "SELECT * FROM orders",
+            "SELECT email FROM orders",
+            "SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.email IS NOT NULL",
+            "SELECT name AS n FROM customers ORDER BY n",
+            "SELECT id FROM customers UNION SELECT id FROM orders ORDER BY id",
+            'SELECT name AS "Customer Name" FROM customers',
+            "SELECT ID, Name FROM customers",
+            "SELECT id AS email FROM customers",
+            "SELECT id AS email FROM customers ORDER BY email",
+            "SELECT count(*) FROM customers WHERE id IN (SELECT customer_id FROM orders)",
+            "SELECT id FROM customers c WHERE EXISTS (SELECT * FROM orders o WHERE o.customer_id = c.id)",
+            "SELECT id FROM customers WHERE id IN (SELECT * FROM (SELECT customer_id FROM orders) x)",
+            "SELECT count(*) AS n, region FROM customers GROUP BY region HAVING count(*) > 1",
+            "SELECT id FROM customers WHERE EXISTS (SELECT 1 FROM products GROUP BY id HAVING max(sku) > '')",
+            "SELECT (SELECT count(*) FROM products HAVING max(sku) > '') FROM customers",
+        ],
+        ids=[
+            "count_star",
+            "exists_only",
+            "select_allowed",
+            "where_allowed",
+            "having_allowed",
+            "join_on_allowed",
+            "using_allowed",
+            "group_order_distinct_allowed",
+            "window_allowed",
+            "case_function_allowed",
+            "subquery_cte_union_allowed",
+            "star_over_allowed_cte",
+            "star_on_unrestricted",
+            "unrestricted_email",
+            "unrestricted_email_beside_restricted",
+            "order_by_projection_alias",
+            "union_order_by_output_column",
+            "quoted_alias",
+            "case_insensitive",
+            "alias_named_like_denied_column",
+            "order_by_alias_named_like_denied_column",
+            "count_star_beside_unrestricted_subquery",
+            "star_in_subquery_over_unrestricted",
+            "star_over_derived_table_of_unrestricted",
+            "having_count_star",
+            "correlated_having_on_inner_column",
+            "scalar_having_on_inner_column",
+        ],
+    )
+    def test_accepts(self, sql):
+        assert _find_violations(sql) == ([], [], [])
+
+    @pytest.mark.parametrize("dialect", ["mysql", "sqlite", "snowflake"])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT region AS r FROM customers GROUP BY region HAVING r > ''",
+            "SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1",
+            "SELECT count(*) AS n FROM customers GROUP BY n",
+        ],
+        ids=["having_alias", "having_count_alias", "group_by_alias"],
+    )
+    def test_accepts_an_output_alias_where_the_dialect_does(self, sql, dialect):
+        assert _find_violations(sql, dialect=dialect) == ([], [], [])
+
+    @pytest.mark.parametrize("dialect", ["postgres", None])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1",
+            "SELECT count(*) AS n FROM customers GROUP BY n",
+        ],
+        ids=["having_alias", "group_by_alias"],
+    )
+    def test_rejects_an_output_alias_on_postgres_beside_a_restricted_table(self, sql, dialect):
+        """PostgreSQL reads the name as a column here, so an alias is refused, not told apart."""
+        assert _find_violations(sql, dialect=dialect).denied == ["customers.n"]
+
+    @pytest.mark.parametrize("dialect", ["postgres", None])
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT id FROM customers WHERE EXISTS "
+            "(SELECT count(*) AS email FROM products HAVING email LIKE 'a%')",
+            "SELECT (SELECT count(*) AS email FROM products HAVING email LIKE 'a%') FROM customers",
+        ],
+        ids=["exists_having_alias", "scalar_having_alias"],
+    )
+    def test_rejects_an_alias_named_like_a_column_the_cache_does_not_know(self, sql, dialect):
+        """``email`` was added after the column list was read; PostgreSQL still reads ``customers.email``."""
+        stale = {
+            (None, None, "customers"): ["id", "name", "region"],
+            (None, None, "orders"): _COLUMNS["orders"],
+            (None, None, "products"): _COLUMNS["products"],
+        }
+
+        found = _find_violations(sql, dialect=dialect, table_columns=stale)
+
+        assert found.denied == ["customers.email"]
+
+    @pytest.mark.parametrize("dialect", ["postgres", None])
+    @pytest.mark.parametrize("name", ["email", "ssn"])
+    def test_an_alias_is_refused_alike_whether_or_not_the_column_exists(self, name, dialect):
+        found = _find_violations(
+            f"SELECT count(*) AS {name} FROM customers GROUP BY id HAVING {name} > 1", dialect=dialect
+        )
+
+        assert found.denied == [f"customers.{name}"]
+
+    # ``region`` exists only in ``customers``, so a read of it can come only from there.
+    _DENY_REGION = {"column_policy": {(None, None, "customers"): frozenset({"id", "name", "email"})}}
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            (
+                "SELECT id FROM customers WHERE EXISTS (SELECT 1 FROM orders GROUP BY id HAVING region = 'x')",
+                "postgres",
+            ),
+            (
+                "SELECT (SELECT count(*) FROM orders o HAVING region = 'x') FROM customers",
+                "postgres",
+            ),
+            (
+                "SELECT (SELECT count(*) FROM orders o HAVING max(region) = 'x') FROM customers",
+                "postgres",
+            ),
+            (
+                "SELECT id FROM customers WHERE id IN "
+                "(SELECT customer_id FROM orders GROUP BY customer_id HAVING region LIKE 'a%')",
+                "postgres",
+            ),
+            (
+                "SELECT id FROM customers WHERE id IN "
+                "(SELECT id FROM orders GROUP BY id HAVING substr(region, 1, 1) = 'a')",
+                "postgres",
+            ),
+            (
+                "SELECT c.id FROM customers c, LATERAL (SELECT count(*) FROM orders HAVING region = 'x') l",
+                "postgres",
+            ),
+            # The inner output alias is not what the database reads: HAVING cannot see aliases.
+            (
+                "SELECT (SELECT max(o.amount) AS region FROM orders o HAVING region = 'x') FROM customers",
+                "postgres",
+            ),
+            (
+                "SELECT (SELECT count(*) FROM (SELECT 1 AS x) t HAVING region = 'x') FROM customers",
+                "postgres",
+            ),
+            ("SELECT (SELECT count(*) HAVING region = 'x') FROM customers", "postgres"),
+            (
+                "SELECT (SELECT o.amount FROM orders o QUALIFY region = 'x' LIMIT 1) FROM customers",
+                "snowflake",
+            ),
+            (
+                "SELECT id FROM customers QUALIFY row_number() OVER (PARTITION BY region ORDER BY id) = 1",
+                "snowflake",
+            ),
+            ("SELECT id FROM customers QUALIFY region = 'x'", "snowflake"),
+        ],
+        ids=[
+            "exists_having",
+            "scalar_having",
+            "scalar_having_aggregate",
+            "in_having",
+            "in_having_function",
+            "lateral_having",
+            "inner_alias_named_like_outer_column",
+            "derived_table_source_having",
+            "no_source_having",
+            "correlated_qualify",
+            "qualify_window_partition",
+            "qualify_bare",
+        ],
+    )
+    def test_rejects_an_outer_column_read_in_a_subquery_clause(self, sql, dialect):
+        found = _find_violations(sql, dialect=dialect, **self._DENY_REGION)
+
+        assert any("customers.region" in item for item in found.denied), found
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT id FROM customers QUALIFY row_number() OVER (ORDER BY name) = 1", "snowflake"),
+            ("SELECT id FROM customers GROUP BY id ORDER BY id", "postgres"),
+        ],
+        ids=["qualify_allowed", "order_by_group_by_allowed"],
+    )
+    def test_accepts_a_clause_over_allowed_columns(self, sql, dialect):
+        assert _find_violations(sql, dialect=dialect, **self._DENY_REGION) == ([], [], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT OBJECT_CONSTRUCT(*) FROM customers", "snowflake"),
+            ("SELECT ARRAY_CONSTRUCT(*) FROM customers", "snowflake"),
+            ("SELECT OBJECT_CONSTRUCT_KEEP_NULL(*) FROM customers", "snowflake"),
+            ("SELECT TO_JSON(OBJECT_CONSTRUCT(*)) FROM customers", "snowflake"),
+            (
+                "SELECT count(*) FROM customers WHERE OBJECT_CONSTRUCT(*):email::string LIKE 'a%'",
+                "snowflake",
+            ),
+            ("SELECT struct_pack(*) FROM customers", "duckdb"),
+            ("SELECT count(DISTINCT *) FROM customers", "snowflake"),
+            ("SELECT COLUMNS('.*') FROM customers", "duckdb"),
+            ("SELECT COLUMNS('e.*') FROM customers", "duckdb"),
+            ("SELECT COLUMNS(*) FROM customers", "duckdb"),
+            ("SELECT max(COLUMNS('.*')) FROM customers", "duckdb"),
+            ("SELECT id FROM customers WHERE COLUMNS('em.*') LIKE 'a%'", "duckdb"),
+            ("SELECT COLUMNS(c -> c LIKE 'e%') FROM customers", "duckdb"),
+            ("SELECT COLUMNS('.*') FROM customers", "postgres"),
+        ],
+        ids=[
+            "object_construct_star",
+            "array_construct_star",
+            "object_construct_keep_null_star",
+            "to_json_of_object_construct_star",
+            "object_construct_star_in_where",
+            "struct_pack_star",
+            "count_distinct_star",
+            "columns_regex",
+            "columns_prefix_regex",
+            "columns_star",
+            "aggregate_over_columns",
+            "columns_in_where",
+            "columns_lambda",
+            "columns_regex_in_postgres",
+        ],
+    )
+    def test_rejects_a_wildcard_inside_an_expression(self, sql, dialect):
+        found = _find_violations(sql, dialect=dialect)
+
+        assert found.unverifiable, found
+
+    def test_ignores_a_statement_that_reaches_no_restricted_table(self):
+        assert _find_violations("SELECT * FROM orders") == ([], [], [])
+        assert _find_violations("DELETE FROM orders") == ([], [], [])
+
+    def test_snowflake_folds_identifiers_to_uppercase(self):
+        assert _find_violations("SELECT EMAIL FROM CUSTOMERS", dialect="snowflake").denied == [
+            "customers.email"
+        ]
+        assert _find_violations("SELECT ID FROM CUSTOMERS", dialect="snowflake") == ([], [], [])
+
+    def test_unqualified_and_default_schema_references_are_one_table(self):
+        sql = "SELECT a.email, b.id FROM customers a JOIN public.customers b ON a.id = b.id"
+
+        found = _find_violations(sql, schema="public")
+
+        assert found.denied == ["customers.email"]
+
+    def test_column_names_that_are_not_plain_identifiers(self):
+        columns = {
+            (None, None, "customers"): ["id", "first name", "e-mail"],
+            (None, None, "orders"): ["id"],
+        }
+        found = _find_violations(
+            "SELECT id FROM customers WHERE id > 1",
+            table_columns=columns,
+            column_policy={(None, None, "customers"): frozenset({"id"})},
+        )
+
+        assert found == ([], [], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "message"),
+        [
+            ("SELECT 1 FROM customers a JOIN orders a ON true", "Alias already used"),
+        ],
+        ids=["duplicate_alias"],
+    )
+    def test_wraps_sqlglot_errors(self, sql, message):
+        with pytest.raises(SQLSafetyError, match=f"could not be checked against allowed_columns.*{message}"):
+            _find_violations(sql)
+
+    def test_does_not_modify_the_statement(self):
+        statement = parse_sql("SELECT c.id FROM customers c WHERE c.name = 'a'", dialect="postgres")[0]
+        before = statement.sql()
+
+        find_column_violations(
+            statement,
+            column_policy={(None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS},
+            table_columns={(None, None, "customers"): _COLUMNS["customers"]},
+            default_schema=None,
+            dialect="postgres",
+        )
+
+        assert statement.sql() == before
 
 
 # sqlglot has no upper bound in pyproject.toml, so an upstream rename or split of an exp class

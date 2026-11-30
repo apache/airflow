@@ -28,6 +28,7 @@ try:
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
         collect_table_references,
+        find_column_violations,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
@@ -297,6 +298,35 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         ``["json_build_object"]`` or a project UDF. Matching is case-insensitive. Only
         consulted when ``allowed_tables`` is set; ``None`` (default) rejects every
         unrecognized function.
+    :param allowed_columns: Narrow the columns the agent may read on some of the
+        ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
+        out of reach. Keys use the same format as ``allowed_tables`` and must be on that list,
+        which this requires; matching is case-insensitive. Only the tables listed here are
+        narrowed. An empty list means no column at all, so ``COUNT(*)`` runs and nothing else
+        does.
+
+        A column counts as read whenever the result depends on it: in the select list, but
+        also in ``WHERE``, ``JOIN``, ``GROUP BY``, ``ORDER BY``, a window, a function or
+        ``CASE``, a subquery, a CTE or a set operation, including a CTE column reached
+        through an alias. Every column is resolved to its table before the query runs, and
+        anything that cannot be resolved is rejected rather than allowed: a ``*`` or ``t.*`` in
+        a query over a restricted table, wherever it sits (only ``COUNT(*)`` is exempt), a
+        DuckDB ``COLUMNS(...)`` expression, a bare column name that matches no table or more than
+        one, a quoted column identifier, a ``NATURAL JOIN``, a whole-row reference such as
+        ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches a restricted table.
+        The rejection names the offending column so the agent can retry; it reads the same
+        whether the column is denied or does not exist on that table, except that on a dialect
+        that accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL), whether such an
+        alias is accepted shows whether the table has a column of that name. With no ``schema``, a table
+        listed both bare and schema-qualified in ``allowed_tables`` needs an entry for each
+        spelling with the same columns, or ``ValueError`` is raised. ``get_schema`` lists only the allowed
+        columns, and its summary of a wide table counts only those.
+
+        The columns of a restricted table are read from the database the first time a query
+        reaches it, and kept for the toolset. ``check_query`` therefore needs the database for
+        such a query. Table comments are not filtered. See the note under ``allowed_tables``:
+        the same limits apply, and a column-level ``GRANT`` or a masking policy is the
+        boundary that holds.
 
     :param schema: Default schema/namespace for table listing and introspection,
         used for unqualified ``allowed_tables`` entries and unqualified
@@ -360,6 +390,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         *,
         allowed_tables: list[str] = _UNSET,
         allowed_functions: list[str] | None = None,
+        allowed_columns: dict[str, list[str]] | None = None,
         schema: str | None = None,
         allow_writes: bool = False,
         max_rows: int = 50,
@@ -437,6 +468,63 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             self._allowed_canonical = frozenset(canonical)
             self._qualified_schemas = frozenset(qualified_schemas)
             self._include_default_schema = include_default
+
+        self._column_policy: dict[tuple[str | None, str | None, str], frozenset[str]] = {}
+        if allowed_columns is not None:
+            self._column_policy = self._build_column_policy(
+                allowed_columns, allowed_tables_set=self._allowed_tables is not None
+            )
+        # Reflected names of the exposed tables and their columns, read on first use and
+        # kept for the lifetime of the toolset like ``_catalog``.
+        self._reflected_tables: dict[tuple[str | None, str | None, str], tuple[str | None, str]] | None = None
+        self._table_column_names: dict[tuple[str | None, str | None, str], tuple[str, ...]] = {}
+
+    def _build_column_policy(
+        self, allowed_columns: dict[str, list[str]], *, allowed_tables_set: bool
+    ) -> dict[tuple[str | None, str | None, str], frozenset[str]]:
+        """Map each ``allowed_columns`` entry to its canonical table key and case-folded column names."""
+        if not allowed_tables_set:
+            raise ValueError(
+                "allowed_columns requires allowed_tables: it narrows the columns of tables on that "
+                "list, and without the list every table is open."
+            )
+        policy: dict[tuple[str | None, str | None, str], frozenset[str]] = {}
+        entries: dict[tuple[str | None, str | None, str], str] = {}
+        for entry, columns in allowed_columns.items():
+            entry_schema, sep, table = entry.rpartition(".")
+            key = self._canonical_ref("", entry_schema if sep else self._schema, table)
+            if key not in (self._allowed_canonical or ()):
+                raise ValueError(f"allowed_columns names {entry!r}, which is not in allowed_tables.")
+            if key in policy:
+                raise ValueError(
+                    f"allowed_columns names the same table twice: {entries[key]!r} and {entry!r}."
+                )
+            # A bare "id" would otherwise be read as the columns "i" and "d".
+            if not isinstance(columns, (list, tuple, set, frozenset)) or not all(
+                isinstance(column, str) for column in columns
+            ):
+                raise ValueError(
+                    f"allowed_columns[{entry!r}] must be a list of column names, got {columns!r}."
+                )
+            entries[key] = entry
+            policy[key] = frozenset(column.casefold() for column in columns)
+        # With no default schema, "customers" and "public.customers" can be one table (the
+        # database's search path decides), so a rule written for one spelling would not bind the other.
+        for key in self._allowed_canonical or ():
+            bare_key = (None, None, key[2])
+            if (
+                self._schema is None
+                and key[1] is not None
+                and bare_key in (self._allowed_canonical or ())
+                and policy.get(key) != policy.get(bare_key)
+            ):
+                raise ValueError(
+                    f"allowed_tables lists {key[2]!r} both with and without a schema, and "
+                    "allowed_columns does not give both the same columns. Without a default schema they "
+                    "can be the same table, so give each spelling an allowed_columns entry with the "
+                    "same list."
+                )
+        return policy
 
     @staticmethod
     def _canonical_ref(
@@ -728,6 +816,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         self._get_inspector()
         hook = self._get_db_hook()
         columns = hook.get_table_columns_with_comments(table, schema=schema)
+        if (allowed := self._column_policy.get(self._canonical_ref("", schema, table))) is not None:
+            columns = [column for column in columns if column["name"].casefold() in allowed]
         table_comment: str | None = None
         # Broad on purpose: a hook-level failure reading only the comment must not
         # take get_schema down when the columns were read fine.
@@ -802,6 +892,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             )
         if statements is not None:
             self._enforce_allowed_tables(statements)
+            self._enforce_allowed_columns(statements, dialect=dialect)
 
     def _check_query(self, sql: str) -> str:
         # Resolve the dialect best-effort: if the connection can't be reached we
@@ -848,3 +939,85 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 f"Query references tables that are not in the allowed tables list: "
                 f"{', '.join(sorted(set(disallowed)))}. Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
+
+    def _enforce_allowed_columns(self, statements: list[Any], *, dialect: str | None) -> None:
+        """
+        Reject a parsed query that reads a column ``allowed_columns`` does not allow.
+
+        No-op when ``allowed_columns`` is unset, and for a query that reaches no table it
+        narrows: nothing is read from the database for those. Otherwise the columns of every
+        table the query reaches are resolved (see :func:`find_column_violations`) and any read of
+        a denied column, or any construct that cannot be traced to a column, is refused with
+        :class:`SQLSafetyError`. ``call_tool`` turns that into a ``ModelRetry`` and
+        ``check_query`` reports it invalid.
+        """
+        if not self._column_policy:
+            return
+        scan = collect_table_references(statements, allowed_functions=self._allowed_functions)
+        keys = {
+            self._canonical_ref(catalog, schema or self._schema, table)
+            for catalog, schema, table in scan.tables
+        }
+        if keys.isdisjoint(self._column_policy):
+            return
+        table_columns = {key: self._get_table_column_names(key) for key in keys}
+        denied: set[str] = set()
+        ambiguous: set[str] = set()
+        unverifiable: set[str] = set()
+        for statement in statements:
+            found = find_column_violations(
+                statement,
+                column_policy=self._column_policy,
+                table_columns=table_columns,
+                default_schema=self._schema,
+                dialect=dialect,
+            )
+            denied.update(found.denied)
+            ambiguous.update(found.ambiguous)
+            unverifiable.update(found.unverifiable)
+        get_schema = self._build_tool_name("get_schema")
+        if unverifiable:
+            raise SQLSafetyError(
+                f"Query uses a construct that cannot be checked against allowed_columns: "
+                f"{'; '.join(sorted(unverifiable))}. List the allowed columns explicitly: "
+                f"use {get_schema} to see them."
+            )
+        if ambiguous:
+            raise SQLSafetyError(
+                f"Query has columns that cannot be resolved to exactly one table: "
+                f"{', '.join(sorted(ambiguous))}. Qualify each column with its table or alias, e.g. c.name."
+            )
+        if denied:
+            raise SQLSafetyError(
+                f"Query reads columns that are not allowed or do not exist: "
+                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query."
+            )
+
+    def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:
+        """Return the columns of the table with canonical ``key``, read from the database once."""
+        if key in self._table_column_names:
+            return self._table_column_names[key]
+        if self._reflected_tables is None:
+            self._reflected_tables = {
+                self._canonical_ref("", schema, name): (schema, name)
+                for schema, name, _ in self._find_allowed_tables()
+            }
+        display = ".".join(part for part in key if part)
+        if key not in self._reflected_tables:
+            raise SQLSafetyError(
+                f"Table {display} was not found in the database, so its columns cannot be checked "
+                "against allowed_columns."
+            )
+        schema, name = self._reflected_tables[key]
+        # Called for its side effect, as in get_schema: setup failures surface as SQLToolsetConnectionError.
+        self._get_inspector()
+        try:
+            columns = self._get_db_hook().get_table_columns_with_comments(name, schema=schema)
+        except Exception as e:
+            if _is_lost_connection(e):
+                raise
+            raise SQLSafetyError(
+                f"Could not read the columns of table {display} to check allowed_columns: {e}"
+            ) from e
+        self._table_column_names[key] = tuple(column["name"] for column in columns)
+        return self._table_column_names[key]

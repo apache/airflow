@@ -35,17 +35,19 @@ Curated toolset wrapping
    * - ``get_schema``
      - Returns a table's columns as JSON, with table and column comments where the
        database has them, a ``name_contains`` filter and a bounded summary on very
-       wide tables (see :ref:`bounded-schema-results`)
+       wide tables (see :ref:`bounded-schema-results`). Columns that
+       ``allowed_columns`` does not allow are left out, including from the summary
    * - ``search_tables``
      - Only with ``search_backend``. Finds tables by a free-text query over table names
        and comments (see :ref:`sql-toolset-table-search`)
    * - ``query``
      - Executes a SQL query and returns bounded, columnar JSON (see
-       :ref:`bounded-query-results`)
+       :ref:`bounded-query-results`). With ``allowed_columns``, a query that reads a column
+       the table does not allow is refused (see :ref:`sql-toolset-allowed-columns`)
    * - ``check_query``
      - Validates SQL syntax without executing it, with the same statement and
-       ``allowed_tables`` rules as ``query``, so it accepts writes only when
-       ``allow_writes=True``
+       ``allowed_tables`` and ``allowed_columns`` rules as ``query``, so it accepts writes
+       only when ``allow_writes=True``
 
 .. code-block:: python
 
@@ -186,6 +188,122 @@ With that role and no ``allowed_tables``, ``SELECT token FROM secrets`` reaches
 Postgres, which refuses it, and the model gets ``The query tool failed: permission
 denied for table secrets``. :ref:`allowed-tables-enforcement` lists what the parser
 checks and where it stops.
+
+.. _sql-toolset-allowed-columns:
+
+Restricting columns
+-------------------
+
+``allowed_tables`` narrows the agent to tables. When several teams share one service
+account, ``allowed_columns`` narrows it further, to some of the columns of those tables.
+This agent can query ``customers`` but cannot read ``customers.email``; ``orders`` is
+untouched:
+
+.. code-block:: python
+
+    SQLToolset(
+        db_conn_id="postgres_default",
+        allowed_tables=["customers", "orders"],
+        allowed_columns={"customers": ["id", "name", "region"]},
+    )
+
+``allowed_columns`` requires ``allowed_tables``, and each key must be on that list, written
+the same way (``"customers"`` or ``"public.customers"``). Matching is case-insensitive. With no
+``schema`` set, ``"customers"`` and ``"public.customers"`` can be one table, so listing both in
+``allowed_tables`` without giving both the same ``allowed_columns`` list raises ``ValueError``,
+because the wider list would let the columns out through the other spelling. A
+table with no entry keeps all its columns. An empty list, ``{"customers": []}``, allows no
+column at all, so ``SELECT count(*) FROM customers`` runs and nothing else does.
+
+A column counts as read whenever the result depends on it, not only when it is selected.
+These are all refused while ``email`` is not allowed:
+
+- the select list, and a function or ``CASE`` expression over the column
+- ``WHERE``, ``HAVING``, ``JOIN ... ON`` and ``JOIN ... USING``, on either side
+- ``GROUP BY``, ``ORDER BY`` and ``DISTINCT``
+- a window's ``PARTITION BY`` and ``ORDER BY``
+- a subquery, a CTE body and every branch of a ``UNION``
+- a CTE column reached through an alias: ``WITH c AS (SELECT email AS e FROM customers)
+  SELECT 1 FROM c WHERE e IS NOT NULL``
+
+Each column is resolved to its table before the query runs. When the toolset cannot tell
+which table a column belongs to, it refuses the query instead of guessing:
+
+- A ``*`` or ``t.*`` in a query over a restricted table, wherever it sits: in the select
+  list, in a function such as Snowflake ``OBJECT_CONSTRUCT(*)`` or in a filter. The only
+  exception is the argument of a plain ``COUNT(*)``. Name the allowed columns instead.
+  A DuckDB ``COLUMNS(...)`` expression is refused too.
+- A bare column name that matches no table in the query, or more than one. Qualify it with
+  its table or alias.
+- A quoted column identifier (``"email"``), because the allow-list is matched
+  case-insensitively and a quoted name is not.
+- A ``NATURAL JOIN`` and a whole-row reference such as ``row_to_json(c)``, which read
+  columns without naming them.
+- ``DESCRIBE`` and, with ``allow_writes=True``, any ``INSERT``, ``UPDATE`` or ``DELETE`` that
+  reaches a restricted table. A write can read a column too (``UPDATE customers SET name =
+  email``). Use ``get_schema`` to see the columns.
+
+Other constructs sqlglot does not resolve to a column, for example some ``LATERAL`` and
+``PIVOT`` forms, may be refused as well. ``COUNT(*)`` and ``EXISTS (SELECT 1 ...)`` read no
+column and pass. These legitimate shapes are refused too, because the check cannot tell them
+from a read:
+
+- ``EXISTS (SELECT * FROM customers ...)``: write ``SELECT 1`` instead.
+- On PostgreSQL, and when the dialect cannot be resolved, an output alias used in ``GROUP BY``,
+  ``HAVING`` or a window in a query over a restricted table, such as
+  ``SELECT count(*) AS n FROM customers GROUP BY n``. PostgreSQL reads a name there as a column
+  first, so the check does too. Group by the expression or its position instead.
+- An ``ORDER BY`` expression over a name that is also a denied column, such as
+  ``SELECT id AS email FROM customers ORDER BY lower(email)``. A bare output name in
+  ``ORDER BY`` (``ORDER BY n``, or ``ORDER BY email`` over ``id AS email``) passes.
+
+On a dialect that accepts an output alias in ``HAVING`` or ``QUALIFY`` (MySQL, SQLite,
+Snowflake and others, but not PostgreSQL), an alias that no table has passes
+(``HAVING n > 1`` over ``count(*) AS n``).
+
+The refusal names the column, and the sentence is the same whether the column is denied or
+does not exist on the restricted table, qualified or not. One thing can still show whether
+the restricted table has a column of a given name, and no row data goes with it: on a dialect
+that accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL), a query using
+``count(*) AS name ... HAVING name > 1`` is refused when the restricted table has a column
+called ``name`` and accepted when no table does. The refusal does not hide a name the agent
+supplied, and an error from the database itself is passed through (see below):
+
+.. code-block:: text
+
+    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query.
+
+A query that reaches only unrestricted tables is checked against nothing and never touches
+the database for it. The first query that reaches a restricted table reads the columns of
+every table it reaches from the database, and the toolset keeps them. So ``check_query``
+needs a reachable database for such a query, and reports it invalid when it is not.
+
+``get_schema`` shows only the allowed columns of a restricted table. Its summary of a wide
+table counts, groups and samples only those. Table comments are not filtered, and neither
+is ``search_tables``, which returns table names and table comments only. Do not put a
+column's contents in a table comment.
+
+.. warning::
+
+    ``allowed_columns`` is an application-level guardrail of the same kind as
+    ``allowed_tables`` (see :ref:`allowed-tables-enforcement`). It is as exact as the SQL
+    parser, so a query the database reads differently from sqlglot is a residual gap, and
+    it is no substitute for the database's own column privileges or masking policies. A
+    column-level grant on PostgreSQL does hold when the parser does not::
+
+        GRANT SELECT (id, name, region) ON customers TO warehouse_agent_reader;
+
+    Snowflake and other warehouses offer masking policies for the same purpose. Database
+    errors are passed through as they are, so an error text can still name a column. The
+    columns of a restricted table are read once per toolset, so a column added to it later is
+    guarded as an ordinary missing name only where a query cannot hide it behind an output alias
+    (PostgreSQL and an unresolved dialect refuse the alias; other dialects do not).
+    Column names are matched with Unicode case folding, which can be wider than the database's
+    own rule (PostgreSQL folds only ASCII), so two columns that differ only in such a case
+    count as one name.
+    Identifiers are normalized through sqlglot's dialect; on a dialect other than
+    PostgreSQL and Snowflake a query may be refused or reach the database where a different
+    reading would have decided otherwise.
 
 Multi-schema warehouses
 -------------------------
