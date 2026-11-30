@@ -48,9 +48,9 @@ type Task interface {
 // task runner, only the task function counts against the timeout: resolving its arguments,
 // pushing its return value and skipping downstream tasks do not.
 type ExecutionTimeout interface {
-	// Run calls call. It returns an error wrapping sdk.TaskTimeout when call runs past the
-	// timeout, or the error that kept it from applying the timeout, in which case call does not run.
-	Run(call func()) error
+	// Run calls fn. It returns an error wrapping sdk.TaskTimeout when fn runs past the
+	// timeout, or the error that kept it from applying the timeout, in which case fn does not run.
+	Run(fn func()) error
 }
 
 // NoExecutionTimeout runs the task function without a timeout.
@@ -58,8 +58,8 @@ var NoExecutionTimeout ExecutionTimeout = noExecutionTimeout{}
 
 type noExecutionTimeout struct{}
 
-func (noExecutionTimeout) Run(call func()) error {
-	call()
+func (noExecutionTimeout) Run(fn func()) error {
+	fn()
 	return nil
 }
 

@@ -331,15 +331,15 @@ type recordingTimeout struct {
 	client *recordingClient
 }
 
-func (r recordingTimeout) Run(call func()) error {
+func (r recordingTimeout) Run(fn func()) error {
 	r.client.calls = append(r.client.calls, "timeout starts")
-	call()
+	fn()
 	r.client.calls = append(r.client.calls, "timeout ends")
 	return nil
 }
 
-// Only the task function runs under the execution timeout. Resolving its arguments, pushing its
-// return value and skipping downstream tasks run outside it, as in the Python task runner.
+// TestExecuteTimesOnlyTheTaskFunction pins that Execute resolves the arguments before Run and
+// pushes the return value and skips downstream tasks after it.
 func (s *TaskSuite) TestExecuteTimesOnlyTheTaskFunction() {
 	client := &recordingClient{}
 	task, err := NewPositionalBranchFunction(
