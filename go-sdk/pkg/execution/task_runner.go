@@ -35,14 +35,16 @@ import (
 // RunTask executes a task based on StartupDetails received from the supervisor.
 //
 // It looks up the task in the bundle, creates a CoordinatorClient for SDK
-// calls, deletes the XComs that ti_context.xcom_keys_to_clear lists, sends the
-// supervisor the task's execution_timeout, executes the task, and returns the
-// terminal body to ship as the final response frame:
+// calls, deletes the XComs that ti_context.xcom_keys_to_clear lists, executes the
+// task under its execution_timeout, and returns the terminal body to ship as the
+// final response frame:
 // one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task from airflow.TriggerDagRun
 // is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
 // delete an XCom, cannot resolve the execution_timeout, finds it has already elapsed, or
-// arg_bindings is invalid, the task fails without running. A task that runs past its
-// execution_timeout fails; see enabledExecutionTimeout.Run.
+// arg_bindings is invalid, the task fails without running. It also fails without running when
+// the supervisor does not accept the execution_timeout, which the runtime sends after it reads
+// the task's arguments. A task that runs past its execution_timeout fails; see
+// enabledExecutionTimeout.Run.
 //
 // The supervisor owns the Execution-API state transitions, so the runtime only
 // invokes the user's task function and returns its terminal response.

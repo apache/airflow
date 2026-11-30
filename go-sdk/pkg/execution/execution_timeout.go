@@ -76,10 +76,10 @@ type enabledExecutionTimeout struct {
 }
 
 // Run arms the supervisor, which sends SIGTERM killed_task_cleanup_time after the timeout, and
-// does not call call if the supervisor rejects that. At the timeout it cancels the task's ctx
-// with sdk.TaskTimeout, then waits until call returns or the supervisor's SIGTERM cancels stop.
-// A panic in call is raised again in the caller's goroutine.
-func (t enabledExecutionTimeout) Run(call func()) error {
+// does not call fn if the supervisor rejects that. At the timeout it cancels the task's ctx
+// with sdk.TaskTimeout, then waits until fn returns or the supervisor's SIGTERM cancels stop.
+// A panic in fn is raised again in the caller's goroutine.
+func (t enabledExecutionTimeout) Run(fn func()) error {
 	_, err := t.client.comm.Communicate(
 		t.stop,
 		genmodels.SetExecutionTimeout{TimeoutSeconds: t.seconds},
@@ -99,7 +99,7 @@ func (t enabledExecutionTimeout) Run(call func()) error {
 			}
 			done <- nil
 		}()
-		call()
+		fn()
 	}()
 
 	select {
