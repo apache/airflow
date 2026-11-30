@@ -173,8 +173,8 @@ def _format_page_numbers(pages: list[int]) -> str:
 
 
 # python-docx reads every part of a DOCX whole, and the XML parts it parses take 13-18x their
-# size in memory (about 50x for a file of empty paragraphs). Word-saved files hold about 30 bytes
-# of XML per character, so 50 MB is about 1.5M characters. Both limits are on uncompressed sizes,
+# size in memory, up to about 50x when short elements alternate with text. Word-saved files hold
+# about 30 bytes of XML per character, so 50 MB is about 1.5M characters. Both limits are on uncompressed sizes,
 # which can be far larger or smaller than the .docx file itself.
 _DOCX_MAX_XML_BYTES = 50 * 1024 * 1024
 
