@@ -710,6 +710,83 @@ def test_submit_event_task_end(mock_utcnow, session, create_task_instance, event
     assert actual_xcoms == {"return_value": "xcomret", "a": "b", "c": {"d": [1, 2]}}
 
 
+def _noop_callback(context):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("on_success_callback", "expect_request"),
+    [(None, False), (_noop_callback, True)],
+    ids=["no-success-callback", "with-success-callback"],
+)
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_sends_callback_request_only_for_a_success_callback(
+    mock_send, session, create_task_instance, on_success_callback, expect_request
+):
+    """Every callback request makes the Dag processor parse the whole Dag file, so a task with no
+    success callback must not cost one."""
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=on_success_callback,
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    assert session.scalar(select(TaskInstance)).state == TaskInstanceState.SUCCESS
+    assert mock_send.called is expect_request
+
+
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_loads_the_dag_once_per_event(mock_send, session, dag_maker):
+    """A trigger that ends several tasks of one Dag deserializes that Dag once, not once per task."""
+    from airflow.models.dagbag import DBDagBag
+
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    with dag_maker(session=session):
+        EmptyOperator(task_id="first")
+        EmptyOperator(task_id="second")
+    dr = dag_maker.create_dagrun(logical_date=timezone.utcnow())
+    for task_instance in dr.task_instances:
+        task_instance.state = State.DEFERRED
+        task_instance.trigger_id = trigger.id
+    session.commit()
+
+    with patch.object(DBDagBag, "_read_dag", autospec=True, side_effect=DBDagBag._read_dag) as mock_read_dag:
+        Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    assert {ti.state for ti in session.scalars(select(TaskInstance))} == {TaskInstanceState.SUCCESS}
+    assert mock_read_dag.call_count == 1
+    mock_send.assert_not_called()
+
+
+@patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", side_effect=RuntimeError("boom"))
+@patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
+def test_submit_event_task_end_success_sends_callback_request_when_task_cannot_be_loaded(
+    mock_send, _mock_get_dag, session, create_task_instance
+):
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+
+    Trigger.submit_event(trigger.id, TaskSuccessEvent(), session=session)
+    session.flush()
+
+    mock_send.assert_called_once()
+
+
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
 def test_submit_event_task_end_callback_includes_version_data(mock_send, session, create_task_instance):
     """A finished deferred task's callback carries version_data for a pinned run."""
@@ -718,7 +795,10 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     # Pin the run and attach a manifest to the TI's dag_version.
@@ -744,7 +824,10 @@ def test_submit_event_task_end_callback_uses_run_bundle_after_code_only_update(
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     task_instance.dag_run.bundle_version = "v1-sha"
@@ -766,7 +849,10 @@ def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_versi
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
-        session=session, logical_date=timezone.utcnow(), state=State.DEFERRED
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
     run_manifest = {"files": {"dags/my_dag.py": "v1-object-id"}}
