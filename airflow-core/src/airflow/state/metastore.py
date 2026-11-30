@@ -473,7 +473,7 @@ class MetastoreBackend(BaseStoreBackend):
         self, scope: TaskScope, key: str, *, session: AsyncSession
     ) -> str | None:
         row = await session.scalar(
-            select(TaskStateStoreModel.value).where(
+            select(TaskStateStoreModel).where(
                 TaskStateStoreModel.dag_id == scope.dag_id,
                 TaskStateStoreModel.run_id == scope.run_id,
                 TaskStateStoreModel.task_id == scope.task_id,

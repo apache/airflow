@@ -68,7 +68,7 @@ class _TIWriterFields(NamedTuple):
 
 
 async def _fetch_ti_writer_fields(token: TIToken, session: AsyncSessionDep) -> _TIWriterFields:
-    """Return (dag_id, run_id, task_id, map_index) for the TI identified by the token."""
+    """Return exact writer attribution for the execution identified by the token."""
     result = await session.execute(
         select(
             TaskInstance.dag_id,
@@ -137,7 +137,9 @@ async def get_asset_state_store_by_name(
 ) -> AssetStateStoreResponse:
     """Get an asset state store value by asset name."""
     asset_id = await _resolve_asset_id_by_name(name, session)
-    if (value := await get_state_backend().aget(AssetScope(asset_id=asset_id), key, session=session)) is None:
+    if (
+        value := await get_state_backend().aget_value(AssetScope(asset_id=asset_id), key, session=session)
+    ) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"reason": "not_found", "message": f"Asset state store key {key!r} not found"},
@@ -230,7 +232,9 @@ async def get_asset_state_store_by_uri(
 ) -> AssetStateStoreResponse:
     """Get an asset state store value by asset URI."""
     asset_id = await _resolve_asset_id_by_uri(uri, session)
-    if (value := await get_state_backend().aget(AssetScope(asset_id=asset_id), key, session=session)) is None:
+    if (
+        value := await get_state_backend().aget_value(AssetScope(asset_id=asset_id), key, session=session)
+    ) is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"reason": "not_found", "message": f"Asset state store key {key!r} not found"},
