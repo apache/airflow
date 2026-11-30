@@ -940,6 +940,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             "grant_type": "urn:ietf:params:oauth:grant-type:uma-ticket",
             "audience": client_id,
             "permission": permission,
+            "response_mode": "decision",
         }
         if attributes:
             # Per UMA spec, push claims using claim_token parameter with base64-encoded JSON
