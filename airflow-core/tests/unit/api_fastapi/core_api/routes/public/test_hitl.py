@@ -252,6 +252,33 @@ def sample_hitl_detail(sample_ti: TaskInstance, session: Session) -> HITLDetail:
 
 
 @pytest.fixture
+def sample_hitl_detail_with_schema(sample_ti: TaskInstance, session: Session) -> HITLDetail:
+    hitl_detail_model = HITLDetail(
+        ti_id=sample_ti.id,
+        options=["Approve", "Reject"],
+        subject="This is subject",
+        body="this is body",
+        defaults=["Approve"],
+        multiple=False,
+        # As Param.serialize() stores it. The schema carries its own "default" and "description".
+        params={
+            "replicas": {
+                "value": 3,
+                "description": "How many replicas to start",
+                "schema": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "n"},
+                "source": "task",
+            },
+            "note": {"value": "", "description": None, "schema": {"type": "string"}, "source": "task"},
+        },
+        assignees=None,
+    )
+    session.add(hitl_detail_model)
+    session.commit()
+
+    return hitl_detail_model
+
+
+@pytest.fixture
 def sample_hitl_detail_non_respondent(sample_ti: TaskInstance, session: Session) -> HITLDetail:
     hitl_detail_model = HITLDetail(
         ti_id=sample_ti.id,
@@ -607,6 +634,52 @@ class TestUpdateHITLDetailEndpoint:
         assert refreshed.next_method == "execute_complete"
         assert "event" in (refreshed.next_kwargs or {})
 
+    @pytest.mark.parametrize(
+        ("next_method", "resumed_offset", "expected_status"),
+        [
+            pytest.param(None, None, 200, id="first-run"),
+            pytest.param(
+                "resume_after_tool_approval", timedelta(minutes=-5), 200, id="resumed-run-asked-again"
+            ),
+            pytest.param("execute_complete", timedelta(minutes=5), 409, id="resumed-after-a-timeout"),
+        ],
+    )
+    @pytest.mark.usefixtures("sample_hitl_detail")
+    def test_response_to_a_running_task_is_stored_while_it_waits(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_update_payload: dict[str, Any],
+        sample_ti: TaskInstance,
+        session: Session,
+        next_method: str | None,
+        resumed_offset: timedelta | None,
+        expected_status: int,
+    ) -> None:
+        detail = session.scalar(select(HITLDetail).where(HITLDetail.ti_id == sample_ti.id))
+        ti = session.get(TIModel, sample_ti.id)
+        assert detail is not None
+        assert ti is not None
+        ti.state = TaskInstanceState.RUNNING
+        ti.next_method = next_method
+        # start_date comes from the worker's clock, which can run ahead of the API server's.
+        ti.start_date = detail.created_at + timedelta(seconds=2)
+        # The server stamps scheduled_dttm when it resumes a task.
+        ti.scheduled_dttm = None if resumed_offset is None else detail.created_at + resumed_offset
+        session.commit()
+
+        response = test_client.patch(f"{sample_ti_url_identifier}/hitlDetails", json=sample_update_payload)
+
+        assert response.status_code == expected_status
+        session.expire_all()
+        refreshed_detail = session.scalar(select(HITLDetail).where(HITLDetail.ti_id == sample_ti.id))
+        refreshed_ti = session.get(TIModel, sample_ti.id)
+        assert refreshed_detail is not None
+        assert refreshed_ti is not None
+        assert refreshed_detail.response_received is (expected_status == 200)
+        # The running task picks the answer up itself, so the response never resumes it.
+        assert refreshed_ti.state == TaskInstanceState.RUNNING
+
     @pytest.mark.usefixtures("sample_hitl_detail")
     def test_should_respond_400_for_invalid_option(
         self,
@@ -620,6 +693,68 @@ class TestUpdateHITLDetailEndpoint:
         )
         assert response.status_code == 400
         assert "Invalid options" in response.json()["detail"]
+
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        ("params_input", "expected_detail"),
+        [
+            pytest.param(
+                {"replicas": 50, "note": "load test"},
+                "Invalid input for param replicas: 50 is greater than the maximum of 10",
+                id="value-outside-schema",
+            ),
+            pytest.param(
+                {"replicas": "five", "note": "load test"},
+                "Invalid input for param replicas: 'five' is not of type 'integer'",
+                id="value-of-wrong-type",
+            ),
+            pytest.param(
+                {"replicas": 5},
+                "params_input ['replicas'] does not match params ['note', 'replicas'].",
+                id="missing-param",
+            ),
+            pytest.param(
+                {"replicas": 5, "note": "load test", "color": "red"},
+                "params_input ['color', 'note', 'replicas'] does not match params ['note', 'replicas'].",
+                id="unknown-param",
+            ),
+        ],
+    )
+    def test_should_respond_400_for_invalid_params_input(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+        expected_detail: str,
+    ) -> None:
+        """Write-side validation rejects a params_input that HITLOperator.validate_params_input would fail."""
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"].startswith(expected_detail)
+
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        "params_input",
+        [
+            pytest.param({"replicas": 5, "note": "load test"}, id="valid-values"),
+            pytest.param({}, id="no-params-input"),
+        ],
+    )
+    def test_should_accept_params_input_that_passes_its_schema(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+    ) -> None:
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 200
+        assert response.json()["params_input"] == params_input
 
     @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_validate_against_row_refreshed_under_lock(
