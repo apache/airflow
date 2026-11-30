@@ -632,7 +632,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
 * `Language SDK XCom backend E2E tests` (the `lang_sdk_xcom_object_storage` mode of the deployed-stack
   tests, which runs the configured `[core] xcom_backend` for TypeScript, Go and Java task XComs, exposed
   as the `run-lang-sdk-xcom-e2e-tests` output) run when the coordinator-side backend
-  (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the base XCom class
+  (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the Python sidecar that runs it
+  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py`), the base XCom class
   (`task-sdk/src/airflow/sdk/bases/xcom.py`), the object storage backend
   (`providers/common/io/src/airflow/providers/common/io/xcom/`), or the mode's compose override and suite
   (`airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml`,
