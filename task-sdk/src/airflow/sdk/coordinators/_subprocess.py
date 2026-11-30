@@ -40,7 +40,7 @@ import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast
 
 import attrs
 import psutil
@@ -61,7 +61,15 @@ from airflow.sdk.bases.xcom import (
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
 from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
-from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendError, runs_in_sidecar
+from airflow.sdk.coordinators._xcom_backend import (
+    LoadManyXCom,
+    LoadXCom,
+    PurgeXCom,
+    StoreXCom,
+    XComBackendCall,
+    XComBackendError,
+    runs_in_sidecar,
+)
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
@@ -789,7 +797,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             self.send_msg(None, request_id=req_id, error=error)
             return ResponseSent.ALREADY_SENT
         return self._call_sidecar(
-            XComBackendCall.store(coordinate, msg.resolved_map_index, msg.key, msg.value),
+            StoreXCom.build(coordinate, msg.resolved_map_index, msg.key, msg.value),
             lambda stored: handle_set_xcom(self.client, msg.model_copy(update={"value": stored.value})),
             req_id,
         )
@@ -801,15 +809,17 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A mapped task's values are loaded one by one; the lang SDK gets either as one XCom value.
         match result:
             case XComResult(value=stored) if stored is not None:
-                hook: Literal["load", "load_many"] = "load"
-            case XComSequenceSliceResult(root=stored) if stored:
-                hook = "load_many"
+                if not _is_loaded_through_backend():
+                    return XComResult(key=msg.key, value=stored), {}
+                call: LoadXCom | LoadManyXCom = LoadXCom(key=msg.key, row=stored)
+            case XComSequenceSliceResult(root=rows) if rows:
+                if not _is_loaded_through_backend():
+                    return XComResult(key=msg.key, value=rows), {}
+                call = LoadManyXCom(key=msg.key, rows=rows)
             case _:
                 return result, dump_opts
-        if not _is_loaded_through_backend():
-            return XComResult(key=msg.key, value=stored), {}
         return self._call_sidecar(
-            XComBackendCall(hook=hook, key=msg.key, value=stored),
+            call,
             lambda loaded: (XComResult(key=msg.key, value=loaded.value), {}),
             req_id,
         )
@@ -821,7 +831,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if not (isinstance(result, XComSequenceIndexResult) and _is_loaded_through_backend()):
             return result, dump_opts
         return self._call_sidecar(
-            XComBackendCall(hook="load", key=msg.key, value=result.root),
+            LoadXCom(key=msg.key, row=result.root),
             lambda loaded: (XComSequenceIndexResult(root=loaded.value), dump_opts),
             req_id,
         )
@@ -833,7 +843,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if not (isinstance(result, XComSequenceSliceResult) and result.root and _is_loaded_through_backend()):
             return result, dump_opts
         return self._call_sidecar(
-            XComBackendCall(hook="load_many", key=msg.key, value=result.root),
+            LoadManyXCom(key=msg.key, rows=result.root),
             lambda loaded: (
                 XComSequenceSliceResult(root=cast("list[JsonValue]", loaded.value)),
                 dump_opts,
@@ -850,7 +860,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A failed purge fails the request, as XCom.delete does.
         return self._call_sidecar(purge, lambda _: result, req_id)
 
-    def _delete_xcom(self, msg: DeleteXCom) -> tuple[RequestResult, XComBackendCall | None]:
+    def _delete_xcom(self, msg: DeleteXCom) -> tuple[RequestResult, PurgeXCom | None]:
         """
         Delete an XCom, and return the call that purges it from the XCom backend as ``XCom.delete`` does.
 
@@ -871,7 +881,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         )
         result = handle_delete_xcom(self.client, msg)
         if isinstance(row, XComResult) and row.value is not None:
-            return result, XComBackendCall(hook="purge", key=msg.key, value=row.value)
+            return result, PurgeXCom(key=msg.key, row=row.value)
         return result, None
 
     _request_handlers: ClassVar[dict[type[BaseModel], RequestHandler[Any]]] = {

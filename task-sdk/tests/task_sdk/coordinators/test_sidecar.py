@@ -47,7 +47,13 @@ from airflow.sdk.coordinators._sidecar import (
     answer_call,
     run_sidecar,
 )
-from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendHandler, XComBackendResult
+from airflow.sdk.coordinators._xcom_backend import (
+    LoadXCom,
+    PurgeXCom,
+    StoreXCom,
+    XComBackendHandler,
+    XComBackendResult,
+)
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
@@ -178,7 +184,7 @@ def test_answer_call_reports_a_raising_handler_with_its_failure_reply():
 
 
 def test_failed_call_reports_the_error():
-    purge = XComBackendCall(hook="purge", key="return_value", value={})
+    purge = PurgeXCom(key="return_value", row={})
 
     result = answer_call(XComBackendHandler(_ConnectionXCom), purge)
 
@@ -206,7 +212,7 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
 
 
 def _run_call(
-    proc: PythonSidecar, results: list[XComBackendResult], call: XComBackendCall, timeout: float = 10.0
+    proc: PythonSidecar, results: list[XComBackendResult], call: BaseModel, timeout: float = 10.0
 ) -> XComBackendResult:
     """Send *call* and service the process until it answers, the way the task's request loop does."""
     proc.send_call(call, results.append)
@@ -271,11 +277,9 @@ class TestPythonSidecar:
         coordinate = XComCoordinate("dag", "run", "task", uuid7())
 
         stored = _run_call(
-            backend_process, results, XComBackendCall.store(coordinate, -1, "return_value", [12, 3402.0])
+            backend_process, results, StoreXCom.build(coordinate, -1, "return_value", [12, 3402.0])
         )
-        loaded = _run_call(
-            backend_process, results, XComBackendCall(hook="load", key="return_value", value=stored.value)
-        )
+        loaded = _run_call(backend_process, results, LoadXCom(key="return_value", row=stored.value))
         backend_process.stop()
 
         assert stored.value == {"host": "store.example.com", "value": [12, 3402.0]}
@@ -283,9 +287,7 @@ class TestPythonSidecar:
         assert backend_process._exit_code == 0
 
     def test_reports_the_error_of_a_failed_call(self, backend_process, results):
-        result = _run_call(
-            backend_process, results, XComBackendCall(hook="purge", key="return_value", value={})
-        )
+        result = _run_call(backend_process, results, PurgeXCom(key="return_value", row={}))
 
         assert result.error == "PermissionError: purge refused"
 
@@ -304,9 +306,7 @@ class TestPythonSidecar:
     def test_reports_an_error_when_the_process_exits_before_it_answers(self, backend_process, results):
         os.kill(backend_process.pid, signal.SIGKILL)
 
-        result = _run_call(
-            backend_process, results, XComBackendCall(hook="purge", key="return_value", value={})
-        )
+        result = _run_call(backend_process, results, PurgeXCom(key="return_value", row={}))
 
         assert result.error == "The Python sidecar exited before it answered"
 
@@ -338,7 +338,7 @@ class TestPythonSidecarSendCall:
 
     def test_a_call_sent_before_the_process_asks_is_held_until_it_does(self, live_backend, on_result):
         backend = live_backend
-        call = XComBackendCall(hook="purge", key="return_value", value={})
+        call = PurgeXCom(key="return_value", row={})
 
         backend.send_call(call, on_result)
 
@@ -347,7 +347,7 @@ class TestPythonSidecarSendCall:
         backend._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
 
         assert cast("MagicMock", backend.stdin).sendall.call_count == 1
-        assert _decode_sent_call(backend.stdin)["hook"] == "purge"
+        assert _decode_sent_call(backend.stdin)["type"] == "PurgeXCom"
 
     def test_calls_sent_while_one_runs_are_answered_in_order(self, live_backend, on_result):
         """A runtime can send several XCom requests at once, and each one gets its own result."""
@@ -355,8 +355,8 @@ class TestPythonSidecarSendCall:
         log = structlog.get_logger(logger_name="task")
         backend._handle_await_call(AwaitSidecarCall(), log, req_id=1)
 
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+        backend.send_call(LoadXCom(key="first", row={}), on_result)
+        backend.send_call(LoadXCom(key="second", row={}), on_result)
 
         # Only the first call reaches the process, which runs one call at a time.
         assert cast("MagicMock", backend.stdin).sendall.call_count == 1
@@ -373,7 +373,7 @@ class TestPythonSidecarSendCall:
         assert on_result.call_args_list[-1].args == (XComBackendResult(value="second value"),)
 
     def test_a_closed_requests_socket_reports_that_the_process_exited(self, backend, on_result):
-        backend.send_call(XComBackendCall(hook="purge", key="return_value", value={}), on_result)
+        backend.send_call(PurgeXCom(key="return_value", row={}), on_result)
         other_socket = MagicMock(spec=socket.socket)
 
         backend._on_socket_closed(other_socket)
@@ -387,8 +387,8 @@ class TestPythonSidecarSendCall:
         )
 
     def test_a_closed_requests_socket_fails_every_call_that_waits(self, backend, on_result):
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+        backend.send_call(LoadXCom(key="first", row={}), on_result)
+        backend.send_call(LoadXCom(key="second", row={}), on_result)
 
         backend._on_socket_closed(backend.stdin)
 
@@ -397,7 +397,7 @@ class TestPythonSidecarSendCall:
 
     def test_a_stopped_process_fails_the_calls_it_never_answered(self, backend, on_result):
         """A caller is told the call will not be answered rather than waiting for it forever."""
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
+        backend.send_call(LoadXCom(key="first", row={}), on_result)
         backend._exit_code = 0
 
         backend.stop()
@@ -409,8 +409,8 @@ class TestPythonSidecarSendCall:
         backend = live_backend
         log = structlog.get_logger(logger_name="task")
         backend._handle_await_call(AwaitSidecarCall(), log, req_id=1)
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+        backend.send_call(LoadXCom(key="first", row={}), on_result)
+        backend.send_call(LoadXCom(key="second", row={}), on_result)
 
         def answer_the_running_call(**_):
             backend._handle_result(XComBackendResult(value="first value"), log, req_id=2)
@@ -424,7 +424,7 @@ class TestPythonSidecarSendCall:
             msgspec.msgpack.decode(frame.args[0][4:])[1]
             for frame in cast("MagicMock", backend.stdin).sendall.call_args_list
         ]
-        assert [body["type"] for body in sent] == ["XComBackendCall", "SidecarExit"]
+        assert [body["type"] for body in sent] == ["LoadXCom", "SidecarExit"]
         assert sent[0]["key"] == "first"
         assert on_result.call_args_list == [
             call(XComBackendResult(error="The Python sidecar was stopped")),
@@ -460,7 +460,7 @@ class TestPythonSidecarSendCall:
         cast("MagicMock", backend.stdin).sendall.side_effect = BrokenPipeError("Broken pipe")
         backend._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
 
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
+        backend.send_call(LoadXCom(key="first", row={}), on_result)
 
         on_result.assert_called_once_with(
             XComBackendResult(error="The Python sidecar exited before it was sent a call")

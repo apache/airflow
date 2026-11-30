@@ -61,6 +61,8 @@ from airflow.sdk.coordinators._subprocess import (
     log,
 )
 from airflow.sdk.coordinators._xcom_backend import (
+    LoadXCom,
+    PurgeXCom,
     XComBackendCall,
     XComBackendError,
     XComBackendHandler,
@@ -1797,7 +1799,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert _sent_body(proc)["root"] == expected
-        assert proc._sidecar.calls == [XComBackendCall(hook="load", key="summary", value=item)]
+        assert proc._sidecar.calls == [LoadXCom(key="summary", row=item)]
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -2080,7 +2082,7 @@ class TestPopenActivitySubprocessXComBackend:
     def test_starts_one_sidecar_for_the_task(self, mock_start, make_proc):
         proc = make_proc(_RefXCom, _FakeApi())
         proc._sidecar = None
-        backend_call = XComBackendCall(hook="load", key="summary", value=1)
+        backend_call = LoadXCom(key="summary", row=1)
 
         proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=1)
         proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=2)
@@ -2100,9 +2102,7 @@ class TestPopenActivitySubprocessXComBackend:
         dead = proc._sidecar = MagicMock(spec=PythonSidecar)
         dead.can_run_a_call = False
 
-        proc._call_sidecar(
-            XComBackendCall(hook="load", key="summary", value=1), lambda result: (result, {}), req_id=1
-        )
+        proc._call_sidecar(LoadXCom(key="summary", row=1), lambda result: (result, {}), req_id=1)
 
         dead.stop.assert_called_once_with()
         assert mock_start.call_count == 1
@@ -2116,7 +2116,7 @@ class TestPopenActivitySubprocessXComBackend:
         backend.can_run_a_call = True
 
         with pytest.raises(XComBackendError, match="did not answer in time"):
-            proc._run_sidecar_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         backend.stop.assert_called_once_with()
         assert proc._sidecar is None
@@ -2136,7 +2136,7 @@ class TestPopenActivitySubprocessXComBackend:
         with patch.object(
             _PopenActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service
         ):
-            proc._run_sidecar_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         assert waits == [MIN_HEARTBEAT_INTERVAL, MIN_HEARTBEAT_INTERVAL]
         assert mock_heartbeat.call_count == 2

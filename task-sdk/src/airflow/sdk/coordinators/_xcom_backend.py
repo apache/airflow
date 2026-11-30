@@ -24,7 +24,8 @@ so the long-lived supervisor process keeps none of the backend's state.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, Literal
+from functools import singledispatchmethod
+from typing import TYPE_CHECKING, ClassVar, Literal, get_args
 from uuid import UUID
 
 import attrs
@@ -55,30 +56,50 @@ class _Coordinate(BaseModel):
     region_index: int | None = None
 
 
-class XComBackendCall(BaseModel):
-    """
-    A call of an XCom backend hook, sent to the Python sidecar.
+class StoreXCom(BaseModel):
+    """Store ``value`` with the XCom backend."""
 
-    ``value`` is a value as the runtime sends it for ``store``, the XCom row for ``load`` and ``purge``,
-    and a list of rows for ``load_many``.
-    """
-
-    hook: Literal["store", "load", "load_many", "purge"]
-    key: str = ""
-    value: JsonValue = None
-    coordinate: _Coordinate | None = None
-    map_index: int = -1
-    type: Literal["XComBackendCall"] = "XComBackendCall"
+    coordinate: _Coordinate
+    map_index: int
+    key: str
+    value: JsonValue
+    type: Literal["StoreXCom"] = "StoreXCom"
 
     @classmethod
-    def store(cls, coordinate: XComCoordinate, map_index: int, key: str, value: JsonValue) -> Self:
+    def build(cls, coordinate: XComCoordinate, map_index: int, key: str, value: JsonValue) -> Self:
         return cls(
-            hook="store",
-            key=key,
-            value=value,
             coordinate=_Coordinate.model_validate(attrs.asdict(coordinate)),
             map_index=map_index,
+            key=key,
+            value=value,
         )
+
+
+class LoadXCom(BaseModel):
+    """Load the value that the XCom backend keeps for the XCom ``row``."""
+
+    key: str
+    row: JsonValue
+    type: Literal["LoadXCom"] = "LoadXCom"
+
+
+class LoadManyXCom(BaseModel):
+    """Load the values that the XCom backend keeps for the XCom ``rows``."""
+
+    key: str
+    rows: list[JsonValue]
+    type: Literal["LoadManyXCom"] = "LoadManyXCom"
+
+
+class PurgeXCom(BaseModel):
+    """Purge what the XCom backend keeps for the deleted XCom ``row``."""
+
+    key: str
+    row: JsonValue
+    type: Literal["PurgeXCom"] = "PurgeXCom"
+
+
+XComBackendCall = StoreXCom | LoadXCom | LoadManyXCom | PurgeXCom
 
 
 class XComBackendResult(BaseModel):
@@ -102,42 +123,42 @@ def _get_configured_xcom() -> type[BaseXCom]:
 
 @attrs.define
 class XComBackendHandler:
-    """Runs the hooks of an XCom backend that the supervisor's calls name, one method per hook."""
+    """Runs the XCom backend for the calls that the supervisor sends."""
 
-    calls: ClassVar[tuple[type[BaseModel], ...]] = (XComBackendCall,)
+    calls: ClassVar[tuple[type[BaseModel], ...]] = get_args(XComBackendCall)
     replies: ClassVar[tuple[type[BaseModel], ...]] = (XComBackendResult,)
     requests: ClassVar[tuple[type[BaseModel], ...]] = (GetConnection, GetVariable, MaskSecret)
 
     xcom: type[BaseXCom] = attrs.field(factory=_get_configured_xcom)
 
     @classmethod
-    def build_failure(cls, call: XComBackendCall, error: str) -> XComBackendResult:
+    def build_failure(cls, call: BaseModel, error: str) -> XComBackendResult:
         return XComBackendResult(error=error)
 
-    def handle(self, call: XComBackendCall) -> XComBackendResult:
-        if (hook := getattr(self, call.hook, None)) is None:
-            raise ValueError(f"Unknown XCom backend hook {call.hook!r}")
-        return hook(call)
+    @singledispatchmethod
+    def handle(self, call: BaseModel) -> XComBackendResult:
+        raise ValueError(f"Unknown XCom backend call {type(call).__name__}")
 
-    def store(self, call: XComBackendCall) -> XComBackendResult:
+    @handle.register(StoreXCom)
+    def _handle_store(self, call: StoreXCom) -> XComBackendResult:
         from airflow.sdk.serde import deserialize
 
-        if call.coordinate is None:
-            raise ValueError("A store call needs the coordinate of the XCom")
         # No fallback to the XCom row, which would put the payload in the database.
         value = deserialize(call.value)  # type: ignore[type-var]
         coordinate = XComCoordinate(**call.coordinate.model_dump())
         return XComBackendResult(value=self.xcom._store(coordinate, call.map_index, call.key, value))
 
-    def load(self, call: XComBackendCall) -> XComBackendResult:
-        return XComBackendResult(value=self._load_row(call.key, call.value))
+    @handle.register(LoadXCom)
+    def _handle_load(self, call: LoadXCom) -> XComBackendResult:
+        return XComBackendResult(value=self._load_row(call.key, call.row))
 
-    def load_many(self, call: XComBackendCall) -> XComBackendResult:
-        rows = call.value if isinstance(call.value, list) else []
-        return XComBackendResult(value=[self._load_row(call.key, row) for row in rows])
+    @handle.register(LoadManyXCom)
+    def _handle_load_many(self, call: LoadManyXCom) -> XComBackendResult:
+        return XComBackendResult(value=[self._load_row(call.key, row) for row in call.rows])
 
-    def purge(self, call: XComBackendCall) -> XComBackendResult:
-        self.xcom.purge(XComResult(key=call.key, value=call.value))
+    @handle.register(PurgeXCom)
+    def _handle_purge(self, call: PurgeXCom) -> XComBackendResult:
+        self.xcom.purge(XComResult(key=call.key, value=call.row))
         return XComBackendResult()
 
     def _load_row(self, key: str, row: JsonValue) -> JsonValue:
