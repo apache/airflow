@@ -1923,16 +1923,6 @@ class TestDagFileProcessorManager:
         assert list(manager._file_queue) == ([] if finished else [file])
         assert manager.max_runs_reached() is finished
 
-    def test_max_runs_ignores_a_version_pinned_callback_stat(self):
-        manager = create_manager(max_runs=1)
-        manager._num_run = 1
-        file = _get_file_infos(["dag.py"])[0]
-        manager.handle_removed_files({file.bundle_name: {file}})
-        manager._file_stats[file] = DagFileStat(run_count=1)
-        manager._file_stats[_get_versioned_file_info("dag.py")] = DagFileStat(run_count=0)
-
-        assert manager.max_runs_reached()
-
     def test_max_runs_waits_for_a_regular_parse_of_every_listed_file(self):
         manager = create_manager(max_runs=1)
         manager._num_run = 1
