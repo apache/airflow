@@ -27,10 +27,10 @@ Proposed.
 
 A Lang SDK Dag has no callbacks today. No SDK writes the `has_on_*_callback` flags, the Dag
 processor manager [drops][manager-drop] every callback request for a file a Lang SDK importer
-claims, and [#76303], which routes Dag processor callbacks to executors, fails them for a
-Lang SDK Dag. A stub TaskHandler's callbacks fire only when the Dag processor runs them, since the
-Python task runner's [`finalize()`][finalize] never runs for it. Task instance listener hooks and
-failure and retry emails never fire for a Lang SDK task for the same reason. Deadline alerts cannot
+claims, and [#76303], which routes Dag processor callbacks to executors, fails them for a Lang SDK
+Dag. A stub TaskHandler's callbacks fire only when the Dag processor runs them, since the Python
+task runner's [`finalize()`][finalize] never runs for it. Task instance listener hooks and failure
+and retry emails never fire on a Lang SDK task's own run for the same reason. Deadline alerts cannot
 be authored in a Lang SDK.
 
 This ADR fixes the contract every SDK shares. Each SDK records its own spelling in its own ADR:
@@ -42,30 +42,47 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 1. **A callback is an SDK function or a Python reference.** A Python reference is
    `python.callbackRef(path, kwargs)` from the `python` module that [ADR-0019][adr-0019], assets and
-   timetables across Lang SDKs, adds. A callback list can mix both and runs in the order declared.
-   An exception in a callback is logged and swallowed, as in Python.
+   timetables across Lang SDKs, adds. Its `executor` option is accepted only in a deadline alert, as
+   [`SyncCallback`][synccallback] takes it. A callback list can mix both and runs in the order
+   declared. On a task run an exception in a callback, `on_execute_callback` included, is logged and
+   swallowed, as in Python. Through `execute_callback` the run fails when any callback raised
+   (decision 5).
 2. **An SDK writes only the existing callback flags.** It sets `has_on_success_callback` and
    `has_on_failure_callback` on the Dag and
-   `has_on_{execute,success,failure,retry,skipped}_callback` on a task, since the scheduler creates
-   a callback request only when the flag is set. No new serialized field is added. The callables
-   stay in the runtime, which loads them from its own Dag definition. A stub TaskHandler's callables
-   stay in its Python Dag file.
+   `has_on_{execute,success,failure,retry,skipped}_callback` on a task. The scheduler checks them
+   before it sends a request for an executor event or a task stuck in queued, but not for a
+   heartbeat timeout, so a request can arrive for a task with no callables; the runtime then runs
+   nothing, as the Dag processor does. No new serialized field is added. The callables stay in the
+   runtime, which loads them from its own Dag definition. A stub TaskHandler's callables stay in its
+   Python Dag file.
 3. **A coordinator launches a callback the way it launches a task.**
    [`BaseCoordinator`][basecoordinator] keeps `execute_task` and gains `execute_callback`. Both
    start the runtime with the same process, comms channel and Python sidecar; only the first message
    differs. Each callback request has its own startup message, all sharing a base, as the Schemas
-   section shows. A task callback uses the coordinator of the task instance's queue. A Dag or
-   deadline callback uses the coordinator whose Dag importer claims the Dag file.
+   section shows. For a Lang SDK Dag the scheduler routes every task callback by the task instance's
+   queue and executor, whether or not the task started, instead of the team's default. A Dag
+   callback uses the queue and executor of the request's last task instance. A deadline callback
+   with an SDK function, and a Dag callback without a last task instance, use the queue and executor
+   of the first task in the serialized Dag, since the serialized Dag has no Dag-level queue. The
+   worker picks the coordinator for the callback's queue with `[sdk] queue_to_coordinator`, as for a
+   task, but only when a Lang SDK importer claims the Dag file. A Python Dag's callback, such as one
+   for an interrupted stub TaskHandler on a Lang SDK queue, runs in the Python callback subprocess
+   as today. A Python reference deadline callback keeps its own `executor` or `queue`.
 4. **The runtime runs a task's callbacks when the task ends.** A task ends when the runtime reports
-   its final state. A task is interrupted when its runtime stops before that, because it crashed,
-   was killed or ran out of memory; the scheduler finds it through a heartbeat timeout or an
-   executor event and sets the state itself. `on_execute_callback` runs before the task function.
-   The state callbacks run after the runtime reports the final state, as Python's
-   [`finalize()`][finalize] does. A deferred or rescheduled task has not ended, so it runs no state
-   callback. For a Python reference the runtime sends `RunPythonCallback` to the supervisor, which
-   adds the task instance and Dag run it already holds and forwards it to the Python sidecar. The
-   sidecar imports and calls the callable, so no user code runs in the supervisor. Every path picks
-   the callbacks from a state with one table:
+   its final state. `on_execute_callback` runs before the task function. The state callbacks run
+   after the runtime reports the final state, as Python's [`finalize()`][finalize] does, and share
+   its `[core] task_success_overtime` window: the supervisor stops the runtime when the window
+   passes. Once a final state is reported, the supervisor ignores the runtime's exit code, so a
+   callback stopped by the window cannot change the task's state. That is a supervisor change: after
+   `SucceedTask` it sends an inferred `failed` today, which the server rejects with a conflict, for
+   a Python task too. The supervisor sends `SucceedTask` to the Execution API at once, but
+   `TaskState` and `RetryTask` only after the runtime exits, so a failure or retry callback still
+   sees the task instance as running. `TaskState` and `RetryTask` gain an optional `error`, the
+   message the runtime also passes to its own failure callbacks. A deferred or rescheduled task has
+   not ended, so it runs no state callback. For a Python reference the runtime sends
+   `RunPythonCallback` to the supervisor, which adds the task instance and Dag run it already holds
+   and forwards it to the Python sidecar. The sidecar imports and calls the callable, so no user
+   code runs in the supervisor. Every path picks the callbacks from a state with one table:
 
    | State | Task callbacks | Email | Dag callbacks |
    |---|---|---|---|
@@ -75,76 +92,128 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    | `up_for_retry` | `on_retry_callback` | retry email | |
    | `skipped` | `on_skipped_callback` | | |
 
-5. **Every other callback goes through `execute_callback`.** For an interrupted task, and for Dag
-   success and failure, the scheduler sends the same requests it sends for a Python Dag. Both the
-   Dag processor (routing off) and the worker (routing on, `dag_attribute`) call `execute_callback`
-   for a Lang SDK Dag instead of dropping or failing the request. The runtime reads the callback
-   context through the Execution API, as [#76303] does for Python. `execute_callback` passes a
-   state, as the requests do: a `TaskCallbackRequest`'s `task_callback_type` is `up_for_retry` or
-   `failed` today, and a `DagCallbackRequest`'s `is_failure_callback` becomes `failed` or
-   `success`. The scheduler sends no success or skipped request for an interrupted task, since such
-   a task never reached either state.
+5. **Every other callback goes through `execute_callback`.** A task is interrupted when the
+   scheduler or the triggerer, not the runtime, sets its final state: after a heartbeat timeout, an
+   executor event, a task stuck in queued, or a task that ends in the triggerer. For an interrupted
+   task, and for Dag success and failure, the scheduler or triggerer sends the same requests it
+   sends for a Python Dag. With routing on, the worker runs `execute_callback` under the lifecycle
+   #76303 gives a routed callback in `supervise_callback`: the token exchange, the execution
+   timeout, the report window the reaper enforces, and the final state report, with the
+   coordinator's runtime in place of a Python subprocess. It reads the startup context through
+   #76303's callback context endpoint. With routing off, the Dag processor's file processor child,
+   not the manager, calls `execute_callback` and fills the startup message from the request's
+   `context_from_server`. Both may lack a run context, as for a triggerer request, so `ti_context`
+   and `dag_run` are optional in the startup messages, as in #76303. `execute_callback` maps the
+   request to a state: `task_callback_type` `up_for_retry` stays, while `failed`, `upstream_failed`
+   and an unset value become `failed`, and a `success` request is ignored, as Python ignores it; a
+   `DagCallbackRequest`'s `is_failure_callback` becomes `failed` or `success`. The runtime's client
+   serves what the hosting callback supervisor serves: #76303's `_CALLBACK_REQUEST_TYPES` for a
+   routed task, Dag or email callback, its five read-only types for a deadline callback, or the Dag
+   processor's request types with routing off. Task-scoped calls, such as XCom writes and the task
+   state store, are rejected. The runtime exits non-zero when any callback raised or when the Dag,
+   task or alert is missing, so with routing on the callback is recorded as failed, as for Python.
+   With routing off the Dag processor logs the failure and records no state, as it does for a Python
+   Dag.
 6. **The Python sidecar runs a stub TaskHandler's callbacks, at the runtime's request.** The runtime
-   knows it runs a stub TaskHandler, as it does when it sends `ApplyMap`. Its first message is
+   knows it runs a stub TaskHandler, as it does when it sends
+   [ADR-0016](0016-mapped-tasks-across-lang-sdks.md)'s `ApplyMap`. Its first message is
    `RunStubTaskStartHooks`, and it waits for the reply before it runs the handler. After it reports
    the final state it sends `RunStubTaskEndHooks` with that state, which picks the callbacks from
    the table in decision 4. On `RunStubTaskStartHooks` the sidecar loads the Python Dag at the run's
    bundle version and `dag_rel_path`, as [#76303]'s `dag_attribute_callbacks` does, finds the stub
-   task and builds the full template context. Each request runs its own callbacks, email and
-   listener hooks. The supervisor needs no knowledge of the mode. Callbacks for an interrupted task
-   and Dag callbacks are unchanged, since the Dag file is Python.
+   task and builds the full template context. It shares one Dag import per task instance with
+   `ApplyMap` and with the stub task's assets in [ADR-0019][adr-0019]. Each request runs its own
+   callbacks, email and listener hooks. The start request has the sidecar timeout of
+   [ADR-0019][adr-0019]. The sidecar replies with an error only when the Dag file does not import or
+   the task is missing; an exception in an `on_execute_callback` is logged. If the request fails,
+   the runtime fails the task without running the handler or sending `RunStubTaskEndHooks`, as a
+   Python task fails when its Dag file does not import, and as a missing worker dependency fails a
+   stub task in ADR-0019. The supervisor learns the mode only from that first message (decision 11).
+   Callbacks for an interrupted task and Dag callbacks are unchanged, since the Dag file is Python.
 7. **A Python reference in a Lang SDK Dag gets the context of its task instance and Dag run.** The
-   sidecar has no Dag or task definition to render from, so the context holds `ti`, `dag_run`,
-   `run_id`, `logical_date`, `ds`, `ts` and their variants, `data_interval_start`,
-   `data_interval_end`, `var`, `conn`, `exception` and `reason`, but no `task`, `dag` or `params`.
-   An SDK function gets the SDK's `CallbackContext`: the Dag run, the task instance for a task
-   callback, the error for a failure or retry callback, the reason for a Dag callback, the deadline
-   for a deadline callback, and the source.
+   sidecar has no Dag or task definition to render from. It builds `ti`, `dag_run`, `run_id`,
+   `logical_date`, `ds`, `ts` and their variants, `data_interval_start`, `data_interval_end`, `var`
+   and `conn` from the task instance and Dag run, then adds `callback` and, for a Dag callback,
+   `reason`, as Python does. It also adds `exception` for a failure or retry callback, which Python
+   gives only on the task-end path. A Dag callback without a last task instance has no `ti`. No
+   callback gets `task`, `dag` or `params`. An SDK function gets the SDK's `CallbackContext`: the
+   Dag run, the task instance for a task callback, the error for a failure or retry callback, the
+   reason for a Dag callback, the deadline for a deadline callback, and the source.
 8. **A deadline alert takes a built-in reference or a Python reference.** The built-in references
    are Dag run logical date, Dag run queued at, fixed datetime and average runtime. A custom
-   reference is `python.deadlineReferenceRef(path, data)`, where `path` names a class a plugin
-   registers in [`deadline_references`][deadline_references] and `data` is what its
-   `deserialize_reference()` reads. The Lang SDK Dag processor rebuilds the reference with that
-   class and stores what [`encode_deadline_reference`][encode_deadline_reference] writes, so the
-   stored form matches a Python Dag's. An unregistered class is an import error.
+   reference is `python.deadlineReferenceRef(path, kwargs)`, where `path` names a class a plugin
+   registers in [`deadline_references`][deadline_references] and decorates with
+   `@deadline_reference`, which sets its evaluation timing. As for the refs of [ADR-0019][adr-0019],
+   `kwargs` are constructor arguments, and the parse-time Python sidecar builds the reference and
+   stores what [`encode_deadline_reference`][encode_deadline_reference] writes, so the stored form
+   matches a Python Dag's. The step also checks the plugin registry, so an unregistered class is an
+   import error rather than a later scheduler failure.
 9. **Both sync and async deadline callbacks are supported.** A sync callback is an SDK function or
    `python.callbackRef`. An async callback is `python.asyncCallbackRef(path, kwargs, queue)`, which
    runs as a trigger in the triggerer, so it must be Python, and every SDK rejects an SDK function
    there at build time. A Python reference serializes as the existing [`SyncCallback`][synccallback]
-   or [`AsyncCallback`][asynccallback], and runs as it does for a Python Dag.
+   or [`AsyncCallback`][asynccallback], and runs as it does for a Python Dag. The parse-time
+   sidecar's `BuildPythonRefs` step of [ADR-0019][adr-0019] builds these envelopes, so their kwargs
+   are stored with serde, as `_decode_deadline_callback` expects.
 10. **The alert's name identifies an SDK function used as a deadline callback.** The alert must have
-    a name unique in its Dag. Its callback serializes as a new `DeadlineAlertCallback`
-    (`{kwargs, executor}`), which [`create_from_sdk_def`][create_from_sdk_def] turns into an
-    `ExecutorCallback` with the new fetch method `deadline_alert` and
-    `data = {dag_id, deadline_alert_name, kwargs, executor}`. The scheduler queues it like an
-    `import_path` callback, outside [#76303]'s routing rules for `dag_attribute`. The worker calls
-    `execute_callback`, and the runtime runs the alert's function.
+    a name unique in its Dag. Its callback serializes as a new `DeadlineAlertCallback` (`{kwargs}`),
+    which joins `DEADLINE_CALLBACK_TYPES` and gets its own decoder branch, since the decoder
+    requires a `path` for every other type, and [`create_from_sdk_def`][create_from_sdk_def] turns
+    it into an `ExecutorCallback` with the new fetch method `deadline_alert` and `data = {dag_id,
+    deadline_alert_name, kwargs, kwargs_encoding}`. #76303 gives the running-heartbeat lease and
+    serde kwargs only to `import_path` callbacks, so those checks widen to `deadline_alert`, and
+    `execute_callback` decodes the kwargs with `decode_callback_kwargs`. The scheduler queues the
+    callback like an `import_path` callback, on the queue of decision 3, outside #76303's routing
+    rules for `dag_attribute`. On a miss `handle_miss` adds a context under `kwargs["context"]`, as
+    for any executor callback; `execute_callback` drops it and reads `dag_run` and `deadline` from
+    #76303's callback context endpoint, which gains a deadline variant built from the deadline row
+    and its Dag run, since the core API Dag run in `kwargs` does not map to the Execution API one.
+    The worker calls `execute_callback`, and the runtime runs the alert's function. If the run's Dag
+    no longer has the alert, the callback fails with that reason.
 11. **Listeners stay Python.** An SDK has no listener API. For a Lang SDK task the supervisor fires
     the task instance hooks (`on_starting`, `on_task_instance_running`, `on_task_instance_success`,
     `on_task_instance_skipped`, `on_task_instance_failed`, `before_stopping`) in the Python sidecar,
-    with a [`RuntimeTaskInstance`][runtimetaskinstance] whose task is a placeholder carrying the
-    task's ids and queue. It fires `on_starting` and `on_task_instance_running` on the runtime's
-    first message, and the rest when the runtime exits. On success it also passes the outlet events
-    from `SucceedTask`. For a stub TaskHandler the sidecar fires them inside the stub requests
-    instead, with the stub task from the Python Dag. Dag run, asset and import error hooks already
-    fire in the scheduler, API server and Dag processor.
+    without blocking its request loop, when a listener is registered. Every runtime's first message
+    names its mode: `TaskStarted` for a task in a Lang SDK Dag, or `RunStubTaskStartHooks` for a
+    stub TaskHandler. On `TaskStarted` the supervisor fires `on_starting` and
+    `on_task_instance_running`; it fires the state hook, with the runtime's `error` for a failure,
+    when the runtime reports a final state, inside the same `task_success_overtime` window as the
+    callbacks, and `before_stopping` when the runtime exits. On `RunStubTaskStartHooks` it leaves
+    every hook to the sidecar, which fires them inside the stub requests with the stub task from the
+    Python Dag; if that start request fails, the supervisor fires the failed hook and
+    `before_stopping` itself with the placeholder task. The supervisor fires no hook for an
+    interrupted task: the scheduler fires `on_task_instance_failed` through `handle_failure` after a
+    heartbeat timeout or an executor event, and no failed hook fires for a task stuck in queued or
+    ended in the triggerer, as for a Python task. The [`RuntimeTaskInstance`][runtimetaskinstance]
+    carries a placeholder task with the fields listeners such as OpenLineage read: task id and type,
+    owner, queue, `email`, inlets, outlets, empty `params`, `map_index_template` and a placeholder
+    Dag with its id, owner and tags. The supervisor sets the task instance's run context, so
+    `get_template_context()` returns the Dag run. On success the supervisor also passes the outlet
+    events from `SucceedTask`. Dag run, asset and import error hooks already fire in the scheduler,
+    API server and Dag processor.
 12. **The Python sidecar sends failure and retry emails.** Every SDK adds a task `email` field that
     takes one address or a list, serialized under the `email` key as Python writes it, and writes
     `email_on_failure` and `email_on_retry` only when `email` is set, as Python does. The scheduler
-    then sends an [`EmailRequest`][emailrequest] for an interrupted task as it does for a Python
-    task, and it goes through `execute_callback` like the other callbacks. When a task ends as
-    failed or up for retry, or an `EmailRequest` reaches the runtime, the runtime sends
-    `SendErrorEmail` to the supervisor, which forwards it to the Python sidecar. The sidecar sends
-    it through [`_send_error_email_notification`][_send_error_email_notification] with the context of
-    decision 7, so the `[email]` backend and templates apply as for a Python task. For a stub
-    TaskHandler the sidecar reads the fields from the stub task.
+    then sends an [`EmailRequest`][emailrequest] after a heartbeat timeout or an executor event as
+    it does for a Python task, though not for a task stuck in queued, and it goes through
+    `execute_callback` like the other callbacks. When a task ends as failed with `email_on_failure`,
+    or as up for retry with `email_on_retry`, and has an error, or when an `EmailRequest` reaches
+    the runtime, the runtime sends `SendFailureEmail` or `SendRetryEmail` to the supervisor, which
+    forwards it to the Python sidecar. The sidecar sends it with the placeholder task of decision 11
+    through [`_send_error_email_notification`][_send_error_email_notification] with the context of
+    decision 7, so the `[email]` backend and templates apply as for a Python task. For an
+    `EmailStartupDetails` run it passes `raise_on_error=True`, as #76303 does for a routed email, so
+    a delivery failure fails the callback; on a task end a delivery failure is only logged. For a
+    stub TaskHandler the sidecar reads the fields from the stub task.
 13. **Some features stay unsupported for now**: an SDK function as an async deadline callback, and a
     listener written in a Lang SDK.
 
 ## Schemas
 
 The supervisor schema adds these models, and each SDK regenerates them. The startup messages map
-one to one to the requests `execute_callback` receives.
+one to one to the requests `execute_callback` receives. The callback supervisor accepts the
+runtime's `RunPythonCallback`, `SendFailureEmail` and `SendRetryEmail` beside the client calls of
+decision 5.
 
 ```python
 class BaseCallbackStartupDetails(BaseModel):
@@ -159,14 +228,14 @@ class BaseCallbackStartupDetails(BaseModel):
 class TaskCallbackStartupDetails(BaseCallbackStartupDetails):  # TaskCallbackRequest
     type: Literal["TaskCallbackStartupDetails"] = "TaskCallbackStartupDetails"
     ti: TaskInstance
-    ti_context: TIRunContext
-    state: TaskInstanceState  # failed or up_for_retry today, from task_callback_type
+    ti_context: TIRunContext | None = None
+    state: TaskInstanceState  # failed or up_for_retry, mapped from task_callback_type
     error: str | None = None
 
 
 class DagCallbackStartupDetails(BaseCallbackStartupDetails):  # DagCallbackRequest
     type: Literal["DagCallbackStartupDetails"] = "DagCallbackStartupDetails"
-    dag_run: DagRun
+    dag_run: DagRun | None = None
     last_ti: TaskInstance | None = None
     state: Literal[DagRunState.SUCCESS, DagRunState.FAILED]  # from is_failure_callback
     reason: str | None = None
@@ -182,7 +251,7 @@ class DeadlineCallbackStartupDetails(BaseCallbackStartupDetails):  # ExecutorCal
     dag_run: DagRun
     deadline_alert_name: str
     deadline: DeadlineInfo
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {}  # decoded, without the context handle_miss adds
 
 
 class EmailStartupDetails(BaseCallbackStartupDetails):  # EmailRequest
@@ -200,6 +269,10 @@ class RunPythonCallback(BaseModel):  # runtime to supervisor; the reply is OKRes
     type: Literal["RunPythonCallback"] = "RunPythonCallback"
 
 
+class TaskStarted(BaseModel):  # runtime to supervisor, first message of a task in a Lang SDK Dag
+    type: Literal["TaskStarted"] = "TaskStarted"
+
+
 class RunStubTaskStartHooks(BaseModel):  # runtime to supervisor; the reply is OKResponse or ErrorResponse
     type: Literal["RunStubTaskStartHooks"] = "RunStubTaskStartHooks"
 
@@ -210,11 +283,16 @@ class RunStubTaskEndHooks(BaseModel):  # runtime to supervisor; the reply is OKR
     type: Literal["RunStubTaskEndHooks"] = "RunStubTaskEndHooks"
 
 
-class SendErrorEmail(BaseModel):  # runtime to supervisor; the reply is OKResponse or ErrorResponse
-    email_type: Literal["failure", "retry"]
+class SendFailureEmail(BaseModel):  # runtime to supervisor; the reply is OKResponse or ErrorResponse
     addresses: list[str]
     error: str | None = None
-    type: Literal["SendErrorEmail"] = "SendErrorEmail"
+    type: Literal["SendFailureEmail"] = "SendFailureEmail"
+
+
+class SendRetryEmail(BaseModel):  # runtime to supervisor; the reply is OKResponse or ErrorResponse
+    addresses: list[str]
+    error: str | None = None
+    type: Literal["SendRetryEmail"] = "SendRetryEmail"
 ```
 
 `DeadlineInfo` is the `deadline` that `handle_miss` adds to the callback context today.
@@ -236,30 +314,32 @@ sequenceDiagram
     SV->>RT: start the runtime, as execute_task does
     SV->>RT: TaskCallback, DagCallback, DeadlineCallback or Email StartupDetails
     RT->>RT: find the Dag by dag_id in its own Dag definitions
-    RT->>RT: pick the callables by state, deadline_alert_name or email fields
-    loop each callable, in the order declared
-        alt SDK function
-            RT->>RT: call it with CallbackContext and log any error
-        else Python reference
-            RT->>SV: RunPythonCallback
-            SV->>HP: forward it with the task instance and Dag run
-            HP->>HP: import and call the callable
-            HP-->>SV: ok or error
-            SV-->>RT: ok or error
-        else email
-            RT->>SV: SendErrorEmail
-            SV->>HP: forward it with the task instance and Dag run
-            HP->>HP: send the email through the [email] backend
-            HP-->>SV: ok or error
-            SV-->>RT: ok or error
+    alt an email
+        RT->>SV: SendFailureEmail or SendRetryEmail
+        SV->>HP: forward it with the task instance and Dag run
+        HP->>HP: send the email through the [email] backend
+        HP-->>SV: ok or error
+        SV-->>RT: ok or error
+    else callbacks
+        RT->>RT: pick the callables by state or deadline_alert_name
+        loop each callable, in the order declared
+            alt SDK function
+                RT->>RT: call it with CallbackContext
+            else Python reference
+                RT->>SV: RunPythonCallback
+                SV->>HP: forward it with the task instance and Dag run
+                HP->>HP: import and call the callable
+                HP-->>SV: ok or error
+                SV-->>RT: ok or error
+            end
         end
     end
-    Note over RT,SV: Variable, Connection and XCom reads work as in a task. Task state messages are rejected.
-    RT->>SV: exit 0, or non-zero when the Dag, task or alert is missing
-    SV-->>CO: the callback state, from the exit code
+    Note over RT,SV: Client calls the hosting supervisor serves work. Task-scoped calls are rejected.
+    RT->>SV: exit 0, or non-zero when a callback raised or the Dag, task or alert is missing
+    SV-->>CO: the callback state from the exit code, recorded with routing on
 ```
 
-A task end in a Lang SDK Dag. The callables run the same way as above.
+A task that succeeds in a Lang SDK Dag. The callables run the same way as above.
 
 ```mermaid
 sequenceDiagram
@@ -268,18 +348,40 @@ sequenceDiagram
     participant HP as Python sidecar
     participant API as Execution API
     SV->>RT: StartupDetails
-    RT->>SV: first message
+    RT->>SV: TaskStarted
     SV->>HP: on_starting, on_task_instance_running
     RT->>RT: on_execute callbacks, then the task function
-    RT->>SV: SucceedTask, TaskState or RetryTask
-    SV->>API: set the task instance state
-    RT->>RT: state callbacks, in the order declared
-    opt failed or up for retry, and the task has an email
-        RT->>SV: SendErrorEmail
-        SV->>HP: forward SendErrorEmail
+    RT->>SV: SucceedTask
+    SV->>API: set the task instance to success
+    SV->>HP: on_task_instance_success with outlet events
+    RT->>RT: success callbacks, within task_success_overtime
+    RT->>SV: exit
+    SV->>HP: before_stopping
+```
+
+A task that fails or goes up for retry in a Lang SDK Dag.
+
+```mermaid
+sequenceDiagram
+    participant SV as Supervisor
+    participant RT as Lang SDK runtime
+    participant HP as Python sidecar
+    participant API as Execution API
+    SV->>RT: StartupDetails
+    RT->>SV: TaskStarted
+    SV->>HP: on_starting, on_task_instance_running
+    RT->>RT: on_execute callbacks, then the task function
+    RT->>SV: TaskState or RetryTask
+    SV->>SV: hold the state until the runtime exits
+    SV->>HP: on_task_instance_failed
+    RT->>RT: failure or retry callbacks, within task_success_overtime
+    opt the task asks for an email
+        RT->>SV: SendFailureEmail or SendRetryEmail
+        SV->>HP: forward it
     end
     RT->>SV: exit
-    SV->>HP: on_task_instance_success with outlet events, skipped or failed, then before_stopping
+    SV->>API: set the task instance to failed or up for retry
+    SV->>HP: before_stopping
 ```
 
 A task end for a stub TaskHandler.
@@ -300,13 +402,14 @@ sequenceDiagram
     SV-->>RT: ok or error
     RT->>RT: the handler
     RT->>SV: SucceedTask, TaskState or RetryTask
-    SV->>API: set the task instance state
     RT->>SV: RunStubTaskEndHooks with the state and error
     SV->>HP: forward it
     HP->>HP: state callbacks, and the email if failed or up for retry
     HP->>HP: listener success, skipped or failed hook, then before_stopping
     HP-->>SV: ok or error
     SV-->>RT: ok or error
+    RT->>SV: exit
+    SV->>API: the final state, as in the flows above
 ```
 
 A deadline alert with an SDK function, before `execute_callback`.
@@ -316,9 +419,11 @@ sequenceDiagram
     participant SCH as Scheduler
     participant WK as Worker
     SCH->>SCH: create the Dag run, then a deadline and an ExecutorCallback with deadline_alert
-    SCH->>SCH: deadline passed, handle_miss adds dag_run and deadline to the data
-    SCH->>WK: ExecuteCallback with deadline_alert
-    WK->>WK: execute_callback with DeadlineCallbackStartupDetails
+    SCH->>SCH: deadline passed, handle_miss puts a context in kwargs
+    SCH->>WK: ExecuteCallback with deadline_alert, on the queue of decision 3
+    WK->>WK: execute_callback drops the kwargs context
+    WK->>WK: read dag_run and deadline from the callback context endpoint
+    WK->>WK: DeadlineCallbackStartupDetails to the runtime
 ```
 
 ## Consequences
@@ -326,24 +431,47 @@ sequenceDiagram
 - The core changes are:
   - `BaseCoordinator.execute_callback`, and the models in the Schemas section in the supervisor
     schema, which each SDK regenerates;
-  - the Dag processor manager and `dag_attribute_callbacks` call `execute_callback` for a Lang SDK
-    Dag instead of dropping or failing the request, for callbacks and for `EmailRequest`;
-  - the `deadline_alert` fetch method, `DeadlineAlertCallback` and its `create_from_sdk_def` case;
-  - the Lang SDK Dag processor rebuilds custom deadline references with their plugin class;
+  - the Dag processor manager passes a Lang SDK Dag's requests to the file processor child instead
+    of dropping them, and the child and `dag_attribute_callbacks` call `execute_callback` instead of
+    failing them, for callbacks and for `EmailRequest`;
+  - [#76303]'s two Lang SDK guards go: the scheduler's unroutable check and the worker's Dag load
+    check, and the scheduler routes Dag and deadline callbacks of a Lang SDK Dag to the queue of
+    decision 3;
+  - the `deadline_alert` fetch method, `DeadlineAlertCallback` in `DEADLINE_CALLBACK_TYPES` with its
+    own decoder branch, its `create_from_sdk_def` case, and an `ExecutorCallback.__repr__` that does
+    not assume a `path`;
+  - the supervisor stops reporting an inferred state after `SucceedTask`, which also fixes a Python
+    task stopped by the overtime window, and `TaskState` and `RetryTask` gain an optional `error`;
+  - #76303's `import_path` checks for the heartbeat lease and serde kwargs widen to
+    `deadline_alert`, and its callback context endpoint gains a deadline variant;
+  - the parse-time Python sidecar builds custom deadline references;
   - the Python sidecar runs Python callback references, a stub TaskHandler's callbacks, the task
     instance listener hooks and the failure and retry emails.
 - Every stub TaskHandler run imports its Python Dag file in the sidecar, even without callbacks or
   an email, which costs a Dag parse per run. A later optimization can skip it: the Execution API
   run context, which `ti_run` already fills from the serialized stub task, could carry the stub
   task's callback flags and whether it has an email, and the runtime would send the stub requests
-  only when one is set.
-- This builds on [#76303] and on the Python sidecar process of [ADR-0019][adr-0019].
-- Each SDK's `capabilities.yaml` marks listeners as supported through Python listeners.
+  only when one is set. This replaces ADR-0016's rule that only a stub task consuming `map()`
+  imports the Dag file.
+- A Lang SDK task starts the Python sidecar when a listener is registered, not only for a custom
+  XCom backend, so a worker on a Lang SDK queue needs the listener plugins installed.
+- This builds on [#76303], and on the Python sidecar process of [ADR-0019][adr-0019] and
+  [ADR-0016](0016-mapped-tasks-across-lang-sdks.md).
+- Each SDK's `capabilities.yaml` updates `dag-callbacks`, `task-callbacks` and `listeners`, and a
+  new `deadline-alerts` capability goes into the compat matrix script and the Language SDKs docs.
 - The `email_on_failure` and `email_on_retry` fields that each SDK already has take effect once its
-  task has an `email`.
-- OpenLineage is partly supported. Its listener sends task START, COMPLETE and FAIL events with the
-  Airflow run facets, the declared inlets and outlets, and the outlet events. Three parts are
-  missing, since they need a Python operator or Python hooks:
+  task has an `email`. Python deprecates the task `email` fields for Airflow 4, so the SDK fields
+  follow Python's replacement when it lands.
+- An older scheduler, API server or worker rejects a `DeadlineAlertCallback` or the
+  `deadline_alert` fetch method, and an older coordinator has no `execute_callback`, whose base
+  implementation fails the callback with a reason. A Dag with an SDK-function deadline alert needs
+  every component upgraded first.
+- When a runtime crashes before it reports a final state, the supervisor fails the task itself and
+  no callback or email runs, as when a Python task process crashes. As in Python, a callback can
+  run twice if the worker dies after the callback ran but before the state reached the server.
+- OpenLineage is partly supported. Its listener sends task START, then COMPLETE or FAIL events, a
+  skipped task included, with the Airflow run facets, the declared inlets and outlets, and the
+  outlet events. Three parts are missing, since they need a Python operator or Python hooks:
   - operator extractors (`get_openlineage_facets_on_start`, `_on_complete` and `_on_failure`), so
     no input or output datasets beyond the declared ones;
   - hook lineage, since a runtime uses no Python hooks;
