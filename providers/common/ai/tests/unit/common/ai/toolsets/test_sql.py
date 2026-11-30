@@ -2140,6 +2140,41 @@ class TestSQLToolsetAllowedColumns:
         assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
         assert "not allowed or do not exist" in messages[0]
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
+            "SELECT region AS {c}, count(*) FROM customers GROUP BY {c}",
+            "SELECT id AS {c} FROM customers WHERE {c} > 0",
+        ],
+        ids=["having", "group_by", "where"],
+    )
+    def test_alias_refusal_suggests_a_rewrite_whether_or_not_the_column_exists(self, template):
+        messages = []
+        for name in ("email", "ssn"):
+            with pytest.raises(ModelRetry) as exc_info:
+                _run_query(_make_column_toolset(), template.format(c=name))
+            messages.append(exc_info.value.message)
+
+        for name, message in zip(("email", "ssn"), messages):
+            assert f"{name} is an output alias" in message
+            assert "write the expression itself or its position" in message
+        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+
+    def test_a_refusal_that_is_not_about_an_alias_has_no_rewrite_hint(self):
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(_make_column_toolset(), "SELECT email FROM customers")
+
+        assert "output alias" not in exc_info.value.message
+
+    def test_an_alias_in_a_query_that_reaches_no_restricted_table_runs(self):
+        ts = _make_column_toolset()
+        sql = "SELECT count(*) AS n FROM orders GROUP BY id HAVING n > 1"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+
     def test_denial_names_the_prefixed_get_schema_tool(self):
         ts = _make_column_toolset(tool_prefix="pg")
 

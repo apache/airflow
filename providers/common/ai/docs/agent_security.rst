@@ -273,9 +273,11 @@ through an alias.
 Whatever cannot be resolved to a table is rejected rather than allowed: ``SELECT *`` on a
 restricted table, an ambiguous bare column, a quoted column identifier, a ``NATURAL JOIN``,
 a whole-row reference, and ``DESCRIBE`` or a write that reaches a restricted table. The
-rejection reads the same whether a column is denied or does not exist, except that on a dialect
-which accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL) whether such an alias is
-accepted shows whether the restricted table has a column of that name. A ``*`` in a query over a
+rejection reads the same whether a column is denied or does not exist, on every dialect. An
+output alias used anywhere but a bare ``ORDER BY`` is refused when a restricted table is in
+scope, because the database may read it as a column; write the expression or its position
+(a bare ``ORDER BY`` name passes only on dialects verified to read it as the output column,
+see :ref:`sql-toolset-allowed-columns`). A ``*`` in a query over a
 restricted table is refused wherever it sits, apart from ``COUNT(*)``, and so is a
 DuckDB ``COLUMNS(...)`` expression.
 

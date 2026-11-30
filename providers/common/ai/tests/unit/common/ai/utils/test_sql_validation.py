@@ -967,46 +967,85 @@ class TestFindColumnViolations:
         ],
     )
     def test_accepts(self, sql):
-        assert _find_violations(sql) == ([], [], [])
+        assert _find_violations(sql) == ([], [], [], [])
 
-    @pytest.mark.parametrize("dialect", ["mysql", "sqlite", "snowflake"])
+    _ALIAS_DIALECTS = [
+        "postgres",
+        None,
+        "mysql",
+        "sqlite",
+        "snowflake",
+        "trino",
+        "bigquery",
+        "duckdb",
+        "oracle",
+        "tsql",
+        "redshift",
+        "databricks",
+    ]
+    # ``{c}`` is an output alias that a database may read as a column instead.
+    _ALIAS_POSITIONS = {
+        "having": "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
+        "having_aggregate": "SELECT count(*) AS {c} FROM customers HAVING max({c}) > 1",
+        "group_by": "SELECT region AS {c}, count(*) FROM customers GROUP BY {c}",
+        "order_by_expression": "SELECT count(*) AS {c} FROM customers GROUP BY id ORDER BY lower({c})",
+        "where": "SELECT id AS {c} FROM customers WHERE {c} > 0",
+        "window_order": "SELECT row_number() OVER (ORDER BY {c}) FROM (SELECT 1) d, customers",
+        "subquery_having": "SELECT (SELECT count(*) AS {c} FROM products HAVING {c} > 0) FROM customers",
+        "subquery_group_by": (
+            "SELECT id FROM customers WHERE EXISTS (SELECT count(*) AS {c} FROM products GROUP BY {c})"
+        ),
+    }
+
+    @pytest.mark.parametrize("dialect", _ALIAS_DIALECTS, ids=str)
+    @pytest.mark.parametrize("sql", list(_ALIAS_POSITIONS.values()), ids=list(_ALIAS_POSITIONS))
+    def test_an_alias_is_refused_alike_whether_or_not_the_column_exists(self, sql, dialect):
+        """``email`` is a hidden column and ``ssn`` is no column: the report differs only by the name."""
+        for name in ("email", "ssn"):
+            found = _find_violations(sql.format(c=name), dialect=dialect)
+
+            # The window query has no alias, so it carries no alias hint either way.
+            expected_aliases = [] if "OVER" in sql else [name]
+            assert found == ([f"customers.{name}"], [], [], expected_aliases)
+
+    @pytest.mark.parametrize("dialect", ["snowflake", "bigquery", "duckdb", "databricks"])
+    @pytest.mark.parametrize("name", ["email", "ssn"])
+    def test_an_alias_in_qualify_is_refused_alike(self, name, dialect):
+        found = _find_violations(
+            f"SELECT count(*) AS {name} FROM customers GROUP BY id QUALIFY {name} > 1", dialect=dialect
+        )
+
+        assert found == ([f"customers.{name}"], [], [], [name])
+
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "sqlite", "duckdb"])
+    @pytest.mark.parametrize("name", ["n", "email"])
+    def test_accepts_a_bare_order_by_alias_where_it_names_the_output_column(self, name, dialect):
+        sql = f"SELECT count(*) AS {name} FROM customers GROUP BY id ORDER BY {name} DESC"
+
+        assert _find_violations(sql, dialect=dialect) == ([], [], [], [])
+
     @pytest.mark.parametrize(
-        "sql",
-        [
-            "SELECT region AS r FROM customers GROUP BY region HAVING r > ''",
-            "SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1",
-            "SELECT count(*) AS n FROM customers GROUP BY n",
-        ],
-        ids=["having_alias", "having_count_alias", "group_by_alias"],
+        "dialect", [None, "snowflake", "bigquery", "trino", "oracle", "tsql", "redshift"]
     )
-    def test_accepts_an_output_alias_where_the_dialect_does(self, sql, dialect):
-        assert _find_violations(sql, dialect=dialect) == ([], [], [])
+    @pytest.mark.parametrize("name", ["email", "ssn"])
+    def test_rejects_a_bare_order_by_alias_where_the_dialect_is_unverified(self, name, dialect):
+        sql = f"SELECT count(*) AS {name} FROM customers GROUP BY id ORDER BY {name} DESC"
 
-    @pytest.mark.parametrize("dialect", ["postgres", None])
-    @pytest.mark.parametrize(
-        "sql",
-        [
-            "SELECT count(*) AS n FROM customers GROUP BY id HAVING n > 1",
-            "SELECT count(*) AS n FROM customers GROUP BY n",
-        ],
-        ids=["having_alias", "group_by_alias"],
-    )
-    def test_rejects_an_output_alias_on_postgres_beside_a_restricted_table(self, sql, dialect):
-        """PostgreSQL reads the name as a column here, so an alias is refused, not told apart."""
-        assert _find_violations(sql, dialect=dialect).denied == ["customers.n"]
+        assert _find_violations(sql, dialect=dialect) == ([f"customers.{name}"], [], [], [name])
 
-    @pytest.mark.parametrize("dialect", ["postgres", None])
+    @pytest.mark.parametrize("dialect", _ALIAS_DIALECTS, ids=str)
     @pytest.mark.parametrize(
         "sql",
         [
             "SELECT id FROM customers WHERE EXISTS "
             "(SELECT count(*) AS email FROM products HAVING email LIKE 'a%')",
             "SELECT (SELECT count(*) AS email FROM products HAVING email LIKE 'a%') FROM customers",
+            "SELECT id FROM customers WHERE id IN (SELECT id AS email FROM products WHERE email > 'a')",
         ],
-        ids=["exists_having_alias", "scalar_having_alias"],
+        ids=["exists_having_alias", "scalar_having_alias", "in_where_alias"],
     )
     def test_rejects_an_alias_named_like_a_column_the_cache_does_not_know(self, sql, dialect):
-        """``email`` was added after the column list was read; PostgreSQL still reads ``customers.email``."""
+        """``email`` was added after the column list was read; the database may still read ``customers.email``."""
         stale = {
             (None, None, "customers"): ["id", "name", "region"],
             (None, None, "orders"): _COLUMNS["orders"],
@@ -1017,14 +1056,22 @@ class TestFindColumnViolations:
 
         assert found.denied == ["customers.email"]
 
-    @pytest.mark.parametrize("dialect", ["postgres", None])
-    @pytest.mark.parametrize("name", ["email", "ssn"])
-    def test_an_alias_is_refused_alike_whether_or_not_the_column_exists(self, name, dialect):
-        found = _find_violations(
-            f"SELECT count(*) AS {name} FROM customers GROUP BY id HAVING {name} > 1", dialect=dialect
-        )
+    @pytest.mark.parametrize("name", ["email", "region"])
+    def test_a_column_missing_from_the_cached_list_is_refused_even_if_allowed(self, name):
+        stale = {
+            (None, None, "customers"): ["id", "name"],
+            (None, None, "orders"): _COLUMNS["orders"],
+        }
+
+        found = _find_violations(f"SELECT {name} FROM customers", table_columns=stale)
 
         assert found.denied == [f"customers.{name}"]
+
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "snowflake"])
+    def test_an_alias_over_allowed_columns_and_no_restricted_table_in_scope_passes(self, dialect):
+        sql = "SELECT id FROM customers WHERE id IN (SELECT customer_id FROM orders GROUP BY customer_id HAVING count(*) > 1)"
+
+        assert _find_violations(sql, dialect=dialect) == ([], [], [], [])
 
     # ``region`` exists only in ``customers``, so a read of it can come only from there.
     _DENY_REGION = {"column_policy": {(None, None, "customers"): frozenset({"id", "name", "email"})}}
@@ -1107,7 +1154,7 @@ class TestFindColumnViolations:
         ids=["qualify_allowed", "order_by_group_by_allowed"],
     )
     def test_accepts_a_clause_over_allowed_columns(self, sql, dialect):
-        assert _find_violations(sql, dialect=dialect, **self._DENY_REGION) == ([], [], [])
+        assert _find_violations(sql, dialect=dialect, **self._DENY_REGION) == ([], [], [], [])
 
     @pytest.mark.parametrize(
         ("sql", "dialect"),
@@ -1153,14 +1200,14 @@ class TestFindColumnViolations:
         assert found.unverifiable, found
 
     def test_ignores_a_statement_that_reaches_no_restricted_table(self):
-        assert _find_violations("SELECT * FROM orders") == ([], [], [])
-        assert _find_violations("DELETE FROM orders") == ([], [], [])
+        assert _find_violations("SELECT * FROM orders") == ([], [], [], [])
+        assert _find_violations("DELETE FROM orders") == ([], [], [], [])
 
     def test_snowflake_folds_identifiers_to_uppercase(self):
         assert _find_violations("SELECT EMAIL FROM CUSTOMERS", dialect="snowflake").denied == [
             "customers.email"
         ]
-        assert _find_violations("SELECT ID FROM CUSTOMERS", dialect="snowflake") == ([], [], [])
+        assert _find_violations("SELECT ID FROM CUSTOMERS", dialect="snowflake") == ([], [], [], [])
 
     def test_unqualified_and_default_schema_references_are_one_table(self):
         sql = "SELECT a.email, b.id FROM customers a JOIN public.customers b ON a.id = b.id"
@@ -1180,7 +1227,7 @@ class TestFindColumnViolations:
             column_policy={(None, None, "customers"): frozenset({"id"})},
         )
 
-        assert found == ([], [], [])
+        assert found == ([], [], [], [])
 
     @pytest.mark.parametrize(
         ("sql", "message"),

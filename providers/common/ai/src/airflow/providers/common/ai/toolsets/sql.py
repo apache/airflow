@@ -315,9 +315,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         one, a quoted column identifier, a ``NATURAL JOIN``, a whole-row reference such as
         ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches a restricted table.
         The rejection names the offending column so the agent can retry; it reads the same
-        whether the column is denied or does not exist on that table, except that on a dialect
-        that accepts an output alias in ``HAVING`` or ``QUALIFY`` (not PostgreSQL), whether such an
-        alias is accepted shows whether the table has a column of that name. With no ``schema``, a table
+        whether the column is denied or does not exist on that table. In a query with a restricted
+        table in scope, an output alias passes only as a bare ``ORDER BY`` name, and only on
+        PostgreSQL, MySQL, SQLite and DuckDB; in ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a
+        window or an ``ORDER BY`` expression, on any dialect, write the expression or its position. With no ``schema``, a table
         listed both bare and schema-qualified in ``allowed_tables`` needs an entry for each
         spelling with the same columns, or ``ValueError`` is raised. ``get_schema`` lists only the allowed
         columns, and its summary of a wide table counts only those.
@@ -964,6 +965,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         denied: set[str] = set()
         ambiguous: set[str] = set()
         unverifiable: set[str] = set()
+        output_aliases: set[str] = set()
         for statement in statements:
             found = find_column_violations(
                 statement,
@@ -975,7 +977,17 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             denied.update(found.denied)
             ambiguous.update(found.ambiguous)
             unverifiable.update(found.unverifiable)
+            output_aliases.update(found.output_aliases)
         get_schema = self._build_tool_name("get_schema")
+        # Only whether the name is an output alias decides this, never whether a column of that
+        # name exists, so the hint cannot be used to tell.
+        alias_hint = (
+            f" {', '.join(sorted(output_aliases))} is an output alias, which outside a bare ORDER BY "
+            "may be read as a column: write the expression itself or its position (for example "
+            "GROUP BY 1) instead."
+            if output_aliases
+            else ""
+        )
         if unverifiable:
             raise SQLSafetyError(
                 f"Query uses a construct that cannot be checked against allowed_columns: "
@@ -985,12 +997,12 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         if ambiguous:
             raise SQLSafetyError(
                 f"Query has columns that cannot be resolved to exactly one table: "
-                f"{', '.join(sorted(ambiguous))}. Qualify each column with its table or alias, e.g. c.name."
+                f"{', '.join(sorted(ambiguous))}. Qualify each column with its table or alias, e.g. c.name.{alias_hint}"
             )
         if denied:
             raise SQLSafetyError(
                 f"Query reads columns that are not allowed or do not exist: "
-                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query."
+                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query.{alias_hint}"
             )
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:
