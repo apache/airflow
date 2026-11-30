@@ -59,7 +59,7 @@ claims, and scope semantics.
         CLI -->|Bearer| APISVR
         EXT -->|Bearer| APISVR
         WORKER -->|Bearer<br/>workload &rarr; execution| EXECAPI
-        DFP -. in-process<br/>JWT bypassed .-> EXECAPI
+        DFP -. in-process by default<br/>JWT bypassed .-> EXECAPI
         TRG -. in-process<br/>JWT bypassed .-> EXECAPI
 
         classDef internal fill:#bbdefb,stroke:#1565c0,stroke-width:2px,color:#000
@@ -553,8 +553,9 @@ Point the processor at the API server with ``[core] execution_api_server_url`` a
 The processor does not need metadata database credentials, the Fernet key, or API signing keys.
 Enabling the setting does not remove them: take them out of its environment and mounted
 configuration, and block its database network path. With the standard image, also set
-``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE`` and ``_AIRFLOW_WWW_USER_CREATE``
-unset, so the entrypoint does not check or change the database.
+``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE``, its deprecated alias
+``_AIRFLOW_DB_UPGRADE``, and ``_AIRFLOW_WWW_USER_CREATE`` unset, so the entrypoint does not check
+or change the database.
 
 Credentials
 ^^^^^^^^^^^
@@ -591,12 +592,16 @@ Operating the processor
   version. Set it for the scheduler as well as the processor: once a Job goes that long without a
   heartbeat, the scheduler's next cleanup ends it and releases its claimed work, and a processor
   that could not reach the API for that long stops.
-- Keep ``[dag_processor] health_check_threshold`` the same for the API server and the processor,
-  and above five times ``[workers] execution_api_timeout`` plus three seconds, with scheduling
-  margin.
+- Keep ``[dag_processor] health_check_threshold`` the same for the API server and the processor.
+  The processor does not update its health file during a bundle operation, so the threshold and
+  the probe's failure budget must cover the longest one above. Keep it above five times
+  ``[workers] execution_api_timeout`` plus three seconds, with scheduling margin, and no higher
+  than ``job_heartbeat_timeout``: a higher value stops the processor from starting and makes the
+  API server refuse its registration.
 - ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
-  requires a recent API heartbeat. Both read ``[dag_processor] health_check_file`` without
-  querying the database. Processors that share an ``AIRFLOW_HOME`` need distinct health files.
+  requires a recent API heartbeat. Both work only with ``use_execution_api`` enabled and read
+  ``[dag_processor] health_check_file`` without querying the database. Processors that share an
+  ``AIRFLOW_HOME`` need distinct health files.
 - A restart request, a replaced Job or a retired registration stops parsing. The deployment's
   process supervisor must restart the command.
 
@@ -687,13 +692,19 @@ All JWT-related configuration parameters:
      - JWKS endpoint URL or local file path for token validation. Mutually exclusive with ``jwt_secret``.
    * - ``[execution_api] jwt_expiration_time``
      - 600 (10 min)
-     - Execution API ``execution``-scoped token lifetime in seconds.
+     - Execution API ``execution``-scoped token lifetime in seconds. Also the default lifetime of the Dag processor session credential from ``airflow dag-processor-token``, and the longest lifetime of the Job and parsing credentials, which cannot outlive the credential they were obtained with.
    * - ``[scheduler] task_queued_timeout``
      - 600.0 (10 min)
      - Queue-starvation timeout. Also sets the ``workload``-scoped token lifetime to the same value.
    * - ``[execution_api] jwt_audience``
      - ``urn:airflow.apache.org:task``
      - Audience claim for Execution API tokens.
+   * - ``[dag_processor] use_execution_api``
+     - ``False``
+     - Run the Dag processor through the Execution API instead of the metadata database.
+   * - ``[dag_processor] execution_api_token_file``
+     - None
+     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. Required when ``use_execution_api`` is enabled.
 
 .. important::
 
