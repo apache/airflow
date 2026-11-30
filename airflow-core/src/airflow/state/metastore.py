@@ -323,12 +323,12 @@ class MetastoreBackend(BaseStoreBackend):
 
     def _get_asset_state_store(self, scope: AssetScope, key: str, *, session: Session) -> str | None:
         row = session.scalar(
-            select(AssetStateStoreModel.value).where(
+            select(AssetStateStoreModel).where(
                 AssetStateStoreModel.asset_id == scope.asset_id,
                 AssetStateStoreModel.key == key,
             )
         )
-        return row
+        return row.value if row is not None else None
 
     def _store_asset_state(
         self,
@@ -553,12 +553,12 @@ class MetastoreBackend(BaseStoreBackend):
         self, scope: AssetScope, key: str, *, session: AsyncSession
     ) -> str | None:
         row = await session.scalar(
-            select(AssetStateStoreModel.value).where(
+            select(AssetStateStoreModel).where(
                 AssetStateStoreModel.asset_id == scope.asset_id,
                 AssetStateStoreModel.key == key,
             )
         )
-        return row
+        return row.value if row is not None else None
 
     async def _aset_asset_state_store(
         self,
