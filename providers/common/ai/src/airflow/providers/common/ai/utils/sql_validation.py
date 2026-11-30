@@ -872,7 +872,8 @@ def find_qualifiers_read_as_columns(statement: exp.Expr, names: Collection[str])
 def _names_a_source_around(column: exp.Column, name: str) -> bool:
     """Report whether ``name`` is a table, subquery or CTE read by a query around ``column``, not its own."""
     ancestors = _list_ancestors(column)
-    for query in (node for node in ancestors if isinstance(node, exp.Select)):
+    # A CTE can hang on a set operation as well as on a SELECT.
+    for query in (node for node in ancestors if isinstance(node, (exp.Select, exp.SetOperation))):
         from_ = query.args.get("from_")
         items = [from_.this] if from_ is not None else []
         items.extend(join.this for join in query.args.get("joins") or [])

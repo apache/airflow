@@ -2317,6 +2317,13 @@ class TestSQLToolsetAllowedColumns:
         ids=["bare", "beside_join", "alias", "using", "struct_field", "own_alias", "uncheckable", "pseudo"],
     )
     def test_columns_the_agent_may_not_see_do_not_change_the_message(self, sql):
+        """
+        Guards the toolset's own hints (output alias, qualify, qualifier note) against the full columns.
+
+        They are built from the statement and the refused names, never from a restricted table's
+        column list. If the core check read that list, this may stay green: that is held by
+        ``test_columns_the_check_must_not_see_change_nothing`` in test_sql_validation.py.
+        """
         messages = []
         for hidden in ([], ["email"], ["email", "ssn", "ctid", "l", "n", "x"]):
             ts = _make_column_toolset()
@@ -2348,15 +2355,22 @@ class TestSQLToolsetAllowedColumns:
         assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
 
     @pytest.mark.parametrize(
-        "sql",
-        ["SELECT email.email FROM customers email", "SELECT c.email FROM customers c"],
-        ids=["alias_named_like_the_column", "table_alias"],
+        ("sql", "entry"),
+        [
+            ("SELECT email.email FROM customers email", "customers.email"),
+            ("SELECT c.email FROM customers c", "customers.email"),
+            (
+                "WITH k AS (SELECT 1 AS x) SELECT k FROM customers UNION SELECT k.x FROM customers",
+                "customers.k",
+            ),
+        ],
+        ids=["alias_named_like_the_column", "table_alias", "cte_of_a_set_operation"],
     )
-    def test_a_qualifier_that_names_a_table_gets_no_explanation(self, sql):
+    def test_a_qualifier_that_names_a_table_gets_no_explanation(self, sql, entry):
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(_make_column_toolset(), sql)
 
-        assert "customers.email" in exc_info.value.message
+        assert entry in exc_info.value.message
         assert "does not name a table or subquery" not in exc_info.value.message
 
     def test_empty_column_list_is_count_only(self):
