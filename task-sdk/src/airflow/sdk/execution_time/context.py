@@ -1243,6 +1243,83 @@ class AssetStateStoreAccessors:
         return f"<AssetStateStoreAccessors [{', '.join(parts)}]>"
 
 
+@attrs.define
+class TriggerAssetStateStoreAccessors(AssetStateStoreAccessors):
+    """
+    Asset state store accessors the triggerer gives a watcher trigger.
+
+    A trigger shared by several assets keeps one value for all of them: ``set`` and ``delete``
+    write to every asset, and ``get`` reads every asset and returns the value from the first one
+    (by name) that has the key, warning if another asset holds a different value. ``clear`` still
+    needs exactly one asset, so it can't remove keys that tasks wrote.
+    """
+
+    # Copies last read per key, so a trigger polling in a loop warns once per divergence.
+    _last_read: dict[str, list[tuple[str, JsonValue]]] = attrs.field(factory=dict, init=False, eq=False)
+
+    def _get_sorted_accessors(self) -> list[AssetStateStoreAccessor]:
+        # Sorted so reads pick the same asset on every triggerer, whatever order the assets were loaded in.
+        return [self._by_name[n] for n in sorted(self._by_name)] + [
+            self._by_uri[u] for u in sorted(self._by_uri)
+        ]
+
+    def _single_accessor(self) -> AssetStateStoreAccessor:
+        if self._total != 1:
+            raise ValueError(
+                f"clear() needs exactly one watched asset, but this trigger watches {self._total}; "
+                "use delete() for this trigger's keys"
+            )
+        return super()._single_accessor()
+
+    def _first_value(self, key: str, values: list[JsonValue], default: JsonValue) -> JsonValue:
+        # set() rejects None, so None means the asset does not hold the key.
+        copies: list[tuple[str, JsonValue]] = [
+            (str(a._name or a._uri), v) for a, v in zip(self._get_sorted_accessors(), values) if v is not None
+        ]
+        if not copies:
+            return default
+        first, value = copies[0]
+        differ = [name for name, v in copies[1:] if v != value]
+        if differ and self._last_read.get(key) != copies:
+            log.warning(
+                "Asset state key %r differs between the assets this trigger watches; "
+                "using the value on %s, not the one on %s",
+                key,
+                first,
+                ", ".join(differ),
+            )
+        self._last_read[key] = copies
+        return value
+
+    def get(self, key: str, default: JsonValue = None) -> JsonValue:
+        """Return the value from the first asset (by name) holding ``key``, or ``default`` if none does."""
+        return self._first_value(key, [a.get(key) for a in self._get_sorted_accessors()], default)
+
+    async def aget(self, key: str, default: JsonValue = None) -> JsonValue:
+        """Async version of `get` that awaits instead of blocking the event loop."""
+        return self._first_value(key, [await a.aget(key) for a in self._get_sorted_accessors()], default)
+
+    def set(self, key: str, value: JsonValue) -> None:
+        """Write the value for ``key`` to every asset the trigger watches."""
+        for accessor in self._get_sorted_accessors():
+            accessor.set(key, value)
+
+    async def aset(self, key: str, value: JsonValue) -> None:
+        """Async version of `set` that awaits instead of blocking the event loop."""
+        for accessor in self._get_sorted_accessors():
+            await accessor.aset(key, value)
+
+    def delete(self, key: str) -> None:
+        """Delete ``key`` from every asset the trigger watches."""
+        for accessor in self._get_sorted_accessors():
+            accessor.delete(key)
+
+    async def adelete(self, key: str) -> None:
+        """Async version of `delete` that awaits instead of blocking the event loop."""
+        for accessor in self._get_sorted_accessors():
+            await accessor.adelete(key)
+
+
 class MacrosAccessor:
     """Wrapper to access Macros module lazily."""
 
