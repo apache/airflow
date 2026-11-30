@@ -146,7 +146,9 @@ def _create_alert_session(*, session: Session) -> Iterator[Session]:
     A ``rollback()`` on the scheduler's session would discard the pending Dag run and every other Dag run
     created in the same tick. This one is never committed and is read-only: a write or row lock would
     otherwise wait on a lock the scheduler's own transaction holds, and the scheduler waits on the alert.
-    With a single-connection pool (in-memory SQLite) it is the caller's own ``session`` instead.
+    While it is open, ``settings.Session``, and so ``create_session`` and ``provide_session``, return it in
+    this thread rather than the scheduler's session. With a single-connection pool (in-memory SQLite) it is
+    the caller's own ``session`` instead.
     """
     engine, session_maker = settings.engine, settings.NonScopedSession
     if engine is None or session_maker is None:
@@ -157,10 +159,13 @@ def _create_alert_session(*, session: Session) -> Iterator[Session]:
         yield session
         return
     if engine.dialect.name == "sqlite":
-        with _create_sqlite_alert_session(engine, session_maker) as alert_session:
+        with (
+            _create_sqlite_alert_session(engine, session_maker) as alert_session,
+            _scope_settings_session_to(alert_session),
+        ):
             yield alert_session
         return
-    with session_maker() as alert_session:
+    with session_maker() as alert_session, _scope_settings_session_to(alert_session):
         if read_only_statement := _READ_ONLY_TRANSACTION_STATEMENTS.get(engine.dialect.name):
 
             def set_transaction_read_only(
@@ -171,6 +176,24 @@ def _create_alert_session(*, session: Session) -> Iterator[Session]:
             # Per transaction: a rollback() inside the alert starts a new one.
             event.listen(alert_session, "after_begin", set_transaction_read_only)
         yield alert_session
+
+
+@contextlib.contextmanager
+def _scope_settings_session_to(alert_session: Session) -> Iterator[None]:
+    # A reference that opens a session itself (create_session, provide_session, settings.Session) would
+    # otherwise get the scheduler's session, which the scoped registry holds for this thread.
+    if settings.Session is None:
+        raise RuntimeError("Session must be set before!")
+    registry = settings.Session.registry
+    previous = registry() if registry.has() else None
+    registry.set(alert_session)
+    try:
+        yield
+    finally:
+        if previous is None:
+            registry.clear()
+        else:
+            registry.set(previous)
 
 
 # TODO (GH-52141): Share definition with SDK?
@@ -1005,9 +1028,9 @@ class SerializedDAG:
                     )
                     continue
 
-                # Alerts get their own session, but one that reaches for the scheduler's session
-                # (provide_session, settings.Session) can still roll it back, discarding the pending
-                # Dag run. Carrying on would add Deadlines that violate the dagrun_id foreign key, and
+                # Alerts get their own session, but one that gets hold of the scheduler's session some
+                # other way, or shares it on a single-connection pool, can still roll it back, discarding
+                # the pending Dag run. Carrying on would add Deadlines that violate the dagrun_id foreign key, and
                 # returning normally would let the caller treat the missing run as created.
                 if is_dagrun_discarded():
                     stats.incr("deadline_alerts.deadline_creation_failed", tags=metrics_tags)

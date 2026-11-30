@@ -610,11 +610,12 @@ followed by a more urgent escalation if the Dag is still running.
   size the pool for it. With an in-memory SQLite database, which has a single connection, the session is
   the scheduler's own and is not read-only.
 
-  Do not open another session either (for example with ``provide_session`` or ``create_session``),
-  because that returns the scheduler's session. Rolling it back, committing it (which the scheduler
-  rejects), a flush that fails on it, or on PostgreSQL any statement that fails on it discards the Dag run
-  being created, and the scheduler then stops creating Dag runs for that Dag until it restarts. Fix the
-  reference, then restart the scheduler.
+  While the alerts are evaluated, ``provide_session``, ``create_session`` and ``settings.Session()``
+  return this same session. A reference that gets hold of the scheduler's own session some other way
+  (or shares it, with in-memory SQLite) and rolls it back, commits it (which the scheduler rejects), fails
+  a flush on it, or on PostgreSQL fails any statement on it, discards the Dag run being created. The
+  scheduler then rolls back and creates no more Dag runs in that loop, and does the same in every loop
+  until the reference is fixed.
 
   When task instances are cleared, references anchored to the time the Dag run was queued are
   re-evaluated on the session of the clearing request, with the full Dag run. That session is not isolated,

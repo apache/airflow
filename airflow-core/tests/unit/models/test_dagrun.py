@@ -110,7 +110,11 @@ from airflow.sdk import (
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
-from airflow.serialization.definitions.dag import _create_alert_session, _is_in_failed_sql_transaction
+from airflow.serialization.definitions.dag import (
+    _create_alert_session,
+    _is_in_failed_sql_transaction,
+    _scope_settings_session_to,
+)
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
@@ -2269,9 +2273,8 @@ class TestDagRun:
     def test_dagrun_deadline_failure_that_detaches_orm_objects_still_skips(
         self, mock_variable_get, _, mock_stats_incr, session, deadline_test_dag
     ):
-        """A reference that reaches for the scheduler's session can roll back and close it underneath
-        the handler (``create_session`` reusing the scoped session does exactly that), detaching
-        every ORM instance. The skip path must still log and count without touching ORM state, and the
+        """A reference that gets hold of the scheduler's session can roll back and close it underneath
+        the handler, detaching every ORM instance. The skip path must still log and count without touching ORM state, and the
         discarded Dag run must surface as an error rather than being returned as created."""
         scheduler_dag = deadline_test_dag(
             deadline=DeadlineAlert(
@@ -2303,8 +2306,8 @@ class TestDagRun:
         )
 
     @staticmethod
-    def _roll_back_callers_session_and_raise(key, session):
-        settings.Session().rollback()
+    def _roll_back_callers_session_and_raise(callers_session, key, session):
+        callers_session.rollback()
         raise KeyError(key)
 
     @staticmethod
@@ -2417,7 +2420,7 @@ class TestDagRun:
         scheduler_dag = self._create_dag_with_variable_interval_and_logical_date_alerts(deadline_test_dag)
         session.commit()
 
-        mock_variable_get.side_effect = self._roll_back_callers_session_and_raise
+        mock_variable_get.side_effect = partial(self._roll_back_callers_session_and_raise, session)
         dag_version_id = DagVersion.get_latest_version(scheduler_dag.dag_id, session=session).id
 
         with pytest.raises(DagRunDiscardedError) as exc_info:
@@ -2472,18 +2475,29 @@ class TestDagRun:
         )
 
     @staticmethod
-    def _commit_callers_session(key, session):
-        with create_session():
-            pass
+    def _commit_and_close_callers_session(callers_session, key, session):
+        callers_session.commit()
+        callers_session.close()
+        return "60"
+
+    @staticmethod
+    def _commit_callers_session_and_roll_back_on_error(callers_session, key, session):
+        # What create_session() does on exit.
+        try:
+            callers_session.commit()
+        except Exception:
+            callers_session.rollback()
+            raise
         return "60"
 
     @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
-    @mock.patch.object(Variable, "get", autospec=True, side_effect=_commit_callers_session)
+    @mock.patch.object(Variable, "get", autospec=True)
     def test_dagrun_deadline_alert_committing_unguarded_session_keeps_dagrun(
-        self, _, __, session, deadline_test_dag
+        self, mock_variable_get, _, session, deadline_test_dag
     ):
         scheduler_dag = self._create_dag_with_variable_interval_alert(deadline_test_dag)
         session.commit()
+        mock_variable_get.side_effect = partial(self._commit_and_close_callers_session, session)
 
         # Without the scheduler's commit guard the commit goes through and only detaches the Dag run.
         dag_run = self.create_dag_run(dag=scheduler_dag, session=session)
@@ -2513,18 +2527,19 @@ class TestDagRun:
         ]
 
     @staticmethod
-    def _roll_back_callers_session(key, session):
-        settings.Session().rollback()
+    def _roll_back_callers_session(callers_session, key, session):
+        callers_session.rollback()
         return "60"
 
     @mock.patch("airflow._shared.observability.metrics.stats.incr", autospec=True)
     @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
-    @mock.patch.object(Variable, "get", autospec=True, side_effect=_roll_back_callers_session)
+    @mock.patch.object(Variable, "get", autospec=True)
     def test_dagrun_deadline_alert_silently_rolling_back_callers_session_creates_no_deadline(
-        self, _, __, mock_stats_incr, session, deadline_test_dag
+        self, mock_variable_get, _, mock_stats_incr, session, deadline_test_dag
     ):
         scheduler_dag = self._create_dag_with_variable_interval_alert(deadline_test_dag)
         session.commit()
+        mock_variable_get.side_effect = partial(self._roll_back_callers_session, session)
 
         with pytest.raises(DagRunDiscardedError):
             self.create_dag_run(dag=scheduler_dag, session=session)
@@ -2551,31 +2566,30 @@ class TestDagRun:
         )
 
     @staticmethod
-    def _run_failing_statement_on_callers_session(key, session):
-        settings.Session().execute(text("SELECT missing_column FROM variable"))
+    def _run_failing_statement_on_callers_session(callers_session, key, session):
+        callers_session.execute(text("SELECT missing_column FROM variable"))
 
     @staticmethod
-    def _fail_flush_on_callers_session(key, session):
-        callers_session = settings.Session()
+    def _fail_flush_on_callers_session(callers_session, key, session):
         callers_session.add_all([Variable(key="duplicate", val="1"), Variable(key="duplicate", val="2")])
         callers_session.flush()
 
     @staticmethod
-    def _commit_callers_session_directly(key, session):
-        settings.Session().commit()
+    def _commit_callers_session_directly(callers_session, key, session):
+        callers_session.commit()
         return "60"
 
     @staticmethod
-    def _roll_back_callers_transaction_in_the_driver(key, session):
+    def _roll_back_callers_transaction_in_the_driver(callers_session, key, session):
         # Like a MySQL deadlock: the database rolls back while the session still holds the Dag run.
-        settings.Session().connection().connection.driver_connection.rollback()
+        callers_session.connection().connection.driver_connection.rollback()
         return "60"
 
     @pytest.mark.parametrize(
         "break_callers_session",
         [
-            # The guard rejects the commit and create_session() rolls back.
-            pytest.param(_commit_callers_session, id="commit_through_create_session"),
+            # The guard rejects the commit and the reference rolls back.
+            pytest.param(_commit_callers_session_and_roll_back_on_error, id="commit_then_rollback"),
             # The guard rejects the commit and nothing rolls back, yet the Dag must still stop.
             pytest.param(_commit_callers_session_directly, id="commit_directly"),
             pytest.param(_roll_back_callers_transaction_in_the_driver, id="rollback_by_the_database"),
@@ -2595,7 +2609,7 @@ class TestDagRun:
         scheduler_dag = self._create_dag_with_variable_interval_alert(deadline_test_dag)
         session.commit()
         alert_id = session.scalar(select(DeadlineAlertModel.id))
-        mock_variable_get.side_effect = break_callers_session
+        mock_variable_get.side_effect = partial(break_callers_session, session)
 
         with (
             caplog.at_level("ERROR", logger="airflow.serialization.definitions.dag"),
@@ -2608,6 +2622,71 @@ class TestDagRun:
         assert exc_info.value.run_id.startswith("manual__")
         # The scheduler logs the discarded Dag run; the alert must not also report it as only skipped.
         assert "skipping deadline alert because creating its deadline failed" not in caplog
+
+    @staticmethod
+    def _roll_back_scoped_session(key, session):
+        settings.Session().rollback()
+        return "60"
+
+    @staticmethod
+    def _commit_through_create_session(key, session):
+        with create_session():
+            pass
+        return "60"
+
+    @staticmethod
+    def _write_through_create_session(key, session):
+        with create_session() as opened_session:
+            opened_session.execute(text("UPDATE variable SET val = val WHERE id = -1"))
+        return "60"
+
+    @staticmethod
+    def _run_failing_statement_on_scoped_session(key, session):
+        settings.Session().execute(text("SELECT missing_column FROM variable"))
+
+    @pytest.mark.parametrize(
+        ("open_own_session", "expected_deadlines"),
+        [
+            pytest.param(_roll_back_scoped_session, 2, id="rollback"),
+            pytest.param(_commit_through_create_session, 2, id="commit_through_create_session"),
+            pytest.param(_write_through_create_session, 1, id="write_through_create_session"),
+            # Elsewhere a failed statement leaves the transaction usable.
+            pytest.param(
+                _run_failing_statement_on_scoped_session,
+                1,
+                id="failing_statement",
+                marks=pytest.mark.backend("postgres"),
+            ),
+        ],
+    )
+    @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
+    @mock.patch.object(Variable, "get", autospec=True)
+    def test_dagrun_deadline_alert_opening_its_own_session_gets_the_alert_session(
+        self, mock_variable_get, _, open_own_session, expected_deadlines, session, deadline_test_dag
+    ):
+        scheduler_dag = self._create_dag_with_variable_interval_and_logical_date_alerts(deadline_test_dag)
+        session.commit()
+        mock_variable_get.side_effect = open_own_session
+        assert settings.Session() is session
+
+        with prohibit_commit(session):
+            dag_run = self.create_dag_run(dag=scheduler_dag, session=session)
+
+        assert settings.Session() is session
+        session.flush()
+        deadlines = session.scalars(select(Deadline)).all()
+        assert [deadline.dagrun_id for deadline in deadlines] == [dag_run.id] * expected_deadlines
+
+    def test_scope_settings_session_to_leaves_an_empty_registry_empty(self):
+        alert_session = mock.create_autospec(Session, instance=True)
+
+        def scope_in_new_thread():
+            with _scope_settings_session_to(alert_session):
+                assert settings.Session() is alert_session
+            return settings.Session.registry.has()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(scope_in_new_thread).result() is False
 
     @staticmethod
     def _run_statement_failing_for_one_key(key, session):
