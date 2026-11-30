@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import Request
 from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -522,9 +523,20 @@ class TestActionLoggingDagScope:
     """
 
     @staticmethod
-    def _logged_row(*, event, query_string):
+    def _logged_row(*, event, query_string=b"", path_params=None, body=None, route_body_field=None):
+        async def receive():
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
         request = Request(
-            {"type": "http", "method": "POST", "headers": [], "query_string": query_string, "path_params": {}}
+            {
+                "type": "http",
+                "method": "POST",
+                "headers": [(b"content-type", b"application/json")] if body is not None else [],
+                "query_string": query_string,
+                "path_params": path_params or {},
+                "route": MagicMock(spec=APIRoute, body_field=route_body_field),
+            },
+            receive=receive,
         )
         session = MagicMock(spec=AsyncSession)
         asyncio.run(action_logging(event=event)(request=request, session=session, user=None))
@@ -540,6 +552,24 @@ class TestActionLoggingDagScope:
         logged = self._logged_row(event="post_connection", query_string=b"task_id=t1&run_id=r1")
         assert logged.task_id is None
         assert logged.run_id is None
+
+    def test_body_does_not_scope_the_row_of_a_route_declaring_no_body(self):
+        # DELETE /variables/{variable_key} with a JSON body must not land the delete among a Dag's rows.
+        logged = self._logged_row(
+            event="delete_variable",
+            path_params={"variable_key": "some_key"},
+            body={"dag_id": "victim_dag", "task_id": "t1", "run_id": "r1"},
+        )
+        assert (logged.dag_id, logged.task_id, logged.run_id) == (None, None, None)
+
+    def test_path_takes_precedence_over_the_body(self):
+        logged = self._logged_row(
+            event="patch_dag",
+            path_params={"dag_id": "target_dag"},
+            body={"dag_id": "victim_dag"},
+            route_body_field=MagicMock(),
+        )
+        assert logged.dag_id == "target_dag"
 
 
 class TestActionLoggingUnparsableBody:
