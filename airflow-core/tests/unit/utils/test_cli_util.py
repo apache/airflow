@@ -40,6 +40,7 @@ from airflow.dag_processing.processor import DagFileParsingResult
 from airflow.exceptions import AirflowException
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.dagcode import DagCode
 from airflow.models.log import Log
 from airflow.models.team import Team
 from airflow.sdk import DAG, BaseOperator
@@ -1198,6 +1199,57 @@ def test_get_bagged_dag_returns_a_native_dag_when_allowed(mock_manager, mock_bag
 
     assert cli.get_bagged_dag(bundle_names, "native", allow_lang_sdk_dag=True) is native
     assert mock_bag.call_args.kwargs["parse_lang_sdk_files"] is True
+
+
+@mock.patch.object(DagCode, "get_latest_dagcode", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.sync_bag_to_db", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+@mock.patch.object(cli, "DagBundlesManager", autospec=True)
+def test_get_bagged_dag_refuses_a_native_dag_it_did_not_parse(
+    mock_manager, mock_bag, mock_sync, mock_get_latest_dagcode
+):
+    mock_manager.return_value.get_all_dag_bundles.return_value = [_mock_bundle(Path("/bundle"))]
+    mock_bag.return_value.dags = {}
+    mock_get_latest_dagcode.return_value = mock.MagicMock(spec=DagCode, language="typescript")
+
+    with pytest.raises(SystemExit, match="is a native Lang-SDK Dag"):
+        cli.get_bagged_dag(None, "native")
+
+    mock_get_latest_dagcode.assert_called_once_with("native")
+
+
+@pytest.mark.parametrize("language", ["python", None], ids=["python-dag", "no-dag"])
+@mock.patch.object(DagCode, "get_latest_dagcode", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.sync_bag_to_db", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+@mock.patch.object(cli, "DagBundlesManager", autospec=True)
+def test_get_bagged_dag_reports_a_missing_dag(
+    mock_manager, mock_bag, mock_sync, mock_get_latest_dagcode, language
+):
+    mock_manager.return_value.get_all_dag_bundles.return_value = [_mock_bundle(Path("/bundle"))]
+    mock_bag.return_value.dags = {}
+    mock_get_latest_dagcode.return_value = (
+        mock.MagicMock(spec=DagCode, language=language) if language else None
+    )
+
+    with pytest.raises(AirflowException, match="could not be found"):
+        cli.get_bagged_dag(None, "missing")
+
+
+@mock.patch.object(DagCode, "get_latest_dagcode", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.sync_bag_to_db", autospec=True)
+@mock.patch("airflow.dag_processing.dagbag.BundleDagBag", autospec=True)
+@mock.patch.object(cli, "DagBundlesManager", autospec=True)
+def test_get_bagged_dag_skips_the_code_lookup_when_native_dags_are_allowed(
+    mock_manager, mock_bag, mock_sync, mock_get_latest_dagcode
+):
+    mock_manager.return_value.get_all_dag_bundles.return_value = [_mock_bundle(Path("/bundle"))]
+    mock_bag.return_value.dags = {}
+
+    with pytest.raises(AirflowException, match="could not be found"):
+        cli.get_bagged_dag(None, "missing", allow_lang_sdk_dag=True)
+
+    mock_get_latest_dagcode.assert_not_called()
 
 
 @pytest.fixture

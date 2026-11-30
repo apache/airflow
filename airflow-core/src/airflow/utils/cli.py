@@ -594,12 +594,15 @@ def get_bagged_dag(
         and may return such a Dag as a ``LangSDKSerializedDAG``.
     """
     from airflow.dag_processing.dagbag import BundleDagBag, LangSDKSerializedDAG, sync_bag_to_db
+    from airflow.models.dagcode import DagCode
     from airflow.sdk.definitions._internal.dag_parsing_context import _airflow_parsing_context_manager
+
+    refusal = f"Dag {dag_id!r} is a native Lang-SDK Dag, which this command cannot run."
 
     def check_dag(dag: BaggedDAG) -> BaggedDAG:
         # TODO: Support running a Lang-SDK Dag directly from the CLI.
         if not allow_lang_sdk_dag and isinstance(dag, LangSDKSerializedDAG):
-            raise SystemExit(f"Dag {dag_id!r} is a native Lang-SDK Dag, which this command cannot run.")
+            raise SystemExit(refusal)
         return dag
 
     manager = DagBundlesManager()
@@ -629,6 +632,8 @@ def get_bagged_dag(
             sync_bag_to_db(dagbag, bundle.name, bundle.version)
         if dag := dagbag.dags.get(dag_id):
             return check_dag(dag)
+    if not allow_lang_sdk_dag and (code := DagCode.get_latest_dagcode(dag_id)) and code.language != "python":
+        raise SystemExit(refusal)
     raise AirflowException(
         f"Dag {dag_id!r} could not be found; either it does not exist or it failed to parse."
     )
