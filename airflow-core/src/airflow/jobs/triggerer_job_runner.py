@@ -1923,13 +1923,14 @@ class TriggerRunner:
             return
 
         try:
-            rendered_fields = _serialize_rendered_fields(trigger)
-            if rendered_fields:
-                await self.comms_decoder.asend(SetRenderedFields(rendered_fields=rendered_fields))
+            await self.comms_decoder.asend(
+                SetRenderedFields(rendered_fields=_serialize_rendered_fields(trigger))
+            )
         except Exception:
-            # These fields are only ever displayed, so no failure here may end the trigger -- a
-            # task instance cleared meanwhile answers the write with a 410.
-            self.log.exception("Failed to record rendered template fields", task_id=trigger.task_id)
+            # These fields are only ever displayed, so no failure here may end the trigger. A task
+            # instance cleared meanwhile answers the write with a 410, which arrives here as an
+            # error response and is logged like any other.
+            self.log.exception("Failed to record rendered template fields")
 
     async def create_triggers(self):
         """Drain the to_create queue and create all new triggers that have been requested in the DB."""
