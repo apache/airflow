@@ -71,6 +71,11 @@ Option A – Breeze on Your Laptop
 
     git clone https://github.com/<you>/airflow.git
     cd airflow
+    git remote add upstream https://github.com/apache/airflow.git
+
+Before your first push, run ``breeze ci audit`` (after installing Breeze below) to check that your
+remotes and the CI in your fork are set up; see
+`CI in your fork <18_contribution_workflow.rst#ci-in-your-fork>`__.
 
 2.  **Set up Git hooks and install Breeze**
 
@@ -91,6 +96,18 @@ Run these commands from the root of your cloned Airflow repository:
 
     # For VS Code
     uv run dev/ide_setup/setup_vscode.py
+
+.. note::
+   If your default Python is newer than the versions Airflow supports (or an existing ``.venv``
+   was created with it), ``setup_idea.py`` may fail while building dependencies such as ``pyodbc``
+   that have no prebuilt wheels for it. ``setup_idea.py`` prints the supported versions when it
+   starts. Pass one of them explicitly, for example:
+
+   .. code-block:: bash
+
+       uv run dev/ide_setup/setup_idea.py --python 3.14
+
+   This recreates the ``.venv`` and ``dev/breeze/.venv`` virtual environments with that Python version.
 
 4. Create a branch for your change
 

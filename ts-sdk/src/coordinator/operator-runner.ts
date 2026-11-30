@@ -20,7 +20,7 @@
 // Runs an operator the SDK executes itself: starts it, or resumes it after it parked or deferred.
 
 import { resolveArgs } from "./arg-binding.js";
-import type { CoordinatorClient } from "./client.js";
+import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { LogChannel } from "./log-channel.js";
 import type {
   RuntimeAwaitInputTask,
@@ -93,7 +93,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
       return bound.args;
     },
     async succeed(value?: JsonValue): Promise<RuntimeSucceedTask> {
-      if (value !== undefined) await client.setXCom({ key: "return_value", value });
+      if (value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });
       // The Execution API's TISuccessStatePayload validator rejects null for
       // `task_outlets` and `outlet_events`, so both are empty lists.
       return {
@@ -108,7 +108,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
       return {
         type: "AwaitInputTask",
         state: "awaiting_input",
-        timeout: toIsoDuration(opts.timeoutSeconds),
+        timeout: toIsoDuration(opts.timeout),
         next_method: EXECUTE_COMPLETE,
         next_kwargs: opts.kwargs ?? {},
       };
@@ -119,7 +119,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
         state: "deferred",
         classpath: opts.classpath,
         trigger_kwargs: opts.kwargs,
-        trigger_timeout: toIsoDuration(opts.timeoutSeconds),
+        trigger_timeout: toIsoDuration(opts.timeout),
         // `_defer_task` hands the trigger the task's queue only when triggerer queues are enabled.
         queue:
           opts.queue !== undefined
