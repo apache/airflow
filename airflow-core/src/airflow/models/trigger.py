@@ -35,6 +35,7 @@ from sqlalchemy import (
     case,
     delete,
     func,
+    inspect,
     or_,
     select,
     update,
@@ -437,13 +438,18 @@ class Trigger(Base):
         )
         if callback is not None:
             callback.handle_event(event, session)
-        # Recorded for every kind of trigger; written with the rest of this transaction.
-        session.execute(
-            update(cls)
-            .where(cls.id == trigger_id)
-            .values(last_event_at=timezone.utcnow())
-            .execution_options(synchronize_session=False)
-        )
+
+        event_time = timezone.utcnow()
+        trigger = session.identity_map.get(session.identity_key(cls, trigger_id))
+        if trigger is not None and not inspect(trigger).expired:
+            trigger.last_event_at = event_time
+        else:
+            session.execute(
+                update(cls)
+                .where(cls.id == trigger_id)
+                .values(last_event_at=event_time)
+                .execution_options(synchronize_session=False)
+            )
 
     @classmethod
     @provide_session

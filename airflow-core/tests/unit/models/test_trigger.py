@@ -557,6 +557,22 @@ def test_submit_event_records_the_event_time_for_every_kind(session, create_task
     assert session.get(Trigger, trigger.id).last_event_at == t0
 
 
+@pytest.mark.parametrize("refresh_trigger", [False, True], ids=["newly-inserted", "loaded-from-db"])
+def test_submit_event_updates_the_event_time_of_a_loaded_trigger(session, refresh_trigger):
+    t0 = timezone.datetime(2026, 10, 21, 12, 0, 0)
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.commit()
+    if refresh_trigger:
+        session.refresh(trigger)
+    assert trigger.last_event_at is None
+
+    with time_machine.travel(t0, tick=False):
+        Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=session)
+
+    assert trigger.last_event_at == t0
+
+
 @pytest.mark.parametrize("partition_key", [None, "2026-10-16", " region-west ", "x" * 250])
 def test_submit_event_preserves_native_asset_partition(session, partition_key):
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
