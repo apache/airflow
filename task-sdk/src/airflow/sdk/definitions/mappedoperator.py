@@ -459,6 +459,19 @@ class MappedOperator(AbstractOperator):
         self.partial_kwargs["is_teardown"] = value
 
     @property
+    def on_success_succeed_dagrun(self) -> bool:
+        return self.partial_kwargs.get("on_success_succeed_dagrun", True)
+
+    @on_success_succeed_dagrun.setter
+    def on_success_succeed_dagrun(self, value: bool) -> None:
+        if value is False and self.is_teardown is not True:
+            raise ValueError(
+                f"Cannot set task on_success_succeed_dagrun for "
+                f"'{self.task_id}' because it is not a teardown task."
+            )
+        self.partial_kwargs["on_success_succeed_dagrun"] = value
+
+    @property
     def depends_on_past(self) -> bool:
         return bool(self.partial_kwargs.get("depends_on_past"))
 
