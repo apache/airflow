@@ -315,17 +315,23 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         one, a quoted column identifier, a ``NATURAL JOIN``, a whole-row reference such as
         ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches a restricted table.
         The rejection names the offending column so the agent can retry; it reads the same
-        whether the column is denied or does not exist on that table. In a query with a restricted
-        table in scope, an output alias passes only as a bare ``ORDER BY`` name, and only on
-        PostgreSQL, MySQL, SQLite and DuckDB; in ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a
-        window or an ``ORDER BY`` expression, on any dialect, write the expression or its position. With no ``schema``, a table
-        listed both bare and schema-qualified in ``allowed_tables`` needs an entry for each
-        spelling with the same columns, or ``ValueError`` is raised. ``get_schema`` lists only the allowed
-        columns, and its summary of a wide table counts only those.
+        whether the column is denied or does not exist on that table. In a query that reaches a
+        restricted table, an output alias never stands for a column, at any depth, a derived
+        table, CTE or ``LATERAL`` subquery included: it passes only as a bare ``ORDER BY`` name on
+        PostgreSQL, MySQL, SQLite and DuckDB, and in the ``ORDER BY`` of a set operation. Anywhere
+        else, on any dialect, write the expression or its position (``GROUP BY 1``, ``ORDER BY 2``).
+        A bare column name is refused when a restricted table it could be read from does not
+        allow it, even if another table has that column: qualify it with that table's alias.
+        With no ``schema``, a table listed both bare and schema-qualified in ``allowed_tables``
+        needs an entry for each spelling with the same columns, or ``ValueError`` is raised.
+        ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
+        only those.
 
-        The columns of a restricted table are read from the database the first time a query
-        reaches it, and kept for the toolset. ``check_query`` therefore needs the database for
-        such a query. Table comments are not filtered. See the note under ``allowed_tables``:
+        The first query that reaches a restricted table reads the columns of every table it
+        reaches from the database, and the toolset keeps them. ``check_query`` therefore needs
+        the database for such a query. A schema change after that, on any of those tables, can
+        make the database read a query differently from the check: create a new toolset after
+        one. Table comments are not filtered. See the note under ``allowed_tables``:
         the same limits apply, and a column-level ``GRANT`` or a masking policy is the
         boundary that holds.
 
@@ -982,9 +988,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         # Only whether the name is an output alias decides this, never whether a column of that
         # name exists, so the hint cannot be used to tell.
         alias_hint = (
-            f" {', '.join(sorted(output_aliases))} is an output alias, which outside a bare ORDER BY "
-            "may be read as a column: write the expression itself or its position (for example "
-            "GROUP BY 1) instead."
+            f" {', '.join(sorted(output_aliases))} is an output alias, which may be read as a column "
+            "here: write the expression itself or its position (for example GROUP BY 1 or ORDER BY 2) "
+            "instead."
             if output_aliases
             else ""
         )
@@ -1002,7 +1008,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         if denied:
             raise SQLSafetyError(
                 f"Query reads columns that are not allowed or do not exist: "
-                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query.{alias_hint}"
+                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query. A column "
+                "written without a table alias is checked against every restricted table it could be "
+                f"read from, so qualify a column of another table or subquery with its alias.{alias_hint}"
             )
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:

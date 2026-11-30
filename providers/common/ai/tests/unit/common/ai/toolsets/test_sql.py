@@ -2198,6 +2198,67 @@ class TestSQLToolsetAllowedColumns:
         assert "rows" in json.loads(_run_query(ts, sql))
         _assert_executed(ts._hook, sql)
 
+    @pytest.mark.parametrize("dialect_name", ["postgresql", "mysql", "snowflake", None], ids=str)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) FROM customers",
+            "SELECT id FROM customers WHERE name = 'a'",
+            "SELECT region, count(*) FROM customers GROUP BY region HAVING max(name) > 'a'",
+            "SELECT c.name FROM customers c JOIN orders o ON o.customer_id = c.id AND region = 'x'",
+            "SELECT region, count(*) FROM customers GROUP BY region",
+            "SELECT id, name FROM customers ORDER BY name",
+            "SELECT DISTINCT region FROM customers",
+            "SELECT id, row_number() OVER (PARTITION BY region ORDER BY name) FROM customers",
+            "SELECT CASE WHEN region = 'x' THEN name END FROM customers",
+            "SELECT lower(name) FROM customers",
+            "SELECT id FROM customers WHERE id IN (SELECT customer_id FROM orders)",
+            "WITH k AS (SELECT id, name FROM customers) SELECT name FROM k",
+            "SELECT id FROM customers UNION SELECT id FROM orders",
+            "SELECT * FROM orders",
+            "SELECT ID, Name FROM CUSTOMERS",
+            "SELECT region, count(*) FROM customers GROUP BY 1 ORDER BY 2",
+            "SELECT region, count(*) FROM customers GROUP BY region ORDER BY count(*)",
+            "SELECT count(*) AS n FROM orders GROUP BY id HAVING n > 1",
+        ],
+        ids=[
+            "count_star",
+            "where",
+            "having",
+            "join_on",
+            "group_by",
+            "order_by",
+            "distinct",
+            "window",
+            "case",
+            "function",
+            "subquery",
+            "cte",
+            "union",
+            "star_on_unrestricted",
+            "case_insensitive",
+            "position",
+            "repeated_expression",
+            "alias_without_restricted_table",
+        ],
+    )
+    def test_query_accepts_allowed_columns_used_directly(self, sql, dialect_name):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = dialect_name
+
+        assert "rows" in json.loads(_run_query(ts, sql))
+        _assert_executed(ts._hook, sql)
+
+    def test_a_bare_name_refusal_says_how_to_qualify_it(self):
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(
+                _make_column_toolset(),
+                "SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id",
+            )
+
+        assert "customers.amount" in exc_info.value.message
+        assert "qualify a column of another table or subquery with its alias" in exc_info.value.message
+
     def test_empty_column_list_is_count_only(self):
         ts = _make_column_toolset(allowed_columns={"customers": []})
 

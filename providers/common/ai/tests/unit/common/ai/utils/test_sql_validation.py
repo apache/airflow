@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import re
+
 import pytest
 from sqlglot import exp
 
@@ -654,6 +656,26 @@ _COLUMNS = {
     "products": ["id", "sku"],
 }
 _ALLOWED_CUSTOMER_COLUMNS = frozenset({"id", "name", "region"})
+# The same table set with ``customers.email`` added after the column list was read.
+_STALE_COLUMNS = {
+    (None, None, "customers"): ["id", "name", "region"],
+    (None, None, "orders"): _COLUMNS["orders"],
+    (None, None, "products"): _COLUMNS["products"],
+}
+_MATRIX_DIALECTS = [
+    "postgres",
+    None,
+    "mysql",
+    "sqlite",
+    "duckdb",
+    "snowflake",
+    "bigquery",
+    "trino",
+    "oracle",
+    "tsql",
+    "redshift",
+    "databricks",
+]
 
 
 def _find_violations(sql: str, *, dialect: str = "postgres", schema: str | None = None, **overrides):
@@ -964,20 +986,6 @@ class TestFindColumnViolations:
     def test_accepts(self, sql):
         assert _find_violations(sql) == ([], [], [], [])
 
-    _ALIAS_DIALECTS = [
-        "postgres",
-        None,
-        "mysql",
-        "sqlite",
-        "snowflake",
-        "trino",
-        "bigquery",
-        "duckdb",
-        "oracle",
-        "tsql",
-        "redshift",
-        "databricks",
-    ]
     # ``{c}`` is an output alias that a database may read as a column instead.
     _ALIAS_POSITIONS = {
         "having": "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
@@ -992,7 +1000,7 @@ class TestFindColumnViolations:
         ),
     }
 
-    @pytest.mark.parametrize("dialect", _ALIAS_DIALECTS, ids=str)
+    @pytest.mark.parametrize("dialect", _MATRIX_DIALECTS, ids=str)
     @pytest.mark.parametrize("sql", list(_ALIAS_POSITIONS.values()), ids=list(_ALIAS_POSITIONS))
     def test_an_alias_is_refused_alike_whether_or_not_the_column_exists(self, sql, dialect):
         """``email`` is a hidden column and ``ssn`` is no column: the report differs only by the name."""
@@ -1028,7 +1036,7 @@ class TestFindColumnViolations:
 
         assert _find_violations(sql, dialect=dialect) == ([f"customers.{name}"], [], [], [name])
 
-    @pytest.mark.parametrize("dialect", _ALIAS_DIALECTS, ids=str)
+    @pytest.mark.parametrize("dialect", _MATRIX_DIALECTS, ids=str)
     @pytest.mark.parametrize(
         "sql",
         [
@@ -1041,13 +1049,7 @@ class TestFindColumnViolations:
     )
     def test_rejects_an_alias_named_like_a_column_the_cache_does_not_know(self, sql, dialect):
         """``email`` was added after the column list was read; the database may still read ``customers.email``."""
-        stale = {
-            (None, None, "customers"): ["id", "name", "region"],
-            (None, None, "orders"): _COLUMNS["orders"],
-            (None, None, "products"): _COLUMNS["products"],
-        }
-
-        found = _find_violations(sql, dialect=dialect, table_columns=stale)
+        found = _find_violations(sql, dialect=dialect, table_columns=_STALE_COLUMNS)
 
         assert found.denied == ["customers.email"]
 
@@ -1235,6 +1237,113 @@ class TestFindColumnViolations:
         with pytest.raises(SQLSafetyError, match=f"could not be checked against allowed_columns.*{message}"):
             _find_violations(sql)
 
+    @pytest.mark.parametrize("dialect", ["postgres", None, "snowflake"], ids=str)
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "SELECT count(*) FROM (SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1) d",
+            "WITH k AS (SELECT id AS {c} FROM customers GROUP BY {c}) SELECT 1 FROM k",
+            "SELECT l.x FROM customers c, LATERAL (SELECT count(*) AS {c} FROM products GROUP BY {c}) l",
+            "SELECT d.n FROM (SELECT id AS n, 1 AS {c} FROM customers WHERE {c} > 0) d",
+        ],
+        ids=["derived_having", "cte_group_by", "lateral_group_by", "derived_where"],
+    )
+    def test_an_alias_inside_a_nested_query_is_refused_alike(self, template, dialect):
+        """An output alias of a derived table, CTE or LATERAL subquery resolves nothing, at any depth."""
+        found = {
+            name: _find_violations(template.format(c=name), dialect=dialect) for name in ("email", "ssn")
+        }
+
+        assert found["email"] == (["customers.email"], [], [], ["email"])
+        assert found["ssn"] == (["customers.ssn"], [], [], ["ssn"])
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) FROM (SELECT count(*) AS email FROM customers GROUP BY id HAVING email LIKE 'a%') d",
+            "WITH k AS (SELECT count(*) AS email FROM customers GROUP BY id HAVING email LIKE 'a%') "
+            "SELECT count(*) FROM k",
+            "WITH k AS (SELECT count(*) AS email FROM customers GROUP BY email) SELECT count(*) FROM k",
+            "SELECT d.n FROM (SELECT id AS n, 1 AS email FROM customers WHERE email LIKE 'a%') d",
+        ],
+        ids=["derived_having", "cte_having", "cte_group_by", "derived_where"],
+    )
+    def test_rejects_a_nested_alias_named_like_a_column_the_cache_does_not_know(self, sql):
+        """PostgreSQL reads ``customers.email`` here: WHERE, GROUP BY and HAVING do not see output aliases."""
+        found = _find_violations(sql, table_columns=_STALE_COLUMNS)
+
+        assert found.denied == ["customers.email"]
+
+    @pytest.mark.parametrize("table_columns", [None, _STALE_COLUMNS], ids=["fresh", "stale"])
+    @pytest.mark.parametrize("name", ["email", "ssn"])
+    def test_a_derived_table_does_not_see_the_sources_beside_it(self, name, table_columns):
+        """``a`` cannot see ``b``, so the database looks the name up in the outer ``customers``."""
+        sql = (
+            f"SELECT (SELECT 1 FROM (SELECT 1 FROM products HAVING {name} LIKE 'a%') a, "
+            f"(SELECT 1 AS {name}) b) FROM customers"
+        )
+        overrides = {"table_columns": table_columns} if table_columns else {}
+
+        assert _find_violations(sql, **overrides).denied == [f"customers.{name}"]
+
+    @pytest.mark.parametrize("table_columns", [None, _STALE_COLUMNS], ids=["fresh", "stale"])
+    @pytest.mark.parametrize("name", ["email", "ssn"])
+    def test_a_lateral_subquery_is_not_its_own_source(self, name, table_columns):
+        """HAVING does not see the alias, so the database reads the outer ``customers`` column."""
+        sql = (
+            "SELECT id FROM customers WHERE EXISTS (SELECT 1 FROM products p, "
+            f"LATERAL (SELECT count(*) AS {name} FROM products HAVING {name} > 0) l)"
+        )
+        overrides = {"table_columns": table_columns} if table_columns else {}
+
+        assert _find_violations(sql, **overrides).denied == [f"customers.{name}"]
+
+    def test_a_query_cannot_qualify_a_name_with_its_own_alias(self):
+        sql = "SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS n FROM products GROUP BY l.n) l"
+
+        assert _find_violations(sql).denied == ["l.n"]
+
+    @pytest.mark.parametrize("dialect", _MATRIX_DIALECTS, ids=str)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT email, count(*) FROM customers GROUP BY 1 ORDER BY 2",
+            "SELECT count(*), max(email) FROM customers GROUP BY region ORDER BY count(*)",
+        ],
+        ids=["position", "repeated_expression"],
+    )
+    def test_a_refusal_never_names_a_column_qualification_made_up(self, sql, dialect):
+        assert _find_violations(sql, dialect=dialect) == (["customers.email"], [], [], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "entry"),
+        [
+            # Without the alias the name is checked on customers too, whatever orders has.
+            (
+                "SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id",
+                "customers.amount",
+            ),
+            ("SELECT x FROM customers c, (SELECT id AS x FROM orders) d", "customers.x"),
+            ("SELECT 1 FROM customers c, LATERAL unnest(ARRAY[email]) u", "customers.email"),
+            ("SELECT 1 FROM customers c, LATERAL unnest(ARRAY[ssn]) u", "customers.ssn"),
+        ],
+        ids=["unrestricted_column", "derived_output", "table_function_email", "table_function_missing"],
+    )
+    def test_rejects_a_bare_name_a_restricted_table_beside_it_does_not_allow(self, sql, entry):
+        assert _find_violations(sql).denied == [entry]
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT o.amount FROM customers c JOIN orders o ON o.customer_id = c.id",
+            "SELECT d.x FROM customers c, (SELECT id AS x FROM orders) d",
+            "SELECT c.id FROM customers c, LATERAL (SELECT max(o.amount) AS m FROM orders o) l ORDER BY l.m",
+        ],
+        ids=["qualified_unrestricted_column", "qualified_derived_output", "lateral_output"],
+    )
+    def test_accepts_a_qualified_name_beside_a_restricted_table(self, sql):
+        assert _find_violations(sql) == ([], [], [], [])
+
     def test_does_not_modify_the_statement(self):
         statement = parse_sql("SELECT c.id FROM customers c WHERE c.name = 'a'", dialect="postgres")[0]
         before = statement.sql()
@@ -1248,6 +1357,131 @@ class TestFindColumnViolations:
         )
 
         assert statement.sql() == before
+
+
+# Dialects whose own SQL has the clause; elsewhere sqlglot rewrites it or cannot parse it.
+_QUALIFY_DIALECTS = frozenset({None, "duckdb", "snowflake", "bigquery", "redshift", "databricks"})
+_DISTINCT_ON_DIALECTS = frozenset({"postgres", None, "duckdb"})
+_LATERAL_DIALECTS = frozenset(
+    {"postgres", None, "mysql", "duckdb", "snowflake", "trino", "oracle", "databricks"}
+)
+_ORDER_BY_OUTPUT_NAME_DIALECTS = frozenset({"postgres", "mysql", "sqlite", "duckdb"})
+
+# Each query reaches the restricted ``customers`` and refers to ``{c}`` where a database may read it as
+# a column of ``customers`` (or of the outer ``customers``), not as the output column named ``{c}``.
+_NAME_REFERENCES = {
+    "where": "SELECT id AS {c} FROM customers WHERE {c} > 0",
+    "group_by": "SELECT region AS {c} FROM customers GROUP BY {c}",
+    "having": "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
+    "qualify": "SELECT id AS {c} FROM customers QUALIFY {c} > 0",
+    "order_by_expression": "SELECT id AS {c} FROM customers ORDER BY {c} + 0",
+    "order_by_bare": "SELECT id AS {c} FROM customers ORDER BY {c}",
+    "distinct_on": "SELECT DISTINCT ON ({c}) id AS {c} FROM customers",
+    "window_partition": "SELECT max(id) OVER (PARTITION BY {c}) AS {c} FROM customers",
+    "window_order": "SELECT max(id) OVER (ORDER BY {c}) AS {c} FROM customers",
+    "join_on": "SELECT c.id AS {c} FROM customers c JOIN products q ON q.id = {c}",
+    "select_expression": "SELECT id AS {c}, {c} + 1 AS n FROM customers",
+    "correlated_where": "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q WHERE q.id = {c})",
+    "correlated_having": (
+        "SELECT id AS {c} FROM customers WHERE EXISTS (SELECT 1 FROM products q GROUP BY q.id HAVING max({c}) > 0)"
+    ),
+    "inner_alias_where": "SELECT id FROM customers WHERE EXISTS (SELECT q.id AS {c} FROM products q WHERE {c} > 0)",
+    "inner_alias_having": "SELECT id FROM customers WHERE EXISTS (SELECT count(*) AS {c} FROM products HAVING {c} > 0)",
+    "beside_derived_output": "SELECT c.id FROM customers c, (SELECT 1 AS {c}) s WHERE {c} > 0",
+}
+# Reads only allowed columns; the ORDER BY or GROUP BY item names a projection by position or repeats it.
+_PROJECTION_REFERENCES = {
+    "group_by_position": "SELECT region FROM customers GROUP BY 1",
+    "order_by_position": "SELECT count(*) FROM customers GROUP BY region ORDER BY 1",
+    "order_by_repeated_expression": "SELECT count(*) FROM customers GROUP BY region ORDER BY count(*)",
+    "order_by_position_over_alias": "SELECT region, count(*) AS n FROM customers GROUP BY 1 ORDER BY 2",
+}
+_WRAPPERS = {
+    "derived": "SELECT count(*) FROM ({q}) d",
+    "cte": "WITH k AS ({q}) SELECT count(*) FROM k",
+    "lateral": "SELECT count(*) FROM products p, LATERAL ({q}) l",
+    "exists": "SELECT 1 FROM products p WHERE EXISTS ({q})",
+    "in": "SELECT 1 FROM products p WHERE p.id IN ({q})",
+    "scalar": "SELECT ({q}) FROM products p",
+    "union": "SELECT id FROM products UNION ALL ({q})",
+}
+# Top level, each wrapper alone, and each pair of different wrappers (the earlier one outside).
+_NESTINGS: list[tuple[str, ...]] = [
+    (),
+    *((name,) for name in _WRAPPERS),
+    *((outer, inner) for i, outer in enumerate(_WRAPPERS) for inner in list(_WRAPPERS)[i + 1 :]),
+]
+
+
+def _get_matrix_skip_reason(reference: str, nesting: tuple[str, ...], dialect: str | None) -> str | None:
+    """Say why a cell is left out, or return ``None`` for a cell that runs."""
+    if reference == "qualify" and dialect not in _QUALIFY_DIALECTS:
+        return "QUALIFY is not in this dialect"
+    if reference == "distinct_on" and dialect not in _DISTINCT_ON_DIALECTS:
+        return "DISTINCT ON is not in this dialect"
+    if "lateral" in nesting and dialect not in _LATERAL_DIALECTS:
+        return "no LATERAL subquery in this dialect"
+    if ("in" in nesting or "scalar" in nesting) and reference in (
+        "select_expression",
+        "order_by_position_over_alias",
+    ):
+        return "an IN or scalar subquery returns one column"
+    return None
+
+
+def _build_matrix(references: dict[str, str]) -> list:
+    params = []
+    for reference, template in references.items():
+        for nesting in _NESTINGS:
+            sql = template
+            for wrapper in reversed(nesting):
+                sql = _WRAPPERS[wrapper].format(q=sql)
+            for dialect in _MATRIX_DIALECTS:
+                reason = _get_matrix_skip_reason(reference, nesting, dialect)
+                params.append(
+                    pytest.param(
+                        reference,
+                        sql,
+                        dialect,
+                        id=f"{reference}-{'+'.join(nesting) or 'top'}-{dialect}",
+                        marks=[pytest.mark.skip(reason=reason)] if reason else [],
+                    )
+                )
+    return params
+
+
+def _normalize_name(found, name: str) -> tuple[list[str], ...]:
+    return tuple([re.sub(rf"\b{name}\b", "<name>", entry) for entry in entries] for entries in found)
+
+
+class TestColumnReadMatrix:
+    """
+    Every combination of where a name is referenced, how its query is nested and the dialect.
+
+    ``email`` is a denied column of ``customers`` and ``ssn`` is no column of any table, so a check that
+    answers differently for the two tells whether the restricted table has a column of that name.
+    """
+
+    @pytest.mark.parametrize(("reference", "sql", "dialect"), _build_matrix(_NAME_REFERENCES))
+    def test_a_denied_a_missing_and_an_uncached_name_get_the_same_answer(self, reference, sql, dialect):
+        """
+        The stale run has ``customers.email`` in the database but not in the cached column list.
+
+        Only a bare ``ORDER BY`` name on a dialect that reads it as the output column passes; every
+        other cell is refused, so the database never reads ``customers.email`` either way.
+        """
+        denied = _find_violations(sql.format(c="email"), dialect=dialect)
+        missing = _find_violations(sql.format(c="ssn"), dialect=dialect)
+        stale = _find_violations(sql.format(c="email"), dialect=dialect, table_columns=_STALE_COLUMNS)
+
+        accepted = reference == "order_by_bare" and dialect in _ORDER_BY_OUTPUT_NAME_DIALECTS
+        assert (missing == ([], [], [], [])) is accepted, missing
+        assert _normalize_name(denied, "email") == _normalize_name(missing, "ssn")
+        assert _normalize_name(stale, "email") == _normalize_name(missing, "ssn")
+
+    @pytest.mark.parametrize(("reference", "sql", "dialect"), _build_matrix(_PROJECTION_REFERENCES))
+    def test_a_projection_named_by_position_or_repeated_passes(self, reference, sql, dialect):
+        assert _find_violations(sql, dialect=dialect) == ([], [], [], [])
 
 
 # sqlglot has no upper bound in pyproject.toml, so an upstream rename or split of an exp class

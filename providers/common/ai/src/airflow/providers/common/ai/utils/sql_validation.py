@@ -32,7 +32,7 @@ from sqlglot import exp
 from sqlglot.dialects import Dialects
 from sqlglot.errors import ErrorLevel, SqlglotError
 from sqlglot.optimizer.qualify import qualify
-from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 from sqlglot.schema import MappingSchema
 
 # Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
@@ -423,20 +423,33 @@ _TableKey = tuple[str | None, str | None, str]
 # table in its schema mapping at the same depth. The qualified SQL never leaves this module.
 _DEFAULT_SCHEMA_PLACEHOLDER = "__airflow_default_schema__"
 
+# Key in ``Expression.meta`` under which every column the statement was written with carries a
+# ``_WrittenColumn``, set before qualification. A column without it was added by qualification;
+# a copy qualification makes (``GROUP BY 1`` becomes the projection) keeps the original's.
+_WRITTEN_COLUMN = "airflow_written_column"
+
+
+class _WrittenColumn(NamedTuple):
+    """How a column was written, before qualification rewrote it."""
+
+    qualified: bool
+    in_projection: bool
+
 
 class ColumnScan(NamedTuple):
     """Result of :func:`find_column_violations`."""
 
     #: ``table.column`` for every column read of a restricted table that is not allowed, or
-    #: not found on it. Sorted and unique.
+    #: not found on it, and a bare name that resolves to nothing with no restricted table to
+    #: name. Sorted and unique.
     denied: list[str]
-    #: Bare column names that match no source, or more than one, so no table can be named.
+    #: Bare column names that more than one allowed source has, so no table can be named.
     ambiguous: list[str]
     #: Constructs whose column reads cannot be traced (``SELECT *`` on a restricted table, a
     #: quoted column identifier, a statement that is not a query).
     unverifiable: list[str]
-    #: Names in ``denied`` or ``ambiguous`` that are an output alias of their SELECT, read as a
-    #: column outside a bare ORDER BY. Whether the name is a column of any table plays no part.
+    #: Names in ``denied`` or ``ambiguous`` that are an output alias of their SELECT, written
+    #: outside its select list. Whether the name is a column of any table plays no part.
     output_aliases: list[str]
 
 
@@ -484,13 +497,35 @@ def _has_quoted_column_identifier(statement: exp.Expr) -> bool:
 
 
 def _find_source(scope: Scope, name: str) -> exp.Table | Scope | None:
-    """Resolve a table alias in ``scope``, then in the enclosing scopes (a correlated subquery)."""
+    """
+    Resolve a table alias in ``scope``, then in the enclosing scopes (a correlated subquery).
+
+    A query is never its own source, nor a source of a query nested in it, so an alias that names
+    ``scope`` or one of the scopes around it resolves to nothing.
+    """
+    chain = _list_enclosing_scopes(scope)
+    for current in chain:
+        source = current.sources.get(name)
+        if source is not None and not any(source is outer for outer in chain):
+            return source
+    return None
+
+
+def _list_sources(scope: Scope) -> list[exp.Table | Scope]:
+    """Return what the ``FROM`` of ``scope`` reads; for a LATERAL scope, the items before it."""
+    if isinstance(scope.expression, exp.Select):
+        return [source for _, source in scope.selected_sources.values()]
+    return list(scope.sources.values())
+
+
+def _list_enclosing_scopes(scope: Scope) -> list[Scope]:
+    """Return ``scope`` followed by every scope that contains it, innermost first."""
+    chain: list[Scope] = []
     current: Scope | None = scope
     while current is not None:
-        if name in current.sources:
-            return current.sources[name]
+        chain.append(current)
         current = current.parent
-    return None
+    return chain
 
 
 def _find_enclosing_scope(node: exp.Expr, scope_by_node: Mapping[int, Scope]) -> Scope | None:
@@ -584,36 +619,19 @@ class _ColumnReadFinder:
     def _is_restricted(self, source: exp.Table | Scope) -> bool:
         return isinstance(source, exp.Table) and _get_qualified_key(source) in self._column_policy
 
-    def check_table_column(self, table: exp.Table, column: str) -> bool:
-        """Record a read of ``column`` on ``table`` that is not allowed or not found; return whether it was."""
+    def check_table_column(self, table: exp.Table, column: str) -> None:
+        """Record a read of ``column`` on ``table`` that is not allowed or not found."""
         key = _get_qualified_key(table)
         name = column.casefold()
         if key in self._column_policy and (
             name not in self._column_policy[key] or name not in self._mapped_names[key]
         ):
             self.denied.add(f"{table.name.casefold()}.{name}")
-            return True
-        return False
 
     def _has_column(self, source: exp.Table | Scope, name: str) -> bool:
         if isinstance(source, exp.Table):
             return name in self._mapped_names.get(_get_qualified_key(source), ())
         return name in _get_output_names(source)
-
-    def check_resolved_columns(self, scopes: Sequence[Scope]) -> set[int]:
-        """Check every column qualified with a table alias; return the ``id`` of each one it settled."""
-        settled: set[int] = set()
-        for scope in scopes:
-            for column in scope.columns:
-                if isinstance(column.this, exp.Star) or not column.table:
-                    continue
-                source = _find_source(scope, column.table)
-                if source is None:
-                    continue
-                settled.add(id(column))
-                if isinstance(source, exp.Table):
-                    self.check_table_column(source, column.name)
-        return settled
 
     def check_whole_row_references(self, qualified: exp.Expr) -> None:
         """Refuse a bare table alias (``SELECT c FROM t c``, ``row_to_json(c)``), which is the whole row."""
@@ -623,99 +641,112 @@ class _ColumnReadFinder:
             if isinstance(source, exp.Table) and self._is_restricted(source):
                 self.unverifiable.add(f"a whole-row reference to {source.name}")
 
-    def check_unsettled_columns(self, qualified: exp.Expr, settled: set[int]) -> None:
+    def check_columns(self, qualified: exp.Expr) -> None:
         """
-        Resolve what ``check_resolved_columns`` left.
+        Check every column of ``qualified``, a statement whose columns were marked before qualification.
 
-        ``Scope.columns`` leaves out an unqualified column under HAVING or QUALIFY, and
-        qualification leaves an ambiguous or unknown one unqualified.
+        A column written with a table alias is checked on that table. A column written bare is
+        resolved here, never by the table qualification gave it: qualification also binds a name to
+        an output alias of its own query (``l.ssn`` inside ``LATERAL (...) l``), which is not what
+        the database reads. A bare column that qualification added names a projection (an ORDER BY
+        position, or an item repeating a projection), and the projection itself is checked.
         """
         for column in qualified.find_all(exp.Column):
-            if isinstance(column.this, exp.Star) or id(column) in settled:
+            if isinstance(column.this, exp.Star):
                 continue
             name = column.name.casefold()
             scope = _find_enclosing_scope(column, self._scope_by_node)
-            if column.table or scope is None:
-                self.denied.add(f"{column.table.casefold()}.{name}" if column.table else name)
-            elif isinstance(scope.expression, exp.Select):
-                self.resolve_bare_column(column, name, scope)
+            written: _WrittenColumn | None = column.meta.get(_WRITTEN_COLUMN)
+            if scope is None:
+                self.denied.add(name)
+            elif column.table and (written is None or written.qualified):
+                source = _find_source(scope, column.table)
+                if isinstance(source, exp.Table):
+                    self.check_table_column(source, column.name)
+                elif source is None:
+                    self.denied.add(f"{column.table.casefold()}.{name}")
+            elif not self._names_output_column(column, name, scope, added=written is None):
+                self._resolve_bare_column(name, scope)
 
-    def resolve_bare_column(self, column: exp.Column, name: str, scope: Scope) -> None:
-        """
-        Resolve an unqualified column the way the database does: the innermost query that has it.
-
-        A subquery sees its own sources first and then those of every enclosing query, so a
-        correlated ``HAVING email`` over an unrelated table still reads the outer
-        ``customers.email``. A name that no query has, or that is only an output alias of the
-        select, is reported whenever a restricted table is in scope: a database may read the
-        name as a column the cached column list does not know, and whether an alias were
-        accepted would show whether the restricted table has a column of that name. The one
-        exception is a bare name in ORDER BY on a dialect known to read it as the output column.
-        """
-        select = scope.expression
-        output_names = _get_output_names(scope)
-        is_alias = name in output_names and not _is_projection(column, select)
+    def _names_output_column(self, column: exp.Column, name: str, scope: Scope, *, added: bool) -> bool:
+        """Report whether a bare ``column`` can only be an output column of its own query."""
+        query = scope.expression
+        if name not in _get_output_names(scope):
+            return False
+        if added or isinstance(query, exp.SetOperation):
+            return True
         ordered = column.parent
-        if (
+        return (
             self._orders_by_output_name
             and isinstance(ordered, exp.Ordered)
             and isinstance(ordered.parent, exp.Order)
-            and ordered.parent.parent is select
-            and name in output_names
-        ):
-            return
-        self._report_unresolved_column(name, scope, is_alias=is_alias)
+            and ordered.parent.parent is query
+        )
 
-    def _report_unresolved_column(self, name: str, scope: Scope, *, is_alias: bool) -> None:
-        """Record what a bare ``name`` reads when it is denied, ambiguous or unknown."""
-        restricted: list[exp.Table] = []
-        level: Scope | None = scope
-        while level is not None:
-            sources = [source for _, source in level.selected_sources.values()]
-            restricted.extend(s for s in sources if isinstance(s, exp.Table) and self._is_restricted(s))
-            matches = [source for source in sources if self._has_column(source, name)]
+    def _resolve_bare_column(self, name: str, scope: Scope) -> None:
+        """
+        Resolve a bare column name the way the database does, refusing whenever that is in doubt.
+
+        The name is looked up in the sources of its own query, then in those of each enclosing
+        query a correlated subquery or a LATERAL subquery can see. A source is a table, or a derived
+        table, CTE or LATERAL subquery whose output columns are matched; the query the name sits in
+        and the queries around it are never sources, so their output aliases resolve nothing.
+
+        At every level passed, including those a derived table or CTE cannot see, a restricted
+        table that does not allow the name refuses it, whether or not that table has the column:
+        the answer must not depend on columns the cached list may miss or the agent may not learn
+        of. A name that resolves to nothing is refused too.
+        """
+        chain = _list_enclosing_scopes(scope)
+        restricted_seen: list[exp.Table] = []
+        sees_level = True
+        for level in chain:
+            sources = [
+                source for source in _list_sources(level) if not any(source is outer for outer in chain)
+            ]
+            restricted = [
+                source for source in sources if isinstance(source, exp.Table) and self._is_restricted(source)
+            ]
+            restricted_seen.extend(restricted)
+            blocking = [
+                table for table in restricted if name not in self._column_policy[_get_qualified_key(table)]
+            ]
+            if blocking:
+                self.denied.update(f"{table.name.casefold()}.{name}" for table in blocking)
+                return
+            matches = [source for source in sources if self._has_column(source, name)] if sees_level else []
             if matches:
-                # A denied column is reported even when another table also has the name, so the
-                # answer does not depend on whether the name exists elsewhere.
-                visible = [
-                    source
-                    for source in matches
-                    if not (isinstance(source, exp.Table) and self.check_table_column(source, name))
-                ]
-                if len(visible) > 1 and len(visible) == len(matches):
+                if len(matches) > 1:
                     self.ambiguous.add(name)
                 return
-            level = level.parent
-        if is_alias and not restricted:
-            return
-        if restricted:
-            for table in restricted:
-                self.denied.add(f"{table.name.casefold()}.{name}")
-            return
-        sources = [source for _, source in scope.selected_sources.values()]
-        if len(sources) > 1:
-            self.ambiguous.add(name)
-        elif not (len(sources) == 1 and isinstance(sources[0], exp.Table)):
+            # Only a subquery in an expression, LATERAL included, sees the FROM of the query around it.
+            sees_level = level.scope_type == ScopeType.SUBQUERY
+        if restricted_seen:
+            self.denied.update(f"{table.name.casefold()}.{name}" for table in restricted_seen)
+        else:
             self.denied.add(name)
 
     def find_output_aliases(self, qualified: exp.Expr) -> set[str]:
         """
         Return the reported names that are also an output alias where they are used.
 
-        Decided by the name and its position alone, never by whether a table has such a column,
-        and over every column whichever way it was resolved, so that it cannot tell the two apart.
+        Decided by the name and where it was written alone, never by whether a table has such a
+        column, and over every column whichever way it was resolved, so that it cannot tell the two
+        apart. A projection that qualification copied into ``GROUP BY`` for a position does not count.
         """
         reported = {entry.rsplit(".", 1)[-1] for entry in (*self.denied, *self.ambiguous)}
         aliases: set[str] = set()
         for column in qualified.find_all(exp.Column):
             name = column.name.casefold()
             scope = _find_enclosing_scope(column, self._scope_by_node)
+            written: _WrittenColumn | None = column.meta.get(_WRITTEN_COLUMN)
             if (
                 name in reported
+                and written is not None
+                and not written.in_projection
                 and scope is not None
                 and isinstance(scope.expression, exp.Select)
                 and name in _get_output_names(scope)
-                and not _is_projection(column, scope.expression)
             ):
                 aliases.add(name)
         return aliases
@@ -748,16 +779,20 @@ def find_column_violations(
 
     A column is read whenever the result depends on it: in the select list, but also in
     ``WHERE``, ``JOIN``, ``GROUP BY``, a window, or a CTE body reached through an alias.
-    So each column is resolved to its table with sqlglot's qualification and scope
-    analysis, not by looking at the select list. Anything that cannot be resolved to a
-    table is reported, never allowed: this is a guardrail, so a doubt means refuse.
+    So each column is resolved to its table with sqlglot's scope analysis, not by looking at
+    the select list. Anything that cannot be resolved to a table is reported, never allowed:
+    this is a guardrail, so a doubt means refuse.
 
-    A column that is denied and one that does not exist on a restricted table are reported
-    the same way, and so is an output alias used where the database may read it as a column
-    (``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, a window, an ``ORDER BY`` expression)
-    in a query that has a restricted table in scope, so the result never tells whether the
-    restricted table has a column of a given name. Only a bare ``ORDER BY`` name passes, and
-    only on a dialect known to read it as the output column.
+    A bare name resolves only to a column of a table or to an output column of a derived
+    table, CTE or ``LATERAL`` subquery it reads from, never to an output alias of its own query
+    or of a query around it. Wherever the name is looked up, a restricted table that does not
+    allow it reports it, whether or not the table (or the cached column list) has such a
+    column. So a denied column, a column the restricted table lacks, and an output alias read
+    in any clause at any depth are reported the same way, and the result never tells whether
+    the restricted table has a column of a given name. A bare ``ORDER BY`` name passes only on
+    a dialect known to read it as the output column, and the ``ORDER BY`` of a set operation
+    only names result columns. An ``ORDER BY`` or ``GROUP BY`` position, or an item that
+    repeats a projection, is checked as that projection.
 
     :param statement: One parsed statement. It is not modified; the work runs on copies.
     :param column_policy: Allowed column names (case-folded) of each restricted table.
@@ -796,8 +831,15 @@ def find_column_violations(
 
     try:
         unverifiable.update(_find_star_reads(statement, column_policy, default_schema))
+        written = statement.copy()
+        for column in written.find_all(exp.Column):
+            select = column.find_ancestor(exp.Select)
+            column.meta[_WRITTEN_COLUMN] = _WrittenColumn(
+                qualified=bool(column.table),
+                in_projection=select is not None and _is_projection(column, select),
+            )
         qualified = qualify(
-            statement.copy(),
+            written,
             dialect=dialect,
             db=default_schema or _DEFAULT_SCHEMA_PLACEHOLDER,
             schema=MappingSchema(tree, dialect=dialect, normalize=True),
@@ -812,9 +854,8 @@ def find_column_violations(
         finder = _ColumnReadFinder(
             column_policy, mapped_names, {id(scope.expression): scope for scope in scopes}, dialect
         )
-        settled = finder.check_resolved_columns(scopes)
+        finder.check_columns(qualified)
         finder.check_whole_row_references(qualified)
-        finder.check_unsettled_columns(qualified, settled)
     except SqlglotError as e:
         raise SQLSafetyError(f"Query could not be checked against allowed_columns: {e}") from e
     unverifiable.update(finder.unverifiable)
