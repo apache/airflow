@@ -211,18 +211,20 @@ let lastDashboardRange: { createdAt: number; endDate: string; startDate: string 
 
 /** The Dashboard's initial range: the one created in the last few seconds (by its loader), else a new one. */
 export const getDashboardRange = () => {
-  if (
-    lastDashboardRange === undefined ||
-    Date.now() - lastDashboardRange.createdAt >= DASHBOARD_RANGE_REUSE_MS
-  ) {
-    const now = dayjs();
+  if (lastDashboardRange !== undefined) {
+    const rangeAge = Date.now() - lastDashboardRange.createdAt;
 
-    lastDashboardRange = {
-      createdAt: now.valueOf(),
-      endDate: now.toISOString(),
-      startDate: now.subtract(DASHBOARD_DEFAULT_HOURS, "hour").toISOString(),
-    };
+    if (rangeAge >= 0 && rangeAge < DASHBOARD_RANGE_REUSE_MS) {
+      return lastDashboardRange;
+    }
   }
+  const now = dayjs();
+
+  lastDashboardRange = {
+    createdAt: now.valueOf(),
+    endDate: now.toISOString(),
+    startDate: now.subtract(DASHBOARD_DEFAULT_HOURS, "hour").toISOString(),
+  };
 
   return lastDashboardRange;
 };

@@ -261,6 +261,14 @@ describe("route prefetch loaders", () => {
     await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(6))).toBeDefined());
   });
 
+  it("uses the default Grid limit when the URL limit is invalid", async () => {
+    createDagLoader(queryClient)(
+      args({ dagId: "my_dag" }, "http://localhost/dags/my_dag?limit=not-a-number"),
+    );
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+
   it.each([
     ["the URL filters the runs", "http://localhost/dags/my_dag?state=failed", "grid"],
     ["the Gantt view is shown", "http://localhost/dags/my_dag", "gantt"],
@@ -338,7 +346,7 @@ describe("Dashboard route prefetch", () => {
     expect(PluginService.getPlugins).toHaveBeenCalled();
   });
 
-  it("creates a new range once the last one is more than a few seconds old", () => {
+  it("reuses only a recent range when the clock moves forwards or backwards", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2099-01-01T10:00:00Z"));
     const first = getDashboardRange();
@@ -349,6 +357,10 @@ describe("Dashboard route prefetch", () => {
     vi.setSystemTime(new Date("2099-01-01T10:00:30Z"));
     expect(getDashboardRange().endDate).toBe("2099-01-01T10:00:30.000Z");
     expect(getDashboardRange().startDate).toBe("2098-12-31T10:00:30.000Z");
+
+    vi.setSystemTime(new Date("2099-01-01T09:00:00Z"));
+    expect(getDashboardRange().endDate).toBe("2099-01-01T09:00:00.000Z");
+    expect(getDashboardRange().startDate).toBe("2098-12-31T09:00:00.000Z");
   });
 
   it("skips the app root when the user's landing page is the Dags list, but not /home", () => {
