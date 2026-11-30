@@ -28,8 +28,8 @@ from typing import TYPE_CHECKING, Any
 
 import attrs
 
-from airflow.sdk import TriggerRule
 from airflow.sdk._shared.dagnode.node import TaskGroupMixin
+from airflow.sdk._shared.task_mapping.rules import check_trigger_rule
 from airflow.sdk.definitions._internal.node import DAGNode, validate_group_key
 from airflow.sdk.exceptions import (
     DuplicateTaskIdFound,
@@ -762,11 +762,7 @@ class MappedTaskGroup(TaskGroup):
 
     def __iter__(self):
         for child in self.children.values():
-            if getattr(child, "trigger_rule", None) == TriggerRule.ALWAYS:
-                raise ValueError(
-                    "Task-generated mapping within a mapped task group is not "
-                    "allowed with trigger rule 'always'"
-                )
+            check_trigger_rule(getattr(child, "trigger_rule", None), where="a mapped task group")
             yield from self._iter_child(child)
 
     def __exit__(self, exc_type, exc_val, exc_tb):

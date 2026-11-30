@@ -177,6 +177,7 @@ apache-airflow-shared-secrets-backend = false
 apache-airflow-shared-secrets-masker = false
 apache-airflow-shared-serialization = false
 apache-airflow-shared-state = false
+apache-airflow-shared-task-mapping = false
 apache-airflow-shared-template-rendering = false
 apache-airflow-shared-timezones = false
 apache-airflow-task-sdk = false
@@ -327,6 +328,7 @@ members = [
     "apache-airflow-shared-secrets-masker",
     "apache-airflow-shared-serialization",
     "apache-airflow-shared-state",
+    "apache-airflow-shared-task-mapping",
     "apache-airflow-shared-template-rendering",
     "apache-airflow-shared-timezones",
     "apache-airflow-task-sdk",
@@ -1779,6 +1781,7 @@ ci-image = [
     { name = "apache-airflow-shared-secrets-masker" },
     { name = "apache-airflow-shared-serialization" },
     { name = "apache-airflow-shared-state" },
+    { name = "apache-airflow-shared-task-mapping" },
     { name = "apache-airflow-shared-template-rendering" },
     { name = "apache-airflow-shared-timezones" },
     { name = "apache-airflow-task-sdk", extra = ["all"] },
@@ -1808,6 +1811,7 @@ dev = [
     { name = "apache-airflow-shared-secrets-masker" },
     { name = "apache-airflow-shared-serialization" },
     { name = "apache-airflow-shared-state" },
+    { name = "apache-airflow-shared-task-mapping" },
     { name = "apache-airflow-shared-template-rendering" },
     { name = "apache-airflow-shared-timezones" },
     { name = "apache-airflow-task-sdk", extra = ["all"] },
@@ -2102,6 +2106,7 @@ ci-image = [
     { name = "apache-airflow-shared-secrets-masker", editable = "shared/secrets_masker" },
     { name = "apache-airflow-shared-serialization", editable = "shared/serialization" },
     { name = "apache-airflow-shared-state", editable = "shared/state" },
+    { name = "apache-airflow-shared-task-mapping", editable = "shared/task_mapping" },
     { name = "apache-airflow-shared-template-rendering", editable = "shared/template_rendering" },
     { name = "apache-airflow-shared-timezones", editable = "shared/timezones" },
     { name = "apache-airflow-task-sdk", extras = ["all"], editable = "task-sdk" },
@@ -2131,6 +2136,7 @@ dev = [
     { name = "apache-airflow-shared-secrets-masker", editable = "shared/secrets_masker" },
     { name = "apache-airflow-shared-serialization", editable = "shared/serialization" },
     { name = "apache-airflow-shared-state", editable = "shared/state" },
+    { name = "apache-airflow-shared-task-mapping", editable = "shared/task_mapping" },
     { name = "apache-airflow-shared-template-rendering", editable = "shared/template_rendering" },
     { name = "apache-airflow-shared-timezones", editable = "shared/timezones" },
     { name = "apache-airflow-task-sdk", extras = ["all"], editable = "task-sdk" },
@@ -9780,6 +9786,25 @@ mypy = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.11.0" }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "apache-airflow-devel-common", editable = "devel-common" }]
+mypy = [{ name = "apache-airflow-devel-common", extras = ["mypy"], editable = "devel-common" }]
+
+[[package]]
+name = "apache-airflow-shared-task-mapping"
+version = "0.0"
+source = { editable = "shared/task_mapping" }
+
+[package.dev-dependencies]
+dev = [
+    { name = "apache-airflow-devel-common" },
+]
+mypy = [
+    { name = "apache-airflow-devel-common", extra = ["mypy"] },
+]
+
+[package.metadata]
 
 [package.metadata.requires-dev]
 dev = [{ name = "apache-airflow-devel-common", editable = "devel-common" }]

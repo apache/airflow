@@ -21,14 +21,24 @@ import contextlib
 import copy
 import warnings
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
 
 import attrs
 import methodtools
 from lazy_object_proxy import Proxy
 
+from airflow.sdk._shared.task_mapping.nodes import (
+    Concat,
+    Map,
+    NestedRefs,
+    Node,
+    Ref,
+    Value,
+    XComRef,
+    Zip,
+)
+from airflow.sdk._shared.task_mapping.rules import check_return_value_keys, prevent_duplicates
 from airflow.sdk.api.datamodels._generated import DagAttributeTypes
-from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.abstractoperator import (
     DEFAULT_EXECUTOR,
     DEFAULT_IGNORE_FIRST_DEPENDS_ON_PAST,
@@ -115,21 +125,31 @@ def _is_container(obj: Any) -> bool:
     return hasattr(obj, "__iter__") and not isinstance(obj, str)
 
 
-def ensure_xcomarg_return_value(arg: Any) -> None:
-    from airflow.sdk.definitions.xcom_arg import XComArg
+def build_mapping_node(value: Any) -> Node:
+    """Describe *value*, an argument of a mapped task, for the shared mapped task rules."""
+    from airflow.sdk.definitions.xcom_arg import ConcatXComArg, MapXComArg, PlainXComArg, XComArg
 
-    if isinstance(arg, XComArg):
-        for operator, key in arg.iter_references():
-            if key != BaseXCom.XCOM_RETURN_KEY:
-                raise ValueError(f"cannot map over XCom with custom key {key!r} from {operator}")
-    elif not _is_container(arg):
-        return
-    elif isinstance(arg, Mapping):
-        for v in arg.values():
-            ensure_xcomarg_return_value(v)
-    elif isinstance(arg, Iterable):
-        for v in arg:
-            ensure_xcomarg_return_value(v)
+    def find_refs(value: Any) -> Node | None:
+        if isinstance(value, XComArg):
+            if isinstance(value, PlainXComArg):
+                return XComRef(value.operator.task_id, value.key, producer=str(value.operator))
+            if isinstance(value, MapXComArg):
+                return Map(cast("Ref", find_refs(value.arg)))
+            args = tuple(cast("Ref", find_refs(arg)) for arg in value.args)  # type: ignore[attr-defined]
+            return Concat(args) if isinstance(value, ConcatXComArg) else Zip(args)
+        if not _is_container(value):
+            return None
+        refs = []
+        for item in value.values() if isinstance(value, Mapping) else value:
+            if (ref := find_refs(item)) is not None:
+                refs.append(ref)
+        return NestedRefs(tuple(refs)) if refs else None
+
+    return find_refs(value) or Value(value)
+
+
+def ensure_xcomarg_return_value(arg: Any) -> None:
+    check_return_value_keys(build_mapping_node(arg))
 
 
 def is_mappable_value(value: Any) -> TypeGuard[Collection]:
@@ -146,21 +166,6 @@ def is_mappable_value(value: Any) -> TypeGuard[Collection]:
     if isinstance(value, (bytearray, bytes, str)):
         return False
     return True
-
-
-def prevent_duplicates(kwargs1: dict[str, Any], kwargs2: Mapping[str, Any], *, fail_reason: str) -> None:
-    """
-    Ensure *kwargs1* and *kwargs2* do not contain common keys.
-
-    :raises TypeError: If common keys are found.
-    """
-    duplicated_keys = set(kwargs1).intersection(kwargs2)
-    if not duplicated_keys:
-        return
-    if len(duplicated_keys) == 1:
-        raise TypeError(f"{fail_reason} argument: {duplicated_keys.pop()}")
-    duplicated_keys_display = ", ".join(sorted(duplicated_keys))
-    raise TypeError(f"{fail_reason} arguments: {duplicated_keys_display}")
 
 
 @attrs.define(kw_only=True, repr=False)
