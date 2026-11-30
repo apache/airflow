@@ -476,7 +476,7 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH)
         if self.tty == "enabled":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH)
-        integrations = self.get_selected_integrations()
+        integrations = self._get_selected_integrations()
         if integrations is None:
             if "all-testable" in self.integration:
                 console_print(
@@ -920,7 +920,7 @@ services:
                 "\n".join([f"{k}=${{{k}}}" for k in sorted(env.keys())])
             )
 
-    def get_selected_integrations(self) -> list[str] | None:
+    def _get_selected_integrations(self) -> list[str] | None:
         """
         Expand ``all`` and ``all-testable`` into the integrations of the test group.
 
@@ -945,7 +945,7 @@ services:
             self.providers_constraints_reference = self.default_constraints_branch
 
         uses_keycloak = self.auth_manager == KEYCLOAK_AUTH_MANAGER or KEYCLOAK_INTEGRATION in (
-            self.get_selected_integrations() or []
+            self._get_selected_integrations() or []
         )
         if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
             console_print(

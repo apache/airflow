@@ -32,7 +32,8 @@ Run ``breeze start-airflow --backend postgres --auth-manager KeycloakAuthManager
 separate container, creates an ``airflow`` realm and client in it, and configures Airflow to use the Keycloak auth
 manager with them. The Keycloak admin console is available at http://localhost:48080/.
 
-Breeze does not create the Airflow permissions or any user. Run ``airflow keycloak-auth-manager create-all`` inside
-Breeze to create the permissions, see :doc:`/auth-manager/manage/permissions`, then create a user in the realm.
+Breeze does not create the Airflow permissions or any user. Run
+``airflow keycloak-auth-manager create-all --username admin --password admin`` inside Breeze to create the
+permissions, see :doc:`/auth-manager/manage/permissions`, then create a user in the realm.
 See the `Breeze Keycloak guide <https://github.com/apache/airflow/blob/main/contributing-docs/21_keycloak_client_settings.rst>`__
 for details.
