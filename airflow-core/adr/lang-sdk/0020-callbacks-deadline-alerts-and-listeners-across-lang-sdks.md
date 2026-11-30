@@ -303,7 +303,8 @@ The first flow shows every `execute_callback` run. The others are examples, one 
 fields each message carries. Together they use every model in the Schemas section.
 
 A callback through `execute_callback`: an interrupted task, Dag success or failure, a deadline
-alert with an SDK function, or an email.
+alert with an SDK function, or an email. Client calls that the hosting supervisor serves work, and
+task-scoped calls are rejected.
 
 ```mermaid
 sequenceDiagram
@@ -337,7 +338,6 @@ sequenceDiagram
             end
         end
     end
-    Note over RT,SV: Client calls the hosting supervisor serves work. Task-scoped calls are rejected.
     RT->>SV: exit 0, or non-zero when a callback raised or the Dag, task or alert is missing
     SV-->>CO: the callback state from the exit code, recorded with routing on
 ```
