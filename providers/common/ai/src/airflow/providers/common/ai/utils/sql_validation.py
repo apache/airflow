@@ -853,6 +853,39 @@ def has_bare_column_beside_other_sources(statement: exp.Expr, names: Collection[
     return False
 
 
+def find_qualifiers_read_as_columns(statement: exp.Expr, names: Collection[str]) -> list[str]:
+    """
+    Return the leftmost qualifiers in ``names`` that name no table or subquery where they are used.
+
+    Such a qualifier is checked as a column of that name (``l.n`` inside ``LATERAL (...) l``,
+    ``address.city``), so a refusal names it as one. Found from how the query is written alone,
+    case-folded and sorted.
+    """
+    found = set()
+    for column in statement.find_all(exp.Column):
+        qualifier = column.parts[0].name.casefold()
+        if column.table and qualifier in names and not _names_a_source_around(column, qualifier):
+            found.add(qualifier)
+    return sorted(found)
+
+
+def _names_a_source_around(column: exp.Column, name: str) -> bool:
+    """Report whether ``name`` is a table, subquery or CTE read by a query around ``column``, not its own."""
+    ancestors = _list_ancestors(column)
+    for query in (node for node in ancestors if isinstance(node, exp.Select)):
+        from_ = query.args.get("from_")
+        items = [from_.this] if from_ is not None else []
+        items.extend(join.this for join in query.args.get("joins") or [])
+        with_ = query.args.get("with_")
+        items.extend(with_.expressions if with_ is not None else [])
+        if any(
+            item.alias_or_name.casefold() == name and not any(item is ancestor for ancestor in ancestors)
+            for item in items
+        ):
+            return True
+    return False
+
+
 def _describe_statement(statement: exp.Expr, where: str) -> str:
     """Name a statement type for a message, with the article that fits it."""
     name = type(statement).__name__
