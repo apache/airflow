@@ -29,6 +29,7 @@ from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 from sqlalchemy import and_, false, or_, select
 from sqlalchemy.orm import Session
+from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import (
@@ -187,7 +188,13 @@ def collect_request_tokens(
     candidates: list[str | None] = []
     if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
         candidates.append(bearer_credentials.credentials)
-    candidates.append(request.cookies.get(COOKIE_NAME_JWT_TOKEN))
+    # A browser holding ``_token`` cookies for several paths sends them all, and
+    # ``request.cookies`` keeps only the last one.
+    for header in request.headers.getlist("cookie"):
+        for chunk in header.split(";"):
+            candidates.extend(
+                value for name, value in cookie_parser(chunk).items() if name == COOKIE_NAME_JWT_TOKEN
+            )
 
     tokens: list[str] = []
     for candidate in candidates:

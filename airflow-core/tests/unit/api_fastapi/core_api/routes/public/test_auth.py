@@ -330,6 +330,25 @@ class TestLogoutTokenRevocation:
         assert RevokedToken.is_revoked("test-jti-both-bearer") is True
         assert RevokedToken.is_revoked("test-jti-both-cookie") is True
 
+    def test_logout_revokes_every_token_cookie(self, logout_client):
+        """A browser holding ``_token`` cookies for several paths sends them all; each is revoked."""
+        auth_manager = logout_client.app.state.auth_manager
+        root_token = self._mint(auth_manager, "test-jti-root-path")
+        subpath_token = self._mint(auth_manager, "test-jti-subpath")
+
+        with patch.object(auth_manager, "get_url_logout", return_value=None):
+            response = logout_client.get(
+                "/auth/logout",
+                headers={
+                    "Cookie": f"{COOKIE_NAME_JWT_TOKEN}={subpath_token}; {COOKIE_NAME_JWT_TOKEN}={root_token}"
+                },
+                follow_redirects=False,
+            )
+
+        assert response.status_code == 307
+        assert RevokedToken.is_revoked("test-jti-root-path") is True
+        assert RevokedToken.is_revoked("test-jti-subpath") is True
+
     def test_logout_revokes_both_even_when_a_trusted_user_is_cached(self, logout_app):
         """The trusted-middleware shortcut must not change what logout revokes.
 
