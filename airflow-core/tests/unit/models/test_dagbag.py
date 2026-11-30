@@ -36,7 +36,7 @@ from airflow.models.dagrun import DagRun
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
-from airflow.serialization.serialized_objects import LazyDeserializedDAG, SerializedDAG
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG, SerializedDAG
 from airflow.utils.session import create_session
 
 from tests_common.test_utils import db
@@ -599,31 +599,66 @@ class TestBatchSerializedDagResolver:
         get_serialized_dag_model.assert_called_once_with(version_id=latest_version, session=session)
         deserialize_dag.assert_called_once_with()
 
-    def test_falls_back_to_ti_version(self, mocker):
-        """A run resolving to a version with no serialized Dag falls back to the TI's own version."""
-        run_version = uuid.uuid4()
-        ti_version = uuid.uuid4()
+    def test_isolates_pinned_versions_of_the_same_dag(self, mocker):
+        first_version, second_version = uuid.uuid4(), uuid.uuid4()
+        with DAG("test_dag", schedule=None) as dag:
+            task = EmptyOperator(task_id="task")
+        first_model = SerializedDagModel(LazyDeserializedDAG.from_dag(dag))
+        task.start_from_trigger = True
+        second_model = SerializedDagModel(LazyDeserializedDAG.from_dag(dag))
+        models = {first_version: first_model, second_version: second_model}
         dag_bag = DBDagBag()
-        serialized_dag_model = mocker.Mock(spec=SerializedDagModel)
         get_serialized_dag_model = mocker.patch.object(
             dag_bag,
             "get_serialized_dag_model",
             autospec=True,
-            side_effect=lambda version_id, session: (
-                serialized_dag_model if version_id == ti_version else None
-            ),
+            side_effect=lambda version_id, session: models.get(version_id),
+        )
+        deserialize = mocker.spy(DagSerialization, "from_dict")
+        resolver = BatchSerializedDagResolver(dag_bag)
+        session = mocker.Mock(spec=Session)
+        first_run = _make_dag_run_mock(mocker, bundle_version="v1", created_dag_version_id=first_version)
+        second_run = _make_dag_run_mock(mocker, bundle_version="v2", created_dag_version_id=second_version)
+
+        results = [
+            resolver.resolve(run, fallback_version_id=uuid.uuid4(), session=session)
+            for run in (first_run, second_run, first_run, second_run)
+        ]
+
+        (resolved_first_model, first_dag), (resolved_second_model, second_dag) = results[:2]
+        assert resolved_first_model is first_model
+        assert resolved_second_model is second_model
+        assert first_dag.get_task("task").start_from_trigger is False
+        assert second_dag.get_task("task").start_from_trigger is True
+        assert results[2:] == results[:2]
+        assert get_serialized_dag_model.call_args_list == [
+            mocker.call(version_id=first_version, session=session),
+            mocker.call(version_id=second_version, session=session),
+        ]
+        assert deserialize.call_args_list == [mocker.call(first_model.data), mocker.call(second_model.data)]
+
+    def test_memoizes_missing_run_version_and_resolves_each_ti_fallback(self, mocker):
+        run_version = uuid.uuid4()
+        ti_versions = [uuid.uuid4(), uuid.uuid4()]
+        models = {version: mocker.Mock(spec=SerializedDagModel) for version in ti_versions}
+        dag_bag = DBDagBag()
+        get_serialized_dag_model = mocker.patch.object(
+            dag_bag,
+            "get_serialized_dag_model",
+            autospec=True,
+            side_effect=lambda version_id, session: models.get(version_id),
         )
         resolver = BatchSerializedDagResolver(dag_bag)
-
         dag_run = _make_dag_run_mock(mocker, bundle_version="v1", created_dag_version_id=run_version)
-        resolved = resolver.resolve(
-            dag_run, fallback_version_id=ti_version, session=mocker.Mock(spec=Session)
-        )
+        session = mocker.Mock(spec=Session)
 
-        assert resolved == (serialized_dag_model, serialized_dag_model.dag)
+        for ti_version in ti_versions:
+            resolved = resolver.resolve(dag_run, fallback_version_id=ti_version, session=session)
+            assert resolved == (models[ti_version], models[ti_version].dag)
+
         assert [call.kwargs["version_id"] for call in get_serialized_dag_model.call_args_list] == [
             run_version,
-            ti_version,
+            *ti_versions,
         ]
 
     def test_looks_up_latest_version_once_per_dag(self, mocker):

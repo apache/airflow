@@ -136,7 +136,7 @@ from airflow.sdk.log import init_log_file as create_log_file
 from airflow.sdk.serde import serialize
 from airflow.sdk.types import RuntimeTaskInstanceProtocol
 from airflow.serialization.definitions.dag import SerializedDAG
-from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -1063,33 +1063,50 @@ def test_create_workload_resolves_serialized_dag_from_run(jobless_supervisor, mo
 
 
 def test_build_trigger_workloads_batches_serdag_resolution(session, supervisor_builder, dag_maker, mocker):
-    """
-    Hydrating many triggers of one run resolves the Dag version and loads the serialized Dag once
-    per batch, not once per trigger, and still builds every workload.
-    """
+    """Each batch loads the current serialized Dag once for all triggers of the run."""
     with dag_maker(serialized=True):
-        for i in range(3):
+        for i in range(6):
             EmptyOperator(task_id=f"task_{i}")
     run = dag_maker.create_dagrun()
     assert run.bundle_version is None  # unpinned: every trigger resolves through the latest version
 
-    trigger_ids = set()
+    trigger_ids = []
     for ti in run.task_instances:
         trigger_orm = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
         session.add(trigger_orm)
         session.flush()
         ti.trigger_id = trigger_orm.id
-        trigger_ids.add(trigger_orm.id)
+        trigger_ids.append(trigger_orm.id)
     session.commit()
 
     get_latest_version = mocker.spy(DagVersion, "get_latest_version")
     get_serialized_dag_model = mocker.spy(DBDagBag, "get_serialized_dag_model")
+    supervisor = supervisor_builder()
+    first_batch_ids = set(trigger_ids[:3])
+    second_batch_ids = set(trigger_ids[3:])
 
-    built = supervisor_builder().build_trigger_workloads(trigger_ids)
+    first_batch = supervisor.build_trigger_workloads(first_batch_ids)
 
-    assert {workload.id for workload in built} == trigger_ids
+    assert {workload.id for workload in first_batch} == first_batch_ids
+    assert all(workload.dag_data is None for workload in first_batch)
     assert get_latest_version.call_count == 1
     assert get_serialized_dag_model.call_count == 1
+
+    for task in dag_maker.dag.tasks:
+        task.start_from_trigger = True
+    updated_dag = LazyDeserializedDAG.from_dag(dag_maker.dag)
+    assert SerializedDagModel.write_dag(updated_dag, bundle_name=dag_maker.bundle_name, session=session)
+    session.commit()
+
+    second_batch = supervisor.build_trigger_workloads(second_batch_ids)
+
+    assert {workload.id for workload in second_batch} == second_batch_ids
+    assert get_latest_version.call_count == 2
+    assert get_serialized_dag_model.call_count == 2
+    for workload in second_batch:
+        assert workload.dag_data is not None
+        task = DagSerialization.from_dict(workload.dag_data).get_task(workload.ti.task_id)
+        assert task.start_from_trigger is True
 
 
 def test_load_triggers_survives_task_missing_from_resolved_dag_version(supervisor_builder, session, caplog):
