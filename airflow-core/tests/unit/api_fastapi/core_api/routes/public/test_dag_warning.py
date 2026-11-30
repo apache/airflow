@@ -166,15 +166,21 @@ class TestGetDagWarnings:
         assert warning["warning_type"] == "asset partition pending"
         assert warning["message"] == "First Dag is waiting for asset inputs"
 
+
 class TestGetDagWarningsOfMultiDagFile:
     FILE_LEVEL_MESSAGE = "Line 12, Col 4\nCode: BashOperator(task_id='colocated_task')"
 
     @pytest.fixture(autouse=True)
     def colocate_dags(self, session):
         """Put DAG1 and DAG2 in one file and DAG3 in a file of its own."""
-        session.get(DagModel, DAG1_ID).relative_fileloc = "multi_dag_file.py"
-        session.get(DagModel, DAG2_ID).relative_fileloc = "multi_dag_file.py"
-        session.get(DagModel, DAG3_ID).relative_fileloc = "single_dag_file.py"
+        for dag_id, relative_fileloc in (
+            (DAG1_ID, "multi_dag_file.py"),
+            (DAG2_ID, "multi_dag_file.py"),
+            (DAG3_ID, "single_dag_file.py"),
+        ):
+            dag_model = session.get(DagModel, dag_id)
+            dag_model.relative_fileloc = relative_fileloc
+            dag_model.is_stale = False
         session.commit()
 
     @pytest.mark.parametrize("warning_type", ["runtime varying value", "yaml:schema_violation"])
@@ -194,7 +200,10 @@ class TestGetDagWarningsOfMultiDagFile:
             ),
         ],
     )
-    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
     def test_file_level_message_is_redacted_unless_caller_can_read_all_dags_in_file(
         self,
         mock_get_authorized_dag_ids,
@@ -221,8 +230,30 @@ class TestGetDagWarningsOfMultiDagFile:
             session.scalars(select(DagWarning.message).where(DagWarning.warning_type == warning_type))
         ) == {self.FILE_LEVEL_MESSAGE}
 
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_file_level_message_is_returned_when_only_a_stale_dag_of_the_file_is_unreadable(
+        self, mock_get_authorized_dag_ids, test_client, session
+    ):
+        mock_get_authorized_dag_ids.return_value = {DAG1_ID}
+        session.get(DagModel, DAG2_ID).is_stale = True
+        session.add(DagWarning(DAG1_ID, "runtime varying value", self.FILE_LEVEL_MESSAGE))
+        session.commit()
+
+        response = test_client.get("/dagWarnings", params={"warning_type": "runtime varying value"})
+
+        assert response.status_code == 200
+        assert [(w["dag_id"], w["message"]) for w in response.json()["dag_warnings"]] == [
+            (DAG1_ID, self.FILE_LEVEL_MESSAGE)
+        ]
+
     @pytest.mark.parametrize("warning_type", sorted(PER_DAG_WARNING_TYPES))
-    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
     def test_per_dag_message_is_returned_when_caller_cannot_read_all_dags_in_file(
         self, mock_get_authorized_dag_ids, test_client, session, warning_type
     ):

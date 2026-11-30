@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import select, tuple_
+from sqlalchemy import false, select, tuple_
 from sqlalchemy.orm import joinedload
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
@@ -53,6 +53,7 @@ from airflow.models.dagwarning import DagWarning, DagWarningType, DagWarningType
 PER_DAG_WARNING_TYPES = frozenset(
     {
         DagWarningType.ASSET_CONFLICT.value,
+        DagWarningType.ASSET_PARTITION_PENDING.value,
         DagWarningType.DUPLICATE_DAG_ID.value,
         DagWarningType.NONEXISTENT_POOL.value,
         DagWarningType.TASK_GROUP_CYCLE.value,
@@ -101,18 +102,21 @@ def list_dag_warnings(
     ]
     redacted_warnings: set[DagWarning] = set()
     if file_level_warnings:
-        files_with_unreadable_dags = set(
-            session.execute(
-                select(DagModel.bundle_name, DagModel.relative_fileloc)
-                .where(
-                    tuple_(DagModel.bundle_name, DagModel.relative_fileloc).in_(
-                        {(w.dag_model.bundle_name, w.dag_model.relative_fileloc) for w in file_level_warnings}
-                    ),
-                    DagModel.dag_id.not_in(readable_dag_warning_filter.value or set()),
-                )
-                .distinct()
-            ).tuples()
-        )
+        readable_dag_ids = readable_dag_warning_filter.value or set()
+        # Stale Dags are left out: they are no longer in the file the message was computed from.
+        file_dags = session.execute(
+            select(DagModel.bundle_name, DagModel.relative_fileloc, DagModel.dag_id).where(
+                tuple_(DagModel.bundle_name, DagModel.relative_fileloc).in_(
+                    {(w.dag_model.bundle_name, w.dag_model.relative_fileloc) for w in file_level_warnings}
+                ),
+                DagModel.is_stale == false(),
+            )
+        ).tuples()
+        files_with_unreadable_dags = {
+            (bundle_name, fileloc)
+            for bundle_name, fileloc, dag_id in file_dags
+            if dag_id not in readable_dag_ids
+        }
         redacted_warnings = {
             w
             for w in file_level_warnings
