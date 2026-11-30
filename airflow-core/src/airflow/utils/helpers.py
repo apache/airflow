@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 
 KEY_REGEX = re.compile(r"^[\w.-]+$")
 GROUP_KEY_REGEX = re.compile(r"^[\w-]+$")
-CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"(?!^)([A-Z]+)")
+CAMELCASE_TO_SNAKE_CASE_REGEX = re.compile(r"([A-Z]+)([A-Z][a-z])")
+CAMELCASE_TO_SNAKE_CASE_BOUNDARY_REGEX = re.compile(r"([a-z\d])([A-Z])")
 
 T = TypeVar("T")
 S = TypeVar("S")
@@ -140,7 +141,8 @@ def parse_template_string(template_string: str) -> tuple[str, None] | tuple[None
 
 def convert_camel_to_snake(camel_str: str) -> str:
     """Convert CamelCase to snake_case."""
-    return CAMELCASE_TO_SNAKE_CASE_REGEX.sub(r"_\1", camel_str).lower()
+    result = CAMELCASE_TO_SNAKE_CASE_REGEX.sub(r"\1_\2", camel_str)
+    return CAMELCASE_TO_SNAKE_CASE_BOUNDARY_REGEX.sub(r"\1_\2", result).lower()
 
 
 def merge_dicts(dict1: dict, dict2: dict) -> dict:
