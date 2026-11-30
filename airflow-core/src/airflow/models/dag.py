@@ -483,8 +483,8 @@ class DagModel(Base):
             # Serialization paths that fetch a Dag by primary key cannot apply loader options
             # (e.g. Deadline.handle_miss, asset materialization), so fall back to the cached
             # resolver rather than tripping ``lazy="raise"``. Reuse this instance's own session:
-            # ``get_team_name`` is ``@provide_session``, and the session it would otherwise open
-            # is the *same* scoped session the caller holds, so closing it on exit would detach
+            # ``get_team_name`` opens a scoped session when none is passed, and that is the *same*
+            # scoped session the caller holds, so closing it on exit would detach
             # every object still in use.
             if state.session is not None:
                 return DagModel.get_team_name(self.dag_id, session=state.session)
