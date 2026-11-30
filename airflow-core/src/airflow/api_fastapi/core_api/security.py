@@ -1411,6 +1411,8 @@ def requires_authenticated() -> Callable:
     return inner
 
 
+TeamScopedResourceParam = Literal["pool_name", "variable_key", "connection_id"]
+
 # Request parameter identifying a team-scoped resource, and the columns to read its team from.
 TEAM_SCOPED_RESOURCES = {
     "pool_name": (Pool.team_name, Pool.pool),
@@ -1422,7 +1424,7 @@ TEAM_SCOPED_RESOURCES = {
 async def _collect_teams_to_check(
     method: ResourceMethod,
     request: Request,
-    resource_param: str,
+    resource_param: TeamScopedResourceParam,
 ) -> set[str | None]:
     """Collect validated team names from existing resource (DB) and/or request body."""
     if not conf.getboolean("core", "multi_team"):

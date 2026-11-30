@@ -1072,7 +1072,7 @@ class TestFastApiSecurity:
     async def test_requires_access_connection_non_string_team_name_returns_400(
         self, mock_get_auth_manager, bad_team_name, method, lookup_session
     ):
-        """Non-string team_name in the body must be rejected with 400 before authz / DB lookup."""
+        """Non-string team_name in the body must be rejected with 400 before authz; POST reads nothing from the DB."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = False
         mock_get_auth_manager.return_value = auth_manager
@@ -1090,6 +1090,7 @@ class TestFastApiSecurity:
         assert exc_info.value.status_code == 400
         assert "team_name" in exc_info.value.detail
         auth_manager.is_authorized_connection.assert_not_called()
+        assert lookup_session.scalar.call_count == (0 if method == "POST" else 1)
 
     @pytest.mark.db_test
     @pytest.mark.parametrize("bad_dag_id", [123, ["x"], {"name": "x"}, True])
