@@ -176,6 +176,7 @@ func newDag() *airflow.DagRef {
 - `internal/genspec` stops excluding `deadline` and adds the callback fields; the serializer writes
   `has_on_*_callback` from them.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `RunPythonCallback` and `SendErrorEmail` to the supervisor.
+  sends `RunPythonCallback`, `RunStubTaskStartHooks`, `RunStubTaskEndHooks` and `SendErrorEmail`
+  to the supervisor.
 - `capabilities.yaml` marks callbacks and deadline alerts as supported, and listeners as supported
   through Python listeners.
