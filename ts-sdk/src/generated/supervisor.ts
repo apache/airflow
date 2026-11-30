@@ -329,12 +329,9 @@ export type Type18 = "DagRunResult";
 export type Type19 = "DagRunStateResult";
 export type State2 = "deferred";
 export type Classpath = string;
-export type TriggerKwargs =
-  | {
-      [k: string]: JsonValue | null;
-    }
-  | string
-  | null;
+export type TriggerKwargs = {
+  [k: string]: JsonValue | null;
+} | null;
 export type TriggerTimeout = string | null;
 export type Queue1 = string | null;
 export type NextMethod2 = string;
@@ -373,7 +370,8 @@ export type ErrorType =
   | "DAGRUN_ALREADY_EXISTS"
   | "PERMISSION_DENIED"
   | "GENERIC_ERROR"
-  | "API_SERVER_ERROR";
+  | "API_SERVER_ERROR"
+  | "XCOM_BACKEND_ERROR";
 export type Detail = {
   [k: string]: unknown;
 } | null;
@@ -394,7 +392,8 @@ export type ErrorType1 =
   | "DAGRUN_ALREADY_EXISTS"
   | "PERMISSION_DENIED"
   | "GENERIC_ERROR"
-  | "API_SERVER_ERROR";
+  | "API_SERVER_ERROR"
+  | "XCOM_BACKEND_ERROR";
 export type DagId7 = string;
 export type TaskId3 = string;
 export type LogicalDate3 = string;

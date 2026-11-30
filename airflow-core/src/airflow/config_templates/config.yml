@@ -238,7 +238,7 @@ core:
       type: boolean
     fernet_key:
       description: |
-        Secret key to save connection passwords in the db
+        Secret key to encrypt connection passwords, variables and trigger kwargs in the db
       version_added: ~
       type: string
       sensitive: true
@@ -2852,6 +2852,26 @@ scheduler:
       type: integer
       example: ~
       default: "0"
+    pending_partitioned_dag_run_timeout:
+      description: |
+        Maximum pending age in seconds for each monitored partitioned asset Dag, as a JSON object
+        mapping exact consumer Dag IDs, not asset names or URIs, to positive numbers. Empty by
+        default. When the oldest pending partitioned Dag run exceeds its threshold, the scheduler
+        records a warning in the Dag warnings API and the Dag's page in the UI. This does not
+        fail a run or change scheduling.
+
+        Every 60 seconds, each scheduler checks up to 100 configured Dags or Dags with existing
+        warnings, rotating through the remainder on subsequent checks. Use the same configuration
+        on every scheduler. Paused, draining and stale Dags are excluded, but paused time counts
+        toward pending age when a Dag resumes. Removing a policy clears its warning on a later check.
+
+        The age is measured from the pending row's creation, not from its last event. Missing runs
+        with no pending row are not detected. Queries include historical rows for the selected Dags;
+        consider database cost when enabling this for large histories.
+      version_added: 3.5.0
+      type: string
+      example: '{"daily_sales": 3600, "hourly_inventory": 900}'
+      default: "{{}}"
     pool_metrics_interval:
       description: |
         How often (in seconds) should pool usage stats be sent to StatsD (if statsd_on is enabled)
@@ -2861,8 +2881,8 @@ scheduler:
       default: "5.0"
     ti_metrics_interval:
       description: |
-        How often (in seconds) should task instance (scheduled, queued, running and deferred) stats
-        be sent to StatsD (if statsd_on is enabled)
+        How often (in seconds) should task instance (scheduled, queued, running, deferred and
+        awaiting_input) stats be sent to StatsD (if statsd_on is enabled)
       version_added: 3.0.0
       type: float
       example: ~
@@ -3055,6 +3075,19 @@ scheduler:
       type: float
       example: ~
       default: "120.0"
+    executor_health_check_interval:
+      description: |
+        How often, in seconds, the scheduler checks each configured executor's health via
+        ``get_health()``, reported on ``/monitor/health``. Each check runs on its own background
+        thread so a slow or unresponsive executor backend cannot delay task scheduling; this setting
+        also bounds how long a single check is allowed to take, since each call is given half this
+        interval as its timeout. Only meaningful for an executor that overrides ``get_health()``; the
+        default implementation returns ``None`` and nothing is reported for it. Set to 0 to disable
+        the check entirely.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "30.0"
     allowed_run_id_pattern:
       description: |
         The run_id pattern used to verify the validity of user input to the run_id parameter when
@@ -3226,6 +3259,38 @@ triggerer:
       type: integer
       example: ~
       default: "30"
+    watcher_log_to_stdout:
+      description: |
+        Also write an asset watcher's lines to the triggerer's standard output, in addition to the watcher's
+        own log file. Platform log shippers that read the triggerer's output rely on this. A deferred task's
+        and a callback's trigger lines go to their task instance's and callback's logs, as before.
+      version_added: 3.5.0
+      type: boolean
+      example: ~
+      default: "True"
+    watcher_log_max_open_files:
+      description: |
+        Maximum number of asset watcher log files a triggerer keeps open at once. When another watcher logs,
+        the least recently written file is closed, and it is reopened, appending, when its watcher logs
+        again. Set to 0 for no limit. Either way it is at most a quarter of the triggerer's open-files limit
+        (``ulimit -n``).
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "256"
+    watcher_log_max_bytes:
+      description: |
+        Target maximum size in bytes of an asset watcher's local log file. When it is reached the older lines
+        are moved to a ``rotated`` directory next to it, replacing the previous rotated file, so a watcher
+        normally uses at most twice this much local disk on each triggerer: 4 MiB by default, about 13,000
+        lines. With remote logging, each rotated file is uploaded, and a rotation waits for the previous
+        upload to finish (and one retry if it failed), so while the remote store is slow or unreachable the
+        live file can grow past this. A rotated file whose upload and retry both failed is deleted by the
+        next rotation, so lines can be lost while the store is down. Set to 0 to disable the cap.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "2097152"
     queues_enabled:
       description: |
         When set to True, deferred tasks will register triggers with the task queue they originated from,
@@ -3635,7 +3700,8 @@ state_store:
         operators and the UI can inspect what the task wrote (e.g. submitted job IDs,
         advanced watermarks) after the run completes.
         Consider setting to True if you do not need post-success visibility and want automatic
-        cleanup without waiting for the global retention period.
+        cleanup without waiting for the global retention period. This also removes the durable
+        execution banner from every try of that task instance.
       version_added: 3.3.0
       type: boolean
       example: "True"
