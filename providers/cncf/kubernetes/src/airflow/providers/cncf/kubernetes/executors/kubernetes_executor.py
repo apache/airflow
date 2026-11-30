@@ -49,13 +49,13 @@ from airflow.executors.base_executor import BaseExecutor
 from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookException, PodReconciliationError
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
-    CALLBACK_POD_ANNOTATION_KEY,
     POD_EXECUTOR_DONE_KEY,
     TASK_INSTANCE_ID_ANNOTATION,
     TASK_INSTANCE_ID_LABEL,
     FailureDetails,
     KubernetesJob,
     KubernetesResults,
+    get_callback_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
@@ -1268,9 +1268,7 @@ class KubernetesExecutor(BaseExecutor):
 
         pod_metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         pod_name, namespace = cast("str", pod_metadata.name), cast("str", pod_metadata.namespace)
-        # Pods from _list_pods carry a ResourceField, not a dict, as annotations; ``in`` never matches
-        # on it, so look the callback id up with .get().
-        if (pod_metadata.annotations or {}).get(CALLBACK_POD_ANNOTATION_KEY):
+        if get_callback_id(pod_metadata.annotations):
             # Callbacks are not adopted, matching the other executors that run them.
             self.log.debug("Not adopting callback pod %s", pod_name)
             return
@@ -1432,7 +1430,7 @@ class KubernetesExecutor(BaseExecutor):
 
             ti_id: WorkloadKey
             state: WorkloadState | str = "completed"
-            if callback_id := (pod.metadata.annotations or {}).get(CALLBACK_POD_ANNOTATION_KEY):
+            if callback_id := get_callback_id(pod.metadata.annotations):
                 ti_id = CallbackKey(id=callback_id)
                 # Before the callback supervisor reports its own state, this event is the only record
                 # that the callback finished. The scheduler ignores it for a callback already terminal.

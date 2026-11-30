@@ -320,12 +320,28 @@ class TestKubernetesExecutorCallbacks(BaseK8STest):
 
     @classmethod
     def _wait_for_callback_state(
-        cls, dag_id: str, run_id: str, states: tuple[str, ...], timeout: int = 180
+        cls,
+        dag_id: str,
+        run_id: str,
+        states: tuple[str, ...],
+        timeout: int = 180,
+        seen_pods: dict[str, dict] | None = None,
     ) -> tuple[str, str]:
+        """
+        Wait until the callback of a Dag run reaches one of ``states``.
+
+        The executor deletes a callback pod soon after it finishes, and each database poll is slow, so the
+        pod can be gone before the caller looks for it.  When ``seen_pods`` is given, callback pods are
+        recorded in it by ``callback_id`` on every poll, so the caller can look the pod up afterwards.
+        """
         deadline = time.monotonic() + timeout
         found = None
         while time.monotonic() < deadline:
+            if seen_pods is not None:
+                cls._record_callback_pods(seen_pods)
             found = cls._find_callback(dag_id, run_id)
+            if seen_pods is not None:
+                cls._record_callback_pods(seen_pods)
             if found is not None and found[1] in states:
                 return found
             time.sleep(2)
@@ -334,33 +350,21 @@ class TestKubernetesExecutorCallbacks(BaseK8STest):
         )
 
     @classmethod
-    def _find_callback_pod(cls, callback_id: str, namespace: str = "airflow") -> dict | None:
+    def _record_callback_pods(cls, seen_pods: dict[str, dict], namespace: str = "airflow") -> None:
         raw = check_output(
             ["kubectl", "get", "pods", "-n", namespace, "-l", cls._CALLBACK_LABEL, "-o", "json"]
         )
-        return next(
-            (
-                pod
-                for pod in json.loads(raw)["items"]
-                if pod["metadata"].get("annotations", {}).get(cls._CALLBACK_ANNOTATION_KEY) == callback_id
-            ),
-            None,
-        )
-
-    @classmethod
-    def _wait_for_callback_pod(cls, callback_id: str, timeout: int = 120) -> dict:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if pod := cls._find_callback_pod(callback_id):
-                return pod
-            time.sleep(0.5)
-        raise AssertionError(f"No pod for callback {callback_id} appeared within {timeout}s")
+        for pod in json.loads(raw)["items"]:
+            if callback_id := pod["metadata"].get("annotations", {}).get(cls._CALLBACK_ANNOTATION_KEY):
+                seen_pods[callback_id] = pod
 
     @classmethod
     def _wait_for_callback_pod_gone(cls, callback_id: str, timeout: int = 120) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if cls._find_callback_pod(callback_id) is None:
+            pods: dict[str, dict] = {}
+            cls._record_callback_pods(pods)
+            if callback_id not in pods:
                 return
             time.sleep(2)
         raise AssertionError(f"Pod for callback {callback_id} was not deleted within {timeout}s")
@@ -384,11 +388,13 @@ class TestKubernetesExecutorCallbacks(BaseK8STest):
     @pytest.mark.execution_timeout(300)
     def test_callback_pod_annotations_and_labels(self):
         run_id = self._trigger_dag_run(self._DAG_ID)
+        seen_pods: dict[str, dict] = {}
         callback_id, _ = self._wait_for_callback_state(
-            self._DAG_ID, run_id, ("queued", "running", *self._TERMINAL_STATES)
+            self._DAG_ID, run_id, self._TERMINAL_STATES, seen_pods=seen_pods
         )
 
-        pod = self._wait_for_callback_pod(callback_id)
+        assert callback_id in seen_pods, f"No pod for callback {callback_id} was seen while polling"
+        pod = seen_pods[callback_id]
         annotations = pod["metadata"]["annotations"]
         labels = pod["metadata"]["labels"]
         containers = pod["spec"]["containers"]

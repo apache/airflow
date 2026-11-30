@@ -20,8 +20,7 @@ import json
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeAlias, TypedDict
 from uuid import UUID
 
-# Not under TYPE_CHECKING, where mypy cannot determine its type ([has-type]).
-from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_3_PLUS  # noqa: TC001
+from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_3_PLUS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -121,6 +120,17 @@ CALLBACK_POD_ANNOTATION_KEY = "callback_id"
 
 TASK_INSTANCE_ID_ANNOTATION = "task_instance_id"
 TASK_INSTANCE_ID_LABEL = "ti_id"
+
+
+def get_callback_id(annotations: dict[str, str] | None) -> str | None:
+    """
+    Return the callback ID of a callback pod, or ``None`` for any other pod.
+
+    Always ``None`` before Airflow 3.3, where callback workloads do not exist, so that an annotation of the
+    same name on a task pod is not mistaken for one.  Pods from ``_list_pods`` carry a ``ResourceField``, not
+    a dict, as annotations, so this reads them with ``.get()``.
+    """
+    return (annotations or {}).get(CALLBACK_POD_ANNOTATION_KEY) if AIRFLOW_V_3_3_PLUS else None
 
 
 def task_instance_id_from_pod(pod: k8s.V1Pod) -> UUID | None:

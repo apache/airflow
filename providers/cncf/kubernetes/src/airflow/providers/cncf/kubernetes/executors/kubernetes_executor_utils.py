@@ -44,6 +44,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     KubernetesJob,
     KubernetesResults,
     KubernetesWatch,
+    get_callback_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.cncf.kubernetes.kube_client import (
@@ -203,11 +204,9 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
             if event["type"] == "ERROR":
                 return self.process_error(event)
             annotations = task.metadata.annotations
-            if CALLBACK_POD_ANNOTATION_KEY in annotations:
+            if callback_id := get_callback_id(annotations):
                 # Callback pods don't carry task coordinates.
-                workload_related_annotations = {
-                    CALLBACK_POD_ANNOTATION_KEY: annotations[CALLBACK_POD_ANNOTATION_KEY]
-                }
+                workload_related_annotations = {CALLBACK_POD_ANNOTATION_KEY: callback_id}
             else:
                 workload_related_annotations = {
                     "dag_id": annotations["dag_id"],
@@ -271,7 +270,7 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
 
         annotations_string = annotations_for_logging_task_metadata(annotations)
         failure_state: WorkloadState = (
-            CallbackState.FAILED if CALLBACK_POD_ANNOTATION_KEY in annotations else TaskInstanceState.FAILED
+            CallbackState.FAILED if get_callback_id(annotations) else TaskInstanceState.FAILED
         )
         if event["type"] == "DELETED" and not pod.metadata.deletion_timestamp:
             # This will happen only when the task pods are adopted by another executor.
@@ -411,8 +410,8 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
 
 
 def _format_pod_log_key(annotations: dict[str, str]) -> str:
-    if CALLBACK_POD_ANNOTATION_KEY in annotations:
-        return f"callback:{annotations[CALLBACK_POD_ANNOTATION_KEY]}"
+    if callback_id := get_callback_id(annotations):
+        return f"callback:{callback_id}"
     key = annotations_to_key(annotations=annotations)
     return f"{key.dag_id}.{key.task_id}.{key.try_number}" if key else "unknown"
 
@@ -938,8 +937,8 @@ class AirflowKubernetesScheduler(LoggingMixin):
             annotations_for_logging_task_metadata(task.annotations),
         )
         key: WorkloadKey | None
-        if CALLBACK_POD_ANNOTATION_KEY in task.annotations:
-            key = CallbackKey(id=task.annotations[CALLBACK_POD_ANNOTATION_KEY])
+        if callback_id := get_callback_id(task.annotations):
+            key = CallbackKey(id=callback_id)
         elif self.supports_task_instance_uuid and TASK_INSTANCE_ID_ANNOTATION in task.annotations:
             try:
                 key = TaskInstanceUuid(UUID(task.annotations[TASK_INSTANCE_ID_ANNOTATION]))

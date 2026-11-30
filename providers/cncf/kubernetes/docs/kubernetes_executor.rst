@@ -287,6 +287,11 @@ On Airflow 3.3 and later, the KubernetesExecutor also runs executor callbacks, s
 pod, built from the same ``pod_template_file`` and image as task pods.  The pod is labeled
 ``airflow-workload-type=callback`` and carries a ``callback_id`` annotation instead of task annotations.
 
+The ``pod_mutation_hook`` also runs on callback pods.  The executor does not set ``dag_id``, ``task_id`` or ``run_id``
+labels or annotations on them, so a hook that reads those keys, such as ``pod.metadata.labels["dag_id"]``, fails every
+callback with a ``PodMutationHookException``.  Check for the ``airflow-workload-type=callback`` label before
+assuming the task labels exist.
+
 The executor marks a callback as succeeded or failed when its pod succeeds or fails.  On Airflow 3.5 and later the
 callback supervisor in the pod also reports the final state itself, and that report takes precedence.  Callback pods
 are not retried.  As with the other executors that run callbacks, a scheduler that starts after a restart does not
