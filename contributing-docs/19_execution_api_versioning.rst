@@ -58,6 +58,19 @@ When making changes to the Execution API, you must:
 3. Update tests to cover both old and new versions.
 4. Ensure backward compatibility wherever possible.
 
+A version date of today or earlier is released. Its OpenAPI schema is committed under
+``airflow-core/tests/unit/api_fastapi/execution_api/openapi_snapshots/`` and must not change.
+``test_released_versions_frozen.py`` compares those files with the schema the app serves, so a
+change to a route or to an already released migration fails in CI. A future date is unreleased:
+add the migration there, then refresh only that snapshot with:
+
+.. code-block:: bash
+
+    prek run update-execution-api-version-snapshots --all-files
+
+The hook does not rewrite a released snapshot. If the test fails for a released version, move
+the change into a new version file instead of updating the snapshot.
+
 Example Version Migration
 -------------------------
 
