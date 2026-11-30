@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0004: TypeScript Authoring Interface for Assets and Timetables
+# ADR-0005: TypeScript Authoring Interface for Assets and Timetables
 
 ## Status
 
