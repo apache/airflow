@@ -41,7 +41,10 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
-import org.msgpack.value.ValueFactory.{newBoolean, newInteger, newString}
+import org.msgpack.value.ValueFactory.newBoolean
+import org.msgpack.value.ValueFactory.newInteger
+import org.msgpack.value.ValueFactory.newMapBuilder
+import org.msgpack.value.ValueFactory.newString
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -120,9 +123,10 @@ class CommsTest {
   ): (Int) -> ByteArray =
     { id ->
       val body =
-        ValueFactory.newMap(
-          mapOf("type" to ValueFactory.newString(type), *fields).mapKeys { (key, _) -> ValueFactory.newString(key) },
-        )
+        newMapBuilder()
+          .apply { fields.forEach { (key, value) -> put(newString(key), value) } }
+          .put(newString("type"), newString(type))
+          .build()
       val out = ByteArrayOutputStream()
       MessagePack.newDefaultPacker(out).use { packer ->
         packer.packArrayHeader(3)
@@ -136,9 +140,9 @@ class CommsTest {
   private fun responseFrame(
     id: Int,
     key: String = "return_value",
-  ): ByteArray = bodyFrame("XComResult", "key" to ValueFactory.newString(key), "value" to ValueFactory.newInteger(1))(id)
+  ): ByteArray = bodyFrame("XComResult", "key" to newString(key), "value" to newInteger(1))(id)
 
-  private fun okResponseFrame(id: Int): ByteArray = bodyFrame("OKResponse", "ok" to ValueFactory.newBoolean(true))(id)
+  private fun okResponseFrame(id: Int): ByteArray = bodyFrame("OKResponse", "ok" to newBoolean(true))(id)
 
   // The supervisor answers a request that yields no result with a bare `[id]` frame.
   private fun emptyResponseFrame(id: Int): ByteArray {
@@ -513,7 +517,7 @@ class CommsTest {
   fun getDagRunStateReadsTheState() {
     val (body, state, failure) =
       transportRoundTrip(
-        bodyFrame("DagRunStateResult", "state" to ValueFactory.newString("running")),
+        bodyFrame("DagRunStateResult", "state" to newString("running")),
       ) { it.getDagRunState("downstream", "run") }
 
     Assertions.assertNull(failure, "getDagRunState should return normally, got $failure")
@@ -531,8 +535,8 @@ class CommsTest {
       transportRoundTrip(
         bodyFrame(
           "DagResult",
-          "dag_id" to ValueFactory.newString("downstream"),
-          "is_paused" to ValueFactory.newBoolean(true),
+          "dag_id" to newString("downstream"),
+          "is_paused" to newBoolean(true),
         ),
       ) { it.isDagPaused("downstream") }
 
@@ -657,7 +661,7 @@ class CommsTest {
   fun taskStateStoreGetUnwrapsResult() {
     var value: Any? = null
     val (body, failure) =
-      roundTrip(bodyFrame("TaskStateStoreResult", "value" to ValueFactory.newString("job-42")), currentTaskInstance()) {
+      roundTrip(bodyFrame("TaskStateStoreResult", "value" to newString("job-42")), currentTaskInstance()) {
         value = it.taskStateStore.get("job_id")
       }
 
