@@ -2009,7 +2009,9 @@ class TriggerRunner:
                 # failed after sending an event. A deferred task is resumed by
                 # its first event, but a watcher is restarted and must still
                 # record a failure so repeated crashes are visible.
-                if details["events"] == 0 or (details.get("is_asset_watcher", False) and saved_exc is not None):
+                if details["events"] == 0 or (
+                    details.get("is_asset_watcher", False) and saved_exc is not None
+                ):
                     if details["events"] == 0:
                         self.log.error(
                             "Trigger exited without sending an event. Dependent tasks will be failed.",
