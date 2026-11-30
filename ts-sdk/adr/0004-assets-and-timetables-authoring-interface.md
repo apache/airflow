@@ -46,7 +46,8 @@ This ADR records the TypeScript spelling of it.
    method, unlike the `taskStateStore` property, because it takes the asset. It mirrors
    `TaskStateStore` without the retention option, which the asset messages do not carry.
 6. **Inlet event methods take an `InletEventQueryParams` object** and return promises.
-7. **`AssetExtra` aliases `JsonObject`** for asset and event `extra`.
+7. **`AssetExtra` aliases `JsonObject`** for asset and event `extra`. `JsonObject` is new and
+   exported beside `JsonValue`.
 8. **Durations are seconds as a `number`; datetimes are a `Date` or an ISO 8601 string with an
    offset.** A string without an offset is rejected at build time.
 
@@ -91,7 +92,7 @@ interface TaskContext {
 interface OutletEventAccessor {
   setExtra(extra: AssetExtra): void;
   addPartitions(keys: string | string[]): void;             // throws on an alias
-  add(asset: Asset | AssetRef, extra?: AssetExtra): void;   // throws on a non-alias
+  add(asset: Asset | AssetRef, extra?: AssetExtra): Promise<void>;   // rejects on a non-alias
 }
 interface TaskClient {
   inletEvents(asset: AssetLike): InletEventAccessor;       // throws if asset is not an inlet
@@ -291,7 +292,7 @@ dag.task("load", async () => {
 
   ctx.outletEvents(orders).setExtra({ rows: recent.length, sources: why.flatMap((e) => e.sourceAliases) });
   ctx.outletEvents(orders).addPartitions(["2026-11-22"]);
-  ctx.outletEvents(exportsAlias).add(new Asset({ name: "export_2026_11_22", uri: "s3://lake/exports/2026-11-22" }), { rows: 10 });
+  await ctx.outletEvents(exportsAlias).add(new Asset({ name: "export_2026_11_22", uri: "s3://lake/exports/2026-11-22" }), { rows: 10 });
 
   const store = client.assetStateStore(orders);
   const mark = latest ?? oldest;
@@ -308,8 +309,16 @@ dag.task("load", async () => {
 ## Consequences
 
 - Widening `DagSpec.schedule` keeps every existing Dag compiling, since a string is still accepted.
-- `outletEvents()` for an asset outside the task's outlets, and `add()` on a non-alias accessor,
-  throw. These land after the Python change that makes the same cases raise.
-- `add()` with a ref, or with an asset whose URI is not declared, makes a round trip to resolve it.
+- The spec freezer accepts the SDK's opaque `Timetable`, `Asset` and ref values, which it rejects as
+  non-plain objects today. `serializeTimetable` takes a `Timetable` as well as a string. In the
+  schema generator, the `tsType` of `schedule` in `DAG_FIELDS` is widened, while `inlets` and
+  `outlets` leave `UNEXPRESSIBLE_TASK_FIELDS` and need a type override path for task fields, which
+  only Dag fields have today. The generated key tables change with them.
+- `assetStateStore()` throws for an asset outside the task's inlets and outlets, as Python raises
+  `KeyError`.
+- `outletEvents()` for an asset outside the task's outlets throws, and `add()` on a non-alias
+  accessor rejects. These land after the Python change that makes the same cases raise.
+- `add()` returns a promise, since it can make a round trip: to fetch a ref, or to normalize the
+  URI of an asset that is not declared. It rejects on a non-alias accessor or a missing ref.
 - The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
   from ADR-0019 catch that in CI.
