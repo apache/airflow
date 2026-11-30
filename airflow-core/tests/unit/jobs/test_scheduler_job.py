@@ -1958,6 +1958,112 @@ class TestSchedulerJob:
         self.job_runner.executor.callback_sink.send.assert_not_called()
         mock_stats.incr.assert_called_once_with("scheduler.executor_events.processed", count=1)
 
+    @pytest.mark.parametrize("ti_state", [State.SCHEDULED, State.QUEUED])
+    @pytest.mark.parametrize("event_state", [State.QUEUED, State.RUNNING])
+    def test_process_executor_events_skips_reschedule_lookup_without_success_event(
+        self, ti_state, event_state, dag_maker
+    ):
+        """QUEUED and RUNNING events never read reschedule history, so they must not query it."""
+        dag_id = "test_process_executor_events_skips_reschedule_lookup"
+
+        session = settings.Session()
+        with dag_maker(dag_id=dag_id, fileloc="/test_path1/"):
+            task1 = EmptyOperator(task_id="dummy_task")
+        ti1 = dag_maker.create_dagrun().get_task_instance(task1.task_id)
+
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+
+        # Same shape as a reschedule poke waiting for its next run: the old lookup would query.
+        ti1.state = ti_state
+        ti1.next_method = None
+        ti1.queued_by_job_id = scheduler_job.id
+        session.merge(ti1)
+        poke_end = DEFAULT_DATE + timedelta(seconds=5)
+        session.add(
+            TaskReschedule(
+                ti_id=ti1.id,
+                start_date=DEFAULT_DATE,
+                end_date=poke_end,
+                reschedule_date=poke_end + timedelta(seconds=60),
+            )
+        )
+        session.commit()
+
+        executor.event_buffer[TaskInstanceUuid(ti1.id)] = event_state, "worker-1"
+
+        statements: list[str] = []
+
+        def capture_statement(orm_execute_state):
+            statements.append(str(orm_execute_state.statement))
+
+        sa_event.listen(session, "do_orm_execute", capture_statement)
+        try:
+            self.job_runner._process_executor_events(executor=executor, session=session)
+        finally:
+            sa_event.remove(session, "do_orm_execute", capture_statement)
+
+        session.flush()
+        ti1.refresh_from_db(session=session)
+        assert ti1.state == ti_state
+        assert ti1.external_executor_id == "worker-1"
+        assert statements, "the task instance load should still query"
+        assert not any("task_reschedule" in statement.lower() for statement in statements)
+
+    @pytest.mark.parametrize("ti_state", [State.SCHEDULED, State.QUEUED])
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
+    def test_process_executor_events_failed_with_reschedule_row_still_fails(
+        self, mock_get_backend, ti_state, dag_maker, mocker
+    ):
+        """A task_reschedule row must not suppress a real executor failure."""
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        dag_id = "test_process_executor_events_failed_with_reschedule_row"
+
+        session = settings.Session()
+        with dag_maker(dag_id=dag_id, fileloc="/test_path1/"):
+            task1 = EmptyOperator(task_id="dummy_task")
+        ti1 = dag_maker.create_dagrun().get_task_instance(task1.task_id)
+
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+
+        ti1.state = ti_state
+        ti1.next_method = None
+        ti1.queued_by_job_id = scheduler_job.id
+        ti1.try_number = 1
+        session.merge(ti1)
+        poke_end = DEFAULT_DATE + timedelta(seconds=5)
+        session.add(
+            TaskReschedule(
+                ti_id=ti1.id,
+                start_date=DEFAULT_DATE,
+                end_date=poke_end,
+                reschedule_date=poke_end + timedelta(seconds=60),
+            )
+        )
+        session.commit()
+
+        executor.event_buffer[TaskInstanceUuid(ti1.id)] = State.FAILED, None
+        executor.has_task = mock.MagicMock(return_value=False)
+        mock_stats.incr.reset_mock()
+        handle_failure = mocker.spy(TaskInstance, "handle_failure")
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+        ti1.refresh_from_db(session=session)
+        assert ti1.state == State.FAILED
+        handle_failure.assert_called_once()
+        mock_stats.incr.assert_any_call(
+            "scheduler.tasks.killed_externally",
+            tags={"dag_id": dag_id, "task_id": ti1.task_id},
+        )
+
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
     def test_process_executor_events_multiple_try_numbers_keeps_current(

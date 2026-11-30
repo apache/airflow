@@ -2075,12 +2075,27 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         stats.incr("scheduler.executor_events.processed", num_events)
 
     @staticmethod
-    def _find_rescheduled_ti_ids(tis: Sequence[TI], *, session: Session) -> set[UUID]:
-        """Return ids of scheduled or queued task instances that already have a reschedule row."""
+    def _find_rescheduled_ti_ids(
+        tis: Sequence[TI],
+        *,
+        success_ti_ids: Collection[UUID],
+        session: Session,
+    ) -> set[UUID]:
+        """
+        Return ids of scheduled or queued task instances that already have a reschedule row.
+
+        Only a SUCCESS executor event can be a stale reschedule poke, so ``success_ti_ids``
+        is that set. An empty set skips the query: QUEUED, RUNNING, and failure events never
+        read the result.
+        """
+        if not success_ti_ids:
+            return set()
         candidate_ids = [
             ti.id
             for ti in tis
-            if ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED) and ti.next_method is None
+            if ti.id in success_ti_ids
+            and ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
+            and ti.next_method is None
         ]
         if not candidate_ids:
             return set()
@@ -2278,8 +2293,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # row lock this entire set of taskinstances to make sure the scheduler doesn't fail when we have
         # multi-schedulers
         locked_query = with_row_locks(query, of=TI, session=session, skip_locked=True)
+        # list() rather than .all(): session.scalars is sometimes a plain iterator.
         tis: Sequence[TI] = list(session.scalars(locked_query.execution_options(populate_existing=True)))
-        rescheduled_ti_ids = cls._find_rescheduled_ti_ids(tis, session=session)
+        success_ti_ids = {
+            key.id
+            for key, (state, _) in event_buffer.items()
+            if isinstance(key, TaskInstanceUuid) and state == TaskInstanceState.SUCCESS
+        }
+        rescheduled_ti_ids = cls._find_rescheduled_ti_ids(tis, success_ti_ids=success_ti_ids, session=session)
         for ti in tis:
             buffer_key = TaskInstanceUuid(ti.id)
             try_number = ti.try_number
