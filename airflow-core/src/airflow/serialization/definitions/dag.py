@@ -67,7 +67,7 @@ from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import PROHIBIT_COMMIT_ERROR_MESSAGE
+from airflow.utils.sqlalchemy import _MYSQL_DIALECT_NAMES, PROHIBIT_COMMIT_ERROR_MESSAGE
 from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
@@ -109,7 +109,7 @@ class _DagRunSnapshot:
 
 _READ_ONLY_TRANSACTION_STATEMENTS = {
     "postgresql": "SET TRANSACTION READ ONLY",
-    "mysql": "SET TRANSACTION READ ONLY",
+    **dict.fromkeys(_MYSQL_DIALECT_NAMES, "SET TRANSACTION READ ONLY"),
 }
 
 
@@ -945,7 +945,8 @@ class SerializedDAG:
 
         created_deadlines = 0
 
-        with contextlib.ExitStack() as exit_stack:
+        exit_stack = contextlib.ExitStack()
+        try:
             try:
                 alert_session = exit_stack.enter_context(_create_alert_session(session=session))
             except Exception:
@@ -960,6 +961,19 @@ class SerializedDAG:
                 return
             for alert_id, alert_name, alert_reference, alert_interval, alert_callback_def in stored_alerts:
                 new_deadline: Deadline | None = None
+                if alert_session is not session:
+                    # An earlier alert can leave the session unusable for this one even without raising:
+                    # a failed statement it caught aborts a PostgreSQL transaction, and an object it added
+                    # fails the next flush on the read-only transaction.
+                    try:
+                        alert_session.rollback()
+                    except Exception:
+                        log.exception(
+                            "could not roll back the deadline alert session",
+                            dag_id=self.dag_id,
+                            run_id=run_id,
+                            deadline_alert_id=alert_id,
+                        )
                 # Deadline creation is best-effort. Catch per alert so one bad alert cannot starve the rest
                 # or abort the Dag run.
                 try:
@@ -1007,9 +1021,6 @@ class SerializedDAG:
                                 required_dagrun_column=required_dagrun_column,
                             )
                 except Exception as exc:
-                    # On PostgreSQL a failed statement aborts the transaction, failing every later alert.
-                    if alert_session is not session:
-                        alert_session.rollback()
                     # A commit the scheduler's guard rejected may leave the transaction intact, but the
                     # reference misuses the scheduler's session just as a rollback does, and is handled the
                     # same way rather than escaping into the scheduler loop.
@@ -1038,6 +1049,12 @@ class SerializedDAG:
                 if new_deadline is not None:
                     session.add(new_deadline)
                     created_deadlines += 1
+        finally:
+            # The alert session is discarded either way; failing to close it must not fail the Dag run.
+            try:
+                exit_stack.close()
+            except Exception:
+                log.exception("could not close the deadline alert session", dag_id=self.dag_id, run_id=run_id)
 
         # Counted once every alert has run: a later alert can still discard the Dag run and its Deadlines.
         if created_deadlines:

@@ -11096,10 +11096,11 @@ class TestSchedulerJob:
 
         assert dm1.next_dagrun == next_dagrun
 
+    @mock.patch("airflow._shared.observability.metrics.stats.incr", autospec=True)
     @mock.patch.object(SchedulerJobRunner, "_start_queued_dagruns", autospec=True)
     @mock.patch.object(SchedulerJobRunner, "_create_dagruns_for_dags", autospec=True)
     def test_do_scheduling_ends_dag_run_creation_when_deadline_alert_discards_dag_run(
-        self, mock_create_dagruns, mock_start_queued, session, caplog
+        self, mock_create_dagruns, mock_start_queued, mock_stats_incr, session, caplog
     ):
         deadline_alert_id = uuid4()
         mock_create_dagruns.side_effect = DagRunDiscardedError(
@@ -11120,6 +11121,7 @@ class TestSchedulerJob:
             "run_id": "scheduled__2016-01-01T00:00:00+00:00",
             "deadline_alert_id": deadline_alert_id,
         } in caplog
+        mock_stats_incr.assert_any_call("scheduler.dagrun_creation_discarded", tags={"dag_id": "stopped_dag"})
         mock_start_queued.assert_called_once()
 
     def test_activate_referenced_assets_no_in_check_inside_query(self, session, testing_dag_bundle):

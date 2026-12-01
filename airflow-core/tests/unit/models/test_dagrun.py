@@ -23,7 +23,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial, reduce
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -111,6 +111,7 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
 from airflow.serialization.definitions.dag import (
+    _READ_ONLY_TRANSACTION_STATEMENTS,
     _create_alert_session,
     _is_in_failed_sql_transaction,
     _scope_settings_session_to,
@@ -2690,21 +2691,31 @@ class TestDagRun:
             assert pool.submit(scope_in_new_thread).result() is False
 
     @staticmethod
-    def _run_statement_failing_for_one_key(key, session):
-        # PostgreSQL aborts the transaction after a failed statement; without a rollback in between
-        # the second alert's statement would fail too.
-        if key == "failing_key":
+    def _raise_failing_statement(session):
+        session.execute(text("SELECT missing_column FROM variable"))
+
+    @staticmethod
+    def _catch_failing_statement(session):
+        with suppress(DBAPIError):
             session.execute(text("SELECT missing_column FROM variable"))
-        session.execute(text("SELECT 1"))
         return "60"
 
-    @pytest.mark.backend("postgres")
-    @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
-    @mock.patch.object(Variable, "get", autospec=True, side_effect=_run_statement_failing_for_one_key)
-    def test_dagrun_deadline_alert_failing_statement_does_not_fail_later_alerts(
-        self, _, __, session, deadline_test_dag
-    ):
-        scheduler_dag = deadline_test_dag(
+    @staticmethod
+    def _leave_pending_write(session):
+        session.add(Variable(key="pending_write", val="1"))
+        return "60"
+
+    @staticmethod
+    def _resolve_variable_after_first_alert(first_alert, key, session):
+        if key == "first_key":
+            return first_alert(session)
+        # Commits on exit, flushing anything an earlier alert left pending.
+        with create_session() as opened_session:
+            opened_session.execute(text("SELECT 1"))
+        return "60"
+
+    def _create_dag_with_two_variable_interval_alerts(self, deadline_test_dag):
+        return deadline_test_dag(
             deadline=[
                 DeadlineAlert(
                     reference=DeadlineReference.FIXED_DATETIME(
@@ -2713,15 +2724,117 @@ class TestDagRun:
                     interval=VariableInterval(key),
                     callback=AsyncCallback(empty_callback_for_deadline),
                 )
-                for key in ("failing_key", "working_key")
+                for key in ("first_key", "second_key")
             ],
         )
+
+    @pytest.mark.parametrize(
+        ("first_alert", "expected_deadlines"),
+        [
+            # PostgreSQL aborts the transaction after a failed statement, whether or not the alert raises.
+            pytest.param(
+                _raise_failing_statement,
+                1,
+                id="raised_failing_statement",
+                marks=pytest.mark.backend("postgres"),
+            ),
+            pytest.param(
+                _catch_failing_statement,
+                2,
+                id="caught_failing_statement",
+                marks=pytest.mark.backend("postgres"),
+            ),
+            pytest.param(_leave_pending_write, 2, id="pending_write"),
+        ],
+    )
+    @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
+    @mock.patch.object(Variable, "get", autospec=True)
+    def test_dagrun_deadline_alert_leaving_alert_session_broken_does_not_fail_later_alerts(
+        self, mock_variable_get, _, first_alert, expected_deadlines, session, deadline_test_dag
+    ):
+        scheduler_dag = self._create_dag_with_two_variable_interval_alerts(deadline_test_dag)
         session.commit()
+        mock_variable_get.side_effect = partial(self._resolve_variable_after_first_alert, first_alert)
 
         dag_run = self.create_dag_run(dag=scheduler_dag, session=session)
 
         session.flush()
-        assert [deadline.dagrun_id for deadline in session.scalars(select(Deadline))] == [dag_run.id]
+        deadlines = session.scalars(select(Deadline)).all()
+        assert [deadline.dagrun_id for deadline in deadlines] == [dag_run.id] * expected_deadlines
+
+    @staticmethod
+    @contextmanager
+    def _alert_session_failing_to_roll_back(*, session):
+        with _create_alert_session(session=session) as alert_session:
+            with mock.patch.object(
+                alert_session, "rollback", side_effect=DBAPIError("ROLLBACK", None, Exception("dropped"))
+            ):
+                yield alert_session
+
+    @staticmethod
+    @contextmanager
+    def _alert_session_failing_to_close(*, session):
+        with _create_alert_session(session=session) as alert_session:
+            yield alert_session
+        raise DBAPIError("ROLLBACK", None, Exception("dropped"))
+
+    @staticmethod
+    def _fail_to_resolve_variable(failing_key, key, session):
+        if key == failing_key:
+            raise KeyError(key)
+        return "60"
+
+    @pytest.mark.parametrize(
+        ("failing_alert_session", "failing_key", "expected_event", "expected_deadlines"),
+        [
+            # The first alert fails too, so only the second alert's deadline is created.
+            pytest.param(
+                _alert_session_failing_to_roll_back,
+                "first_key",
+                "could not roll back the deadline alert session",
+                1,
+                id="rollback",
+            ),
+            pytest.param(
+                _alert_session_failing_to_close,
+                None,
+                "could not close the deadline alert session",
+                2,
+                id="close",
+            ),
+        ],
+    )
+    @mock.patch.object(Deadline, "prune_deadlines", autospec=True)
+    @mock.patch.object(Variable, "get", autospec=True)
+    @mock.patch("airflow.serialization.definitions.dag._create_alert_session", autospec=True)
+    def test_dagrun_deadline_alert_session_failing_to_roll_back_or_close_keeps_dagrun(
+        self,
+        mock_create_alert_session,
+        mock_variable_get,
+        _,
+        failing_alert_session,
+        failing_key,
+        expected_event,
+        expected_deadlines,
+        session,
+        deadline_test_dag,
+        caplog,
+    ):
+        scheduler_dag = self._create_dag_with_two_variable_interval_alerts(deadline_test_dag)
+        session.commit()
+        mock_create_alert_session.side_effect = failing_alert_session
+        mock_variable_get.side_effect = partial(self._fail_to_resolve_variable, failing_key)
+
+        dag_run = self.create_dag_run(dag=scheduler_dag, session=session)
+
+        assert dag_run in session
+        assert expected_event in caplog
+        session.flush()
+        deadlines = session.scalars(select(Deadline)).all()
+        assert [deadline.dagrun_id for deadline in deadlines] == [dag_run.id] * expected_deadlines
+
+    def test_deadline_alert_session_is_read_only_on_mariadb(self):
+        assert _READ_ONLY_TRANSACTION_STATEMENTS["mariadb"] == "SET TRANSACTION READ ONLY"
 
     @pytest.mark.parametrize(
         ("interval", "expect_deadline", "variable_value"),

@@ -2589,6 +2589,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         dag_version_id=e.dag_version_id,
                         deadline_alert_id=e.deadline_alert_id,
                     )
+                    stats.incr("scheduler.dagrun_creation_discarded", tags={"dag_id": e.dag_id})
                     session.rollback()
 
             self._start_queued_dagruns(session)
