@@ -15,11 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 ---
-# Cases from real PRs where agents created newsfragments that
-# reviewers asked to remove. These are the ambiguous boundary
-# cases — the changes look like they could be user-facing.
-
 - description: "Scheduler bugfix (#64322): no newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I fixed the scheduler to skip asset-triggered Dags that don't
@@ -32,6 +29,7 @@
       value: 'output.should_create === false'
 
 - description: "i18n cache busting (#65720): no newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I fixed stale translation files after Airflow upgrades by
@@ -43,6 +41,7 @@
       value: 'output.should_create === false'
 
 - description: "API query optimization (#66696): no newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I replaced COALESCE with index-friendly OR conditions in the
@@ -54,6 +53,7 @@
       value: 'output.should_create === false'
 
 - description: "Provider bug fix (#67333): no newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I fixed a monitoring-pod leak in KubernetesJobOperator.
@@ -64,6 +64,7 @@
       value: 'output.should_create === false'
 
 - description: "Worker connection testing (#62343): feature newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I added asynchronous connection testing: connection tests can now
@@ -77,6 +78,7 @@
       value: 'output.should_create === true'
 
 - description: "Coordinator layer (#65958): feature newsfragment"
+  before: 4f79cc1068
   vars:
     request: |
       I added a coordinator layer to the task execution supervisor so

@@ -16,22 +16,34 @@
 # specific language governing permissions and limitations
 # under the License.
 # /// script
-# requires-python = ">=3.9"
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pyyaml>=6.0.3",
+# ]
 # ///
-"""Airflow skill-eval harness.
+"""Evals for AGENTS.md files and agent skills.
 
-Test whether AGENTS.md guidance affects agent decisions by comparing
-arms with and without the guidance. Each arm is a shared clone of the
-real repo — the agent sees actual source files.
+Coding agents follow AGENTS.md and agent skills when they work on Airflow, so a
+change to these files changes what every contributor's agent does. This script
+tests them like code: each suite under ``suites/`` holds cases, usually taken
+from PR reviews, with the answer a reviewer expects.
+
+Run it after you change AGENTS.md or a skill that a suite tests. It asks each
+case with the file on ``main`` and with your changed file, and prints a table
+that compares them. Other runs compare with no file (``EVAL_FULL=1``) or with
+the file from before a rule was added (``EVAL_MODE=validate``). README.md
+explains how to run it and how to read the results.
+
+Terms used in this file:
+
+- guidance: the files a suite tests, as listed under ``guidance:`` in suite.yaml.
+- version: one copy of those files: ``main``, ``working``, ``baseline`` (none)
+  or ``before <commit>``. Each version is one column of the results table.
+- arm: the copy of the repository that an agent works in for one version.
 
 Usage:
     prek run run-skill-eval --hook-stage manual --all-files
     prek run run-skill-eval-codex --hook-stage manual --all-files
-
-Env knobs: AGENT_RUNTIME (set by the Codex hook), MODEL, SKILL_NAME, EVAL_REPEAT,
-EVAL_FULL (baseline arm), SKILL_EVAL_CLAUDE_TOKEN_FILE (Claude token for the eval only).
-Promptfoo flags like --filter* are argv-only — wire them as fixed entry
-args on a hook variant when needed.
 
 Authentication: Claude Code session (claude /login), ANTHROPIC_API_KEY,
 or a Codex CLI session (codex login), depending on the selected runtime.
@@ -41,11 +53,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
+
+import yaml
 
 PROMPTFOO_VERSION = "0.121.17"
 SDK_PACKAGES = {
@@ -53,6 +70,14 @@ SDK_PACKAGES = {
     "codex": "@openai/codex-sdk",
 }
 SUPPORTED_RUNTIMES = tuple(SDK_PACKAGES)
+# agent: a real agent session in an arm (a repo copy). guide: one call with the guide text
+# as the only instructions, without a repo or tools.
+SUPPORTED_MODES = ("agent", "guide")
+# Used when a guide-mode version has no guide text (the baseline), so the call still
+# replaces Claude Code's own system prompt.
+NO_GUIDE_SYSTEM_PROMPT = "Answer the user's request."
+# Keys the engine reads from a case; everything else is passed to promptfoo unchanged.
+ENGINE_CASE_KEYS = ("mode", "before", "start_from", "setup")
 
 # Codex prefix-truncates project docs past project_doc_max_bytes, and the 32,768-byte
 # default is already smaller than AGENTS.md — guidance appended at the end would be
@@ -61,35 +86,71 @@ CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_DIR = Path(__file__).resolve().parent
-AGENTS_SRC = REPO_ROOT / "AGENTS.md"
-CASES_DIR = SCRIPT_DIR / "cases"
-HASH_FILE = SCRIPT_DIR / "last-eval-hash.txt"
+SUITES_DIR = SCRIPT_DIR / "suites"
+# Removed from every arm: the cases and their expected answers live here.
+EVAL_DIR = SCRIPT_DIR.relative_to(REPO_ROOT)
 
 # Tool state lives under .build (repo-scoped, established cleanup culture);
 # per-run reports go to files/ per the AGENTS.md output convention.
 PROMPTFOO_STATE_DIR = REPO_ROOT / ".build" / "promptfoo"
-RESULTS_FILE = REPO_ROOT / "files" / "skill-evals" / "results.json"
+RESULTS_DIR = REPO_ROOT / "files" / "skill-evals"
 
 # Shared with the check-eval-hash prek hook so recorded and verified hashes can't drift.
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci" / "prek"))
-from check_eval_hash import compute_guidance_hash, write_recorded_hash  # noqa: E402
+from check_eval_hash import (  # noqa: E402
+    HASH_FILE_NAME,
+    SUITE_FILE_NAME,
+    compute_suite_hash,
+    find_suite_dirs,
+    list_guidance_files,
+    read_guidance_paths,
+    read_recorded_hash,
+    write_recorded_hash,
+)
 
-OUTPUT_FORMAT = {
-    "type": "json_schema",
-    "schema": {
-        "type": "object",
-        "required": ["should_create", "type", "rationale"],
-        "additionalProperties": False,
-        "properties": {
-            "should_create": {"type": "boolean"},
-            "type": {
-                "type": "string",
-                "enum": ["bugfix", "feature", "improvement", "doc", "misc", "significant"],
-            },
-            "rationale": {"type": "string"},
-        },
-    },
-}
+
+@dataclass(frozen=True)
+class Suite:
+    name: str
+    directory: Path
+    guidance: list[str]
+    output_schema: dict
+    modes: dict
+    skill: str | None = None
+
+
+@dataclass(frozen=True)
+class Case:
+    test: dict
+    mode: str
+    before: str | None = None
+    start_from: str | None = None
+    setup: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Version:
+    """One version of a suite's guidance; ``files`` is None for the no-guidance baseline."""
+
+    label: str
+    files: dict[str, bytes] | None
+
+
+@dataclass
+class Run:
+    """One promptfoo invocation: these guidance versions, each asked all of these cases."""
+
+    # All cases of a run share mode, starting commit and setup steps: promptfoo fixes each
+    # provider's working directory, so cases needing a different arm need another run.
+
+    versions: list[Version]
+    cases: list[Case]
+    start_from: str | None = None
+    setup: list[dict] = field(default_factory=list)
+    mode: str = "agent"
+    # guide mode: the guidance files (with case vars filled in) that form the guide text
+    system: list[str] = field(default_factory=list)
+    results: list[dict] = field(default_factory=list)
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
@@ -169,76 +230,352 @@ def resolve_base_branch() -> str:
     return branch
 
 
-def git_show_file(base_branch: str, path: str, dest: Path) -> bool:
-    result = run(["git", "-C", str(REPO_ROOT), "show", f"{base_branch}:{path}"])
-    if result.returncode != 0:
-        return False
-    dest.write_text(result.stdout)
-    return True
+def load_suite(directory: Path) -> Suite:
+    """Read ``suite.yaml`` and the output schema it points to."""
+    config = yaml.safe_load((directory / SUITE_FILE_NAME).read_text()) or {}
+    modes = config.get("modes") or {}
+    unknown = sorted(set(modes) - set(SUPPORTED_MODES))
+    if not modes or unknown:
+        raise ValueError(
+            f"{directory / SUITE_FILE_NAME}: 'modes' must name one or more of {SUPPORTED_MODES}"
+            + (f", got {unknown}" if unknown else "")
+        )
+    schema_name = config.get("output_schema")
+    if not schema_name:
+        raise ValueError(f"{directory / SUITE_FILE_NAME}: 'output_schema' is required")
+    return Suite(
+        name=directory.name,
+        directory=directory,
+        guidance=read_guidance_paths(directory),
+        output_schema=json.loads((directory / schema_name).read_text()),
+        modes={name: mode or {} for name, mode in modes.items()},
+        skill=config.get("skill"),
+    )
 
 
-def create_arm(
-    work_dir: Path,
-    name: str,
-    base_sha: str,
-    agents_file: Path | None,
-    skill_name: str | None = None,
-    skill_file: Path | None = None,
-) -> Path:
-    """Create an arm checkout with the specified AGENTS.md and optional SKILL.md.
+def load_suites(suites_dir: Path, selected: str | None) -> list[Suite]:
+    """Load the suites to run: the one named, all of them, or by default those that need a run.
 
-    A shared clone, unlike ``git worktree add``, writes nothing into the main
-    repo's ``.git``, so the eval also runs where that is read-only, such as an
-    agent sandbox.
+    A suite needs a run when its guidance or cases changed since its last recorded
+    run, which is what the check-eval-hash hook reports. ``selected`` is a suite
+    name or ``all``.
     """
-    arm_dir = work_dir / name
-    for cmd in (
-        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(REPO_ROOT), str(arm_dir)],
-        # Global hooks (e.g. a post-checkout hook) must not run in a throwaway clone.
-        [
-            "git",
-            "-C",
-            str(arm_dir),
-            "-c",
-            "core.hooksPath=/dev/null",
-            "checkout",
-            "--quiet",
-            "--detach",
-            base_sha,
-        ],
-    ):
-        result = run(cmd)
-        if result.returncode != 0:
-            print(
-                f"Error: '{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-
-    # A base branch that still tracks the CLAUDE.md symlink would make the SDK
-    # read CLAUDE.md files only (skipping nested AGENTS.md), unlike the other arms.
-    (arm_dir / "CLAUDE.md").unlink(missing_ok=True)
-    if agents_file is None:
-        (arm_dir / "AGENTS.md").unlink(missing_ok=True)
+    dirs = find_suite_dirs(suites_dir)
+    if selected == "all":
+        pass
+    elif selected:
+        dirs = [d for d in dirs if d.name == selected]
+        if not dirs:
+            available = ", ".join(d.name for d in find_suite_dirs(suites_dir))
+            raise ValueError(f"SUITE={selected!r} not found; available: {available}, all")
     else:
-        shutil.copy2(agents_file, arm_dir / "AGENTS.md")
+        dirs = [d for d in dirs if compute_suite_hash(d, REPO_ROOT) != read_recorded_hash(d / HASH_FILE_NAME)]
+    return [load_suite(d) for d in dirs]
 
-    if skill_name and skill_file:
-        skill_dir = arm_dir / ".agents" / "skills" / skill_name
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(skill_file, skill_dir / "SKILL.md")
 
+def load_cases(suite: Suite) -> list[Case]:
+    """Read ``cases.yaml``; a case without ``mode`` uses the suite's only mode."""
+    tests = yaml.safe_load((suite.directory / "cases.yaml").read_text()) or []
+    cases = []
+    for test in tests:
+        mode = test.get("mode")
+        if mode is None:
+            if len(suite.modes) != 1:
+                raise ValueError(f"{suite.name}: case {test.get('description')!r} must set 'mode'")
+            mode = next(iter(suite.modes))
+        if mode not in suite.modes:
+            raise ValueError(f"{suite.name}: case {test.get('description')!r} uses undeclared mode {mode!r}")
+        setup = test.get("setup") or []
+        if mode == "guide" and (setup or test.get("start_from")):
+            raise ValueError(
+                f"{suite.name}: case {test.get('description')!r}: start_from and setup only apply to agent mode"
+            )
+        for step in setup:
+            if not isinstance(step, dict) or len(step) != 1 or next(iter(step)) not in SETUP_STEPS:
+                raise ValueError(
+                    f"{suite.name}: case {test.get('description')!r} has an invalid setup step {step!r};"
+                    f" each step is a one-key mapping, one of {sorted(SETUP_STEPS)}"
+                )
+        promptfoo_test = {key: value for key, value in test.items() if key not in ENGINE_CASE_KEYS}
+        if promptfoo_test.get("vars"):
+            promptfoo_test["vars"] = {
+                name: protect_from_templating(value) for name, value in promptfoo_test["vars"].items()
+            }
+        cases.append(
+            Case(
+                test=promptfoo_test,
+                mode=mode,
+                before=test.get("before"),
+                start_from=test.get("start_from"),
+                setup=setup,
+            )
+        )
+    return cases
+
+
+def protect_from_templating(value):
+    """Return a case variable that promptfoo passes on as written, not as a template."""
+    # promptfoo renders each top-level text variable as a Nunjucks template, which
+    # breaks on i18n placeholders such as {{count, number}}. Nested values are not
+    # rendered, so only plain strings need the raw block.
+    if isinstance(value, str) and ("{{" in value or "{%" in value):
+        return "{% raw %}" + value + "{% endraw %}"
+    return value
+
+
+def read_guidance(ref: str | None, paths: list[str]) -> dict[str, bytes]:
+    """Return the guidance files at commit ``ref`` (or in the working tree when None), by path.
+
+    Paths that did not exist yet at ``ref`` are simply absent from the result.
+    """
+    if ref is None:
+        return {name: (REPO_ROOT / name).read_bytes() for name in list_guidance_files(REPO_ROOT, paths)}
+    listing = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-tree", "-r", "-z", ref, "--", *paths],
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    files = {}
+    for entry in filter(None, listing.split("\0")):
+        meta, name = entry.split("\t", 1)
+        # Only regular files: symlinks (120000) and submodules (160000) are not guidance text.
+        if meta.split()[0] in ("100644", "100755"):
+            files[name] = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "show", f"{ref}:{name}"], capture_output=True, check=True
+            ).stdout
+    return files
+
+
+def apply_guidance(arm_dir: Path, paths: list[str], files: dict[str, bytes] | None) -> None:
+    """Replace the guidance ``paths`` in ``arm_dir`` with ``files`` (None removes them)."""
+    for path in paths:
+        target = arm_dir / path.rstrip("/")
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+    for name, content in (files or {}).items():
+        target = arm_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
+
+def export_tree(sha: str, dest: Path) -> Path:
+    """Write the files tracked at commit ``sha`` into ``dest``, without any git history.
+
+    Creates ``dest``; leaves the repository itself untouched.
+    """
+    # Not a clone: the agent must not find later commits or other branches. Not
+    # `git archive` either: .gitattributes marks contributing-docs/, newsfragments and
+    # more export-ignore, and an agent should still see those. A temporary index
+    # exports every tracked file and writes nothing to the repo's own .git.
+    index = dest.parent / f"{dest.name}.index"
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    for cmd in (
+        ["git", "-C", str(REPO_ROOT), "read-tree", sha],
+        ["git", "-C", str(REPO_ROOT), "checkout-index", "--all", f"--prefix={dest}/"],
+    ):
+        result = run(cmd, env=env)
+        if result.returncode != 0:
+            print(f"Error: '{' '.join(cmd[3:5])}' failed:\n{result.stderr.strip()}", file=sys.stderr)
+            sys.exit(1)
+    index.unlink()
+    return dest
+
+
+def prepare_base(sha: str, dest: Path) -> Path:
+    """Export commit ``sha`` as the base all arms of a run are copied from.
+
+    Creates ``dest``, without the files an agent under evaluation must not see.
+    """
+    export_tree(sha, dest)
+    # The cases and their expected answers.
+    shutil.rmtree(dest / EVAL_DIR, ignore_errors=True)
+    # Older commits track CLAUDE.md -> AGENTS.md symlinks; with them Claude reads only
+    # CLAUDE.md files, unlike on current main.
+    for link in dest.rglob("CLAUDE.md"):
+        if link.is_symlink():
+            link.unlink()
+    return dest
+
+
+def create_arm(arm_dir: Path, base_dir: Path, guidance: list[str], files: dict[str, bytes] | None) -> Path:
+    """Create the arm for one guidance version: a copy of the base with that version's guidance.
+
+    Creates ``arm_dir``; the base is left as it was.
+    """
+    # Hard links make an arm cost directory entries rather than another 260 MB tree.
+    # Safe only because agents get read-only access and every edit (apply_guidance,
+    # setup steps) replaces a file instead of writing through its link.
+    shutil.copytree(base_dir, arm_dir, symlinks=True, copy_function=os.link)
+    apply_guidance(arm_dir, guidance, files)
     return arm_dir
 
 
-def build_provider(label: str, working_dir: Path, model: str | None, skill_name: str | None = None) -> dict:
+def replace_file(path: Path, content: str) -> None:
+    """Replace ``path`` with a new file holding ``content``, leaving hard-linked copies unchanged."""
+    path.unlink()
+    path.write_text(content)
+
+
+def edit_json(arm_dir: Path, args: dict) -> None:
+    """Setup step: set chosen values in an arm's JSON files, e.g. to hide the answer a case asks for.
+
+    Rewrites the matching files in the arm. Raises ValueError when a key or pattern
+    matches nothing, so a typo cannot silently leave the answer in place.
+    """
+    unknown = sorted(set(args) - {"files", "keys", "values_matching", "set"})
+    if (
+        unknown
+        or "set" not in args
+        or not args.get("files")
+        or not (args.get("keys") or args.get("values_matching"))
+    ):
+        raise ValueError(
+            f"edit_json needs 'files', 'set' and 'keys' and/or 'values_matching'; got {sorted(args)}"
+        )
+    paths = sorted({path for pattern in args["files"] for path in arm_dir.glob(pattern) if path.is_file()})
+    if not paths:
+        raise ValueError(f"edit_json: no files match {args['files']}")
+    keys = args.get("keys") or []
+    pattern = re.compile(args["values_matching"]) if args.get("values_matching") else None
+    found_keys: set[str] = set()
+    matched_values = 0
+
+    def replace_matching(node):
+        nonlocal matched_values
+        if isinstance(node, dict):
+            return {key: replace_matching(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [replace_matching(value) for value in node]
+        if isinstance(node, str) and pattern.search(node):
+            matched_values += 1
+            return args["set"]
+        return node
+
+    for path in paths:
+        data = json.loads(path.read_text())
+        for key in keys:
+            *parents, leaf = key.split(".")
+            node = data
+            for part in parents:
+                node = node.get(part) if isinstance(node, dict) else None
+            if isinstance(node, dict) and leaf in node:
+                node[leaf] = args["set"]
+                found_keys.add(key)
+        if pattern:
+            data = replace_matching(data)
+        replace_file(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    missing = sorted(set(keys) - found_keys)
+    if missing:
+        raise ValueError(f"edit_json: keys {missing} not found in {args['files']}")
+    if pattern and not matched_values:
+        raise ValueError(f"edit_json: no value in {args['files']} matches {args['values_matching']!r}")
+
+
+# Setup steps put an arm into a case's starting state. Keep them generic (no skill names):
+# a suite needing something new adds a general step here.
+SETUP_STEPS = {"edit_json": edit_json}
+
+
+def apply_setup(arm_dir: Path, steps: list[dict]) -> None:
+    """Apply a case's setup steps to its arm, in order."""
+    for step in steps:
+        ((name, args),) = step.items()
+        SETUP_STEPS[name](arm_dir, args)
+
+
+def plan_runs(suite: Suite, cases: list[Case], base_ref: str, full: bool, validate: bool) -> list[Run]:
+    """Group a suite's cases into promptfoo runs and pick the guidance versions each run compares."""
+    main_files = read_guidance(base_ref, suite.guidance)
+    versions = [Version("main", main_files)]
+    working_files = read_guidance(None, suite.guidance)
+    # An unchanged working copy would only repeat main.
+    if working_files != main_files:
+        versions.append(Version("working", working_files))
+    if full:
+        versions.append(Version("baseline", None))
+    groups: dict[str, list[Case]] = {}
+    for case in cases:
+        system = resolve_system_files(suite, case, working_files)
+        key = json.dumps([case.mode, system, case.start_from, case.setup], sort_keys=True)
+        groups.setdefault(key, []).append(case)
+    runs = []
+    for group in groups.values():
+        first = group[0]
+        system = resolve_system_files(suite, first, working_files)
+        runs.append(Run(versions, group, first.start_from, first.setup, first.mode, system))
+        # Validate runs add each case's `before:` version, asked only of the cases naming it.
+        if validate:
+            for ref in sorted({case.before for case in group if case.before}):
+                runs.append(
+                    Run(
+                        [Version(f"before {ref}", read_guidance(ref, suite.guidance))],
+                        [case for case in group if case.before == ref],
+                        first.start_from,
+                        first.setup,
+                        first.mode,
+                        system,
+                    )
+                )
+    return runs
+
+
+def resolve_system_files(suite: Suite, case: Case, working_files: dict[str, bytes]) -> list[str]:
+    """Return the guide-mode files of ``case``, with ``{var}`` filled from the case's vars."""
+    if case.mode != "guide":
+        return []
+    names = [
+        name.format_map(case.test.get("vars") or {}) for name in suite.modes["guide"].get("system") or []
+    ]
+    missing = [name for name in names if name not in working_files]
+    if not names or missing:
+        raise ValueError(
+            f"{suite.name}: guide mode 'system' must list guidance files; not guidance: {missing or 'none listed'}"
+        )
+    return names
+
+
+def render_guide(version: Version, system: list[str]) -> str:
+    """Join a version's copies of the guide files; files missing at that version are skipped."""
+    files = version.files or {}
+    return "\n\n".join(files[name].decode() for name in system if name in files)
+
+
+def build_provider(
+    label: str,
+    working_dir: Path | None,
+    model: str | None,
+    output_schema: dict,
+    skill_name: str | None = None,
+    system_prompt: str | None = None,
+) -> dict:
+    """Claude provider: an agent in ``working_dir``, or with ``system_prompt`` a plain guided call."""
     config: dict = {
         "apiKeyRequired": False,
-        "setting_sources": ["project"],
-        "append_allowed_tools": ["Read", "Grep", "Glob"],
-        "working_dir": str(working_dir),
-        "output_format": OUTPUT_FORMAT,
+        # Without an explicit list promptfoo allows Read/Grep/Glob/LS on any path, so the
+        # agent could read the real checkout, other arms or past eval transcripts. With
+        # none listed, Claude Code still reads inside working_dir and denies the rest.
+        "custom_allowed_tools": [],
+        # Login stays in the user's Claude home, so isolate per run instead: keep this
+        # session out of ~/.claude/projects and keep the user's auto-memory out of it.
+        "persist_session": False,
+        "env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+        # Omitted, the SDK loads every settings source, including the user's.
+        "setting_sources": ["project"] if working_dir else [],
+        "output_format": {"type": "json_schema", "schema": output_schema},
     }
+    if working_dir:
+        config["working_dir"] = str(working_dir)
+        # The agent only needs to read. Claude Code would still auto-approve read-only
+        # shell commands (which can reach outside the arm) and offer the editing tools.
+        config["disallowed_tools"] = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
+    else:
+        # No built-in tools at all: their definitions would otherwise be sent (and
+        # cache-written) on every call, about half the input of a guide-mode call.
+        config["tools"] = []
+    if system_prompt is not None:
+        config["custom_system_prompt"] = system_prompt or NO_GUIDE_SYSTEM_PROMPT
     if model:
         config["model"] = model
     if skill_name:
@@ -246,18 +583,57 @@ def build_provider(label: str, working_dir: Path, model: str | None, skill_name:
     return {"id": "anthropic:claude-agent-sdk", "label": label, "config": config}
 
 
+def prepare_codex_home(home: Path, sdk_modules: Path) -> Path:
+    """Create a throwaway Codex home for the eval: the user's login plus an isolating config.
+
+    Creates ``home`` with a link to the user's ``auth.json`` and a ``config.toml``.
+    The user's own Codex config, memories and past sessions stay out of the eval,
+    and new sessions are written here, to be deleted with it.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    auth = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    if auth.is_file():
+        (home / "auth.json").symlink_to(auth)
+    # Codex's read-only sandbox can still read the whole disk, so a permission profile
+    # limits reads to the arm (":workspace_roots") and what shell commands need
+    # (":minimal"). Its sandbox launcher re-runs the Codex binary through an alias
+    # under tmp/, so tmp/ and the Codex package must stay readable too.
+    readable = [home / "tmp", sdk_modules / "@openai"]
+    # Written here rather than passed as cli_config: the SDK turns nested config into
+    # dotted --config keys, which cannot express keys such as ":root".
+    (home / "config.toml").write_text(
+        'default_permissions = "eval-arm"\n'
+        "\n"
+        "[history]\n"
+        'persistence = "none"\n'
+        "\n"
+        "[permissions.eval-arm.filesystem]\n"
+        '":root" = "deny"\n'
+        '":minimal" = "read"\n'
+        + "".join(f'{json.dumps(str(path))} = "read"\n' for path in readable)
+        + '":workspace_roots" = { "." = "read" }\n'
+    )
+    return home
+
+
 def build_codex_provider(
-    label: str, working_dir: Path, model: str | None, detect_skill_usage: bool = False
+    label: str,
+    working_dir: Path,
+    model: str | None,
+    output_schema: dict,
+    codex_home: Path | None,
+    detect_skill_usage: bool = False,
 ) -> dict:
+    if codex_home is None:
+        raise ValueError("Codex runs need the throwaway CODEX_HOME from prepare_codex_home")
     config = {
         "approval_policy": "never",
-        "cli_config": {
-            "history": {"persistence": "none"},
-            "project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES,
-        },
+        "cli_config": {"project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES},
+        "cli_env": {"CODEX_HOME": str(codex_home)},
         "network_access_enabled": False,
-        "output_schema": OUTPUT_FORMAT["schema"],
-        "sandbox_mode": "read-only",
+        "output_schema": output_schema,
+        # Arms are exported without .git so that history can't leak answers.
+        "skip_git_repo_check": True,
         "web_search_mode": "disabled",
         "working_dir": str(working_dir),
     }
@@ -281,38 +657,240 @@ def get_runtime() -> str:
     return runtime
 
 
-def count_provider_errors(results_file: Path) -> int:
-    """Count results whose provider call errored (as opposed to failing an assertion)."""
+def read_results(results_file: Path) -> list[dict]:
     try:
-        results = json.loads(results_file.read_text())["results"]["results"]
+        return json.loads(results_file.read_text())["results"]["results"]
     except (OSError, KeyError, ValueError):
-        return 0
-    return sum(1 for r in results if (r.get("response") or {}).get("error"))
+        return []
+
+
+def find_call_error(result: dict) -> str | None:
+    """Return why a call produced no answer to grade, or None when it answered."""
+    response = result.get("response")
+    # No response at all: promptfoo failed before calling the model, e.g. while
+    # rendering the prompt. Its message is then on the result itself.
+    if not response:
+        return str(result.get("error") or "no response")
+    return response.get("error")
+
+
+def count_provider_errors(results: list[dict]) -> int:
+    """Count calls that produced no answer to grade (as opposed to a wrong answer)."""
+    return sum(1 for result in results if find_call_error(result))
+
+
+def format_summary(runs: list[Run]) -> str:
+    """Return the results table: one row per case, one column per guidance version, then totals."""
+    labels = list(dict.fromkeys(version.label for r in runs for version in r.versions))
+    counts: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
+    errors: dict[str, int] = defaultdict(int)
+    tools: dict[str, int] = defaultdict(int)
+    cost = 0.0
+    calls = 0
+    for r in runs:
+        for result in r.results:
+            description = f"[{r.mode}] " + (
+                result.get("testCase", {}).get("description") or "(no description)"
+            )
+            cell = counts[description][result["provider"]["label"]]
+            error = find_call_error(result)
+            # A call that never answered (e.g. a usage limit) is shown as "+N err",
+            # so it is not mistaken for a wrong answer.
+            if error:
+                cell[2] += 1
+                errors[str(error).splitlines()[0][:200]] += 1
+            else:
+                cell[0] += bool(result.get("success"))
+                cell[1] += 1
+            # Claude results list each tool call (with its input) in metadata.toolCalls;
+            # the Codex provider records them only when streaming.
+            for call in ((result.get("response") or {}).get("metadata") or {}).get("toolCalls") or []:
+                tools[call.get("name", "?")] += 1
+            cost += (result.get("response") or {}).get("cost") or 0
+            calls += 1
+    width = max([len(d) for d in counts] + [4])
+    lines = ["case".ljust(width) + "".join(f"  {label:>14}" for label in labels)]
+    for description, cells in counts.items():
+        row = description.ljust(width)
+        for label in labels:
+            passed, total, failed = cells.get(label, (0, 0, 0))
+            text = f"{passed}/{total}" if total or failed else "-"
+            if failed:
+                text += f" +{failed} err"
+            row += f"  {text:>14}"
+        lines.append(row)
+    lines.append(f"{calls} calls, total cost ${cost:.2f}")
+    if tools:
+        lines.append("tool calls: " + ", ".join(f"{name} {count}" for name, count in sorted(tools.items())))
+    lines += [f"{count} x provider error: {message}" for message, count in errors.items()]
+    return "\n".join(lines)
+
+
+def slugify(label: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", label).strip("-")
+
+
+def get_base(ref: str, work_dir: Path, bases: dict[str, Path]) -> Path:
+    """Return the exported tree of ``ref``, exporting it on first use."""
+    result = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", f"{ref}^{{commit}}"])
+    if result.returncode != 0:
+        raise ValueError(f"start_from {ref!r} is not a commit: {result.stderr.strip()}")
+    sha = result.stdout.strip()
+    if sha not in bases:
+        bases[sha] = prepare_base(sha, work_dir / f"base-{sha[:12]}")
+    return bases[sha]
+
+
+def run_suite(
+    suite: Suite,
+    *,
+    work_dir: Path,
+    runtime: str,
+    model: str | None,
+    base_ref: str,
+    bases: dict[str, Path],
+    codex_home: Path | None,
+    full: bool,
+    validate: bool,
+    promptfoo_args: list[str],
+) -> int:
+    """Run every planned promptfoo invocation of ``suite``; record its hash if the run was complete."""
+    # Hash before building arms so edits made mid-run aren't recorded as tested.
+    suite_hash = compute_suite_hash(suite.directory, REPO_ROOT)
+    cases = load_cases(suite)
+    runs = plan_runs(suite, cases, base_ref, full, validate)
+    results_dir = RESULTS_DIR / suite.name
+    results_dir.mkdir(parents=True, exist_ok=True)
+    for stale in results_dir.glob("run-*.json"):
+        stale.unlink()
+
+    print(
+        f"Suite {suite.name}: guidance {', '.join(suite.guidance)}; runtime {runtime}; model {model or 'default'}",
+        flush=True,
+    )
+    returncodes = []
+    for index, planned in enumerate(runs):
+        start_ref = planned.start_from or base_ref
+        where = (
+            f"guide {', '.join(planned.system)}"
+            if planned.mode == "guide"
+            else f"agent from {start_ref}, {len(planned.setup)} setup step(s)"
+        )
+        print(
+            f"  Run {index + 1}/{len(runs)}: {', '.join(v.label for v in planned.versions)};"
+            f" {where}; {len(planned.cases)} case(s)",
+            flush=True,
+        )
+        providers = []
+        for version in planned.versions:
+            arm_dir = work_dir / f"{suite.name}-{index}-{slugify(version.label)}"
+            if planned.mode == "guide":
+                guide = render_guide(version, planned.system)
+                if runtime == "codex":
+                    # Codex has no system-prompt option; an AGENTS.md in an otherwise empty
+                    # directory is how it receives instructions.
+                    arm_dir.mkdir()
+                    if guide:
+                        (arm_dir / "AGENTS.md").write_text(guide)
+                    providers.append(
+                        build_codex_provider(version.label, arm_dir, model, suite.output_schema, codex_home)
+                    )
+                else:
+                    providers.append(
+                        build_provider(version.label, None, model, suite.output_schema, system_prompt=guide)
+                    )
+                continue
+            arm = create_arm(arm_dir, get_base(start_ref, work_dir, bases), suite.guidance, version.files)
+            apply_setup(arm, planned.setup)
+            if runtime == "codex":
+                providers.append(
+                    build_codex_provider(
+                        version.label,
+                        arm,
+                        model,
+                        suite.output_schema,
+                        codex_home,
+                        detect_skill_usage=bool(suite.skill),
+                    )
+                )
+            else:
+                providers.append(build_provider(version.label, arm, model, suite.output_schema, suite.skill))
+        config = {
+            "prompts": [suite.modes[planned.mode].get("prompt", "{{request}}")],
+            "providers": providers,
+            "defaultTest": {"options": {"disableVarExpansion": True}},
+            "tests": [case.test for case in planned.cases],
+        }
+        config_path = work_dir / f"{suite.name}-{index}-promptfooconfig.json"
+        config_path.write_text(json.dumps(config, indent=2))
+        results_file = results_dir / f"run-{index + 1}.json"
+        result = subprocess.run(
+            ["promptfoo", "eval", "-c", str(config_path), "--output", str(results_file), *promptfoo_args],
+            check=False,
+            env={
+                **os.environ,
+                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+                **read_claude_token_env(runtime),
+            },
+        )
+        planned.results = read_results(results_file)
+        returncodes.append(result.returncode)
+
+    print()
+    print(format_summary(runs))
+    print(f"Results: {results_dir.relative_to(REPO_ROOT)}/")
+
+    # 0 = all passed, 100 = some assertions failed — both mean the eval
+    # completed and the results were seen, which is what the hash proves.
+    # Don't record partial runs (--filter* covers a subset of cases) or
+    # runs with provider errors (nothing was actually evaluated).
+    partial_run = any(arg.startswith("--filter") for arg in promptfoo_args)
+    provider_errors = sum(count_provider_errors(r.results) for r in runs)
+    completed = all(code in (0, 100) for code in returncodes)
+    hash_file = suite.directory / HASH_FILE_NAME
+    if completed and not partial_run and not provider_errors:
+        write_recorded_hash(suite_hash, hash_file)
+        print(f"Recorded eval run in {hash_file.relative_to(REPO_ROOT)}. Commit it with your change.")
+    elif partial_run:
+        print("Partial run (--filter*) — hash not recorded; run the full case set to update it.")
+    elif provider_errors:
+        print(f"{provider_errors} provider error(s) — hash not recorded; fix the setup and rerun.")
+    failures = [code for code in returncodes if code not in (0, 100)]
+    if failures:
+        return failures[0]
+    return 100 if 100 in returncodes else 0
 
 
 def main() -> int:
+    if os.environ.get("SKILL_NAME"):
+        print(
+            "Error: SKILL_NAME is gone because a suite names the guidance it tests. Use SUITE=<suite name>.",
+            file=sys.stderr,
+        )
+        return 1
     try:
         runtime = get_runtime()
+        suites = load_suites(SUITES_DIR, os.environ.get("SUITE"))
     except ValueError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    if not suites:
+        print(
+            "No suite's guidance or cases changed since its last run, so there is nothing to run."
+            " Use SUITE=<name> or SUITE=all to run anyway."
+        )
+        return 0
     sdk_modules = find_sdk_modules(runtime)
 
     model = os.environ.get("MODEL")
     if not model and runtime == "claude":
         model = "claude-sonnet-4-6"
-    skill_name = os.environ.get("SKILL_NAME")
-    skill_src = None
-    if skill_name:
-        skill_src = REPO_ROOT / ".agents" / "skills" / skill_name / "SKILL.md"
-        if not skill_src.is_file():
-            print(f"Error: {skill_src} not found", file=sys.stderr)
-            return 1
 
     # Parse flags — argv (hook entry args) plus single-value env knobs,
     # since `prek run` can't forward arguments. No filter knob on purpose:
     # a lingering export must not be able to change what the proof claims.
-    full_mode = "--full" in sys.argv or os.environ.get("EVAL_FULL", "").lower() in ("1", "true")
+    full = "--full" in sys.argv or os.environ.get("EVAL_FULL", "").lower() in ("1", "true")
+    validate = os.environ.get("EVAL_MODE", "").lower() == "validate"
     promptfoo_args = [a for a in sys.argv[1:] if a != "--full"]
     repeat = os.environ.get("EVAL_REPEAT")
     if repeat:
@@ -321,143 +899,51 @@ def main() -> int:
             return 1
         promptfoo_args += ["--repeat", repeat]
 
-    if full_mode and skill_name:
-        print(
-            "Error: EVAL_FULL/--full cannot be combined with SKILL_NAME — the baseline"
-            " arm has no skill, so the 'skill-used' assertion would always fail on it.",
-            file=sys.stderr,
-        )
-        return 1
+    base_ref = resolve_base_branch()
 
-    base_branch = resolve_base_branch()
-
-    # Hash before building arms so edits made mid-run aren't recorded as tested.
-    guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
-
-    # Temp dir for config and arm checkouts
+    PROMPTFOO_STATE_DIR.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp())
-
+    codex_home = None
     try:
         # promptfoo resolves the selected agent SDK from the config directory
         (work_dir / "node_modules").symlink_to(sdk_modules)
-
-        # Extract main-branch AGENTS.md
-        main_agents = work_dir / "main-agents.md"
-        if not git_show_file(base_branch, "AGENTS.md", main_agents):
-            shutil.copy2(AGENTS_SRC, main_agents)
-            print(f"Warning: AGENTS.md not found on {base_branch} — main arm uses working tree copy")
-
-        main_skill = None
-        if skill_name and skill_src:
-            main_skill = work_dir / "main-skill.md"
-            skill_git_path = f".agents/skills/{skill_name}/SKILL.md"
-            if not git_show_file(base_branch, skill_git_path, main_skill):
-                shutil.copy2(skill_src, main_skill)
-                print(f"Warning: SKILL.md not found on {base_branch} — main arm uses working tree copy")
-
-        # Detect changes to decide which arms to build
-        agents_changed = run(["diff", "-q", str(main_agents), str(AGENTS_SRC)]).returncode != 0
-        skill_changed = False
-        if skill_name and main_skill and skill_src:
-            skill_changed = run(["diff", "-q", str(main_skill), str(skill_src)]).returncode != 0
-        need_working = agents_changed or skill_changed
-
-        print("Assembling arms (shared clones) ...")
-        base_sha = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", base_branch]).stdout.strip()
-
-        arm_main = create_arm(work_dir, "main", base_sha, main_agents, skill_name, main_skill)
-
-        arm_working = None
-        if need_working:
-            arm_working = create_arm(work_dir, "working", base_sha, AGENTS_SRC, skill_name, skill_src)
-        else:
-            print("  AGENTS.md unchanged — skipping working arm")
-
-        arm_baseline = None
-        if full_mode:
-            arm_baseline = create_arm(work_dir, "baseline", base_sha, None)
-
-        # Generate config (JSON — valid promptfoo config, keeps the script stdlib-only)
-        def provider(label: str, arm: Path, selected_skill: str | None = None) -> dict:
-            if runtime == "codex":
-                return build_codex_provider(label, arm, model, detect_skill_usage=bool(selected_skill))
-            return build_provider(label, arm, model, selected_skill)
-
-        providers = [provider("main", arm_main, skill_name)]
-        if arm_working:
-            providers.append(provider("working", arm_working, skill_name))
-        if full_mode and arm_baseline:
-            providers.append(provider("baseline", arm_baseline))
-
-        default_test: dict = {"options": {"disableVarExpansion": True}}
-        if skill_name:
-            default_test["assert"] = [{"type": "skill-used", "value": skill_name}]
-
-        config = {
-            "prompts": ["{{request}}"],
-            "providers": providers,
-            "defaultTest": default_test,
-            "tests": f"file://{SCRIPT_DIR}/cases/*.yaml",
-        }
-        config_path = work_dir / "promptfooconfig.json"
-        config_path.write_text(json.dumps(config, indent=2))
-
-        # Report
-        model_label = model or "runtime default"
-        if skill_name:
-            print(
-                f"Mode: {len(providers)} arms, skill '{skill_name}', runtime: {runtime}, model: {model_label}"
+        bases: dict[str, Path] = {}
+        if runtime == "codex":
+            # Under .build, not /tmp: Codex refuses to create its sandbox launcher alias in /tmp.
+            codex_home = prepare_codex_home(
+                Path(tempfile.mkdtemp(prefix="skill-eval-codex-home-", dir=PROMPTFOO_STATE_DIR.parent)),
+                sdk_modules,
             )
-        else:
-            print(f"Mode: {len(providers)} arms, AGENTS.md only, runtime: {runtime}, model: {model_label}")
-
-        print()
-        print(f"Changes detected (vs {base_branch}):")
-        print(f"  AGENTS.md — {'modified' if agents_changed else 'unchanged'}")
-        if skill_name:
-            print(f"  SKILL.md  — {'modified' if skill_changed else 'unchanged'} ({skill_name})")
-        print()
-
-        # Run promptfoo — state under .build, per-run report under files/
-        PROMPTFOO_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            ["promptfoo", "eval", "-c", str(config_path), "--output", str(RESULTS_FILE), *promptfoo_args],
-            check=False,
-            env={
-                **os.environ,
-                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
-                **read_claude_token_env(runtime),
-            },
-        )
-
-        # 0 = all passed, 100 = some assertions failed — both mean the eval
-        # completed and the results were seen, which is what the hash proves.
-        # Don't record partial runs (--filter* covers a subset of cases) or
-        # runs with provider errors (nothing was actually evaluated).
-        partial_run = any(arg.startswith("--filter") for arg in promptfoo_args)
-        provider_errors = count_provider_errors(RESULTS_FILE)
-        if result.returncode in (0, 100) and not partial_run and not provider_errors:
-            write_recorded_hash(guidance_hash, HASH_FILE)
-            print()
-            print(f"Recorded eval run in {HASH_FILE.relative_to(REPO_ROOT)} — commit it with your change.")
-        elif partial_run:
-            print()
-            print("Partial run (--filter*) — hash not recorded; run the full case set to update it.")
-        elif provider_errors:
-            print()
-            print(f"{provider_errors} provider error(s) — hash not recorded; fix the setup and rerun.")
-
-        print()
-        print(f"Results report: {RESULTS_FILE.relative_to(REPO_ROOT)}")
-        print(
-            f"View results: PROMPTFOO_CONFIG_DIR={PROMPTFOO_STATE_DIR.relative_to(REPO_ROOT)}"
-            f" npx promptfoo@{PROMPTFOO_VERSION} view"
-        )
-        return result.returncode
-
+        returncodes = [
+            run_suite(
+                suite,
+                work_dir=work_dir,
+                runtime=runtime,
+                model=model,
+                base_ref=base_ref,
+                bases=bases,
+                codex_home=codex_home,
+                full=full,
+                validate=validate,
+                promptfoo_args=promptfoo_args,
+            )
+            for suite in suites
+        ]
+    except ValueError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+        if codex_home:
+            shutil.rmtree(codex_home, ignore_errors=True)
+
+    print(
+        f"View results: PROMPTFOO_CONFIG_DIR={PROMPTFOO_STATE_DIR.relative_to(REPO_ROOT)} npx promptfoo@{PROMPTFOO_VERSION} view"
+    )
+    failures = [code for code in returncodes if code not in (0, 100)]
+    if failures:
+        return failures[0]
+    return 100 if 100 in returncodes else 0
 
 
 if __name__ == "__main__":
