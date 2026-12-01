@@ -481,8 +481,12 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
     async def before_model_request(
         self, ctx: RunContext[AgentDepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        # The ctx of ``wrap_run`` holds only an empty snapshot, so keep the live list from every model
-        # request. A history processor can replace the list, which is why each request overwrites it.
+        """
+        Keep the run's message list for the skills XCom, leaving the request unchanged.
+
+        The ctx of ``wrap_run`` holds only an empty snapshot, so the live list is taken from every model
+        request. A history processor can replace the list, which is why each request overwrites it.
+        """
         if self._run_messages is not None:
             self._run_messages.messages = ctx.messages
         return request_context
