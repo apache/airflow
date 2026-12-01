@@ -20,8 +20,10 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"testing"
 	"time"
@@ -269,6 +271,7 @@ func newEnabledTimeout(
 	t *testing.T,
 	shutdown context.Context,
 	seconds float64,
+	logger *slog.Logger,
 ) (context.Context, bundle.ExecutionTimeout) {
 	t.Helper()
 	var responses bytes.Buffer
@@ -279,7 +282,7 @@ func newEnabledTimeout(
 	)
 	ctx, cancel := context.WithCancelCause(shutdown)
 	t.Cleanup(func() { cancel(nil) })
-	timeout, err := resolveExecutionTimeout(shutdown, ctx, cancel, seconds, discardLogger(), client)
+	timeout, err := resolveExecutionTimeout(shutdown, ctx, cancel, seconds, logger, client)
 	require.NoError(t, err)
 	return ctx, timeout
 }
@@ -315,7 +318,7 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 	defer sigterm()
 	release := make(chan struct{})
 	defer close(release)
-	_, timeout := newEnabledTimeout(t, shutdown, 0.01)
+	_, timeout := newEnabledTimeout(t, shutdown, 0.01, discardLogger())
 	errs := make(chan error, 1)
 	go func() {
 		errs <- timeout.Run(func() { <-release })
@@ -341,7 +344,7 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 // timeout is not reported as a timeout: the runtime waits for the task and keeps its outcome.
 func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testing.T) {
 	shutdown, sigterm := context.WithCancel(context.Background())
-	ctx, timeout := newEnabledTimeout(t, shutdown, 3600)
+	ctx, timeout := newEnabledTimeout(t, shutdown, 3600, discardLogger())
 	// Run sends SetExecutionTimeout on shutdown first, so the SIGTERM must come after the task starts.
 	started := make(chan struct{})
 	causes := make(chan error, 1)
@@ -376,7 +379,7 @@ func panicWithBoom() { panic("boom") }
 // TestEnabledExecutionTimeoutRaisesAPanicInTheCaller pins that a panic in the task function, which
 // Run calls in another goroutine, reaches the caller with the stack where it happened.
 func TestEnabledExecutionTimeoutRaisesAPanicInTheCaller(t *testing.T) {
-	_, timeout := newEnabledTimeout(t, context.Background(), 3600)
+	_, timeout := newEnabledTimeout(t, context.Background(), 3600, discardLogger())
 	defer func() {
 		p, ok := recover().(*taskPanic)
 		require.True(t, ok, "Run did not raise the task's panic")
@@ -385,6 +388,83 @@ func TestEnabledExecutionTimeoutRaisesAPanicInTheCaller(t *testing.T) {
 	}()
 	_ = timeout.Run(panicWithBoom)
 	t.Fatal("Run returned after the task panicked")
+}
+
+// TestEnabledExecutionTimeoutLogsAPanicAfterTheTimeout pins that a panic in the task function once
+// the task has timed out is logged, and the task still fails as timed out.
+func TestEnabledExecutionTimeoutLogsAPanicAfterTheTimeout(t *testing.T) {
+	var logs bytes.Buffer
+	ctx, timeout := newEnabledTimeout(
+		t, context.Background(), 0.01, slog.New(slog.NewJSONHandler(&logs, nil)),
+	)
+
+	err := timeout.Run(func() {
+		<-ctx.Done()
+		panicWithBoom()
+	})
+
+	assert.ErrorIs(t, err, sdk.TaskTimeout)
+	var panics []map[string]any
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal(line, &record))
+		if record["level"] == "ERROR" {
+			panics = append(panics, record)
+		}
+	}
+	require.Len(t, panics, 1)
+	assert.Equal(t, "Task panicked after its execution_timeout", panics[0]["msg"])
+	assert.Equal(t, "boom", panics[0]["error"])
+	assert.Contains(t, panics[0]["stack"], "panicWithBoom")
+}
+
+// lineWriter sends each record that a slog handler writes, so a test can wait for it.
+type lineWriter chan []byte
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	w <- bytes.Clone(p)
+	return len(p), nil
+}
+
+// TestEnabledExecutionTimeoutLogsAPanicAfterTheSupervisorStop pins that a panic in the task
+// function is logged even when it comes after Run has returned at the supervisor's SIGTERM.
+func TestEnabledExecutionTimeoutLogsAPanicAfterTheSupervisorStop(t *testing.T) {
+	shutdown, sigterm := context.WithCancel(context.Background())
+	defer sigterm()
+	lines := make(lineWriter, 4)
+	ctx, timeout := newEnabledTimeout(t, shutdown, 0.01, slog.New(slog.NewJSONHandler(lines, nil)))
+	release := make(chan struct{})
+	errs := make(chan error, 1)
+	go func() {
+		errs <- timeout.Run(func() {
+			<-ctx.Done()
+			<-release
+			panicWithBoom()
+		})
+	}()
+
+	nextRecord := func() map[string]any {
+		t.Helper()
+		select {
+		case line := <-lines:
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(line, &record))
+			return record
+		case <-time.After(5 * time.Second):
+			t.Fatal("no log record")
+			return nil
+		}
+	}
+	// Run logs the timeout before it waits for the task or the SIGTERM.
+	require.Equal(t, "WARN", nextRecord()["level"])
+	sigterm()
+	require.ErrorIs(t, <-errs, sdk.TaskTimeout)
+	close(release)
+
+	record := nextRecord()
+	assert.Equal(t, "Task panicked after its execution_timeout", record["msg"])
+	assert.Equal(t, "boom", record["error"])
+	assert.Contains(t, record["stack"], "panicWithBoom")
 }
 
 func TestSecondsToDuration(t *testing.T) {
