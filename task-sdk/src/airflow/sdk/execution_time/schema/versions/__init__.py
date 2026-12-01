@@ -40,7 +40,6 @@ def get_bundle() -> VersionBundle:
     from airflow.sdk.execution_time.schema.versions.v2026_10_30 import (
         AddArgBindingsToSupervisorTIRunContext,
         AddDagDefinitionsToDagFileParsingResult,
-        AddDagSkippedIntervalsCallbackRequest,
         AddExpandedTICountToSupervisorTIRunContext,
         AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
         AddLoopRuntime,
@@ -50,6 +49,7 @@ def get_bundle() -> VersionBundle:
     from airflow.sdk.execution_time.schema.versions.v2026_12_01 import RemoveStringTriggerKwargsFromDeferTask
     from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
         AddCallbackContextToDagFileParseRequest,
+        AddDagSkippedIntervalsCallbackRequest,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
         AddRegionToGetXCom,
@@ -67,6 +67,7 @@ def get_bundle() -> VersionBundle:
             MakeSupervisorVariableValueNonNullable,
             AddXComBackendErrorType,
             AddRegionToGetXCom,
+            AddDagSkippedIntervalsCallbackRequest,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
@@ -78,7 +79,6 @@ def get_bundle() -> VersionBundle:
             AddRegionCoordinatesToSupervisorTaskInstance,
             AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
             AddExpandedTICountToSupervisorTIRunContext,
-            AddDagSkippedIntervalsCallbackRequest,
         ),
         Version("2026-06-16"),
     )

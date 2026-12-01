@@ -263,7 +263,7 @@ def on_dag_skipped_intervals(dag_id: str, summary):
     ``skipped_range``. Call
     :meth:`~airflow.serialization.definitions.dag.SerializedDAG.iter_dagrun_infos_between`
     with ``skipped_range.start`` and ``skipped_range.end`` if the full list of skipped
-    intervals is required.
+    intervals is required; it yields exactly the skipped runs.
     """
     print(
         f"Dag {dag_id} skipped intervals in range: {summary.skipped_range.start} -> {summary.skipped_range.end}"

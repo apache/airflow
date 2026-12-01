@@ -19,9 +19,10 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pendulum
+import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, CronTriggerTimetable
+from airflow.sdk import DAG, CronDataIntervalTimetable, CronTriggerTimetable
 from airflow.timetables.base import DagRunInfo, DataInterval
 
 from tests_common.test_utils.dag import create_scheduler_dag
@@ -47,7 +48,7 @@ def test_summarize_skipped_intervals_between_returns_gap_summary():
     summary = scheduler_dag.summarize_skipped_intervals_between(prev_info, new_info)
 
     assert summary is not None
-    assert summary.skipped_range == DataInterval(start=prev_end, end=new_start)
+    assert summary.skipped_range == DataInterval(start=prev_end, end=new_start - timedelta(microseconds=1))
 
 
 def test_summarize_skipped_intervals_between_returns_none_without_gap():
@@ -100,4 +101,39 @@ def test_summarize_skipped_intervals_between_returns_gap_for_skipped_trigger_run
     summary = scheduler_dag.summarize_skipped_intervals_between(prev_info, new_info)
 
     assert summary is not None
-    assert summary.skipped_range == DataInterval(start=DEFAULT_DATE, end=new_start)
+    assert summary.skipped_range == DataInterval(
+        start=DEFAULT_DATE + timedelta(days=1), end=new_start - timedelta(microseconds=1)
+    )
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        pytest.param("@daily", id="daily"),
+        pytest.param(CronDataIntervalTimetable("@daily", timezone="UTC"), id="cron-data-interval"),
+        pytest.param(CronTriggerTimetable("@daily", timezone="UTC"), id="cron-trigger"),
+    ],
+)
+def test_iter_dagrun_infos_between_skipped_range_yields_exactly_skipped_runs(schedule):
+    """The documented expansion recipe must yield the skipped runs and neither endpoint run."""
+    dag = DAG(
+        dag_id="test_expand_skipped_range",
+        schedule=schedule,
+        start_date=DEFAULT_DATE,
+        catchup=False,
+    )
+    EmptyOperator(task_id="dummy", dag=dag)
+    scheduler_dag = create_scheduler_dag(dag)
+
+    runs = list(scheduler_dag.iter_dagrun_infos_between(DEFAULT_DATE, DEFAULT_DATE + timedelta(days=6)))
+    prev_info, skipped, new_info = runs[0], runs[1:4], runs[4]
+
+    summary = scheduler_dag.summarize_skipped_intervals_between(prev_info, new_info)
+    assert summary is not None
+
+    expanded = list(
+        scheduler_dag.iter_dagrun_infos_between(summary.skipped_range.start, summary.skipped_range.end)
+    )
+
+    assert [info.logical_date for info in expanded] == [info.logical_date for info in skipped]
+    assert [info.data_interval for info in expanded] == [info.data_interval for info in skipped]

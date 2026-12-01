@@ -15001,7 +15001,9 @@ class TestSchedulerJob:
         )
 
         assert summary is not None
-        assert summary.skipped_range == DataInterval(start=prev_end, end=new_start)
+        assert summary.skipped_range == DataInterval(
+            start=prev_end, end=new_start - timedelta(microseconds=1)
+        )
 
     def test_collect_skipped_intervals_returns_empty_without_previous_run(self, session, dag_maker):
         with dag_maker(
@@ -15136,7 +15138,10 @@ class TestSchedulerJob:
         assert request.dag_id == dag.dag_id
         assert request.filepath == dag_model.relative_fileloc
         assert request.bundle_name == dag_model.bundle_name
-        assert request.skipped_range == (DEFAULT_DATE, new_start)
+        assert request.skipped_range == (
+            DEFAULT_DATE + timedelta(days=1),
+            new_start - timedelta(microseconds=1),
+        )
 
     def test_create_dag_runs_returns_skipped_intervals_callback_request(self, session, dag_maker):
         with dag_maker(
@@ -15182,7 +15187,7 @@ class TestSchedulerJob:
         assert request.dag_id == dag.dag_id
         assert request.filepath == dag_model.relative_fileloc
         assert request.bundle_name == dag_model.bundle_name
-        assert request.skipped_range == (prev_end, new_start)
+        assert request.skipped_range == (prev_end, new_start - timedelta(microseconds=1))
 
     def test_create_dag_runs_defers_skipped_intervals_listener_notification(
         self, session, dag_maker, listener_manager
