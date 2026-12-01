@@ -664,7 +664,7 @@ ARG_VAR_IMPORT = Arg(("file",), help="Import variables from .env, .json, .yaml o
 ARG_VAR_EXPORT = Arg(
     ("file",),
     help="Export all variables to JSON file",
-    type=argparse.FileType("w", encoding="UTF-8"),
+    type=str,
 )
 ARG_VAR_ACTION_ON_EXISTING_KEY = Arg(
     ("-a", "--action-on-existing-key"),
@@ -912,7 +912,7 @@ ARG_CONN_EXTRA = Arg(
 ARG_CONN_EXPORT = Arg(
     ("file",),
     help="Output file path for exporting the connections",
-    type=argparse.FileType("w", encoding="UTF-8"),
+    type=str,
 )
 ARG_CONN_EXPORT_FORMAT = Arg(
     ("--format",),
