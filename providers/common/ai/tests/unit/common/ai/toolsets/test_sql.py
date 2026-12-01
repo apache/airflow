@@ -2171,6 +2171,15 @@ class TestSQLToolsetAllowedColumns:
         assert "a positional column reference such as #1" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
+    def test_a_date_part_taken_from_any_argument_is_refused(self):
+        ts = _make_column_toolset()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, "SELECT id, date_add('epoch', INTERVAL '1 day', timezone) FROM customers")
+
+        assert "a date function with a date part" in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
     def test_a_refusal_that_is_not_about_an_alias_has_no_rewrite_hint(self):
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(_make_column_toolset(), "SELECT email FROM customers")
@@ -2230,7 +2239,7 @@ class TestSQLToolsetAllowedColumns:
             "SELECT region, count(*) FROM customers GROUP BY 1 ORDER BY 2",
             "SELECT region, count(*) FROM customers GROUP BY region ORDER BY count(*)",
             "SELECT count(*) AS n FROM orders GROUP BY id HAVING n > 1",
-            "SELECT date_trunc('month', name), count(*) FROM customers GROUP BY 1",
+            "SELECT EXTRACT(year FROM name), count(*) FROM customers GROUP BY 1",
         ],
         ids=[
             "count_star",
@@ -2251,7 +2260,7 @@ class TestSQLToolsetAllowedColumns:
             "position",
             "repeated_expression",
             "alias_without_restricted_table",
-            "date_part_string",
+            "extract_from",
         ],
     )
     def test_query_accepts_allowed_columns_used_directly(self, sql, dialect_name):

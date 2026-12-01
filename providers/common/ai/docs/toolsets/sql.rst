@@ -252,13 +252,16 @@ reaches no restricted table is not limited this way. Among the forms refused:
 
 - A positional column, DuckDB ``#3`` or Snowflake ``$1`` and ``t.$2``, which reads a column
   by its place whatever it is called, and any other ``$`` parameter.
-- A date part that a database may read as a column. DuckDB, PostgreSQL, Trino and Spark
-  evaluate the date part of ``date_trunc``, ``date_part``, ``date_diff`` and ``date_add`` as
-  an expression, so ``date_trunc(email, created_at)`` reads ``email`` on each row. A date part
-  must be a known unit name, and on every dialect but Snowflake, BigQuery, SQL Server and MySQL
-  it must be written as a string, ``date_trunc('day', created_at)``; ``EXTRACT(day FROM ...)``
-  and ``INTERVAL 1 day`` pass as they are. A form sqlglot gives a date part on its own, such
-  as the Databricks two-argument ``datediff(a, b)``, is refused on those dialects too.
+- A date function that takes a date part, on every dialect but Snowflake, BigQuery, SQL Server
+  and MySQL. DuckDB, PostgreSQL, Trino and Spark evaluate the date part of ``date_trunc``,
+  ``date_part``, ``date_diff``, ``date_add`` and the like as an expression, so
+  ``date_trunc(email, created_at)`` reads ``email`` on each row, and a date part can come from
+  any argument (``date_add('epoch', INTERVAL '1 day', timezone)`` on PostgreSQL reads
+  ``timezone``). So ``date_trunc('day', created_at)`` is refused there too. Only
+  ``EXTRACT(year FROM created_at)``, written in exactly that form with a unit name, passes. Write
+  date arithmetic without date functions instead: ``created_at >= TIMESTAMP '2024-01-01'``,
+  ``created_at + INTERVAL '1 day'``. On Snowflake, BigQuery, SQL Server and MySQL, where the
+  date part is a keyword, a date part must still be a known unit name.
 - A column alias list on a restricted table, ``FROM customers AS t(x, y, id)``, which renames
   its columns by position, so ``id`` could be any of them. A column list on a CTE, on a
   derived table or on an unrestricted table passes.
