@@ -102,7 +102,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    instance, and returns the task's declared inlets and outlets with normalized URIs, which the
    runtime uses as its declared assets. Provider URI handlers run in neither the supervisor nor the
    API server. An error throws in user code, so the task fails and retries apply, as in Python. A
-   sidecar crash or timeout fails the task the same way.
+   sidecar crash or timeout fails the task the same way. When the Python Dag file does not import
+   or the stub task is missing, `GetStubTaskAssets` fails as Python's task startup does: the
+   supervisor reports `RescheduleTask` while the task's reschedule count is below `[workers]
+   missing_dag_retries`, and otherwise the task fails and retries apply.
 
    ```python
    class NormalizeAssetUris(BaseModel):  # runtime to supervisor
