@@ -231,22 +231,45 @@ which table a column belongs to, it refuses the query instead of guessing:
 
 - A ``*`` or ``t.*`` in a query over a restricted table, wherever it sits: in the select
   list, in a function such as Snowflake ``OBJECT_CONSTRUCT(*)`` or in a filter. The only
-  exception is the argument of a plain ``COUNT(*)``. Name the allowed columns instead.
-  A DuckDB ``COLUMNS(...)`` expression is refused too.
+  exception is the argument of a plain ``COUNT(*)``; ``COUNT(* EXCLUDE (...))`` and
+  ``COUNT(* ILIKE ...)`` are not plain. Name the allowed columns instead.
 - A bare column name that matches no table in the query, or more than one. Qualify it with
   its table or alias.
 - A quoted column identifier (``"email"``), because the allow-list is matched
   case-insensitively and a quoted name is not.
-- A ``NATURAL JOIN``, a whole-row reference such as ``row_to_json(c)`` and a Snowflake
-  positional column such as ``$1``, which read columns without naming them.
+- A ``NATURAL JOIN`` and a whole-row reference such as ``row_to_json(c)``, which read columns
+  without naming them.
 - ``DESCRIBE`` and, with ``allow_writes=True``, any ``INSERT``, ``UPDATE`` or ``DELETE`` that
   reaches a restricted table. A write can read a column too (``UPDATE customers SET name =
   email``). Use ``get_schema`` to see the columns.
 
-Other constructs sqlglot does not resolve to a column, for example some ``LATERAL`` and
-``PIVOT`` forms, may be refused as well. ``COUNT(*)`` and ``EXISTS (SELECT 1 ...)`` read no
-column and pass. These legitimate shapes are refused too, because the check cannot tell them
-from a read:
+A query that reaches a restricted table may use only the SQL the check knows how to follow:
+``SELECT`` and its clauses, joins, subqueries, CTEs, set operations, ``LATERAL`` subqueries,
+``UNNEST`` and ``VALUES``, operators, ``CASE``, casts, literals, and a fixed list of common
+functions (aggregates, window functions, and string, date, math and JSON functions). Anything
+else is refused, and the refusal names it, for example ``the Pivot syntax``. A query that
+reaches no restricted table is not limited this way. Among the forms refused:
+
+- A positional column, DuckDB ``#3`` or Snowflake ``$1`` and ``t.$2``, which reads a column
+  by its place whatever it is called.
+- A column alias list on a restricted table, ``FROM customers AS t(x, y, id)``, which renames
+  its columns by position, so ``id`` could be any of them. A column list on a CTE, on a
+  derived table or on an unrestricted table passes.
+- A string used as a name, as SQLite reads ``'c'.'email'``, and any dotted name sqlglot does
+  not parse as a column, including a schema-qualified function (``pg_catalog.lower(name)``).
+- DuckDB ``COLUMNS(...)``, a lambda, ``PIVOT`` and ``UNPIVOT``, ``MATCH_RECOGNIZE``,
+  ``CONNECT BY``, ``LATERAL VIEW``, ``TABLESAMPLE``, a named argument (``f(a => x)``) and a
+  bind placeholder (``?``, ``%s``, ``:id``).
+- Syntax and functions that are not on the list, for example an array subscript
+  (``tags[1]``), ``COLLATE``, ``LIKE ... ESCAPE``, ``SIMILAR TO``, ``= ANY (...)`` and
+  ``translate(...)``.
+
+Rewrite such a query with the forms above and name each column as ``alias.column``. A
+function sqlglot cannot type passes only when ``allowed_functions`` lists it; a function listed
+there that reads a whole row, or takes column names as text, is beyond what this check can see.
+
+``COUNT(*)`` and ``EXISTS (SELECT 1 ...)`` read no column and pass. These legitimate shapes are
+refused too, because the check cannot tell them from a read:
 
 - ``EXISTS (SELECT * FROM customers ...)``: write ``SELECT 1`` instead.
 - An output alias used anywhere but a bare ``ORDER BY``, in a query that reaches a restricted
@@ -260,10 +283,19 @@ from a read:
   The same query over tables with no ``allowed_columns`` entry passes.
 - A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
   DuckDB, which read it as the output column, and is refused on a dialect where that was not
-  verified, or when the dialect is unknown. An ``ORDER BY`` expression such as
-  ``lower(email)`` is refused everywhere, because it reads the column. The ``ORDER BY`` of a set
-  operation (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited
-  by dialect.
+  verified, or when the dialect is unknown. Only a name the query writes is an output name: an
+  ``AS`` alias, or a column written directly in the select list (``SELECT c.id ... ORDER BY
+  id``). A literal, a ``CAST`` or any other expression without an alias names no output
+  column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is refused: the database
+  sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
+  refused everywhere, because it reads the column. The ``ORDER BY`` of a set operation
+  (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited by
+  dialect.
+- The columns of a derived table or CTE are named the same way, from its column list or else
+  from its ``AS`` aliases and directly written columns. A bare name is not matched to a
+  column it gets from ``SELECT *`` or from an expression without an alias:
+  ``SELECT (SELECT amount FROM (SELECT * FROM orders) d) FROM customers`` is refused.
+  Qualify it (``d.amount``) or give the expression an alias.
 - A bare column name that a restricted table at the same level, or at a level the name could
   be looked up in, does not allow, even when another table or a subquery in ``FROM`` has that
   column: ``SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id`` is refused,
@@ -277,8 +309,8 @@ columns and the columns of the unrestricted tables, never on which other columns
 table has. When sqlglot cannot analyze a query that reaches a restricted table, the refusal is
 one fixed sentence, ``Query could not be checked against allowed_columns``, not sqlglot's
 message, which could name a column. It appears when sqlglot cannot parse or qualify a
-construct, for example some ``PIVOT`` or ``LATERAL`` forms, dialect-specific syntax, the same
-alias used twice in one ``FROM``, or a ``JOIN ... USING`` name that one side does not have.
+construct, for example some ``LATERAL`` forms, the same alias used twice in one ``FROM``, or
+a ``JOIN ... USING`` name that one side does not have.
 Rewrite such a query with plainer SQL and give every table an alias that each column is
 qualified with. The tests check that a
 denied column, a name no table has and a column missing from the cached list get the same

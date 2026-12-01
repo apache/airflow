@@ -283,11 +283,16 @@ restricted table, an output alias used anywhere but a bare ``ORDER BY`` is refus
 depth, including inside a derived table, a CTE or a ``LATERAL`` subquery, because the
 database may read it as a column; write the expression or its position, which passes on
 every dialect (a bare ``ORDER BY`` name passes only on dialects verified to read it as the
-output column, and after a set operation, where it can only name a result column). A bare
+output column, and after a set operation, where it can only name a result column). Only a
+name the query writes, an ``AS`` alias or a column written directly in the select list,
+counts as an output name; a literal or ``CAST`` without an alias does not, because the
+database then reads the name as a column. A bare
 column name is refused when a restricted table it could be read from does not allow it, even
 if another table has that column; qualify it. A ``*`` in a query over a
-restricted table is refused wherever it sits, apart from ``COUNT(*)``, and so is a
-DuckDB ``COLUMNS(...)`` expression.
+restricted table is refused wherever it sits, apart from a plain ``COUNT(*)``. Such a query may
+also use only the syntax and functions the check is known to follow; anything else, such as a
+DuckDB ``#3`` or ``COLUMNS(...)``, a column alias list on a restricted table, ``PIVOT`` or a
+lambda, is refused by name.
 
 Like ``allowed_tables``, this is an application-level guardrail and not a boundary:
 combine it with the database's column-level ``GRANT`` or masking policies. Table comments
