@@ -13200,15 +13200,19 @@ class TestSchedulerJob:
         assert dr.get_task_instance("op", session=session).state == TaskInstanceState.FAILED
         mock_executors[0].fail.assert_called_once()
 
+    @pytest.mark.parametrize("mapped", [False, True], ids=["unmapped", "mapped"])
     @pytest.mark.parametrize("dag_run_locked", [False, True], ids=["dag_run_free", "dag_run_locked"])
-    def test_stuck_in_queued_locks_dag_run_before_regional_ti(
-        self, dag_maker, session, mock_executors, dag_run_locked
+    def test_stuck_in_queued_locks_dag_run_before_ti(
+        self, dag_maker, session, mock_executors, dag_run_locked, mapped
     ):
-        """A mapped TI locks its DagRun before its own row, and is skipped while the DagRun is held."""
-        with dag_maker(dag_id="stuck_regional", serialized=True):
-            BashOperator.partial(task_id="mapped", bash_command="true").expand(env=[{"a": "1"}])
+        """A stuck TI locks its DagRun before its own row, and is skipped while the DagRun is held."""
+        with dag_maker(dag_id=f"stuck_lock_order_{mapped}", serialized=True):
+            if mapped:
+                BashOperator.partial(task_id="op", bash_command="true").expand(env=[{"a": "1"}])
+            else:
+                EmptyOperator(task_id="op")
         dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
-        ti = next(t for t in dr.task_instances if t.region_index == 0)
+        ti = next(t for t in dr.task_instances if t.task_id == "op")
         ti.state = TaskInstanceState.QUEUED
         ti.queued_dttm = timezone.utcnow()
         session.commit()
@@ -13240,6 +13244,33 @@ class TestSchedulerJob:
         else:
             assert locked_models == [DagRun, TaskInstance]
             assert state == TaskInstanceState.SCHEDULED
+
+    def test_stuck_in_queued_tries_exceeded_honours_fail_fast(self, dag_maker, session, mock_executors):
+        """Failing a stuck task in a fail_fast Dag stops the rest of the run, like any other failure."""
+        with dag_maker(dag_id="stuck_fail_fast", fail_fast=True, serialized=True):
+            EmptyOperator(task_id="op", retries=0)
+            EmptyOperator(task_id="running_sibling")
+            EmptyOperator(task_id="pending_sibling")
+        dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+        ti = dr.get_task_instance("op", session=session)
+        ti.state = TaskInstanceState.QUEUED
+        ti.queued_dttm = timezone.utcnow()
+        dr.get_task_instance("running_sibling", session=session).state = TaskInstanceState.RUNNING
+        session.commit()
+
+        scheduler = SchedulerJobRunner(job=Job(), num_runs=0)
+        scheduler._task_queued_timeout = -300
+        scheduler._num_stuck_queued_retries = 0
+        with _loader_mock(mock_executors):
+            scheduler._handle_tasks_stuck_in_queued()
+
+        session.expire_all()
+        states = {t.task_id: t.state for t in dr.get_task_instances(session=session)}
+        assert states == {
+            "op": TaskInstanceState.FAILED,
+            "running_sibling": TaskInstanceState.FAILED,
+            "pending_sibling": TaskInstanceState.SKIPPED,
+        }
 
     @pytest.mark.parametrize("num_stuck_queued_retries", [0, 2], ids=["would_fail", "would_requeue"])
     def test_stuck_in_queued_skips_task_started_after_scan(

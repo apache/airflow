@@ -116,7 +116,7 @@ from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
-from airflow.models.dynamic_region import SENTINEL_REGION_ID, is_regional, regional_expression
+from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
 from airflow.models.serialized_dag import SerializedDagModel
@@ -4274,8 +4274,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             try:
                 for ti in stuck_tis:
                     # The scan takes no lock; skip TIs a worker started since, and hold the row locks
-                    # through the commit below. Regional TIs lock their DagRun first (#74349).
-                    if is_regional(ti.region_id, ti.region_index) and (
+                    # through the commit below. Lock the DagRun first (#74349) for every TI, not only
+                    # regional ones: failing a fail_fast task also updates its siblings.
+                    if (
                         session.scalar(
                             with_row_locks(
                                 select(DagRun.id).where(
@@ -4303,7 +4304,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                             "Task instance %s is no longer queued or is locked; skipping stuck-in-queued check",
                             ti,
                         )
-                        session.commit()  # release the DagRun lock taken above, if any
+                        session.commit()  # release the DagRun lock taken above
                         continue
                     executor.revoke_task(ti=ti)
                     self._maybe_requeue_stuck_ti(
