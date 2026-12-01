@@ -21,6 +21,7 @@ import asyncio
 import gc
 import os
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -39,6 +40,7 @@ from airflow.sdk.execution_time.comms import (
     DeadlockImminentError,
     GetVariable,
     MaskSecret,
+    ResendLoggingFD,
     SetXCom,
     StartupDetails,
     VariableResult,
@@ -292,6 +294,67 @@ class TestCommsDecoder:
             AirflowSupervisorCommsOutOfSync, match="response for request 7 while waiting for .* request 0"
         ):
             await asyncio.wait_for(decoder.asend(GetVariable(key="a")), timeout=5)
+
+    @staticmethod
+    def _send_ack_with_fd(sock, frame_id: int, fd: int) -> None:
+        # The fd travels with the 4-byte length header, which is where _read_frame(maxfds=1) looks.
+        data = msgspec.msgpack.encode(_ResponseFrame(frame_id, {"type": "SentFDs", "fds": [0]}, None))
+        socket.send_fds(sock, [len(data).to_bytes(4, byteorder="big")], [fd])
+        sock.sendall(data)
+
+    @staticmethod
+    def _record_received_fds(decoder_module):
+        received: list[int] = []
+        real = decoder_module.recv_fds
+
+        def spy(*args, **kwargs):
+            result = real(*args, **kwargs)
+            received.extend(result[1])
+            return result
+
+        return received, mock.patch.object(decoder_module, "recv_fds", spy)
+
+    @pytest.mark.skipif(not hasattr(socket, "send_fds"), reason="needs socket.send_fds")
+    def test_resend_logging_fd_rejects_response_for_another_request(self, socket_pair):
+        from airflow.sdk.execution_time import comms as comms_module
+
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            self._send_ack_with_fd(w, frame_id=7, fd=pipe_r)
+            received, spy = self._record_received_fds(comms_module)
+            with spy, pytest.raises(AirflowSupervisorCommsOutOfSync, match="request 7 while waiting"):
+                decoder.send(ResendLoggingFD())
+
+            # The rejected response's fds must not stay open in this process.
+            assert len(received) == 1
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(received[0])
+        finally:
+            for fd in (pipe_r, pipe_w):
+                os.close(fd)
+
+    @pytest.mark.skipif(not hasattr(socket, "send_fds"), reason="needs socket.send_fds")
+    def test_resend_logging_fd_keeps_fds_for_matching_response(self, socket_pair):
+        from airflow.sdk.execution_time import comms as comms_module
+
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            self._send_ack_with_fd(w, frame_id=0, fd=pipe_r)
+            received, spy = self._record_received_fds(comms_module)
+            with spy:
+                resp = decoder.send(ResendLoggingFD())
+
+            # Ownership passes to the caller, so a matching response must leave them open.
+            assert resp.fds == received
+            os.fstat(received[0])
+            os.close(received[0])
+        finally:
+            for fd in (pipe_r, pipe_w):
+                os.close(fd)
 
     @staticmethod
     def _answer_in_order(sock, first_read: threading.Event, answer_first: threading.Event) -> None:

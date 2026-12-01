@@ -331,7 +331,13 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
                 # We need special handling here! The server can't send us the fd number, as the number on the
                 # supervisor will be different to in this process, so we have to mutate the message ourselves here.
                 frame, fds = self._read_frame(maxfds=1)
-                resp = self._from_frame(frame, request_id=request.id)
+                try:
+                    resp = self._from_frame(frame, request_id=request.id)
+                except BaseException:
+                    # The fds are already open in this process, and nobody owns them once we raise.
+                    for fd in fds:
+                        os.close(fd)
+                    raise
                 if TYPE_CHECKING:
                     assert isinstance(resp, SentFDs)
                 resp.fds = fds
