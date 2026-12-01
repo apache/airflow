@@ -251,7 +251,14 @@ else is refused, and the refusal names it, for example ``the Pivot syntax``. A q
 reaches no restricted table is not limited this way. Among the forms refused:
 
 - A positional column, DuckDB ``#3`` or Snowflake ``$1`` and ``t.$2``, which reads a column
-  by its place whatever it is called.
+  by its place whatever it is called, and any other ``$`` parameter.
+- A date part that a database may read as a column. DuckDB, PostgreSQL, Trino and Spark
+  evaluate the date part of ``date_trunc``, ``date_part``, ``date_diff`` and ``date_add`` as
+  an expression, so ``date_trunc(email, created_at)`` reads ``email`` on each row. A date part
+  must be a known unit name, and on every dialect but Snowflake, BigQuery, SQL Server and MySQL
+  it must be written as a string, ``date_trunc('day', created_at)``; ``EXTRACT(day FROM ...)``
+  and ``INTERVAL 1 day`` pass as they are. A form sqlglot gives a date part on its own, such
+  as the Databricks two-argument ``datediff(a, b)``, is refused on those dialects too.
 - A column alias list on a restricted table, ``FROM customers AS t(x, y, id)``, which renames
   its columns by position, so ``id`` could be any of them. A column list on a CTE, on a
   derived table or on an unrestricted table passes.
@@ -283,16 +290,17 @@ refused too, because the check cannot tell them from a read:
   The same query over tables with no ``allowed_columns`` entry passes.
 - A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
   DuckDB, which read it as the output column, and is refused on a dialect where that was not
-  verified, or when the dialect is unknown. Only a name the query writes is an output name: an
-  ``AS`` alias, or a column written directly in the select list (``SELECT c.id ... ORDER BY
-  id``). A literal, a ``CAST`` or any other expression without an alias names no output
+  verified, or when the dialect is unknown. Only an unquoted name the query writes is an output
+  name: an ``AS`` alias, or a column written directly in the select list (``SELECT c.id ...
+  ORDER BY id``). A quoted alias such as ``AS "EMAIL"`` names nothing here, because the
+  database matches it case-sensitively. A literal, a ``CAST`` or any other expression without an alias names no output
   column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is refused: the database
   sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
   refused everywhere, because it reads the column. The ``ORDER BY`` of a set operation
   (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited by
   dialect.
-- The columns of a derived table or CTE are named the same way, from its column list or else
-  from its ``AS`` aliases and directly written columns. A bare name is not matched to a
+- The columns of a derived table or CTE are named the same way, from the unquoted names of its
+  column list or else from its unquoted ``AS`` aliases and directly written columns. A bare name is not matched to a
   column it gets from ``SELECT *`` or from an expression without an alias:
   ``SELECT (SELECT amount FROM (SELECT * FROM orders) d) FROM customers`` is refused.
   Qualify it (``d.amount``) or give the expression an alias.
