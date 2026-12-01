@@ -42,7 +42,8 @@ Run the `pnpm` commands below from this folder.
 
 ### A page
 
-The first command is needed once per checkout, the second once per machine:
+The first command is needed once per checkout, the second once per machine for each Playwright
+version:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -96,12 +97,13 @@ your own. The `playwright.config.ts` of this folder does not fit: it only collec
 3. Run it:
 
    ```bash
-   AIRFLOW_UI_BASE_URL=http://localhost:<web> pnpm exec playwright test \
+   NODE_PATH="$PWD/node_modules" AIRFLOW_UI_BASE_URL=http://localhost:<web> pnpm exec playwright test \
      --config "$(git rev-parse --show-toplevel)/files/verify/<run>/ui-flow/playwright.config.ts" \
      --tsconfig ./tsconfig.app.json --project chromium
    ```
 
-   `--tsconfig` resolves the alias. The trace and a screenshot of the last frame are written to
+   `--tsconfig` resolves the alias. `NODE_PATH` lets the two files, which are outside this folder,
+   import `@playwright/test` from the `node_modules` of this folder. The trace and a screenshot of the last frame are written to
    `ui-flow/test-results/`. The last frame of this spec still shows the trigger dialog. Take a
    screenshot of `/dags/<dag_id>/runs/<dag_run_id>` with the command above to show the outcome.
 

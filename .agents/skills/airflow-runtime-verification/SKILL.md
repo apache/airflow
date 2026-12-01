@@ -33,7 +33,7 @@ the host port of its API server, which step 3 prints. The sections that step 1 f
 names, plus `<dag_id>` and `<dag_run_id>` for the Dag and the run under test. Run every command
 from the root of the checkout under test. The scripts live in [`scripts/`](scripts/) next to this
 file; call them by their literal path, so that permission rules and command guards can see what
-runs.
+runs. They need `curl` and `python3` on the host.
 
 1. **Find the recipes of the changed area.** Each area keeps its recipe in the
    `## Runtime verification` section of an `AGENTS.md` next to its code. Run this in the worktree of
@@ -64,7 +64,7 @@ runs.
 
    It runs `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
    `files/verify/<run>/standalone.log`. Docker picks the host ports of the instance, so two runs
-   never get the same one. `airflow standalone` runs the API server, the scheduler, the
+   never get the same one, and publishes them on `127.0.0.1` only. `airflow standalone` runs the API server, the scheduler, the
    Dag processor and the triggerer with the `LocalExecutor`, with the example Dags off and every
    user an administrator. Use the Python version and the backend the task names (`postgres`,
    `mysql` or `sqlite`); pass both every time, because Breeze remembers the last ones used. The
@@ -135,6 +135,11 @@ runs.
 - Because of `ANSWER=no`, an outdated CI image is not rebuilt. If the start then fails on an
   import, for example `ModuleNotFoundError` for a provider, rebase onto a recent `main` or rebuild
   with `breeze ci-image build --python 3.11`.
+- In a worktree that never built the CI image for the Python version of the start, Breeze does not
+  ask that question. It starts to build the image, unless the image on the machine was built from
+  the same sources. This also applies to the worktree of the merge base in a before and after
+  check. Run `breeze ci-image build --python <version>` once in such a worktree, with the version
+  you pass to `start.sh`, before the first start there.
 - Every user is an administrator in this instance, so permissions are not exercised, and the
   recipes send no credentials. For a change about authentication or permissions, add
   `--require-login` to `start.sh`. A request without a token then gets `401`, and `trigger-dag.sh`

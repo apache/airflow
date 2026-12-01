@@ -30,14 +30,24 @@ container="$(airflow_container)"
 [[ -n "${container}" ]] || die "no running airflow container in compose project ${PROJECT}"
 port="$(web_port)" || die "${container} does not publish port 8080"
 
-source_dir=$(docker inspect "${container}" \
-    --format '{{range .Mounts}}{{if eq .Destination "/opt/airflow/airflow-core"}}{{.Source}}{{end}}{{end}}')
+mount_source() {
+    docker inspect "${container}" \
+        --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}"
+}
+
+source_dir="$(mount_source /opt/airflow/airflow-core)"
+expected="${CHECKOUT}/airflow-core"
+if [[ -z "${source_dir}" ]]; then
+    source_dir="$(mount_source /opt/airflow)"
+    expected="${CHECKOUT}"
+fi
+[[ -n "${source_dir}" ]] || die "${container} mounts no airflow-core: it runs the sources of its image"
 # Docker Desktop on macOS reports host paths with a /host_mnt prefix.
 source_dir="${source_dir#/host_mnt}"
-expected="$(cd "${CHECKOUT}/airflow-core" && pwd -P)"
+expected="$(cd "${expected}" && pwd -P)"
 actual="$(cd "${source_dir}" 2>/dev/null && pwd -P || echo "${source_dir}")"
 [[ "${actual}" == "${expected}" ]] || die "${container} mounts ${source_dir}, not ${expected}"
 
 echo "container=${container}"
 echo "web_port=${port}"
-echo "airflow-core=${expected}"
+echo "sources=${expected}"

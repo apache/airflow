@@ -49,3 +49,23 @@ web_port() {
     [[ -n "${container}" ]] || return 1
     docker port "${container}" 8080/tcp | head -n 1 | sed 's/.*://'
 }
+
+api_curl() {
+    curl -s --connect-timeout 5 --max-time 10 "$@"
+}
+
+require_python3() {
+    command -v python3 > /dev/null || die "python3 is needed to read the responses of the API server"
+}
+
+# Print the value at a dotted path of the JSON document on stdin, or nothing when it is not there.
+json_field() {
+    python3 -I -c '
+import json, sys
+
+value = json.load(sys.stdin)
+for key in sys.argv[1].split("."):
+    value = value.get(key) if isinstance(value, dict) else None
+print("" if value is None else value)
+' "$1" 2> /dev/null || true
+}

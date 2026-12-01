@@ -33,8 +33,8 @@ PYTHON="3.11"
 AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True"
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --backend) BACKEND="$2"; shift 2 ;;
-        --python) PYTHON="$2"; shift 2 ;;
+        --backend) [[ $# -ge 2 ]] || die "$1 needs a value"; BACKEND="$2"; shift 2 ;;
+        --python) [[ $# -ge 2 ]] || die "$1 needs a value"; PYTHON="$2"; shift 2 ;;
         --require-login) AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False"; shift ;;
         *) die "unknown option $1" ;;
     esac
@@ -62,7 +62,8 @@ cat "${RUN_DIR}/instance.env"
 cd "${CHECKOUT}"
 # Host port 0 makes Docker pick a free port, so two runs never get the same one. The other
 # scripts read the port from the container.
-export ANSWER=no WEB_HOST_PORT=0 SSH_PORT=0 FLOWER_HOST_PORT=0 POSTGRES_HOST_PORT=0 MYSQL_HOST_PORT=0
+export ANSWER=no WEB_HOST_PORT=127.0.0.1:0 SSH_PORT=127.0.0.1:0 FLOWER_HOST_PORT=127.0.0.1:0 \
+    POSTGRES_HOST_PORT=127.0.0.1:0 MYSQL_HOST_PORT=127.0.0.1:0
 exec breeze shell --project-name "verify-${RUN}" --backend "${BACKEND}" --python "${PYTHON}" --quiet \
     "${AIRFLOW_ENV} airflow standalone" \
     > "${RUN_DIR}/standalone.log" 2>&1 < /dev/null

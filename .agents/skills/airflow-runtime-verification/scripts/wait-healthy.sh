@@ -25,18 +25,23 @@ set -euo pipefail
 # shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
+require_python3
 TIMEOUT="${2:-300}"
+
+all_healthy() {
+    local health="$1" component
+    for component in metadatabase scheduler triggerer dag_processor; do
+        [[ "$(json_field "${component}.status" <<< "${health}")" == "healthy" ]] || return 1
+    done
+}
 
 deadline=$((SECONDS + TIMEOUT))
 while [[ ${SECONDS} -lt ${deadline} ]]; do
     port="$(web_port || true)"
-    if [[ -n "${port}" ]]; then
-        healthy=$(curl -sf "http://localhost:${port}/api/v2/monitor/health" \
-            | grep -o '"status":"healthy"' | wc -l | tr -d ' ' || true)
-        if [[ "${healthy}" == "4" ]]; then
-            echo "healthy: http://localhost:${port}"
-            exit 0
-        fi
+    if [[ -n "${port}" ]] \
+        && all_healthy "$(api_curl -f "http://localhost:${port}/api/v2/monitor/health" || true)"; then
+        echo "healthy: http://localhost:${port}"
+        exit 0
     fi
     sleep 5
 done
