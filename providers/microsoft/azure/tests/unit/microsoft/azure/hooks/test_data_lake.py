@@ -23,7 +23,10 @@ from unittest.mock import PropertyMock
 
 import pytest
 from azure.core.pipeline.policies._universal import ProxyPolicy
-from azure.identity.aio import ClientSecretCredential as AsyncClientSecretCredential
+from azure.identity.aio import (
+    ClientSecretCredential as AsyncClientSecretCredential,
+    DefaultAzureCredential as AsyncDefaultAzureCredential,
+)
 from azure.storage.filedatalake import FileSystemClient
 from azure.storage.filedatalake._models import FileSystemProperties
 from azure.storage.filedatalake.aio import (
@@ -350,12 +353,22 @@ class TestAzureDataLakeStorageV2Hook:
         return client
 
     async def run_aload_bytes(self, connection: Connection):
-        """Run aload_bytes() against ``connection``; return the client class and credential class mocks."""
+        """
+        Run aload_bytes() against ``connection``; return the client class, credential class and client mocks.
+
+        The client holds the credential it was built with, so each auth mode closes what it would
+        close on a real client: a token credential, or nothing for an account key or a connection string.
+        """
         client = self.async_service_client()
-        client_cls = mock.create_autospec(AsyncDataLakeServiceClient, return_value=client)
+        client.credential = None
+
+        def build_client(account_url, credential, **kwargs):
+            client.credential = credential
+            return client
+
+        client_cls = mock.create_autospec(AsyncDataLakeServiceClient, side_effect=build_client)
         client_cls.from_connection_string.return_value = client
         credential_cls = mock.create_autospec(AsyncClientSecretCredential)
-        client.credential = credential_cls.return_value
 
         async def get_connection(conn_id):
             return connection
@@ -364,8 +377,8 @@ class TestAzureDataLakeStorageV2Hook:
             return conn.extra_dejson
 
         with (
-            mock.patch(f"{MODULE}.get_async_connection", side_effect=get_connection),
-            mock.patch(f"{MODULE}.get_async_extra_dejson", side_effect=get_extra_dejson),
+            mock.patch(f"{MODULE}.get_async_connection", autospec=True, side_effect=get_connection),
+            mock.patch(f"{MODULE}.get_async_extra_dejson", autospec=True, side_effect=get_extra_dejson),
             mock.patch(f"{MODULE}.AsyncDataLakeServiceClient", new=client_cls),
             mock.patch(f"{MODULE}.AsyncClientSecretCredential", new=credential_cls),
             mock.patch(
@@ -415,21 +428,52 @@ class TestAzureDataLakeStorageV2Hook:
             extra={"connection_string": "DefaultEndpointsProtocol=https;AccountName=account"},
         )
 
-        client_cls, credential_cls, _ = await self.run_aload_bytes(connection)
+        client_cls, credential_cls, client = await self.run_aload_bytes(connection)
 
         client_cls.from_connection_string.assert_called_once()
         assert client_cls.from_connection_string.call_args.args[0].startswith("DefaultEndpointsProtocol")
         credential_cls.assert_not_called()
+        assert client.credential is None
+        client.__aexit__.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_aload_bytes_with_an_account_key(self):
         connection = Connection(conn_id=self.conn_id, conn_type="adls", host="account", password="key")
 
-        client_cls, credential_cls, _ = await self.run_aload_bytes(connection)
+        client_cls, credential_cls, client = await self.run_aload_bytes(connection)
 
         assert client_cls.call_args.kwargs["account_url"] == "https://account.dfs.core.windows.net"
         assert client_cls.call_args.kwargs["credential"] == "key"
         credential_cls.assert_not_called()
+        assert client.credential == "key"
+        client.__aexit__.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.get_async_default_azure_credential", autospec=True)
+    async def test_aload_bytes_with_the_default_credential(self, mock_get_credential):
+        credential = mock.create_autospec(AsyncDefaultAzureCredential, instance=True)
+        mock_get_credential.return_value = credential
+        connection = Connection(
+            conn_id=self.conn_id,
+            conn_type="adls",
+            host="account",
+            extra={
+                "managed_identity_client_id": "managed-identity-client-id",
+                "workload_identity_tenant_id": "workload-identity-tenant-id",
+            },
+        )
+
+        client_cls, credential_cls, client = await self.run_aload_bytes(connection)
+
+        mock_get_credential.assert_called_once_with(
+            managed_identity_client_id="managed-identity-client-id",
+            workload_identity_tenant_id="workload-identity-tenant-id",
+        )
+        assert client_cls.call_args.kwargs["account_url"] == "https://account.dfs.core.windows.net"
+        assert client_cls.call_args.kwargs["credential"] is credential
+        credential_cls.assert_not_called()
+        client.__aexit__.assert_awaited_once()
+        credential.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_a_service_principal(self):
@@ -452,8 +496,8 @@ class TestAzureDataLakeStorageV2Hook:
             return conn.extra_dejson
 
         with (
-            mock.patch(f"{MODULE}.get_async_connection", side_effect=get_connection),
-            mock.patch(f"{MODULE}.get_async_extra_dejson", side_effect=get_extra_dejson),
+            mock.patch(f"{MODULE}.get_async_connection", autospec=True, side_effect=get_connection),
+            mock.patch(f"{MODULE}.get_async_extra_dejson", autospec=True, side_effect=get_extra_dejson),
         ):
             client = await AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id).get_async_conn()
 
