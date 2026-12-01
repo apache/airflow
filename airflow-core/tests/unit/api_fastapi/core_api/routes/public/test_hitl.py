@@ -482,21 +482,30 @@ def sample_update_payload() -> dict[str, Any]:
     "url",
     [
         f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails",
-        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails/tries/1",
+        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails/tries/0",
         f"/dags/{DAG_ID}/dagRuns/test/hitlDetails",
+        "/dags/~/dagRuns/~/hitlDetails",
     ],
 )
+@pytest.mark.parametrize(("task_instance_readable", "expected_status"), [(False, 403), (True, 200)])
+@pytest.mark.usefixtures("sample_hitl_detail")
 @mock.patch(
     "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
     autospec=True,
 )
-def test_hitl_get_requires_task_instance_read(mock_is_authorized_dag, test_client, url):
+def test_hitl_get_requires_task_instance_read(
+    mock_is_authorized_dag, test_client, url, task_instance_readable, expected_status
+):
     """The responses embed the task instance, so they need the access the task instance routes need."""
     mock_is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
-        access_entity is not DagAccessEntity.TASK_INSTANCE
+        task_instance_readable or access_entity is not DagAccessEntity.TASK_INSTANCE
     )
 
-    assert test_client.get(url).status_code == 403
+    assert test_client.get(url).status_code == expected_status
+    assert any(
+        call.kwargs["access_entity"] is DagAccessEntity.TASK_INSTANCE
+        for call in mock_is_authorized_dag.call_args_list
+    )
 
 
 class TestUpdateHITLDetailEndpoint:

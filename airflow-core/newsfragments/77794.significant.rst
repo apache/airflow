@@ -10,4 +10,5 @@ the same Task Instance read permission as the task instance endpoints:
 
 Users whose role grants HITL Detail read but not Task Instance read on a Dag now get a ``403``
 from these endpoints, including in the "Required Actions" page of the UI. Grant Task Instance
-read on those Dags to keep their access.
+read on those Dags to keep their access. With the FAB auth manager, Task Instance read means read
+permission on both ``Task Instances`` and ``DAG Runs``.
