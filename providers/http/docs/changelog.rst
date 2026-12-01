@@ -27,6 +27,9 @@
 Changelog
 ---------
 
+6.4.1
+.....
+
 .. warning::
   ``HttpAsyncHook`` sends Extra headers from the HTTP Connection on the first
   request and on redirects that stay on the same origin. They are not
@@ -36,6 +39,21 @@ Changelog
   rules. If you relied on forwarding Extra headers across hosts, point the
   connection at the final host or set ``allow_redirects=False`` and make the
   second request explicitly.
+
+Misc
+~~~~
+
+* ``Avoid deprecated imports in Python and HTTP sensors (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Add example of event-triggering off of an RSS feed (#77122)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-11-18 (#77245)``
 
 6.4.0
 .....

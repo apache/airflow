@@ -26,6 +26,22 @@
 Changelog
 ---------
 
+7.0.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Use the Trino connection schema for OpenLineage table names (#77345)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 7.0.0
 .....
 

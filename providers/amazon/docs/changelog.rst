@@ -26,6 +26,9 @@
 Changelog
 ---------
 
+9.42.0
+......
+
 .. warning::
   ``BedrockCreateGuardrailOperator``, ``BedrockUpdateGuardrailOperator`` and
   ``BedrockCreateGuardrailVersionOperator`` now wait for the guardrail to reach ``READY`` before
@@ -39,6 +42,49 @@ Changelog
     applies to the synchronous path only. Pass ``durable=False`` to keep the old behaviour.
     Reconnecting needs Airflow 3.3 or later. On Airflow 3.3 and 3.4 most clears keep the stored job
     id, so a cleared task whose job already succeeded returns without submitting a new one.
+
+Features
+~~~~~~~~
+
+* ``Support managed query results in AthenaSQLHook (#77563)``
+* ``Decouple S3 ObjectStorageProvider from common-sql into amazon provider (#64941)``
+* ``Fix Bedrock guardrail operators returning before guardrail is ready (#76646)``
+* ``Support durable execution for AWS BatchOperator (#77158)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix AthenaSQLHook when no AWS connection ID is supplied (#76397)``
+* ``Respect base_url scheme and port in AwsAuthManager SAML request (#77368)``
+* ``Retry EKS Fargate profile creation while the cluster has an update in progress (#77505)``
+* ``Fix async S3Hook bucket resolution from service config (#76857)``
+* ``Stop deferred EksPodOperator tasks failing when they start together (#77163, #77419)``
+* ``Retry Bedrock guardrail changes while the guardrail is in transition (#77225)``
+* ``Fix some deferrable AWS sensors passing before the resource is ready (#76848)``
+* ``Honor next_url in AwsAuthManager.get_url_login() (#77280) (#77282)``
+
+Misc
+~~~~
+
+* ``Add a shared deprecation helper to the Amazon provider (#77574)``
+* ``Upgrade kubernetes client to version 37 (#77168)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document S3-compatible remote logging in the Amazon provider (#69190)``
+* ``Add a deprecation policy page to the Amazon provider docs (#77457)``
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Update provider docs for task state discard on clear (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add unit tests for amazon aws lambda executor utils and docker app (#72265) (#77626)``
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+   * ``Move BatchOperator durable execution note out of 9.41.0 changelog (#77417)``
+   * ``Delete the CloudWatch log groups left by system tests (#76996)``
+   * ``Skip Bedrock sensor trigger test when aiobotocore is not installed (#77362)``
 
 9.41.0
 ......

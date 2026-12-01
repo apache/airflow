@@ -27,11 +27,42 @@
 Changelog
 ---------
 
+6.22.0
+......
+
 .. note::
 
     The private ``SnowparkContainerJobOperator`` methods ``_submit_job`` and ``_poll_for_status``
     are replaced by ``submit_job`` and ``poll_until_complete``. Subclasses overriding them must
     move to the new methods.
+
+Features
+~~~~~~~~
+
+* ``Add durable execution to SnowparkContainerJobOperator (#76106)``
+* ``Expose the Snowflake authenticator as a connection form field (#77565)``
+* ``Add JSON template renderers to Snowflake Cortex Agent operators (#77422)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix unexpected query status handling in Snowflake SQL API operator (#77355)``
+* ``Handle malformed Snowpark container job submission responses (#77275)``
+
+Misc
+~~~~
+
+* ``Allow SQLAlchemy 2.1 in Snowflake provider on Python 3.14+ (#76705)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Update provider docs for task state discard on clear (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
 
 6.21.0
 ......

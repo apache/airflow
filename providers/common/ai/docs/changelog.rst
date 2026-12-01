@@ -25,6 +25,9 @@
 Changelog
 ---------
 
+2.0.0
+.....
+
 .. warning::
   **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``
 
@@ -153,6 +156,50 @@ Changelog
   ``airflow_hitl_review_human_feedback_<n>`` now hold ``{"text": ..., "dag_id": ...}``; in
   1.2.0 they held the text itself. A task that pulls them reads the text from ``["text"]``.
   See :doc:`hitl_review`.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Turn on durable execution by default for agent tasks that can retry (#76917)``
+* ``Resolve HITL review XComs through the configured XCom backend (#77198)``
+* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai (#76975)``
+* ``Move '@task.llm_batch' onto pydantic-ai's batch API and add Gemini (#76974)``
+
+Features
+~~~~~~~~
+
+* ``Let common.ai load an LM Studio model before a task runs (#76802)``
+* ``Add an OpenAI Codex adapter that lets Codex call common.ai toolsets (#76000)``
+* ``Include tables when 'DocumentLoaderOperator' parses DOCX files (#73926)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Prevent duplicate durable agent calls after storage read failures (#76381)``
+* ``Fix a second 'run_durably_sync' call in a task failing with "Event loop is closed" (#77384)``
+* ``Keep durable replay across edits to a fallback chain (#76801)``
+
+Misc
+~~~~
+
+* ``Return structured column metadata from 'DataFusionEngine.get_schema()' (#73466)``
+* ``Share error-detail and stream-close helpers across common.ai adapters (#77681)``
+* ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
+
+Doc-only
+~~~~~~~~
+
+* ``Rewrite the Common AI 'OpenSandbox' backend page as a setup and usage guide (#77832)``
+* ``Keep the supported services Toolsets table to the links provider metadata lists (#77893)``
+* ``Give Common AI sandboxes their own docs section and a shorter overview (#77828)``
+* ``Add Databricks Model Serving as a common.ai model provider (#76797)``
+* ``Build OpenAI Agents SDK example clients with 'OpenAIHook' (#77071)``
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Update provider docs for task state discard on clear (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix the common.ai Toolsets table test failing on main (#77894)``
 
 1.2.0
 .....

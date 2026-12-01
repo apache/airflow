@@ -25,6 +25,46 @@
 Changelog
 ---------
 
+0.14.0
+......
+
+.. note::
+    ``KeycloakJWTMiddleware`` now extends Airflow's ``JWTRefreshMiddleware`` and is a pure ASGI
+    middleware; its ``dispatch`` and ``_refresh_user`` methods are replaced by ``refresh_user``. On
+    Airflow versions that provide ``get_jwt_refresh_middleware``, ``get_fastapi_middlewares`` returns
+    no middleware and the refresh middleware comes from ``get_jwt_refresh_middleware`` instead.
+    ``KeycloakAuthManager.get_user_from_token`` now takes ``(token, *, should_return_user=False)``
+    instead of ``(token, access_token=None, refresh_token=None)``. Code that subclasses the
+    middleware or calls ``get_user_from_token`` directly must move to the new methods and signature.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Extend KeycloakJWTMiddleware from JWTRefreshMiddleware (#70707)``
+
+Features
+~~~~~~~~
+
+* ``End the Keycloak session when a user logs out of Airflow (#77569)``
+* ``Add a CLI command to create the Keycloak auth manager roles (#77585)``
+* ``Raise specific exceptions when Keycloak rejects an authorization request (#77568)``
+* ``Add device code login for command-line clients to the Keycloak auth manager (#77443)``
+* ``Add Keycloak browser login and token refresh for CLI clients (#75913)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Skip building an unused token on Keycloak authorization checks (#77746)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+
 0.13.0
 ......
 

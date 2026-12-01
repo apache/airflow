@@ -27,6 +27,24 @@
 Changelog
 ---------
 
+3.1.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Split dagrun and task_instance events into separate kafka topics (#73276)``
+
+Doc-only
+~~~~~~~~
+
+* ``Recommend KafkaSharedStreamTrigger in Kafka provider docs for busy asset watchers (#77632)``
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add an integration test for performance and regression testing (#77032)``
+
 3.0.0
 .....
 

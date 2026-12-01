@@ -27,6 +27,9 @@
 Changelog
 ---------
 
+12.0.0
+......
+
 .. note::
     When a retry reattaches to the pod of a previous try and finds it ``Succeeded``,
     ``KubernetesPodOperator`` now treats that pod as the finished run instead of deleting it and
@@ -51,6 +54,30 @@ Changelog
     ``local_vars_configuration``. See the
     `Kubernetes client migration notes <https://github.com/kubernetes-client/python/blob/v37.0.0/CHANGELOG.md>`_
     for other changes affecting direct client usage.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Upgrade kubernetes client to version 37 (#77168)``
+
+Features
+~~~~~~~~
+
+* ``Keep KubernetesPodOperator pod on timeout so durable retries reattach to it (#77197)``
+
+Misc
+~~~~
+
+* ``Remove useless check on Kubernetes pod XCom read output (#77296)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add missing test modules for the cncf.kubernetes provider (#73153)``
 
 11.1.0
 ......

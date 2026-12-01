@@ -35,8 +35,14 @@ Features
 
 * ``Add '@task.modal' to run Python functions on Modal without Airflow in the image (#76502)``
 
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-11-18 (#77245)``
    * ``[main] Upgrade important CI environment (#76278)``
 
 0.1.0

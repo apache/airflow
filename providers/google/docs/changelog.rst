@@ -27,12 +27,38 @@
 Changelog
 ---------
 
+23.1.0
+......
+
 .. note::
     ``GKEKubernetesAsyncHook`` now reuses its API client across ``get_conn()`` calls.
     Exiting the context no longer closes the client. Direct hook users must call
     ``await hook.close()`` when finished to release the connection pool and SSL context.
     Built-in GKE pod and job triggers close the hook during cleanup. Subclasses overriding
     ``cleanup()`` must call ``await super().cleanup()`` or close the hook themselves.
+
+Features
+~~~~~~~~
+
+* ``Decouple GCS ObjectStorageProvider from common-sql into google provider (#77621)``
+
+Misc
+~~~~
+
+* ``Upgrade kubernetes client to version 37 (#77168)``
+* ``Remove unused Google provider dependencies (#77288)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix dead Google Cloud client library links in Google provider docs (#77390)``
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix bigquery_to_mssql system test failing to pull MSSQL image (#77531)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+   * ``Fix Cloud Composer system test external task sensors (#74786)``
 
 23.0.0
 ......

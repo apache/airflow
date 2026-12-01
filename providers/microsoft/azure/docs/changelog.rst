@@ -27,6 +27,32 @@
 Changelog
 ---------
 
+15.5.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add DuckDB support to the Microsoft Azure provider (#75819)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix ObjectStoragePath on Azure for wasb and full-URL connections (#77376)``
+* ``Fail closed in WASB log handler when existing-log read fails (#74996)``
+* ``Fix ADLS ObjectStoragePath connection parsing (#68344)``
+* ``Fix unclosed sessions on concurrent first use of the MS Graph hook (#77202)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add test for storage_options override in Azure ObjectStoragePath get_fs (#77377)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+
 15.4.0
 ......
 

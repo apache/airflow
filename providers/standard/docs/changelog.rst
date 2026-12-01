@@ -35,6 +35,27 @@
 Changelog
 ---------
 
+1.22.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Variable deprecation warning from cached PythonVirtualenvOperator tasks (#76911)``
+
+Misc
+~~~~
+
+* ``Avoid deprecated imports in Python and HTTP sensors (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 1.22.0
 ......
 
