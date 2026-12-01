@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,7 @@ import pytest
 from ci.prek.common_prek_utils import (
     ConsoleDiff,
     check_list_sorted,
+    get_commit_base_ref,
     get_imports_from_file,
     get_provider_base_dir_from_path,
     get_provider_id_from_path,
@@ -40,9 +42,11 @@ from ci.prek.common_prek_utils import (
     read_current_mysql_versions,
     read_current_postgres_versions,
     read_default_python_major_minor_version_for_images,
+    resolve_commit,
     resolve_github_token,
     retrieve_gh_token,
     temporary_tsc_project,
+    temporary_worktree,
 )
 
 PROVIDERS_AMAZON_S3_PATH = "providers/amazon/hooks/s3.py"
@@ -749,3 +753,70 @@ class TestTemporaryTscProject:
             content = Path(temp.name).read_text()
             assert f'"extends": "./{tsconfig.name}"' in content
             assert '"include": ["file.ts"]' in content
+
+
+def _git(repo: Path, *args: str | Path) -> str:
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
+
+
+@pytest.fixture
+def git_repo(tmp_path, monkeypatch):
+    """A repository with two commits, as the current directory."""
+    monkeypatch.delenv("PRE_COMMIT_FROM_REF", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.fspath(tmp_path.joinpath("gitconfig")))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "test@example.com")
+    repo = tmp_path.joinpath("repo")
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    for content in ("one", "two"):
+        repo.joinpath("file.txt").write_text(content)
+        _git(repo, "add", "file.txt")
+        _git(repo, "commit", "-q", "-m", content)
+    monkeypatch.chdir(repo)
+    return repo
+
+
+class TestGetCommitBaseRef:
+    def test_from_ref_is_used(self, git_repo, monkeypatch):
+        monkeypatch.setenv("PRE_COMMIT_FROM_REF", "main~1")
+        assert get_commit_base_ref() == "main~1"
+
+    def test_staged_change_means_head(self, git_repo):
+        git_repo.joinpath("file.txt").write_text("three")
+        _git(git_repo, "add", "file.txt")
+        assert get_commit_base_ref() == "HEAD"
+
+    def test_committed_tree_has_no_base(self, git_repo):
+        # As when CI checks a list of files: the tree is HEAD itself.
+        git_repo.joinpath("file.txt").write_text("unstaged")
+        assert get_commit_base_ref() is None
+
+
+class TestResolveCommit:
+    def test_resolves_to_commit(self, git_repo):
+        assert resolve_commit("HEAD") == _git(git_repo, "rev-parse", "HEAD").strip()
+        assert resolve_commit("main~1") == _git(git_repo, "rev-parse", "HEAD~1").strip()
+
+    def test_unknown_ref_is_none(self, git_repo):
+        assert resolve_commit("no-such-ref") is None
+
+
+class TestTemporaryWorktree:
+    def test_checks_out_ref_and_cleans_up(self, git_repo):
+        with temporary_worktree("main~1") as worktree_path:
+            assert worktree_path.joinpath("file.txt").read_text() == "one"
+        assert not worktree_path.exists()
+        assert _git(git_repo, "worktree", "list").count("\n") == 1
+
+    def test_checked_out_branch_can_be_used(self, git_repo):
+        # Detached, so a branch checked out elsewhere does not conflict.
+        with temporary_worktree("main") as worktree_path:
+            assert worktree_path.joinpath("file.txt").read_text() == "two"
+
+    def test_cleans_up_on_error(self, git_repo):
+        with pytest.raises(RuntimeError), temporary_worktree("HEAD") as worktree_path:
+            raise RuntimeError("boom")
+        assert not worktree_path.exists()
+        assert _git(git_repo, "worktree", "list").count("\n") == 1
