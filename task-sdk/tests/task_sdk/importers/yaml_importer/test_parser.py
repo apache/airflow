@@ -31,13 +31,19 @@ import yaml
 from airflow.sdk.importers import yaml_importer
 from airflow.sdk.importers.yaml_importer import YamlDagParseError, parse_documents
 from airflow.sdk.importers.yaml_importer.models import (
+    ConcatRef,
     ConstRef,
     DagDocument,
+    ExpandPlaceholder,
+    ExpandRef,
+    KwargsListSource,
     Literal,
+    LiteralListSource,
     Task,
     TemplateRef,
     TimetableSchedule,
     XComRef,
+    ZipRef,
 )
 
 SCHEMA_PATH = pathlib.Path(yaml_importer.__file__).with_name("schema.json")
@@ -671,6 +677,33 @@ def test_published_schema_accepts_null_and_empty_bodies(task):
             "tasks:\n  - {id: t, run: {s: x, n: 5, f: 1.5, b: true, z: null}}",
             id="scalars",
         ),
+        pytest.param(
+            "tasks:\n  - {id: t, run: {p: {$expand: [a, b]}, q: {$expand: [1, 2]}}}",
+            id="expand-literal-list",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: up, run: {}}\n  - {id: t, uses: X, with: {p: {$expand: {$x: up}}}}",
+            id="expand-xcom",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: a, run: {}}\n  - {id: b, run: {}}\n"
+            "  - {id: t, run: {p: {$expand: {$zip: [{$x: a}, {$concat: [{$x: b}, {$x: a}]}], default: null}}}}",
+            id="expand-zip-concat",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: up, run: {}}\n"
+            "  - {id: t, run: {p: {$: expand}, b: raw, s: {$: expand, default: 0}, $expand: {$x: up}}}",
+            id="expand-kwargs-run",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: up, run: {}}\n  - {id: t, uses: X, with: {b: raw, $expand: [{p: a}, {$x: up}]}}",
+            id="expand-kwargs-uses",
+        ),
+        pytest.param(
+            "templates: {sig: {run: {p: {$: expand}, b: raw}}}\ntasks:\n  - {id: up, run: {}}\n"
+            "  - {id: t, extends: sig, run: {$expand: {$x: up}}}\n  - {id: u, extends: sig, run: {p: x}}",
+            id="expand-placeholder-template",
+        ),
     ],
 )
 def test_valid_shapes_round_trip(body):
@@ -693,6 +726,15 @@ def test_valid_shapes_round_trip(body):
         pytest.param("{$x: {task: up, key: rows}}", id="xcom-removed-object-form"),
         pytest.param("{$f: {$t: 'q-{{ ds }}.sql'}}", id="templated-filename-reserved"),
         pytest.param("{$t: {$f: {$t: x}}}", id="templated-filename-nested-reserved"),
+        pytest.param("{$expand: 1}", id="expand-scalar"),
+        pytest.param("{$expand: [1], nope: 1}", id="expand-unknown-option"),
+        pytest.param("{$zip: [{$x: up}]}", id="zip-outside-expand"),
+        pytest.param("{$concat: [{$x: up}]}", id="concat-outside-expand"),
+        pytest.param("{$expand: {$zip: [[1]]}}", id="zip-literal-item"),
+        pytest.param("{$expand: {$map: {$x: up}, apply: f}}", id="map"),
+        pytest.param("{$: other}", id="unknown-keyword"),
+        pytest.param("{cfg: {$expand: [1]}}", id="expand-nested"),
+        pytest.param("[{$: expand}]", id="placeholder-nested"),
     ],
 )
 def test_invalid_shapes_rejected_by_both(value):
@@ -701,3 +743,181 @@ def test_invalid_shapes_rejected_by_both(value):
         list(parse_documents(text))  # the parser rejects it
     validator = jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text()))
     assert list(validator.iter_errors(yaml.safe_load(text)))  # the published schema agrees
+
+
+def test_expand_sources():
+    t = _one(
+        """
+        tasks:
+          - {id: a, run: {}}
+          - {id: b, run: {}}
+          - id: t
+            run:
+              lit: {$expand: [x, y]}
+              ref: {$expand: {$x: a}}
+              zipped: {$expand: {$zip: [{$x: a}, {$concat: [{$x: b}]}], default: null}}
+              shortest: {$expand: {$zip: [{$x: a}, {$x: b}]}}
+        """
+    ).tasks[2]
+    assert isinstance(t.run["lit"], ExpandRef)
+    assert isinstance(t.run["lit"].source, LiteralListSource)
+    assert isinstance(t.run["ref"].source, XComRef)
+    zipped = t.run["zipped"].source
+    assert isinstance(zipped, ZipRef)
+    assert zipped.has_default
+    assert zipped.default is None
+    assert isinstance(zipped.sources[1], ConcatRef)
+    assert not t.run["shortest"].source.has_default
+    assert t.get_dependency_ids() == {"a", "b"}
+    assert t.is_mapped()
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs_type"),
+    [
+        pytest.param("{b: raw, $expand: {$x: up}}", XComRef, id="xcom"),
+        pytest.param("{b: raw, $expand: [{p: 1}, {$x: up}]}", KwargsListSource, id="literal-list"),
+    ],
+)
+def test_expand_key_moves_out_of_arguments(args, kwargs_type):
+    t = _one(f"tasks:\n  - {{id: up, run: {{}}}}\n  - {{id: t, uses: X, with: {args}}}").tasks[1]
+    assert isinstance(t.expand_kwargs, kwargs_type)
+    assert "$expand" not in t.with_
+    assert t.get_dependency_ids() == {"up"}
+    assert t.is_mapped()
+
+
+def test_expand_placeholder():
+    t = _one(
+        "tasks:\n  - {id: up, run: {}}\n"
+        "  - {id: t, run: {p: {$: expand}, n: {$: expand, default: null}, s: {$: expand, default: 0}, "
+        "$expand: {$x: up}}}"
+    ).tasks[1]
+    assert all(isinstance(t.run[k], ExpandPlaceholder) for k in ("p", "n", "s"))
+    assert not t.run["p"].has_default
+    assert t.run["n"].has_default
+    assert t.run["n"].default is None
+    assert t.run["s"].default == 0
+    assert list(t.run) == ["p", "n", "s"]  # Order is the stub's parameter order.
+
+
+def test_unmapped_task_is_not_mapped():
+    assert not _task("- {id: t, run: {a: [1, 2]}}").is_mapped()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "- {id: t, run: {p: {$: expand}}}",
+            r"\['p'\] are \{\$: expand\}, but 'run:' has no \$expand key",
+            id="placeholder-without-key",
+        ),
+        pytest.param(
+            "- {id: t, run: {b: 1, $expand: [{}]}}",
+            r"needs at least one \{\$: expand\} argument",
+            id="key-without-placeholder",
+        ),
+        pytest.param(
+            "- {id: t, uses: X, with: {p: {$: expand}, $expand: [{}]}}",
+            r"only valid in a 'run:' task, not on \['p'\]",
+            id="placeholder-on-operator",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$: expand}, q: {$expand: [1]}, $expand: [{}]}}",
+            r"both the \$expand key and \$expand on arguments \['q'\]",
+            id="both-forms",
+        ),
+        pytest.param(
+            "- {id: up, run: {}}\n- {id: t, uses: X, with: {q: {$expand: {$x: up, key: k}}}}",
+            r"cannot expand over a non-return XCom \('up', key 'k'\)",
+            id="keyed-xcom-argument",
+        ),
+        pytest.param(
+            "- {id: up, run: {}}\n- {id: t, uses: X, with: {$expand: {$zip: [{$x: up, key: k}]}}}",
+            r"cannot expand over a non-return XCom",
+            id="keyed-xcom-kwargs",
+        ),
+        pytest.param(
+            "- {id: up, run: {}}\n- {id: t, uses: X, with: {$expand: [{$x: up, key: k}]}}",
+            r"cannot expand over a non-return XCom",
+            id="keyed-xcom-kwargs-list",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$expand: [{$x: up}]}}}",
+            r"cannot contain a marker",
+            id="marker-in-literal-list",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$: expand}, $expand: [1]}}",
+            r"each item of a literal \$expand list must be a mapping or \$x",
+            id="kwargs-scalar-item",
+        ),
+        pytest.param(
+            "- {id: up, run: {}}\n- {id: t, uses: X, with: {$expand: [{p: {$x: up}}]}}",
+            r"a mapping in a literal \$expand list cannot contain a marker",
+            id="kwargs-marker-in-row",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$: expand}, $expand: null}}",
+            r"\$expand in 'run' needs a source",
+            id="kwargs-null",
+        ),
+        pytest.param(
+            "- {id: t, run: {$weird: 1}}", r"unexpected key '\$weird' in 'run'", id="other-dollar-key"
+        ),
+        pytest.param(
+            "- {id: t, $expand: [{}]}", r"\$expand goes under 'with:' or 'run:'", id="task-level-key"
+        ),
+        pytest.param(
+            "- {id: t, uses: X, map_index_template: x}", r"'map_index_template' is not supported", id="label"
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$expand: {$map: {$x: up}, apply: f}}}}",
+            r"\$map is not supported yet",
+            id="map",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$zip: [{$x: up}]}}}", r"\$zip is only valid inside \$expand", id="zip"
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {cfg: {$expand: [1]}}}}",
+            r"\$expand is only valid as an argument's whole value",
+            id="nested-expand",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: [{$: expand}]}}",
+            r"only valid as an argument's whole value in a 'run:' task",
+            id="nested-placeholder",
+        ),
+        pytest.param("- {id: t, run: {p: {$: other}}}", r"unknown keyword 'other'", id="unknown-keyword"),
+    ],
+)
+def test_mapping_rejected(body, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one("tasks:\n" + textwrap.indent(textwrap.dedent(body), "  "))
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param("{run: {p: {$expand: [1]}}}", id="value"),
+        pytest.param("{with: {$expand: [{}]}}", id="key"),
+    ],
+)
+def test_template_cannot_map(template):
+    with pytest.raises(YamlDagParseError, match=r"only a task can use \$expand, not template 'tp'"):
+        _one(f"templates: {{tp: {template}}}\ntasks:\n  - {{id: t, extends: tp}}")
+
+
+def test_inherited_placeholder_without_expand_key_names_template():
+    with pytest.raises(YamlDagParseError, match=r"inherits \{\$: expand\} from template\(s\) \['sig'\]"):
+        _one("templates: {sig: {run: {p: {$: expand}}}}\ntasks:\n  - {id: t, extends: sig, run: {b: 1}}")
+
+
+def test_placeholder_overridden_by_task_is_not_mapped():
+    t = _one(
+        "templates: {sig: {run: {p: {$: expand}, b: 1}}}\ntasks:\n  - {id: t, extends: sig, run: {p: x}}"
+    ).tasks[0]
+    assert not t.is_mapped()
+    assert list(t.run) == ["p", "b"]  # The template's order stays.
