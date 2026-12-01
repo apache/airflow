@@ -55,7 +55,7 @@ class RevokedToken(Base):
 
     @classmethod
     async def is_revoked_async(cls, jti: str) -> bool:
-        """Check token revocation using the async database engine."""
+        """Return whether the token JTI has been revoked."""
         async with create_session_async() as session:
             await session.run_sync(cls._maybe_cleanup_expired)
             return bool(await session.scalar(select(exists().where(cls.jti == jti))))
