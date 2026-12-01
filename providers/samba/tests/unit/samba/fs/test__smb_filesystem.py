@@ -53,7 +53,7 @@ def mock_smbclient():
         yield m
 
 
-def make_fs() -> _IsolatedSMBFileSystem:
+def make_fs(**kwargs) -> _IsolatedSMBFileSystem:
     return _IsolatedSMBFileSystem(
         host="testhost",
         username="testuser",
@@ -61,6 +61,7 @@ def make_fs() -> _IsolatedSMBFileSystem:
         encrypt=True,
         timeout=30,
         skip_instance_cache=True,
+        **kwargs,
     )
 
 
@@ -142,3 +143,28 @@ class TestAirflowSMBFileSystem:
         mock_smbclient["copyfile"].assert_not_called()
         assert mock_smbclient["makedirs"].call_args.args == (r"\\testhost\share\dir_copy",)
         assert_sends_session(mock_smbclient["makedirs"].call_args, fs)
+
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            pytest.param("_open", ("/share/dir/a.csv", "wb"), id="open"),
+            pytest.param("_open", ("/share/dir/a.csv", "wb", -1, False), id="open-without-autocommit"),
+            pytest.param("cp_file", ("/share/a.csv", "/share/dir/a.csv"), id="cp_file"),
+        ],
+    )
+    def test_writing_creates_missing_folders(self, mock_smbclient, method, args):
+        fs = make_fs()
+
+        getattr(fs, method)(*args)
+
+        call = mock_smbclient["makedirs"].call_args
+        assert call.args == (r"\\testhost\share\dir",)
+        assert call.kwargs["exist_ok"] is True
+        assert_sends_session(call, fs)
+
+    def test_writing_leaves_folders_alone_when_auto_mkdir_is_off(self, mock_smbclient):
+        fs = make_fs(auto_mkdir=False)
+
+        fs._open("/share/dir/a.csv", "wb")
+
+        mock_smbclient["makedirs"].assert_not_called()

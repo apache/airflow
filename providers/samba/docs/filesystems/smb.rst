@@ -38,8 +38,7 @@ and the ``kerberos`` extra of this provider is needed, for example
 See :doc:`/connections` for details.
 
 A copy within the connection runs on the server, also between shares. A move works within one share
-only, since SMB cannot rename a file into another share. Writing a file needs its folder to exist, so
-create it first with ``mkdir(parents=True, exist_ok=True)``.
+only, since SMB cannot rename a file into another share. Writing a file creates its missing folders.
 
 Example
 -------
@@ -51,7 +50,6 @@ Example
     path = ObjectStoragePath("smb://my_conn@/share/data/file.csv")
 
     # write
-    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
         f.write("content")
 

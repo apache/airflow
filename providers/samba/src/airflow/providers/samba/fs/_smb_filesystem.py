@@ -58,11 +58,16 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     connection, smbclient reconnects without credentials and every call fails. Like ``SambaHook``, this
     filesystem keeps a pool of its own and passes the credentials on every call, which opens the session
     on first use and again after the server drops it.
+
+    Writing a file also creates its missing folders unless ``auto_mkdir`` is False. SMB refuses a file
+    whose folder does not exist, and ``ObjectStoragePath.copy`` between stores writes each file
+    without creating its folders first.
     """
 
     def __init__(self, *args: Any, auth_protocol: str = "negotiate", **kwargs: Any) -> None:
         self.auth_protocol = _get_auth_protocol({}, auth_protocol)
         self._connection_cache: dict[str, Any] = {}
+        kwargs.setdefault("auto_mkdir", True)
         super().__init__(*args, **kwargs)
 
     @property
