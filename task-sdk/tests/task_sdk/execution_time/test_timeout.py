@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import signal
+import threading
 from unittest import mock
 
 import pytest
+import structlog
 
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.timeout import TimeoutPosix
@@ -75,3 +77,64 @@ class TestTimeoutPosix:
         tp = TimeoutPosix(seconds=1, error_message="boom")
         with pytest.raises(AirflowTaskTimeout, match="boom"):
             tp.handle_timeout(signal.SIGALRM, None)
+
+    def test_timeout_is_logged_once_the_block_is_left_not_by_the_signal_handler(self):
+        """
+        The handler runs wherever the main thread is, possibly inside the lock of the log output:
+        logging there would wait for that lock forever. The timeout is logged when the block exits.
+        """
+        if not hasattr(signal, "SIGALRM"):
+            pytest.skip("SIGALRM not supported on this platform")
+
+        held_by_the_main_thread = threading.Lock()
+        locked_when_logged = []
+        tp = TimeoutPosix(seconds=60, error_message="boom")
+        tp.log = mock.Mock(spec=structlog.stdlib.BoundLogger)
+        tp.log.error.side_effect = lambda *args, **kwargs: locked_when_logged.append(
+            held_by_the_main_thread.locked()
+        )
+
+        def time_out_inside_the_lock():
+            with tp, held_by_the_main_thread:
+                signal.raise_signal(signal.SIGALRM)
+
+        with pytest.raises(AirflowTaskTimeout, match="boom"):
+            time_out_inside_the_lock()
+
+        assert locked_when_logged == [False]
+        tp.log.error.assert_called_once_with("Process timed out", pid=mock.ANY)
+
+    def test_nothing_is_logged_when_the_block_ends_in_time(self):
+        if not hasattr(signal, "SIGALRM"):
+            pytest.skip("SIGALRM not supported on this platform")
+
+        tp = TimeoutPosix(seconds=60)
+        tp.log = mock.Mock(spec=structlog.stdlib.BoundLogger)
+
+        with tp:
+            pass
+
+        tp.log.error.assert_not_called()
+
+    def test_timeout_landing_while_the_timer_is_disarmed_is_still_logged(self):
+        if not hasattr(signal, "SIGALRM"):
+            pytest.skip("SIGALRM not supported on this platform")
+
+        tp = TimeoutPosix(seconds=60, error_message="boom")
+        tp.log = mock.Mock(spec=structlog.stdlib.BoundLogger)
+        tp.__enter__()
+        try:
+            with (
+                mock.patch.object(
+                    signal,
+                    "setitimer",
+                    autospec=True,
+                    side_effect=lambda *args: signal.raise_signal(signal.SIGALRM),
+                ),
+                pytest.raises(AirflowTaskTimeout, match="boom"),
+            ):
+                tp.__exit__(None, None, None)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+        tp.log.error.assert_called_once_with("Process timed out", pid=mock.ANY)

@@ -32,10 +32,19 @@ class TimeoutPosix:
         self.error_message = error_message + ", PID: " + str(os.getpid())
         self.log = structlog.get_logger(logger_name="task")
         self._timeout_supported = False
+        self._timed_out = False
 
     def handle_timeout(self, signum, frame):
-        """Log information and raises AirflowTaskTimeout."""
-        self.log.error("Process timed out", pid=os.getpid())
+        """
+        Raise AirflowTaskTimeout in the main thread, wherever it is.
+
+        Nothing else is done here. A signal handler runs between two bytecodes of the main thread,
+        which may hold a lock at that moment, and anything the handler does that needs the same
+        lock waits for it forever. Logging is such a thing: writing a log line takes the lock of
+        the output, and the main thread may be writing one. The timeout is logged by ``__exit__``,
+        once the exception has left the block and the locks taken inside it are released.
+        """
+        self._timed_out = True
         raise AirflowTaskTimeout(self.error_message)
 
     def __enter__(self):
@@ -56,7 +65,12 @@ class TimeoutPosix:
             return
         import signal
 
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        finally:
+            # The alarm can still land on the line above, after the block ended.
+            if self._timed_out:
+                self.log.error("Process timed out", pid=os.getpid())
 
 
 timeout = TimeoutPosix
