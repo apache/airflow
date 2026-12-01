@@ -537,6 +537,8 @@ the key validates by accident.
 Its `arg_binding` definition widens too: `kind` allows `sequence`, `param` and `kwargs` besides `xcom` and `literal`, it declares `default` and `group_arg`, and `name` is required for every kind but `kwargs`.
 
 Each change ships behind an Execution API version with a mirrored supervisor wire-schema version.
+An older client gets no `arg_bindings` for a mapped stub, which keeps ignoring its arguments as before, and no `needs_mapped_length`.
+An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` answers 422 with the reason `arg_bindings_need_newer_client`.
 
 ## Write path
 
