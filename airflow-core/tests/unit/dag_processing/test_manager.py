@@ -8028,3 +8028,30 @@ def test_internal_api_manager_leaves_requested_work_for_activation(method, mocke
 
     assert getattr(manager, method)() == []
     read_database.assert_not_called()
+
+
+def test_manager_exit_gracefully_does_not_log_in_signal_handler():
+    """Signal handler must not log while structlog's WriteLogger lock may be held."""
+
+    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+    manager = DagFileProcessorManager(max_runs=1, api_client=client)
+    write_logger = structlog.WriteLogger(file=mock.MagicMock())
+    manager._log = structlog.wrap_logger(write_logger)
+
+    with write_logger._lock:
+        manager._exit_gracefully(signal.SIGTERM, None)
+
+    assert manager._exit_signal == signal.SIGTERM
+
+    with (
+        mock.patch.object(manager, "heartbeat") as mock_heartbeat,
+        mock.patch.object(manager, "terminate") as mock_terminate,
+        mock.patch.object(manager, "end") as mock_end,
+        mock.patch.object(manager.log, "info") as mock_log_info,
+    ):
+        manager._run_parsing_loop()
+
+    mock_heartbeat.assert_not_called()
+    mock_terminate.assert_called_once()
+    mock_end.assert_called_once()
+    mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import functools
 import gc
-import inspect
 import logging
 import os
 import random
@@ -401,6 +400,8 @@ class DagFileProcessorManager(LoggingMixin):
     _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
     """In-process API server, created only when there is no :attr:`api_client`."""
 
+    _exit_signal: int | None = attrs.field(init=False, default=None)
+
     def register_exit_signals(self):
         """Register signals that stop child processes."""
         signal.signal(signal.SIGINT, self._exit_gracefully)
@@ -430,13 +431,18 @@ class DagFileProcessorManager(LoggingMixin):
         return self._get_team_names({bundle_name}).get(bundle_name)
 
     def _exit_gracefully(self, signum, frame):
-        """Clean up DAG file processors to avoid leaving orphan processes."""
-        self.log.info("Exiting gracefully upon receiving signal %s", signum)
-        self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
+        """Record shutdown signal so the parsing loop terminates child processors outside any log lock."""
+        if self._exit_signal is None:
+            self._exit_signal = signum
+        else:
+            sys.exit(os.EX_SOFTWARE)
+
+    def _shutdown_on_signal(self) -> None:
+        """Log and clean up DAG file processors after receiving an exit signal."""
+        self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
         self.terminate()
         self.end()
         self.log.debug("Finished terminating DAG processors.")
-        sys.exit(os.EX_OK)
 
     def _create_bundle_manager(self) -> DagBundlesManager:
         if self.api_client is None:
@@ -735,6 +741,10 @@ class DagFileProcessorManager(LoggingMixin):
         known_files: dict[str, set[DagFileInfo]] = {}
 
         while True:
+            if self._exit_signal is not None:
+                self._shutdown_on_signal()
+                break
+
             loop_start_time = time.monotonic()
 
             self.heartbeat()
@@ -753,9 +763,17 @@ class DagFileProcessorManager(LoggingMixin):
                 # cleared all files added as a result of callbacks
                 self.prepare_file_queue(known_files=known_files)
 
+            if self._exit_signal is not None:
+                self._shutdown_on_signal()
+                break
+
             self._start_new_processes()
 
             self._service_processor_sockets(timeout=poll_time)
+
+            if self._exit_signal is not None:
+                self._shutdown_on_signal()
+                break
 
             self._collect_results()
 

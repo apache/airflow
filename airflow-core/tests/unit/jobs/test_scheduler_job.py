@@ -22,6 +22,7 @@ import datetime
 import logging
 import os
 import re
+import signal
 import threading
 import time
 from collections import Counter, deque
@@ -39,6 +40,7 @@ from uuid import UUID, uuid4
 import pendulum
 import psutil
 import pytest
+import structlog
 import time_machine
 from sqlalchemy import Delete, delete, event as sa_event, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
@@ -19757,3 +19759,27 @@ class TestSchedulerObservabilityMetrics:
             self.job_runner._find_and_purge_task_instances_without_heartbeats()
 
         mock_stats.incr.assert_not_called()
+
+    def test_exit_gracefully_does_not_log_in_signal_handler(self):
+        """Signal handler must not log while structlog's WriteLogger lock may be held."""
+
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+        write_logger = structlog.WriteLogger(file=mock.MagicMock())
+        self.job_runner._log = structlog.wrap_logger(write_logger)
+
+        # Simulate main thread currently inside WriteLogger.msg() when SIGTERM arrives.
+        with write_logger._lock:
+            self.job_runner._exit_gracefully(signal.SIGTERM, None)
+
+        assert self.job_runner._exit_signal == signal.SIGTERM
+
+        with (
+            mock.patch.object(self.job_runner, "adopt_or_reset_orphaned_tasks"),
+            mock.patch.object(self.job_runner, "_do_scheduling", return_value=0) as mock_schedule,
+            mock.patch.object(self.job_runner.log, "info") as mock_log_info,
+        ):
+            self.job_runner._run_scheduler_loop()
+
+        mock_schedule.assert_not_called()
+        mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)

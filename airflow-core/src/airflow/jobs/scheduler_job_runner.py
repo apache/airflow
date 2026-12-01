@@ -568,6 +568,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # each scheduler writes its own row, so a Dag gets one row per scheduler per episode.
         self._partition_cap_reported_dag_ids: set[str] = set()
         self._dag_id_to_team_name: dict[str, str | None] = {}
+        self._exit_signal: int | None = None
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
@@ -930,18 +931,23 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         return team_name
 
     def _exit_gracefully(self, signum: int, frame: FrameType | None) -> None:
-        """Clean up processor_agent to avoid leaving orphan processes."""
+        """Record shutdown signal so the main scheduler loop exits cleanly outside any log lock."""
         if not _is_parent_process():
             # Only the parent process should perform the cleanup.
             return
 
+        if self._exit_signal is None:
+            self._exit_signal = signum
+        else:
+            sys.exit(os.EX_SOFTWARE)
+
+    def _log_and_cleanup_exit_signal(self) -> None:
+        """Perform non-reentrant cleanup and logging once outside the signal frame."""
         if self._enable_tracemalloc:
             import tracemalloc
 
             tracemalloc.stop()
-
-        self.log.info("Exiting gracefully upon receiving signal %s", signum)
-        sys.exit(os.EX_OK)
+        self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
 
     def _log_memory_usage(self, signum: int, frame: FrameType | None) -> None:
         import tracemalloc
@@ -2749,6 +2755,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         idle_count = 0
 
         for loop_count in itertools.count(start=1):
+            if self._exit_signal is not None:
+                self._log_and_cleanup_exit_signal()
+                break
+
             # Reset per-loop team name cache so changes to bundle-team assignments
             # are picked up each iteration without requiring a scheduler restart.
             self._dag_id_to_team_name = {}
@@ -2825,12 +2835,25 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             self.log.debug("Ran scheduling loop in %.2f ms", timer.duration)
 
+            if self._exit_signal is not None:
+                self._log_and_cleanup_exit_signal()
+                break
+
             idle_in_this_run = not num_queued_tis and not num_finished_events
             if not is_unit_test and idle_in_this_run:
                 # If the scheduler is doing things, don't sleep. This means when there is work to do, the
                 # scheduler will run "as quick as possible", but when it's stopped, it can sleep, dropping CPU
                 # usage when "idle"
-                time.sleep(min(self._scheduler_idle_sleep_time, next_event or 0))
+                sleep_deadline = time.monotonic() + min(self._scheduler_idle_sleep_time, next_event or 0)
+                while self._exit_signal is None:
+                    remaining = sleep_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.1, remaining))
+
+            if self._exit_signal is not None:
+                self._log_and_cleanup_exit_signal()
+                break
 
             if idle_in_this_run:
                 idle_count += 1

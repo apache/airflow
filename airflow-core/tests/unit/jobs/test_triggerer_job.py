@@ -30,6 +30,7 @@ import os
 import random
 import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -49,6 +50,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import structlog
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -4204,7 +4206,6 @@ def test_trigger_runner_exception_stops_triggerer():
     Checks that if an exception occurs when creating triggers, that the triggerer
     process stops
     """
-    import signal
 
     job_runner = TriggererJobRunner(Job())
 
@@ -6641,3 +6642,27 @@ class TestEncryptPlaintextTriggerKwargs:
         refreshed = session.get(Trigger, trigger_id)
         assert refreshed is not None
         assert refreshed.encrypted_kwargs == original_encrypted
+
+
+def test_triggerer_exit_gracefully_does_not_log_in_signal_handler():
+    """Signal handler must not log while structlog's WriteLogger lock may be held."""
+
+    runner = TriggererJobRunner(job=Job())
+    runner.trigger_runner = MagicMock()
+    runner.trigger_runner.stop = False
+    write_logger = structlog.WriteLogger(file=MagicMock())
+    runner._log = structlog.wrap_logger(write_logger)
+
+    # First signal: sets flag and stops trigger_runner without acquiring WriteLogger._lock.
+    with write_logger._lock:
+        runner._exit_gracefully(signal.SIGTERM, None)
+
+    assert runner._exit_signal == signal.SIGTERM
+    assert runner.trigger_runner.stop is True
+
+    # Second signal: force-kills and exits without acquiring WriteLogger._lock.
+    with write_logger._lock, pytest.raises(SystemExit) as exc_info:
+        runner._exit_gracefully(signal.SIGTERM, None)
+
+    assert exc_info.value.code == os.EX_SOFTWARE
+    runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
