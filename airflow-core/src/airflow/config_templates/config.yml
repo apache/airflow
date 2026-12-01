@@ -3220,7 +3220,6 @@ triggerer:
         Base delay, in seconds, before a failed trigger is re-created. The actual delay grows with the
         trigger's consecutive failure count and is capped by ``[triggerer] failed_trigger_retry_max_delay``.
         Deferred tasks' triggers still fail their task right away; this only delays re-creating the trigger.
-        Triggers sharing a stream back off together, so they are re-created as one group.
       version_added: 3.5.0
       type: float
       example: ~
@@ -3229,7 +3228,6 @@ triggerer:
       description: |
         Maximum delay, in seconds, before a failed trigger is re-created. The delay grows with the
         trigger's consecutive failure count, starting from ``[triggerer] failed_trigger_retry_delay``.
-        Triggers sharing a stream back off together, so they are re-created as one group.
       version_added: 3.5.0
       type: float
       example: ~
