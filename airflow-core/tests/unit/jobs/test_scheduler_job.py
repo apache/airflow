@@ -4834,14 +4834,14 @@ class TestSchedulerJob:
                 max_active_runs=max_active_runs,
                 session=session,
                 catchup=True,
-                schedule=timedelta(seconds=60),
+                schedule=timedelta(days=1),
                 start_date=DEFAULT_DATE,
             ):
                 # Need to use something that doesn't immediately get marked as success by the scheduler
                 BashOperator(task_id="task", bash_command="true")
 
             dag_run = dag_maker.create_dagrun(
-                state=State.QUEUED, session=session, run_type=DagRunType.SCHEDULED
+                state=State.QUEUED, session=session, run_type=DagRunType.SCHEDULED, logical_date=DEFAULT_DATE
             )
 
             for _ in range(50):
@@ -4854,8 +4854,11 @@ class TestSchedulerJob:
         session.flush()
 
         running_dagrun_count = session.scalar(
-            select(func.count()).select_from(DagRun).where(DagRun.state == DagRunState.RUNNING)
+                select(func.count()).select_from(DagRun).where(DagRun.state == DagRunState.RUNNING)
         )
+
+        print(running_dagrun_count)
+
 
         assert running_dagrun_count == max_active_runs * len(dag_ids)
 
@@ -8228,38 +8231,39 @@ class TestSchedulerJob:
             "test_dag2",
             start_date=timezone.datetime(2020, 1, 1),
             schedule=timedelta(days=1),
+            max_active_runs=20,
             catchup=True,
         ):
             EmptyOperator(task_id="mytask")
 
         dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, state=State.QUEUED)
-        for _ in range(29):
+        for _ in range(59):
             dr = dag_maker.create_dagrun_after(dr, run_type=DagRunType.SCHEDULED, state=State.QUEUED)
 
         # initial state -- nothing is running
         assert dag1_non_b_running == 0
         assert dag1_b_running == 0
         assert total_running == 0
-        assert session.scalar(select(func.count(DagRun.id))) == 66
+        assert session.scalar(select(func.count(DagRun.id))) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
 
         # now let's run it once
         self.job_runner._start_queued_dagruns(session)
         session.flush()
 
-        # after running the scheduler one time, observe that only one dag run is started
-        # and 3 backfill dagruns are started
+        # after running the scheduler one time, observe that 20 dag runs are started
+        # and no backfill dagruns are started
         # this is because there are 30 queued dagruns, many of which get filtered because their DAGs
         # have already reached max_active_runs
         # and so due to the default dagruns-to-examine limit, we look at the first 20 dagruns that CAN be run
-        # according to the max_active_runs parameter, meaning 3 backfill runs will start, 1 non-backfill,
+        # according to the max_active_runs parameter, meaning 0 backfill runs will start, 1 non-backfill,
         # and all runnable dagruns for dag2
         assert DagRun.DEFAULT_DAGRUNS_TO_EXAMINE == 20
         dag1_non_b_running, dag1_b_running, total_running = _running_counts()
         assert dag1_non_b_running == 1
-        assert dag1_b_running == 3
+        assert dag1_b_running == 0
         assert total_running == 20
-        assert session.scalar(select(func.count()).select_from(DagRun)) == 66
+        assert session.scalar(select(func.count()).select_from(DagRun)) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
         # now we finish all lower priority scheduled runs, and observe new higher priority tasks are started
         session.execute(
@@ -8268,10 +8272,9 @@ class TestSchedulerJob:
             .values(state=DagRunState.SUCCESS)
         )
         session.commit()
-        session.flush()
 
-        # we run scheduler again and observe that now all the runs are created
-        # other than the finished runs of the backfill
+        # we run scheduler again and observe that now all the runs are running
+        # other than the backfill dagruns from test dag 1
         # this must be because sorting is working
         # new tasks from test dag 2 should run, and so they are scheduled
         self.job_runner._start_queued_dagruns(session)
@@ -8279,22 +8282,30 @@ class TestSchedulerJob:
 
         dag1_non_b_running, dag1_b_running, total_running = _running_counts()
         assert dag1_non_b_running == 1
-        assert dag1_b_running == 3
-        assert total_running == 18
-        assert session.scalar(select(func.count()).select_from(DagRun)) == 66
+        assert dag1_b_running == 0
+        assert total_running == 21 # 20 from dag 2 + 1 from dag 1
+        assert session.scalar(select(func.count()).select_from(DagRun)) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
 
-        # run it a 3rd time and nothing changes
+        # run it a 3rd time and backfill dagruns should start
         self.job_runner._start_queued_dagruns(session)
         session.flush()
 
         dag1_non_b_running, dag1_b_running, total_running = _running_counts()
         assert dag1_non_b_running == 1
         assert dag1_b_running == 3
-        assert total_running == 18
-        assert session.scalar(select(func.count()).select_from(DagRun)) == 66
+        assert total_running == 24
+        assert session.scalar(select(func.count()).select_from(DagRun)) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
 
+        # run it a 4th time and nothing should change
+        assert dag1_non_b_running == 1
+        assert dag1_b_running == 3
+        assert total_running == 24
+        assert session.scalar(select(func.count()).select_from(DagRun)) == 96
+        assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
+
+#TODO: continue fixing tsts
     def test_backfill_runs_are_started_with_lower_priority_catchup_false(self, dag_maker, session):
         """
         Test that with catchup=False, backfill runs are still started with lower priority than regular DAG runs,

@@ -830,13 +830,15 @@ class DagRun(Base, LoggingMixin):
             )
             .where(DagRun.state == DagRunState.RUNNING)
             .group_by(DagRun.dag_id, DagRun.backfill_id)
-            .subquery()
+            .cte(name="running_drs")
         )
 
         available_dagruns_rn = (
             select(
                 DagRun.dag_id,
                 DagRun.id,
+                DagRun.run_id,
+                BackfillDagRun.sort_ordinal,
                 running_drs.c.num_running,
                 func.row_number()
                 .over(
@@ -852,10 +854,11 @@ class DagRun(Base, LoggingMixin):
                 .label("rn"),
             )
             .where(DagRun.state == DagRunState.QUEUED)
+            .where(DagRun.run_after <= func.now())
             .join(
                 running_drs,
                 and_(
-                    running_drs.c.dag_id == DagRun.dag_id,
+                    DagRun.dag_id == running_drs.c.dag_id,
                     running_drs.c.backfill_id.is_not_distinct_from(DagRun.backfill_id),
                 ),
                 isouter=True,
@@ -868,15 +871,6 @@ class DagRun(Base, LoggingMixin):
                 ),
                 isouter=True,
             )
-            .subquery()
-        )
-
-        query = (
-            select(cls)
-            .join(
-                available_dagruns_rn,
-                available_dagruns_rn.c.id == DagRun.id,
-            )
             .join(
                 DagModel,
                 and_(
@@ -885,12 +879,26 @@ class DagRun(Base, LoggingMixin):
                     DagModel.is_stale == false(),
                 ),
             )
+            .cte(name="available_dagruns_rn")
+        )
+
+        query = (
+            select(DagRun, available_dagruns_rn.c.rn)
+            .join(
+                available_dagruns_rn,
+                and_(available_dagruns_rn.c.id == DagRun.id,
+                available_dagruns_rn.c.dag_id == DagRun.dag_id, available_dagruns_rn.c.run_id == DagRun.run_id)
+            )
             .order_by(
+                nulls_first(available_dagruns_rn.c.sort_ordinal, session=session),
                 nulls_first(cast("ColumnElement[Any]", cls.last_scheduling_decision), session=session),
                 nulls_first(available_dagruns_rn.c.num_running, session=session),
                 DagRun.run_after,
             )
             .join(Backfill, isouter=True)
+            .join(
+                DagModel,
+                    DagModel.dag_id == cls.dag_id,)
             .where(
                 # this check returns strictly only the amount of dagruns
                 # which can run according to the max active runs limit
@@ -905,8 +913,6 @@ class DagRun(Base, LoggingMixin):
             )
             .limit(cls.DEFAULT_DAGRUNS_TO_EXAMINE)
         )
-
-        query = query.where(DagRun.run_after <= func.now())
 
         return session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True))
 
