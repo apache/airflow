@@ -458,14 +458,18 @@ class ColumnScan(NamedTuple):
     output_aliases: list[str]
 
 
+def build_table_key(catalog: str | None, schema: str | None, table: str) -> _TableKey:
+    """Return the case-folded ``(catalog, schema, table)`` key used to compare table references."""
+    return (
+        catalog.casefold() if catalog else None,
+        schema.casefold() if schema else None,
+        table.casefold(),
+    )
+
+
 def _get_table_key(table: exp.Table, default_schema: str | None) -> _TableKey:
     """Return the case-folded key of ``table``, filling in ``default_schema`` for an unqualified one."""
-    schema = table.db or default_schema
-    return (
-        table.catalog.casefold() if table.catalog else None,
-        schema.casefold() if schema else None,
-        table.name.casefold(),
-    )
+    return build_table_key(table.catalog, table.db or default_schema, table.name)
 
 
 def _find_restricted_tables(

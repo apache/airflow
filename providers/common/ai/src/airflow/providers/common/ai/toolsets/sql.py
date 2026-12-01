@@ -27,6 +27,7 @@ try:
 
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
+        build_table_key,
         collect_table_references,
         find_column_violations,
         find_qualifiers_read_as_columns,
@@ -496,7 +497,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         # Reflected names of the exposed tables and their columns, read on first use and
         # kept for the lifetime of the toolset like ``_catalog``.
         self._reflected_tables: dict[tuple[str | None, str | None, str], tuple[str | None, str]] | None = None
-        self._table_column_names: dict[tuple[str | None, str | None, str], tuple[str, ...]] = {}
+        self._table_column_names: dict[tuple[str, tuple[str | None, str | None, str]], tuple[str, ...]] = {}
 
     def _build_column_policy(
         self, allowed_columns: dict[str, list[str]], *, allowed_tables_set: bool
@@ -550,11 +551,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         catalog: str | None, schema: str | None, table: str
     ) -> tuple[str | None, str | None, str]:
         """Normalise a ``(catalog, schema, table)`` reference to its case-folded comparison key."""
-        return (
-            catalog.casefold() if catalog else None,
-            schema.casefold() if schema else None,
-            table.casefold(),
-        )
+        return build_table_key(catalog, schema, table)
 
     def _is_ref_allowed(self, catalog: str | None, schema: str | None, table: str) -> bool:
         """Membership test for a resolved ``(catalog, schema, table)`` reference (allow-all when unset)."""
@@ -707,9 +704,21 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             return self._schema, table_name
         return schema, table
 
-    def _find_allowed_tables(self) -> list[tuple[str | None, str, str]]:
-        """Introspect the exposed schemas; return ``(schema, name, display name)`` per allowed table."""
+    def _find_allowed_tables(self, *, include_views: bool = False) -> list[tuple[str | None, str, str]]:
+        """
+        Introspect the exposed schemas; return ``(schema, name, display name)`` per allowed table.
+
+        Views are included only when ``include_views`` is set: the table listing stays tables only,
+        while column introspection also has to resolve a view named in ``allowed_tables``.
+        """
         inspector = self._get_inspector()
+
+        def get_names(schema: str | None) -> list[str]:
+            names = list(inspector.get_table_names(schema=schema))
+            if include_views:
+                names.extend(inspector.get_view_names(schema=schema))
+            return names
+
         tables: list[tuple[str | None, str, str]] = []
         # Dedupe by (schema, table) so a table reachable both qualified and via the
         # default schema (e.g. "public.users" and "users" with schema="public") is
@@ -725,13 +734,13 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         # Schemas referenced by qualified allowed_tables entries: introspect each
         # and return matching tables fully qualified so they round-trip to get_schema.
         for schema in sorted(self._qualified_schemas):
-            for name in inspector.get_table_names(schema=schema):
+            for name in get_names(schema):
                 add(schema, name, f"{schema}.{name}")
 
         # Default schema: used for allow-all and unqualified allowed_tables entries.
         # Names stay bare to preserve the single-schema behaviour.
         if self._include_default_schema:
-            for name in inspector.get_table_names(schema=self._schema):
+            for name in get_names(self._schema):
                 add(self._schema, name, name)
         return tables
 
@@ -1048,12 +1057,13 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:
         """Return the columns of the table with canonical ``key``, read from the database once."""
-        if key in self._table_column_names:
-            return self._table_column_names[key]
+        cache_key = (self._db_conn_id, key)
+        if cache_key in self._table_column_names:
+            return self._table_column_names[cache_key]
         if self._reflected_tables is None:
             self._reflected_tables = {
                 self._build_canonical_ref("", schema, name): (schema, name)
-                for schema, name, _ in self._find_allowed_tables()
+                for schema, name, _ in self._find_allowed_tables(include_views=True)
             }
         display = ".".join(part for part in key if part)
         if key not in self._reflected_tables:
@@ -1072,5 +1082,6 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             raise SQLSafetyError(
                 f"Could not read the columns of table {display} to check allowed_columns: {e}"
             ) from e
-        self._table_column_names[key] = tuple(column["name"] for column in columns)
-        return self._table_column_names[key]
+        names = tuple(column["name"] for column in columns)
+        self._table_column_names = {**self._table_column_names, cache_key: names}
+        return names
