@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
@@ -27,12 +27,11 @@ from airbyte_api.models import JobStatusEnum
 from airflow.models import Connection
 from airflow.providers.airbyte.hooks.airbyte import AirbyteHook
 from airflow.providers.airbyte.triggers.airbyte import AirbyteSyncTrigger
+from airflow.providers.common.compat.triggers import PollingTrigger
 from airflow.triggers.base import TriggerEvent
 
 
 class TestAirbyteSyncTrigger:
-    DAG_ID = "airbyte_sync_run"
-    TASK_ID = "airbyte_sync_run_task_op"
     JOB_ID = 1234
     CONN_ID = "airbyte_default"
     POLL_INTERVAL = 3.0
@@ -47,22 +46,36 @@ class TestAirbyteSyncTrigger:
     def end_time(self):
         return time.time() + 60 * 60 * 24 * 7
 
-    def test_serialization(self, end_time):
-        """Assert TestAirbyteSyncTrigger correctly serializes its arguments and classpath."""
-        trigger = AirbyteSyncTrigger(
+    def make_trigger(self, end_time, max_retries=0):
+        return AirbyteSyncTrigger(
             conn_id=self.CONN_ID,
             poll_interval=self.POLL_INTERVAL,
             end_time=end_time,
             job_id=self.JOB_ID,
+            max_retries=max_retries,
         )
+
+    def test_inherits_polling_trigger(self, end_time):
+        """The Airbyte trigger uses the shared polling lifecycle."""
+        assert isinstance(self.make_trigger(end_time), PollingTrigger)
+
+    def test_serialization(self, end_time):
+        """Serialization preserves polling configuration and Airbyte arguments."""
+        trigger = self.make_trigger(end_time, max_retries=2)
+
         classpath, kwargs = trigger.serialize()
+
         assert classpath == "airflow.providers.airbyte.triggers.airbyte.AirbyteSyncTrigger"
         assert kwargs == {
             "job_id": self.JOB_ID,
             "conn_id": self.CONN_ID,
-            "end_time": end_time,
+            "end_time": datetime.fromtimestamp(end_time, tz=UTC),
             "poll_interval": self.POLL_INTERVAL,
+            "max_retries": 2,
         }
+
+        restored = AirbyteSyncTrigger(**kwargs)
+        assert restored.serialize() == (classpath, kwargs)
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
@@ -98,254 +111,176 @@ class TestAirbyteSyncTrigger:
         assert "Failed to cancel Airbyte job" in caplog.text
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_run_sync_trigger(self, mock_get_job_status, end_time):
-        """Test AirbyteSyncTrigger is triggered with mocked details and run successfully."""
-        mock_get_job_status.return_value = JobStatusEnum.RUNNING
+    @pytest.mark.parametrize(
+        "status",
+        [JobStatusEnum.RUNNING, JobStatusEnum.PENDING, JobStatusEnum.INCOMPLETE],
+    )
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_nonterminal_poll_returns_none(self, mock_get_job_status, status, end_time):
+        """Nonterminal states keep the polling lifecycle running."""
+        mock_get_job_status.return_value = status
+        trigger = self.make_trigger(end_time)
 
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        task = asyncio.create_task(trigger.run().__anext__())
-        await asyncio.sleep(0.5)
+        async with trigger.polling_context():
+            assert await trigger.poll() is None
 
-        # TriggerEvent was not returned
-        assert task.done() is False
-        asyncio.get_event_loop().stop()
+        mock_get_job_status.assert_called_once_with(self.JOB_ID)
+        assert trigger._polling_hook is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("mock_value", "mock_status", "mock_message"),
+        ("status", "expected_status", "message"),
         [
             (JobStatusEnum.SUCCEEDED, "success", "Job run 1234 has completed successfully."),
-        ],
-    )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_for_terminal_status_success(
-        self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
-    ):
-        """Assert that run trigger success message in case of job success"""
-        mock_get_job_status.return_value = mock_value
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        expected_result = {
-            "status": mock_status,
-            "message": mock_message,
-            "job_id": self.JOB_ID,
-        }
-
-        events = [e async for e in trigger.run()]
-        assert len(events) == 1
-        assert TriggerEvent(expected_result) == events[0]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("mock_value", "mock_status", "mock_message"),
-        [
             (JobStatusEnum.CANCELLED, "cancelled", "Job run 1234 has been cancelled."),
-        ],
-    )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_for_terminal_status_cancelled(
-        self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
-    ):
-        """Assert that run trigger success message in case of job success"""
-        mock_get_job_status.return_value = mock_value
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        expected_result = {
-            "status": mock_status,
-            "message": mock_message,
-            "job_id": self.JOB_ID,
-        }
-
-        events = [e async for e in trigger.run()]
-        assert len(events) == 1
-        assert TriggerEvent(expected_result) == events[0]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("mock_value", "mock_status", "mock_message"),
-        [
             (JobStatusEnum.FAILED, "error", "Job run 1234 has failed."),
         ],
     )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_for_terminal_status_error(
-        self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_terminal_status_emits_single_event(
+        self, mock_get_job_status, status, expected_status, message, end_time
     ):
-        """Assert that run trigger success message in case of job success"""
-        mock_get_job_status.return_value = mock_value
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        expected_result = {
-            "status": mock_status,
-            "message": mock_message,
-            "job_id": self.JOB_ID,
-        }
+        """Terminal states emit one event and stop polling."""
+        mock_get_job_status.return_value = status
+        trigger = self.make_trigger(end_time)
 
-        events = [e async for e in trigger.run()]
-        assert len(events) == 1
-        assert TriggerEvent(expected_result) == events[0]
+        events = [event async for event in trigger.run()]
 
-    @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_exception(self, mock_get_job_status, end_time):
-        """Assert that run catch exception if Airbyte Sync job API throw exception"""
-        mock_get_job_status.side_effect = Exception("Test exception")
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-
-        events = [e async for e in trigger.run()]
-
-        expected_result = TriggerEvent(
-            {
-                "status": "error",
-                "message": "Test exception",
-                "job_id": self.JOB_ID,
-            }
-        )
-        assert len(events) == 1
-        assert expected_result in events
-
-    @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_timeout(self, mock_get_job_status, end_time):
-        """Assert that run timeout after end_time elapsed"""
-        mock_get_job_status.side_effect = JobStatusEnum.RUNNING
-
-        end_time = time.time()
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-
-        events = [e async for e in trigger.run()]
-
-        expected_result = TriggerEvent(
-            {
-                "status": "error",
-                "message": f"Job run {self.JOB_ID} has not reached a terminal status "
-                f"after {end_time} seconds.",
-                "job_id": self.JOB_ID,
-            }
-        )
-
-        assert len(events) == 1
-        assert expected_result in events
-
-    @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.triggers.airbyte.time")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_airbyte_job_run_trigger_uses_wall_clock_end_time(
-        self,
-        mock_get_job_status,
-        mock_time,
-        end_time,
-    ):
-        """Assert serialized deadlines are compared to wall-clock time."""
-
-        mock_time.time.return_value = end_time - 60
-
-        mock_get_job_status.return_value = JobStatusEnum.RUNNING
-
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-
-        task = asyncio.create_task(trigger.run().__anext__())
-
-        await asyncio.sleep(0)
-
-        assert task.done() is False
-
-        mock_time.time.assert_called()
-        mock_time.monotonic.assert_not_called()
+        assert events == [
+            TriggerEvent({"status": expected_status, "message": message, "job_id": self.JOB_ID})
+        ]
         mock_get_job_status.assert_called_once_with(self.JOB_ID)
 
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+    @pytest.mark.asyncio
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_pending_then_success(self, mock_get_job_status, end_time):
+        """The framework repeats pending polls until the first terminal event."""
+        mock_get_job_status.side_effect = [JobStatusEnum.RUNNING, JobStatusEnum.SUCCEEDED]
+        trigger = self.make_trigger(end_time)
+
+        with mock.patch("asyncio.sleep", new_callable=mock.AsyncMock) as mock_sleep:
+            events = [event async for event in trigger.run()]
+
+        assert [event.payload["status"] for event in events] == ["success"]
+        assert mock_get_job_status.call_count == 2
+        mock_sleep.assert_awaited_once()
+
+        sleep_duration = mock_sleep.await_args.args[0]
+        assert 0 < sleep_duration <= self.POLL_INTERVAL
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    async def test_terminal_yields_only_once(self, mock_get_job_status):
-        mock_get_job_status.return_value = JobStatusEnum.SUCCEEDED
+    @mock.patch("airflow.providers.airbyte.triggers.airbyte.AirbyteHook")
+    async def test_polling_context_reuses_hook_across_polls(self, mock_hook_class, end_time):
+        """Create one hook for multiple polls and release its reference on completion."""
+        hook = mock_hook_class.return_value
+        hook.get_job_status.side_effect = [JobStatusEnum.RUNNING, JobStatusEnum.SUCCEEDED]
+        trigger = self.make_trigger(end_time)
 
-        trigger = AirbyteSyncTrigger(
-            conn_id="airbyte_default",
-            poll_interval=1,
-            end_time=time.time() + 100,
-            job_id=1234,
-        )
+        with mock.patch("asyncio.sleep", new_callable=mock.AsyncMock):
+            events = [event async for event in trigger.run()]
 
-        events = [e async for e in trigger.run()]
+        assert [event.payload["status"] for event in events] == ["success"]
+        mock_hook_class.assert_called_once_with(airbyte_conn_id=self.CONN_ID)
+        assert hook.get_job_status.call_count == 2
+        hook.get_job_status.assert_has_calls([mock.call(self.JOB_ID), mock.call(self.JOB_ID)])
+        assert trigger._polling_hook is None
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.airbyte.triggers.airbyte.AirbyteHook")
+    async def test_polling_context_cleans_up_on_cancellation(self, mock_hook_class, end_time):
+        """Propagate cancellation and clear the retained hook reference."""
+        hook = mock_hook_class.return_value
+        hook.get_job_status.side_effect = asyncio.CancelledError()
+        trigger = self.make_trigger(end_time)
+
+        with pytest.raises(asyncio.CancelledError):
+            [event async for event in trigger.run()]
+
+        mock_hook_class.assert_called_once_with(airbyte_conn_id=self.CONN_ID)
+        hook.get_job_status.assert_called_once_with(self.JOB_ID)
+        assert trigger._polling_hook is None
+
+    @pytest.mark.asyncio
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_polling_exception_emits_error_event(self, mock_get_job_status, end_time):
+        """Unexpected polling exceptions are converted to provider error events."""
+        mock_get_job_status.side_effect = RuntimeError("Test exception")
+        trigger = self.make_trigger(end_time)
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [
+            TriggerEvent({"status": "error", "message": "Test exception", "job_id": self.JOB_ID})
+        ]
+        mock_get_job_status.assert_called_once_with(self.JOB_ID)
+
+    @pytest.mark.asyncio
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_expired_deadline_emits_timeout_without_polling(self, mock_get_job_status):
+        """An expired deadline emits an error event without polling."""
+        end_time = time.time() - 1
+        trigger = self.make_trigger(end_time)
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [
+            TriggerEvent(
+                {
+                    "status": "error",
+                    "message": (
+                        f"Job run {self.JOB_ID} has not reached a terminal status after {end_time} seconds."
+                    ),
+                    "job_id": self.JOB_ID,
+                }
+            )
+        ]
+        mock_get_job_status.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_terminal_event_wins_if_deadline_passes_during_poll(self, mock_get_job_status, end_time):
+        """A terminal event takes precedence over a deadline reached during polling."""
+        trigger = self.make_trigger(end_time)
+
+        def complete_after_deadline(job_id):
+            trigger.end_time = datetime.now(UTC) - timedelta(seconds=1)
+            return JobStatusEnum.SUCCEEDED
+
+        mock_get_job_status.side_effect = complete_after_deadline
+
+        events = [event async for event in trigger.run()]
 
         assert len(events) == 1
         assert events[0].payload["status"] == "success"
+        mock_get_job_status.assert_called_once_with(self.JOB_ID)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("mock_response", "expected_status"),
-        [
-            (JobStatusEnum.SUCCEEDED, False),
-        ],
-    )
-    async def test_airbyte_job_is_still_running_success(self, mock_response, expected_status, end_time):
-        """Test is_still_running with mocked response job status and assert
-        the return response with expected value"""
-        hook = mock.AsyncMock(AirbyteHook)
-        hook.get_job_status.return_value = mock_response
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        response = await trigger.is_still_running(hook)
-        assert response == expected_status
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_nonretryable_error_takes_precedence_over_expired_deadline(
+        self, mock_get_job_status, end_time
+    ):
+        """Preserve a non-retryable API error if the deadline expires during polling."""
+        trigger = self.make_trigger(end_time)
+
+        def fail_after_deadline(job_id):
+            trigger.end_time = datetime.now(UTC) - timedelta(seconds=1)
+            raise RuntimeError("API failure")
+
+        mock_get_job_status.side_effect = fail_after_deadline
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [TriggerEvent({"status": "error", "message": "API failure", "job_id": self.JOB_ID})]
+        mock_get_job_status.assert_called_once_with(self.JOB_ID)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("mock_response", "expected_status"),
-        [
-            (JobStatusEnum.RUNNING, True),
-        ],
-    )
-    async def test_airbyte_sync_run_is_still_running(self, mock_response, expected_status, end_time):
-        """Test is_still_running with mocked response job status and assert
-        the return response with expected value"""
-        airbyte_hook = mock.AsyncMock(AirbyteHook)
-        airbyte_hook.get_job_status.return_value = mock_response
-        trigger = AirbyteSyncTrigger(
-            conn_id=self.CONN_ID,
-            poll_interval=self.POLL_INTERVAL,
-            end_time=end_time,
-            job_id=self.JOB_ID,
-        )
-        response = await trigger.is_still_running(airbyte_hook)
-        assert response == expected_status
+    @mock.patch.object(AirbyteHook, "get_job_status")
+    async def test_cancelled_poll_propagates(self, mock_get_job_status, end_time):
+        """Cancellation is not converted into an Airbyte error event."""
+        mock_get_job_status.side_effect = asyncio.CancelledError()
+        trigger = self.make_trigger(end_time)
+
+        with pytest.raises(asyncio.CancelledError):
+            [event async for event in trigger.run()]
+
+        mock_get_job_status.assert_called_once_with(self.JOB_ID)
