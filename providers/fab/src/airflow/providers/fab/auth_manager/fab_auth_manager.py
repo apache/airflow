@@ -675,6 +675,13 @@ class FabAuthManager(BaseAuthManager[User]):
                 resource_type=_MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE.get(menu_item, menu_item.value),
                 user=user,
             )
+            # The Required Actions page lists task instances, so it needs Task Instance read too.
+            and (
+                menu_item != getattr(MenuItem, "REQUIRED_ACTIONS", None)
+                or self.is_authorized_dag(
+                    method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
+                )
+            )
         ]
 
     @provide_session
