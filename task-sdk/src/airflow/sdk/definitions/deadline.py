@@ -321,7 +321,7 @@ class DeadlineReference:
 
     DAGRUN_LOGICAL_DATE: DeadlineReferenceType = DagRunLogicalDateDeadline()
     DAGRUN_QUEUED_AT: DeadlineReferenceType = DagRunQueuedAtDeadline()
-    DAGRUN_START_DATE: DeadlineReferenceType = DagRunStartDateDeadline()
+    DAGRUN_EXECUTION_STARTED: DeadlineReferenceType = DagRunStartDateDeadline()
 
     # These map short class name to qualname(s); used to handle custom reference name collisions.
     _custom_reference_name_map: dict[str, str] = {}

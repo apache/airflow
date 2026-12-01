@@ -2722,7 +2722,7 @@ my_postgres_conn:
                 id="fixed_deadline",
             ),
             pytest.param(
-                DeadlineReference.DAGRUN_START_DATE,
+                DeadlineReference.DAGRUN_EXECUTION_STARTED,
                 "start_date",
                 DagRunState.RUNNING,
                 id="start_date",
@@ -2853,7 +2853,7 @@ my_postgres_conn:
                 )
                 for reference in (
                     DeadlineReference.DAGRUN_QUEUED_AT,
-                    DeadlineReference.DAGRUN_START_DATE,
+                    DeadlineReference.DAGRUN_EXECUTION_STARTED,
                 )
             ],
         )

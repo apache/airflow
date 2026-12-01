@@ -86,7 +86,7 @@ class TestVariableInterval:
 
 class TestDagRunStartDateDeadline:
     def test_serialization_round_trip(self):
-        reference_data = DeadlineReference.DAGRUN_START_DATE.serialize_reference()
+        reference_data = DeadlineReference.DAGRUN_EXECUTION_STARTED.serialize_reference()
 
         assert reference_data == {"reference_type": "DagRunStartDateDeadline"}
 
