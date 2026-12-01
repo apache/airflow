@@ -409,9 +409,7 @@ class CustomJobTrigger(BaseTrigger):
     Trigger that waits until a Vertex AI Custom job completes.
 
     :param cancel_on_kill: If True (default), cancel the Custom job when the user acts on the
-        deferred task (mark failed, clear, or mark success), matching
-        ``CreateCustomJobOperator.on_kill`` in non-deferrable mode. It does not run on triggerer
-        restart or trigger timeout. Requires Airflow 3.3+.
+        deferred task (mark-failed, clear or mark-succeeded).
     """
 
     def __init__(
