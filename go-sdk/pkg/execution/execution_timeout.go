@@ -32,31 +32,32 @@ import (
 )
 
 // resolveExecutionTimeout reads ti_context.execution_timeout. As in Python, zero means no timeout
-// and a negative value has already elapsed. It also returns the task's context, derived from stop,
-// which the timeout cancels with sdk.TaskTimeout as the cause.
+// and a negative value has already elapsed. The timeout cancels ctx, the task's context, with
+// sdk.TaskTimeout as the cause, and then waits on stop, its parent, for the supervisor's SIGTERM.
 func resolveExecutionTimeout(
 	stop context.Context,
+	ctx context.Context,
+	cancel context.CancelCauseFunc,
 	fromContext any,
 	logger *slog.Logger,
 	client *CoordinatorClient,
-) (context.Context, bundle.ExecutionTimeout, error) {
+) (bundle.ExecutionTimeout, error) {
 	if fromContext == nil {
-		return stop, bundle.NoExecutionTimeout, nil
+		return bundle.NoExecutionTimeout, nil
 	}
 	seconds, ok := ifaceFloat(fromContext)
 	switch {
 	case !ok:
-		return nil, nil, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"ti_context.execution_timeout has unexpected wire shape %T",
 			fromContext,
 		)
 	case seconds == 0:
-		return stop, bundle.NoExecutionTimeout, nil
+		return bundle.NoExecutionTimeout, nil
 	case seconds < 0:
-		return nil, nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
+		return nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
 	}
-	ctx, cancel := context.WithCancelCause(stop)
-	return ctx, enabledExecutionTimeout{
+	return enabledExecutionTimeout{
 		seconds: seconds,
 		logger:  logger,
 		client:  client,

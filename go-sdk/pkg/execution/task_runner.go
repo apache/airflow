@@ -120,8 +120,12 @@ func RunTask(
 		}
 	}
 
-	ctx, timeout, err := resolveExecutionTimeout(
+	taskCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timeout, err := resolveExecutionTimeout(
 		ctx,
+		taskCtx,
+		cancel,
 		details.TIContext.ExecutionTimeout,
 		logger,
 		client,
@@ -135,7 +139,7 @@ func RunTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return runTask(ctx, task, details, client, timeout, logger)
+	return runTask(taskCtx, task, details, client, timeout, logger)
 }
 
 func runTask(
