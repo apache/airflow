@@ -20,6 +20,8 @@ import json
 
 import pyarrow as pa
 import pytest
+import sqlalchemy
+from packaging.version import Version
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.transforms import IdentityTransform
@@ -27,6 +29,10 @@ from pyiceberg.types import DoubleType, LongType, NestedField, StringType
 
 from airflow.models import Connection
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
+
+# pyiceberg's SqlCatalog needs SQLAlchemy 2, while the compatibility tests for older Airflow
+# versions run with SQLAlchemy 1.4.
+SQLALCHEMY_V_2 = Version(sqlalchemy.__version__) >= Version("2.0")
 
 TABLE_NAME = "landing.transactions"
 SQL_CONN_ID = "iceberg_sql"
@@ -46,6 +52,8 @@ PARTITION_SPEC = PartitionSpec(
 @pytest.fixture
 def sql_catalog_connection(create_connection_without_db, tmp_path):
     """An Iceberg connection to a real pyiceberg SQL catalog backed by SQLite and a local warehouse."""
+    if not SQLALCHEMY_V_2:
+        pytest.skip("pyiceberg's SQL catalog requires SQLAlchemy 2")
     warehouse = tmp_path / "warehouse"
     warehouse.mkdir()
     create_connection_without_db(
