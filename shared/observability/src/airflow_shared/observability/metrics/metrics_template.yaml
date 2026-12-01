@@ -487,6 +487,13 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "deadline_alerts.deadline_handling_failed"
+    description: "Number of missed deadlines whose alert was not sent because handling them failed.
+    Metric with dag_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "deadline_alerts.deadline_not_missed"
     description: "Number of deadline records deleted because the Dag run finished before the deadline"
     type: "counter"
