@@ -261,7 +261,11 @@ Commands and files
 Commands run as root through ``sh``, starting in ``workdir`` (``/workspace`` by default,
 created if the image lacks it). Absolute paths and ``..`` pass through, so the model can
 read and write anywhere in the sandbox filesystem. A command that runs out of time
-leaves the sandbox and its files in place.
+leaves the sandbox and its files in place, unless its deadline was the sandbox's own
+remaining lifetime. The backend shortens a command that would outlast the sandbox to
+the time left, so reaching that deadline means the sandbox has expired: the model reads
+``[sandbox was replaced; files from earlier calls are gone]`` and its next call gets a
+fresh sandbox, or, on a sandbox the toolset attached to, the task fails.
 
 ``write_file`` and ``list_directory`` use Modal's filesystem API, served by a helper
 Modal injects into the sandbox, so they need nothing from the image. ``read_file`` does
