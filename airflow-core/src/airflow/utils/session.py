@@ -27,6 +27,8 @@ from airflow import settings
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session as SASession
 
+COMMIT_GUARD_INFO_KEY = "airflow_commit_guard"
+
 
 @contextlib.contextmanager
 def create_session(scoped: bool = True) -> Generator[SASession, None, None]:
@@ -38,6 +40,12 @@ def create_session(scoped: bool = True) -> Generator[SASession, None, None]:
     if Session is None:
         raise RuntimeError("Session must be set before!")
     session = Session()
+    if scoped and session.info.get(COMMIT_GUARD_INFO_KEY):
+        # Called inside prohibit_commit on this session, e.g. by a cluster policy or listener in the
+        # scheduler loop. Committing would raise, and the rollback and close after it would expire and
+        # detach everything the caller holds, so the transaction stays with the guard's owner.
+        yield session
+        return
     try:
         yield session
         session.commit()

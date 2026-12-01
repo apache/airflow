@@ -38,6 +38,7 @@ from sqlalchemy.types import JSON, NullType, Text, TypeDecorator
 from airflow._shared.timezones.timezone import make_naive, utc
 from airflow.configuration import conf
 from airflow.serialization.enums import Encoding
+from airflow.utils.session import COMMIT_GUARD_INFO_KEY
 
 if TYPE_CHECKING:
     from typing import TypeVarTuple
@@ -721,9 +722,11 @@ class CommitProhibitorGuard:
 
     def __enter__(self) -> Self:
         event.listen(self.session, "before_commit", self._validate_commit)
+        self.session.info[COMMIT_GUARD_INFO_KEY] = True
         return self
 
     def __exit__(self, *exc_info):
+        self.session.info.pop(COMMIT_GUARD_INFO_KEY, None)
         event.remove(self.session, "before_commit", self._validate_commit)
 
     def commit(self):
