@@ -6141,7 +6141,7 @@ class TestTriggerFailureRecording:
 
     @pytest.mark.parametrize("kind", ["asset_watcher", "callback"])
     def test_new_owner_continues_the_recorded_count_and_waits_for_the_backoff(
-        self, supervisor, mocker, clock, kind
+        self, supervisor, mocker, clock, cap_structlog, kind
     ):
         callback = mocker.Mock(data={}, id=uuid.uuid4()) if kind == "callback" else None
         trigger = mocker.Mock(
@@ -6181,6 +6181,15 @@ class TestTriggerFailureRecording:
             supervisor.update_triggers({1})
 
         assert [w.id for w in supervisor.creating_triggers] == [1]
+        backoff = [
+            event
+            for event in cap_structlog
+            if event.get("event")
+            == "Trigger failed on another triggerer, re-creating it once its backoff has passed"
+        ]
+        assert [(event["id"], event["consecutive_failures"], event["retry_in"]) for event in backoff] == [
+            (1, 4, 20.0)
+        ]
 
     def test_a_trigger_no_longer_assigned_here_is_forgotten(self, supervisor):
         self._fail(supervisor, 1)
@@ -6615,15 +6624,18 @@ class TestTriggerFailureBackoff:
             tracker.record_failure(1, now=1005.0)
             assert not tracker.attempt_ready(1, 1014.9)
             assert tracker.attempt_ready(1, 1015.0)
+            assert tracker.retry_in(1, 1005.0) == 10.0
+            assert tracker.retry_in(2, 1005.0) is None
 
     def test_continue_from_backs_off_immediately(self, mocker):
         mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=100.0)
         with conf_vars(self.BACKOFF):
             tracker = TriggerFailureTracker(recovery_uptime=10)
-            tracker.continue_from(7, 3)
 
+            assert tracker.continue_from(7, 3) == 15.0
             assert not tracker.attempt_ready(7, 100.0)
             assert tracker.attempt_ready(7, 115.0)
+            assert tracker.continue_from(7, 3) is None
 
     @pytest.fixture
     def clock(self, mocker):
@@ -6635,10 +6647,10 @@ class TestTriggerFailureBackoff:
         return jobless_supervisor
 
     @staticmethod
-    def _fail(supervisor, trigger_id, req_id=1, error="ValueError: boom\n"):
+    def _fail(supervisor, trigger_id, req_id=1, error="ValueError: boom\n", log=None):
         supervisor._handle_request(
             messages.TriggerStateChanges(failures=[(trigger_id, [error])], finished=[trigger_id]),
-            log=MagicMock(),
+            log=log or MagicMock(),
             req_id=req_id,
         )
 
@@ -6671,7 +6683,27 @@ class TestTriggerFailureBackoff:
             assert 1 not in supervisored.running_triggers
             assert 1 in supervisored.failure_tracker.failures
 
-    def test_watchers_on_a_shared_stream_back_off_together(self, supervisored, mocker, clock):
+    def test_failure_logs_the_backoff_once(self, supervisored, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        mocker.patch.object(
+            TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
+        )
+        log = mocker.MagicMock()
+
+        with conf_vars(self.BACKOFF):
+            self._fail(supervisored, 1, log=log)
+            supervisored.handle_failed_triggers()
+            supervisored.update_triggers({1})
+            supervisored.update_triggers({1})
+
+        log.info.assert_called_once_with(
+            "Trigger failed, re-creating it once its backoff has passed",
+            trigger_id=1,
+            consecutive_failures=1,
+            retry_in=5.0,
+        )
+
+    def test_triggers_that_fail_together_back_off_together(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         build = mocker.patch.object(
             TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]

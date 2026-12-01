@@ -427,18 +427,32 @@ class TriggerFailureTracker:
             )
         return min(base * consecutive, cap)
 
-    def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> None:
-        """Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before."""
+    def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> float | None:
+        """
+        Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before.
+
+        Return the delay it now waits, or None when it was already tracked.
+        """
         if consecutive_failures and trigger_id not in self.failures:
+            delay = self._retry_delay(consecutive_failures)
             self.failures[trigger_id] = _TriggerFailures(
                 consecutive=consecutive_failures,
-                next_attempt_at=time.monotonic() + self._retry_delay(consecutive_failures),
+                next_attempt_at=time.monotonic() + delay,
             )
+            return delay
+        return None
 
     def attempt_ready(self, trigger_id: int, now: float) -> bool:
         """Whether the trigger failed recently; False means it must wait before it may be re-created."""
         state = self.failures.get(trigger_id)
         return state is None or state.next_attempt_at is None or now >= state.next_attempt_at
+
+    def retry_in(self, trigger_id: int, now: float) -> float | None:
+        """Seconds before the trigger may be re-created, or None when it has not failed."""
+        state = self.failures.get(trigger_id)
+        if state is None or state.next_attempt_at is None:
+            return None
+        return state.next_attempt_at - now
 
     def record_failure(self, trigger_id: int, now: float) -> int:
         """Count a failure and return the trigger's consecutive failures."""
@@ -874,8 +888,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.failed_triggers.extend(msg.failures)
                 now = time.monotonic()
                 for trigger_id, _ in msg.failures:
-                    self.failure_tracker.record_failure(trigger_id, now)
+                    consecutive = self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
+                    log.info(
+                        "Trigger failed, re-creating it once its backoff has passed",
+                        trigger_id=trigger_id,
+                        consecutive_failures=consecutive,
+                        retry_in=self.failure_tracker.retry_in(trigger_id, now),
+                    )
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
@@ -1476,12 +1496,16 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
                 # A trigger handed over by another triggerer, or picked up again after a restart, carries the
                 # failures recorded on its row. Seed them before building, so the backoff also applies here.
-                self.failure_tracker.continue_from(new_trigger_id, new_trigger_orm.consecutive_failures)
-                if not self.failure_tracker.attempt_ready(new_trigger_id, time.monotonic()):
+                if retry_in := self.failure_tracker.continue_from(
+                    new_trigger_id, new_trigger_orm.consecutive_failures
+                ):
                     log.info(
-                        "Trigger failed recently, re-creating it once its backoff has passed",
+                        "Trigger failed on another triggerer, re-creating it once its backoff has passed",
                         id=new_trigger_id,
+                        consecutive_failures=new_trigger_orm.consecutive_failures,
+                        retry_in=retry_in,
                     )
+                if not self.failure_tracker.attempt_ready(new_trigger_id, time.monotonic()):
                     continue
 
                 # If the trigger is not associated to a task, an asset, or a callback, this means the TaskInstance
@@ -1547,13 +1571,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         if new_trigger_ids:
             now = time.monotonic()
             ready_ids = {tid for tid in new_trigger_ids if self.failure_tracker.attempt_ready(tid, now)}
-            delayed = new_trigger_ids - ready_ids
-            if delayed:
-                log.info(
-                    "Triggers failed recently, re-creating them once their backoff has passed",
-                    count=len(delayed),
-                    trigger_ids=sorted(delayed),
-                )
             new_trigger_ids = ready_ids
             workloads_to_create = self.build_trigger_workloads(new_trigger_ids) if new_trigger_ids else []
 
