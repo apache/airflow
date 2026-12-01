@@ -110,6 +110,7 @@ func (t enabledExecutionTimeout) Run(fn func()) error {
 			p.raise()
 			return nil
 		}
+		t.logPanicAfterTimeout(p)
 	case <-t.ctx.Done():
 		if !errors.Is(context.Cause(t.ctx), sdk.TaskTimeout) {
 			// A SIGTERM before the timeout: the task's own outcome stands.
@@ -121,11 +122,25 @@ func (t enabledExecutionTimeout) Run(fn func()) error {
 			"timeout_seconds", t.seconds,
 		)
 		select {
-		case <-done:
+		case p := <-done:
+			t.logPanicAfterTimeout(p)
 		case <-t.shutdown.Done():
+			// fn is still running after Run returns, until the process exits.
+			go func() { t.logPanicAfterTimeout(<-done) }()
 		}
 	}
 	return timeoutErr
+}
+
+// logPanicAfterTimeout logs a panic in fn once the task has already timed out, which stays the
+// task's outcome.
+func (t enabledExecutionTimeout) logPanicAfterTimeout(p *taskPanic) {
+	if p != nil {
+		t.logger.Error("Task panicked after its execution_timeout",
+			"error", p.value,
+			"stack", string(p.stack),
+		)
+	}
 }
 
 // taskPanic carries a panic in the task function, with the stack where it happened, out of the
