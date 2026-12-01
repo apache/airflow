@@ -55,7 +55,6 @@ describe("XComEntry", () => {
     Array.from({ length: 20 }, (_, index) => `Line ${String(index + 1)}`).join("\n"),
     "x".repeat(201),
   ])("opens long value %# in a dialog from the View full button", async (longValue) => {
-
     renderValue(longValue);
 
     fireEvent.click(await screen.findByTestId("xcom-view-full"));
