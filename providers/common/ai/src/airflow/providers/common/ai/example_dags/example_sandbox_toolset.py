@@ -18,7 +18,7 @@
 """
 Example Dags for ``SandboxToolset``.
 
-Five shapes, each a job a data team actually runs:
+Six shapes, each a job a data team actually runs:
 
 1. An agent investigates a revenue anomaly. It queries the warehouse through a
    ``SQLToolset`` (the credential stays in the task, the model only sees rows) and
@@ -37,6 +37,8 @@ Five shapes, each a job a data team actually runs:
 5. An agent writes a file and the toolset exports it to object storage when the
    run ends, for a downstream task to load. No task has to own the sandbox, so
    this is the shorter shape whenever the file is all that must come out.
+6. The vendor file again, on a self-hosted OpenSandbox server, with PyPI on the
+   sandbox's egress allowlist so the agent can install a parser it needs.
 """
 
 from __future__ import annotations
@@ -46,7 +48,12 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.sandbox import SandboxSpec, SbxSandboxBackend, dag_run_owner
+from airflow.providers.common.ai.sandbox import (
+    OpenSandboxBackend,
+    SandboxSpec,
+    SbxSandboxBackend,
+    dag_run_owner,
+)
 from airflow.providers.common.ai.toolsets import SandboxToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath, TriggerRule, dag, task
 
@@ -75,10 +82,19 @@ class Findings(BaseModel):
     confidence: str
 
 
+class ColumnPair(BaseModel):
+    """One vendor column and the staging column it maps onto."""
+
+    vendor_column: str
+    staging_column: str
+
+
 class ColumnMapping(BaseModel):
     """How the vendor's columns map onto the staging schema."""
 
-    mapped: dict[str, str]
+    # A list of pairs, not a dict: pydantic-ai's output schema for Anthropic models
+    # sets additionalProperties to false, so a ``dict[str, str]`` field comes back as {}.
+    mapped: list[ColumnPair]
     unmapped: list[str]
     notes: str
 
@@ -432,3 +448,52 @@ def example_sandbox_agent_export():
 # [END howto_sandbox_agent_export]
 
 example_sandbox_agent_export()
+
+
+# ---------------------------------------------------------------------------
+# 6. The vendor file on a self-hosted OpenSandbox server, PyPI allowed.
+# ---------------------------------------------------------------------------
+
+
+# [START howto_sandbox_agent_opensandbox]
+@dag(
+    schedule=None,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
+    catchup=False,
+    tags=["example", "sandbox"],
+)
+def example_sandbox_agent_opensandbox():
+    """Map a vendor's drifting columns in a sandbox on your own OpenSandbox server."""
+    AgentOperator(
+        task_id="map_columns",
+        prompt=(
+            "Here is a sample of this month's vendor export:\n\n"
+            f"{VENDOR_SAMPLE}\n"
+            "Our staging table has the columns order_id, customer_name, ordered_at (ISO "
+            "date), amount_usd (decimal) and country_code. Write a Python script that reads "
+            "the sample and produces a row for each order in the staging shape, parsing the "
+            "dates with python-dateutil, run it, and fix it until every row parses. Then "
+            "report the column mapping you settled on and anything you could not map."
+        ),
+        system_prompt=(
+            "You have a sandbox with Python 3.12 and an empty working directory. The only "
+            "hosts it can reach are pypi.org and files.pythonhosted.org, so install packages "
+            "with pip and expect anything else on the network to fail. Read tracebacks and "
+            "fix the code rather than guessing."
+        ),
+        llm_conn_id="pydanticai_default",
+        output_type=ColumnMapping,
+        toolsets=[
+            SandboxToolset(
+                OpenSandboxBackend(opensandbox_conn_id="opensandbox_default"),
+                # Needs the server's egress sidecar in dns+nft mode; on any other mode
+                # the backend destroys the sandbox and fails the task.
+                spec=SandboxSpec(allow_egress_to=["pypi.org", "files.pythonhosted.org"]),
+            ),
+        ],
+    )
+
+
+# [END howto_sandbox_agent_opensandbox]
+
+example_sandbox_agent_opensandbox()
