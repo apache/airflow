@@ -424,6 +424,39 @@ def test_sync_bundles_to_db_partial_config_does_not_disable_other_bundles(clear_
     ]
 
 
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
+    }
+)
+def test_sync_bundles_to_db_when_another_processor_inserts_the_bundle_first(clear_db):
+    """Another Dag processor commits the same new bundle after this one first reads the bundles."""
+    with create_session() as session:
+        scalars = session.scalars
+        other_processor_ran = False
+
+        def _scalars_then_other_processor_commits(*args, **kwargs):
+            nonlocal other_processor_ran
+            result = scalars(*args, **kwargs)
+            if not other_processor_ran:
+                other_processor_ran = True
+                with create_session() as other_session:
+                    other_session.add(DagBundleModel(name="my-test-bundle"))
+            return result
+
+        with patch.object(
+            session, "scalars", autospec=True, side_effect=_scalars_then_other_processor_commits
+        ):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(
+            select(DagBundleModel.name, DagBundleModel.active, DagBundleModel.template_params)
+        ).all() == [("my-test-bundle", True, {})]
+
+
 @conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)})
 @pytest.mark.parametrize("version", [None, "hello"])
 def test_view_url(version):
