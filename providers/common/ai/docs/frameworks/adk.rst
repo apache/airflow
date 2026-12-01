@@ -51,17 +51,32 @@ Installation
 ------------
 
 Install the provider with the ``sql`` extra, which the examples' SQL toolset needs, the
-``anthropic`` extra for the Claude model the examples use, and ADK:
+``anthropic`` extra for the Claude model the examples use, and ADK. ADK requires
+``websockets`` below 16, and Airflow's constraints files pin 16 or newer, so on Airflow 3.3
+install against a copy of the release's ``constraints-no-providers`` file with that one pin
+changed, which keeps every other pin. The full constraints file does not work, because it
+also pins this provider to a release older than 1.2.0:
+
+.. code-block:: bash
+
+    AIRFLOW_VERSION=3.3.2
+    PYTHON_VERSION=3.11
+    curl -sSL "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-no-providers-${PYTHON_VERSION}.txt" \
+        | sed 's/^websockets==.*/websockets==15.0.1/' > constraints.txt
+    pip install "apache-airflow==${AIRFLOW_VERSION}" \
+        "apache-airflow-providers-common-ai[anthropic,sql]>=1.2.0" "google-adk>=2.9.1" \
+        --constraint constraints.txt
+
+The constraints files of Airflow 3.0 and 3.2 conflict with ADK on more than ``websockets``:
+3.0 pins older ``fastapi``, ``starlette`` and OpenTelemetry releases than ADK needs, and
+3.2 an older ``starlette``. Install without a constraints file there:
 
 .. code-block:: bash
 
     pip install "apache-airflow-providers-common-ai[anthropic,sql]>=1.2.0" "google-adk>=2.9.1"
 
-Run it without Airflow's constraints file. ADK requires ``websockets`` below 16, and the
-constraints files of Airflow 3.1.8 and later pin ``websockets`` 16 or newer, so with one
-of them the resolver reports a conflict and installs nothing. To keep the other pins, use
-a copy of the file with ``websockets`` set to 15.0.1. The constraints files of Airflow
-3.0 and 3.1 also pin OpenTelemetry 1.27, older than the 1.39 ADK needs.
+ADK does not install alongside Airflow 3.1, which requires an older ``fastapi`` than the
+0.133 ADK needs.
 
 ADK also caps ``opentelemetry-api`` and ``opentelemetry-sdk``. Releases before 2.14 cap
 them below the version in the constraints file of Airflow 3.4, so installing one of those
@@ -262,11 +277,8 @@ neither schema. Run against an S3 endpoint that also holds an ``acme-payroll`` b
 
     {"error": "bucket_name is fixed for this tool: call it again without it."}
 
-A call to a method that is not listed is answered by ADK, which has no such tool to run:
-
-.. code-block:: text
-
-    {"error": "Invoking `s3_delete_objects()` failed as no tool with that name is available. The tools you can call are: s3_list_keys, s3_read_key. You could retry, but it is IMPORTANT that you only call a tool from that list."}
+A call to a method that is not listed never reaches the toolset: ADK answers it with an
+error that names the tools the agent does have.
 
 An exception from the hook is different: it fails the run, and the task with it.
 Reading a key that does not exist raised this out of ``runner.run_async``:
@@ -584,7 +596,7 @@ the task's process, and a session ID that is the same on every try of the task i
     from google.adk.runners import Runner
     from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
-    from airflow.sdk import get_current_context
+    from airflow.providers.common.compat.sdk import get_current_context
 
     ti = get_current_context()["ti"]
     runner = Runner(
