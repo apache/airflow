@@ -259,6 +259,9 @@ class SnowflakeHook(DbApiHook):
     :param account: snowflake account name
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth access token or refresh token
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -532,7 +535,9 @@ class SnowflakeHook(DbApiHook):
 
         schema = conn.schema or ""
 
-        authenticator = (self._get_field(extra_dict, "authenticator") or "").strip() or "snowflake"
+        authenticator = (
+            self.authenticator or self._get_field(extra_dict, "authenticator") or ""
+        ).strip() or "snowflake"
         if authenticator.lower() in LOWERCASE_AUTHENTICATORS:
             authenticator = authenticator.lower()
         # session_parameters never supported long name
@@ -547,7 +552,7 @@ class SnowflakeHook(DbApiHook):
             "warehouse": self.warehouse or warehouse,
             "region": self.region or region,
             "role": self.role or role,
-            "authenticator": self.authenticator or authenticator,
+            "authenticator": authenticator,
             "session_parameters": self.session_parameters or session_parameters,
             "application": os.environ.get("AIRFLOW_SNOWFLAKE_PARTNER", "AIRFLOW"),
         }
