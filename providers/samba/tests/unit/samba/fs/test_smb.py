@@ -21,7 +21,9 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.samba.fs.smb import get_fs, schemes
+from airflow.providers.common.compat.sdk import ObjectStoragePath
+from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem
+from airflow.providers.samba.fs.smb import get_fs
 
 TEST_CONN_ID = "smb_fs_test_conn"
 FS_CLASS = "airflow.providers.samba.fs._smb_filesystem._IsolatedSMBFileSystem"
@@ -36,8 +38,12 @@ def smb_connection(monkeypatch):
 
 
 class TestSmbFilesystem:
-    def test_schemes(self):
-        assert schemes == ["smb"]
+    def test_object_storage_path_uses_this_filesystem(self, smb_connection):
+        smb_connection("samba://testuser:testpass@testhost")
+
+        path = ObjectStoragePath(f"smb://{TEST_CONN_ID}@/share/a.csv")
+
+        assert isinstance(path.fs, _IsolatedSMBFileSystem)
 
     @pytest.mark.parametrize(
         ("extra", "auth_protocol"),

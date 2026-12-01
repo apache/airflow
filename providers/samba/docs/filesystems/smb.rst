@@ -22,9 +22,9 @@ Use ``ObjectStoragePath`` with SMB shares through the SMB implementation that sh
 `fsspec <https://filesystem-spec.readthedocs.io/>`__, which uses the ``smbprotocol`` package this
 provider already depends on.
 
-URL format: ``smb://connection_id@/share/path/to/file``. The first part of the path is the share.
-The host and port come from the connection, and a host in the URL is not used. The Share field of the
-connection is not used either.
+URL format: ``smb://connection_id@/share/path/to/file``. A connection id is required. The first part
+of the path is the share. The host and port come from the connection, and a host in the URL is not
+used. The Share field of the connection is not used either.
 
 Configuration
 -------------

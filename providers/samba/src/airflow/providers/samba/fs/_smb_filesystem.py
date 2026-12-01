@@ -65,7 +65,8 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     server would then both act as whichever user connected first, and once the server drops the
     connection, smbclient reconnects without credentials and every call fails. Like ``SambaHook``, this
     filesystem keeps a pool of its own and passes the credentials on every call, which opens the session
-    on first use and again after the server drops it.
+    on first use and again after the server drops it. The shared pool is tracked upstream in
+    https://github.com/fsspec/filesystem_spec/issues/2006.
 
     Writing a file also creates its missing folders unless ``auto_mkdir`` is False. SMB refuses a file
     whose folder does not exist, and ``ObjectStoragePath.copy`` between stores writes each file
@@ -173,7 +174,8 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         )
 
     # fsspec's SMB ``copy`` passes ``recursive`` on to smbclient, which rejects it, so copies go through
-    # the generic ``copy`` and a server-side ``cp_file`` instead.
+    # the generic ``copy`` and a server-side ``cp_file`` instead. Tracked upstream in
+    # https://github.com/fsspec/filesystem_spec/issues/2557.
     copy = AbstractFileSystem.copy
 
     def cp_file(self, path1, path2, **kwargs):

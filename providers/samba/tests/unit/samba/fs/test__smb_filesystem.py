@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import stat
 from unittest import mock
 
@@ -77,7 +78,7 @@ def assert_sends_session(call: mock._Call, fs: _IsolatedSMBFileSystem) -> None:
     assert call.kwargs["connection_cache"] is fs._connection_cache
 
 
-class TestAirflowSMBFileSystem:
+class TestIsolatedSMBFileSystem:
     @mock.patch.object(smbclient, "register_session", autospec=True)
     def test_does_not_connect_on_construction(self, mock_register_session):
         make_fs()
@@ -221,3 +222,20 @@ class TestAirflowSMBFileSystem:
 
         with pytest.raises(SMBOSError):
             getattr(make_fs(), method)("/share/a")
+
+    def test_rm_removes_a_folder_with_rmdir(self, mock_smbclient):
+        mock_smbclient["stat"].return_value = make_stat(stat.S_IFDIR)
+        fs = make_fs()
+
+        fs._rm("/share/dir")
+
+        mock_smbclient["remove"].assert_not_called()
+        assert mock_smbclient["rmdir"].call_args.args == (r"\\testhost\share\dir",)
+        assert_sends_session(mock_smbclient["rmdir"].call_args, fs)
+
+    def test_created_and_modified_read_their_own_timestamps(self, mock_smbclient):
+        mock_smbclient["stat"].return_value = make_stat(stat.S_IFREG)._replace(st_ctime=1000, st_mtime=2000)
+        fs = make_fs()
+
+        assert fs.created("/share/a.csv") == datetime.datetime.fromtimestamp(1000, tz=datetime.UTC)
+        assert fs.modified("/share/a.csv") == datetime.datetime.fromtimestamp(2000, tz=datetime.UTC)
