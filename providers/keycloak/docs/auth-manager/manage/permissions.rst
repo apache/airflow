@@ -48,6 +48,12 @@ They also take the following optional parameters:
 
 Please check the `Keycloak auth manager CLI </cli-ref.html>`_ documentation for more information about accepted parameters.
 
+These permissions only work when the decision strategy of the client is ``Affirmative``, which the CLI does not set
+(see :doc:`/auth-manager/setup/env`). They overlap: ``ReadOnly`` covers every role, and ``User``, ``Op`` and
+``Admin`` cover some of the same resources for fewer roles. With ``Affirmative``, a request is allowed as soon as
+one permission grants it. With ``Unanimous``, the Keycloak default, every permission on the resource must grant
+it, so every user is denied, ``Admin`` included.
+
 One-go creation of permissions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -162,6 +168,7 @@ Resource           ``resource_id``
 ``AssetAlias``     Asset alias id
 ``Configuration``  Configuration section
 ``View``           View, for example ``CLUSTER_ACTIVITY`` or ``DOCS``
+``AdminView``      View in multi-team mode, e.g. ``AUDIT_LOGS_ALL``
 ``Custom``         Name of the custom view
 =================  ====================================================
 
@@ -174,10 +181,9 @@ the claims pushed by Airflow instead of the claims of the user's token. The patt
 ``dev_.*`` matches ``dev_etl``, but ``dev_`` does not. When a request does not push the claim, the policy does
 not match.
 
-The permissions created by the CLI need the decision strategy of the client to be ``Affirmative``: a request is
-allowed as soon as one permission grants it. A policy that reads claims can therefore only add access to what the
-CLI permissions grant. It cannot remove access they already grant: you cannot use it to stop the ``User`` role from deleting
-some Dags, for example.
+With the ``Affirmative`` decision strategy (see :doc:`/auth-manager/setup/env`), a policy that reads claims
+can only add access to what the CLI permissions grant. It cannot remove access they already grant: you cannot use
+it to stop the ``User`` role from deleting some Dags, for example.
 
 For example, the following steps let the ``Viewer`` role trigger runs of the Dags whose id starts with ``dev_``.
 Triggering a run is checked as ``Dag#POST`` with ``dag_entity`` set to ``RUN``.
@@ -190,7 +196,9 @@ Triggering a run is checked as ``Dag#POST`` with ``dag_entity`` set to ``RUN``.
    ``Dag`` and the scope ``POST``. Add the policies ``Allow-Viewer``, ``dev-dags`` and ``dag-runs``, and set
    its **Decision strategy** to ``Unanimous`` so that all three must match.
 
-In multi-team mode, use the resource of the team instead, for example ``Dag:team-a``.
+In multi-team mode, use the resource of the team, for example ``Dag:team-a``, and replace ``Allow-Viewer`` with
+the policy of the team, for example ``Allow-Viewer-team-a``. ``Allow-Viewer`` only checks the role, so it would let
+the Viewers of every team trigger the ``dev_`` Dags of ``team-a``.
 
 You can also create these policies with the Keycloak admin REST API. For the first policy:
 
