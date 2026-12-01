@@ -161,6 +161,11 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         )
 
     def mv(self, path1, path2, recursive=None, maxdepth=None, **kwargs):
-        return super().mv(
-            path1, path2, recursive=recursive, maxdepth=maxdepth, **{**kwargs, **self._session_kwargs}
+        # fsspec's SMB mv uses smbclient.rename, which refuses an existing target, while a move overwrites
+        # a file on other filesystems and ObjectStoragePath.replace promises to.
+        smbclient.replace(
+            _as_unc_path(self.host, path1),
+            _as_unc_path(self.host, path2),
+            port=self._port,
+            **self._session_kwargs,
         )

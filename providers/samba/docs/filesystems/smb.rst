@@ -38,7 +38,8 @@ and the ``kerberos`` extra of this provider is needed, for example
 See :doc:`/connections` for details.
 
 A copy within the connection runs on the server, also between shares. A move works within one share
-only, since SMB cannot rename a file into another share. Writing a file creates its missing folders.
+only, since SMB cannot rename a file into another share, and it overwrites an existing file. Writing a
+file creates its missing folders.
 
 Example
 -------

@@ -98,7 +98,7 @@ class TestAirflowSMBFileSystem:
                 "_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"
             ),
             pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
-            pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "rename", id="mv"),
+            pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "replace", id="mv"),
         ],
     )
     def test_sends_its_session_with_every_call(self, mock_smbclient, method, args, smbclient_function):
@@ -168,3 +168,14 @@ class TestAirflowSMBFileSystem:
         fs._open("/share/dir/a.csv", "wb")
 
         mock_smbclient["makedirs"].assert_not_called()
+
+    def test_move_overwrites_an_existing_target(self, mock_smbclient):
+        fs = make_fs()
+
+        fs.mv("/share/a.csv", "/share/b.csv")
+
+        mock_smbclient["rename"].assert_not_called()
+        assert mock_smbclient["replace"].call_args.args == (
+            r"\\testhost\share\a.csv",
+            r"\\testhost\share\b.csv",
+        )
