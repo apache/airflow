@@ -612,7 +612,12 @@ def check_dag_file_stability(file_path) -> DagVersionInflationCheckResult:
                 if zip_info.is_dir() or not zip_info.filename.endswith(".py"):
                     continue
 
-                if not might_contain_dag(zip_info.filename, zip_file=zip_file, conf=conf):
+                if not might_contain_dag(
+                    zip_info.filename,
+                    safe_mode=conf.getboolean("core", "dag_discovery_safe_mode"),
+                    zip_file=zip_file,
+                    conf=conf,
+                ):
                     continue
 
                 try:
