@@ -26,7 +26,7 @@ Modal (hosted)
     See :ref:`howto/stability`.
 
 :class:`~airflow.providers.common.ai.sandbox.modal.ModalSandboxBackend` runs each
-sandbox in Modal, provisioned over the API. Of the backends that ship with the
+sandbox in `Modal <https://modal.com/docs/guide/sandboxes>`__, provisioned over the API. Of the backends that ship with the
 provider, **this is the managed one to use in production**, and with
 :ref:`OpenSandbox <sandbox-backend-opensandbox>`, :ref:`OpenShell <sandbox-backend-openshell>`,
 :ref:`Boat <sandbox-backend-boat>` and :ref:`Islo <sandbox-backend-islo>` one of the five a
