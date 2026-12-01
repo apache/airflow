@@ -1539,23 +1539,24 @@ repos:
       # (their node environments are ~3.5 GB and never run in CI). Renaming one silently re-enables
       # its installation there, so update the action alongside any id change.
       - id: run-skill-eval
-        name: Run skill-eval against AGENTS.md and cases
+        name: Run skill-eval suites against their guidance
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        entry: ./dev/skill-evals/eval.py
+        entry: uv run dev/skill-evals/eval.py
         language: node
         language_version: '22.22.0'
         additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.332']
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
         verbose: true
       - id: run-skill-eval-codex
-        name: Run skill-eval against AGENTS.md and cases (Codex runtime)
+        name: Run skill-eval suites against their guidance (Codex runtime)
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         # Kept separate from run-skill-eval so only contributors who actually run
@@ -1563,7 +1564,7 @@ repos:
         # bundles its own @openai/codex-sdk, but that build ships a binary whose
         # Developer ID certificate Apple has revoked — macOS kills it on exec —
         # so a notarized version has to be installed explicitly.
-        entry: env AGENT_RUNTIME=codex ./dev/skill-evals/eval.py
+        entry: env AGENT_RUNTIME=codex uv run dev/skill-evals/eval.py
         language: node
         language_version: '22.22.0'
         additional_dependencies:
@@ -1572,7 +1573,8 @@ repos:
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
@@ -1588,24 +1590,26 @@ repos:
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md, skills and cases
+        name: Verify skill-eval ran on current suite guidance and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
         language: python
+        # Must cover every path a suite can name in `guidance:`.
         files: >
           (?x)
-          ^AGENTS\.md$|
-          ^\.agents/skills/[^/]+/SKILL\.md$|
-          ^dev/skill-evals/cases/|
-          ^dev/skill-evals/skills/|
-          ^dev/skill-evals/last-eval-hash\.txt$
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
+          ^dev/skill-evals/suites/|
+          ^scripts/ci/prek/check_eval_hash\.py$
         pass_filenames: false
+        additional_dependencies: ['pyyaml>=6.0.3']
       - id: update-pyproject-toml
         name: Update Airflow's meta-package pyproject.toml
         env:
