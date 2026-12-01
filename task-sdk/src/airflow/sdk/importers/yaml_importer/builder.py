@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.definitions._internal.templater import LiteralValue
     from airflow.sdk.importers.base import DagDefinition
-    from airflow.sdk.importers.yaml_importer.models import DagDocument, Task, Value, XComRef
+    from airflow.sdk.importers.yaml_importer.models import ArgumentValue, DagDocument, Task, XComRef
 
     _T = TypeVar("_T")
 
@@ -169,7 +169,7 @@ class DagBuilder:
             # Only names and arity are checked here. Type validation will follow
             # once Language SDK ADR-0011 is settled.
 
-    def _build_stub_task(self, task: Task, args: dict[str, Value]) -> BaseOperator:
+    def _build_stub_task(self, task: Task, args: dict[str, ArgumentValue]) -> BaseOperator:
         """
         Build a stub from a "run:" task.
 
@@ -210,6 +210,8 @@ class DagBuilder:
 
     def _build_operator(self, task: Task) -> BaseOperator:
         """Instantiate *task* as an operator."""
+        if task.is_mapped():
+            raise YamlDagBuildError(f"task {task.id_!r}: task mapping is not supported yet")
         if reserved := sorted(
             k for k in (*task.with_, *(task.model_extra or {})) if k in _UNSUPPORTED_TASK_ARGS
         ):

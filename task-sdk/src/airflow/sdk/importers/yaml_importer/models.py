@@ -31,7 +31,7 @@ import contextlib
 import copy
 import datetime
 import itertools
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple, TypeGuard
 
 from pydantic import (
     AliasChoices,
@@ -44,6 +44,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from airflow.sdk.bases.xcom import BaseXCom
 
@@ -78,6 +79,21 @@ XCOM_KEYS = ("$x", "$xcom")
 TEMPLATE_KEYS = ("$t", "$template")
 FILE_KEYS = ("$f", "$file")
 CONST_KEY = "$const"
+EXPAND_KEY = "$expand"
+ZIP_KEY = "$zip"
+CONCAT_KEY = "$concat"
+MAP_KEY = "$map"
+KEYWORD_KEY = "$"
+EXPAND_KEYWORD = "expand"
+
+# Why a marker that is valid somewhere is not valid where it was written.
+_MISPLACED_MARKER_ERRORS = {
+    EXPAND_KEY: "$expand is only valid as an argument's whole value, or as a key of 'with:' or 'run:'",
+    KEYWORD_KEY: "{$: expand} is only valid as an argument's whole value in a 'run:' task",
+    ZIP_KEY: "$zip is only valid inside $expand",
+    CONCAT_KEY: "$concat is only valid inside $expand",
+    MAP_KEY: "$map is not supported yet, since YAML cannot reference a callable",
+}
 
 # Keys deferred to a later edition...
 DAG_CALLBACK_KEYS = {"on_success_callback", "on_failure_callback"}
@@ -133,6 +149,9 @@ class _MarkerRef(BaseModel):
     _operand_field: ClassVar[str]
     """Name of the field holding the operand; every other field is an option."""
 
+    _unset_options: ClassVar[tuple[str, ...]] = ()
+    """Options whose absence differs from any value, so the schema publishes no default for them."""
+
     @model_validator(mode="before")
     @classmethod
     def _reject_unknown_options(cls, data: Any) -> Any:
@@ -170,6 +189,9 @@ class _MarkerRef(BaseModel):
             **{key: cls._process_value_schema(copy.deepcopy(operand)) for key in cls._marker_keys},
             **options,
         }
+
+        for name in cls._unset_options:
+            options[name].pop("default", None)
 
         required_options = [k for k in schema.pop("required", ()) if k not in cls._marker_keys]
         if len(cls._marker_keys) == 1:
@@ -235,6 +257,9 @@ class XComRef(_MarkerRef):
 
     def iter_dependency_task_ids(self) -> Iterator[str]:
         yield self.target
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        yield self
 
     def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
         if self.key != BaseXCom.XCOM_RETURN_KEY:
@@ -356,6 +381,259 @@ def _is_reserved_key(key: Any) -> bool:
     return isinstance(key, str) and key.startswith("$")
 
 
+def _get_marker_key(v: Any) -> str | None:
+    """Return the one ``$``-prefixed key of mapping *v*, or None."""
+    if isinstance(v, dict) and len(dollar_keys := [k for k in v if _is_reserved_key(k)]) == 1:
+        return dollar_keys[0]
+    return None
+
+
+class _MisplacedMarker(BaseModel):
+    """A marker written where it is not valid; validation always fails with why."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject(cls, data: Any) -> Any:
+        raise ValueError(_MISPLACED_MARKER_ERRORS[str(_get_marker_key(data))])
+
+    # Never constructed; these only give it the interface of the values it stands in for.
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        raise NotImplementedError
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        raise NotImplementedError
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        raise NotImplementedError
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        raise NotImplementedError
+
+    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> _OperatorArgument:
+        raise NotImplementedError
+
+
+def _iter_source_dependency_task_ids(sources: Any) -> Iterator[str]:
+    for source in sources:
+        yield from source.iter_dependency_task_ids()
+
+
+def _iter_source_xcom_refs(sources: Any) -> Iterator[XComRef]:
+    for source in sources:
+        yield from source.iter_xcom_refs()
+
+
+def _source_discriminator(v: Any) -> str | None:
+    """Route a raw mapping source by its marker key; a list is a literal source."""
+    if isinstance(v, list):
+        return "list"
+    key = _get_marker_key(v)
+    if key in XCOM_KEYS:
+        return "xcom"
+    if key == ZIP_KEY:
+        return "zip"
+    if key == CONCAT_KEY:
+        return "concat"
+    if key == MAP_KEY:
+        return "misplaced"
+    if isinstance(v, XComRef):
+        return "xcom"
+    if isinstance(v, ZipRef):
+        return "zip"
+    if isinstance(v, ConcatRef):
+        return "concat"
+    if isinstance(v, (LiteralListSource, KwargsListSource)):
+        return "list"
+    return None
+
+
+class LiteralListSource(RootModel):
+    """A literal list to expand over; its items are literal values."""
+
+    root: list[Value]
+
+    @model_validator(mode="after")
+    def _reject_markers(self):
+        if any(item.build_marker_flags().has_marker for item in self.root):
+            raise ValueError("a literal list to expand over cannot contain a marker; expand over $x instead")
+        return self
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return iter(())
+
+
+class KwargsListSource(RootModel):
+    """A literal list for ``expand_kwargs()``; each item is a literal mapping, or ``$x`` for a whole row."""
+
+    root: list[Value]
+
+    @model_validator(mode="after")
+    def _check_items(self):
+        for item in self.root:
+            if isinstance(item, XComRef):
+                continue
+            if not isinstance(item, Literal) or not isinstance(item.root, dict):
+                raise ValueError("each item of a literal $expand list must be a mapping or $x")
+            if item.build_marker_flags().has_marker:
+                raise ValueError(
+                    "a mapping in a literal $expand list cannot contain a marker; "
+                    "use $x for a whole row from an upstream"
+                )
+        return self
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        for item in self.root:
+            yield from item.iter_dependency_task_ids()
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        for item in self.root:
+            if isinstance(item, XComRef):
+                yield item
+
+
+_SOURCE_DISCRIMINATOR = Discriminator(
+    _source_discriminator,
+    custom_error_type="invalid_expand_source",
+    custom_error_message="expected a list, $x, $zip or $concat",
+)
+
+
+class ZipRef(_MarkerRef):
+    """Python's ``zip()`` over several sources; ``default`` fills the shorter ones."""
+
+    _marker_keys = (ZIP_KEY,)
+    _operand_field = "sources"
+    _unset_options = ("default",)
+
+    sources: list[_SourceItem] = Field(
+        serialization_alias=ZIP_KEY,
+        validation_alias=AliasChoices(ZIP_KEY),
+        min_length=1,
+        title="Sources to zip",
+    )
+    default: Any = Field(default=None, title="Value for a missing item")
+
+    @property
+    def has_default(self) -> bool:
+        """Whether ``default`` is set; ``default: null`` is a default of None."""
+        return "default" in self.model_fields_set
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return _iter_source_dependency_task_ids(self.sources)
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return _iter_source_xcom_refs(self.sources)
+
+
+class ConcatRef(_MarkerRef):
+    """Python's ``concat()`` of several sources."""
+
+    _marker_keys = (CONCAT_KEY,)
+    _operand_field = "sources"
+
+    sources: list[_SourceItem] = Field(
+        serialization_alias=CONCAT_KEY,
+        validation_alias=AliasChoices(CONCAT_KEY),
+        min_length=1,
+        title="Sources to concatenate",
+    )
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return _iter_source_dependency_task_ids(self.sources)
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return _iter_source_xcom_refs(self.sources)
+
+
+_SourceItem = Annotated[
+    Annotated[XComRef, Tag("xcom")]
+    | Annotated[ZipRef, Tag("zip")]
+    | Annotated[ConcatRef, Tag("concat")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    Discriminator(
+        _source_discriminator,
+        custom_error_type="invalid_combined_source",
+        custom_error_message="expected $x, $zip or $concat",
+    ),
+]
+"""What ``$zip`` and ``$concat`` combine: XCom references, as Python's ``zip()`` and ``concat()`` take."""
+
+
+ExpandSource = Annotated[
+    Annotated[LiteralListSource, Tag("list")]
+    | Annotated[XComRef, Tag("xcom")]
+    | Annotated[ZipRef, Tag("zip")]
+    | Annotated[ConcatRef, Tag("concat")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    _SOURCE_DISCRIMINATOR,
+]
+"""What an argument-level ``$expand`` expands over."""
+
+KwargsSource = Annotated[
+    Annotated[KwargsListSource, Tag("list")]
+    | Annotated[XComRef, Tag("xcom")]
+    | Annotated[ZipRef, Tag("zip")]
+    | Annotated[ConcatRef, Tag("concat")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    _SOURCE_DISCRIMINATOR,
+]
+"""What the ``$expand`` key of ``with:`` or ``run:`` expands over, as ``expand_kwargs()``."""
+
+
+class ExpandRef(_MarkerRef):
+    """An argument that takes one element of its source per instance, as Python's ``expand()``."""
+
+    _marker_keys = (EXPAND_KEY,)
+    _operand_field = "source"
+
+    source: ExpandSource = Field(
+        serialization_alias=EXPAND_KEY,
+        validation_alias=AliasChoices(EXPAND_KEY),
+        title="Source to expand over",
+    )
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return self.source.iter_dependency_task_ids()
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return self.source.iter_xcom_refs()
+
+
+class ExpandPlaceholder(_MarkerRef):
+    """A ``run:`` argument that each ``$expand`` element sets, as ``expand_kwargs()`` does."""
+
+    _marker_keys = (KEYWORD_KEY,)
+    _operand_field = "keyword"
+    _unset_options = ("default",)
+
+    keyword: str = Field(
+        serialization_alias=KEYWORD_KEY,
+        validation_alias=AliasChoices(KEYWORD_KEY),
+        title="Keyword",
+        json_schema_extra={"enum": [EXPAND_KEYWORD]},
+    )
+    default: Any = Field(default=None, title="Value when an element leaves the argument out")
+
+    @field_validator("keyword")
+    @classmethod
+    def _check_keyword(cls, v: str) -> str:
+        if v != EXPAND_KEYWORD:
+            raise ValueError(f"unknown keyword {v!r}; only {{$: expand}} is valid")
+        return v
+
+    @property
+    def has_default(self) -> bool:
+        """Whether ``default`` is set; ``default: null`` is a default of None."""
+        return "default" in self.model_fields_set
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return iter(())
+
+
 def _value_discriminator(v: Any) -> str:
     """
     Route a raw value to a marker branch, or to ``literal``.
@@ -370,8 +648,7 @@ def _value_discriminator(v: Any) -> str:
     marker's options, validated by the marker. A mapping with more than one
     ``$`` key is routed to ``literal``, which rejects it.
     """
-    if isinstance(v, dict) and len(dollar_keys := [k for k in v if _is_reserved_key(k)]) == 1:
-        (key,) = dollar_keys
+    if (key := _get_marker_key(v)) is not None:
         if key in XCOM_KEYS:
             return "xcom"
         if key in TEMPLATE_KEYS:
@@ -380,6 +657,8 @@ def _value_discriminator(v: Any) -> str:
             return "file"
         if key == CONST_KEY:
             return "const"
+        if key in _MISPLACED_MARKER_ERRORS:
+            return "misplaced"
     if isinstance(v, XComRef):
         return "xcom"
     if isinstance(v, TemplateRef):
@@ -475,13 +754,67 @@ Value = Annotated[
     | Annotated[TemplateRef, Tag("template")]
     | Annotated[FileRef, Tag("file")]
     | Annotated[ConstRef, Tag("const")]
-    | Annotated[Literal, Tag("literal")],
+    | Annotated[Literal, Tag("literal")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
     Discriminator(_value_discriminator),
 ]
+"""A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
+
+
+def _argument_discriminator(v: Any) -> str:
+    """Route an argument's whole value; it may also be a mapping marker."""
+    key = _get_marker_key(v)
+    if key == EXPAND_KEY or isinstance(v, ExpandRef):
+        return "expand"
+    if key == KEYWORD_KEY or isinstance(v, ExpandPlaceholder):
+        return "keyword"
+    return _value_discriminator(v)
+
+
+ArgumentValue = Annotated[
+    Annotated[XComRef, Tag("xcom")]
+    | Annotated[TemplateRef, Tag("template")]
+    | Annotated[FileRef, Tag("file")]
+    | Annotated[ConstRef, Tag("const")]
+    | Annotated[ExpandRef, Tag("expand")]
+    | Annotated[ExpandPlaceholder, Tag("keyword")]
+    | Annotated[Literal, Tag("literal")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    Discriminator(_argument_discriminator),
+]
+"""An argument's whole value in ``with:`` or ``run:``."""
 
 TemplateRef.model_rebuild()
 FileRef.model_rebuild()
 Literal.model_rebuild()
+LiteralListSource.model_rebuild()
+KwargsListSource.model_rebuild()
+ZipRef.model_rebuild()
+ConcatRef.model_rebuild()
+ExpandRef.model_rebuild()
+
+
+def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
+    """Move the ``$expand`` key out of ``with:`` or ``run:``, and reject any other ``$`` key there."""
+    if EXPAND_KEY in data:
+        raise ValueError("$expand goes under 'with:' or 'run:', not at task level")
+    data = dict(data)
+    for name in ("with", "run"):
+        if not isinstance(args := data.get(name), dict):
+            continue
+        if misplaced := sorted(k for k in args if _is_reserved_key(k) and k != EXPAND_KEY):
+            raise ValueError(f"unexpected key {misplaced[0]!r} in {name!r}; only $expand may start with '$'")
+        if EXPAND_KEY in args:
+            if args[EXPAND_KEY] is None:
+                raise ValueError(f"$expand in {name!r} needs a source to expand over")
+            args = dict(args)
+            data[EXPAND_KEY] = args.pop(EXPAND_KEY)
+            data[name] = args
+    return data
+
+
+def _has_placeholder(args: Any) -> TypeGuard[dict[str, Any]]:
+    return isinstance(args, dict) and any(_get_marker_key(v) == KEYWORD_KEY for v in args.values())
 
 
 class Task(BaseModel):
@@ -496,9 +829,16 @@ class Task(BaseModel):
     id_: str = Field(alias="id", min_length=1, title="Task ID")
     needs: list[str] = Field(default_factory=list)
     extends: list[str] = Field(default_factory=list, title="Template names")
-    with_: dict[str, Value] = Field(default_factory=dict, alias="with", title="Operator arguments")
+    with_: dict[str, ArgumentValue] = Field(default_factory=dict, alias="with", title="Operator arguments")
     uses: str | None = Field(default=None, min_length=1, title="Operator class")
-    run: dict[str, Value] | None = Field(default=None, title="Task handler arguments")
+    run: dict[str, ArgumentValue] | None = Field(default=None, title="Task handler arguments")
+    expand_kwargs: KwargsSource | None = Field(
+        default=None,
+        serialization_alias=EXPAND_KEY,
+        validation_alias=AliasChoices(EXPAND_KEY),
+        title="Keyword arguments to expand over",
+    )
+    """The ``$expand`` key of ``with:`` or ``run:``, moved here so those stay argument maps."""
 
     model_config = ConfigDict(
         extra="allow",
@@ -517,13 +857,53 @@ class Task(BaseModel):
                     raise ValueError(f"{k!r} (callback) not yet implemented")
             if sum(1 for k in ("uses", "run") if data.get(k) is not None) > 1:
                 raise ValueError(f"task {data.get('id')!r} may not set both 'uses' and 'run'")
+            if "map_index_template" in data:
+                raise ValueError("'map_index_template' is not supported; YAML values are literal")
+            data = _extract_expand_kwargs(data)
         return data
+
+    @model_validator(mode="after")
+    def _check_mapping(self):
+        placeholders = [k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder)]
+        if placeholders:
+            raise ValueError(f"{{$: expand}} is only valid in a 'run:' task, not on {placeholders}")
+        args = self.run if self.run is not None else self.with_
+        if self.run is not None:
+            placeholders = [k for k, v in self.run.items() if isinstance(v, ExpandPlaceholder)]
+            if placeholders and self.expand_kwargs is None:
+                raise ValueError(f"{placeholders} are {{$: expand}}, but 'run:' has no $expand key")
+            if self.expand_kwargs is not None and not placeholders:
+                raise ValueError("a 'run:' task with an $expand key needs at least one {$: expand} argument")
+        if self.expand_kwargs is not None and (
+            expanded := [k for k, v in args.items() if isinstance(v, ExpandRef)]
+        ):
+            raise ValueError(f"a task may not use both the $expand key and $expand on arguments {expanded}")
+        for ref in self._iter_expanded_xcom_refs():
+            if ref.key != BaseXCom.XCOM_RETURN_KEY:
+                raise ValueError(f"cannot expand over a non-return XCom ({ref.target!r}, key {ref.key!r})")
+        return self
+
+    def _iter_expanded_xcom_refs(self) -> Iterator[XComRef]:
+        if self.expand_kwargs is not None:
+            yield from self.expand_kwargs.iter_xcom_refs()
+        for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
+            if isinstance(value, ExpandRef):
+                yield from value.iter_xcom_refs()
+
+    def is_mapped(self) -> bool:
+        """Whether the task uses any task mapping syntax."""
+        return self.expand_kwargs is not None or any(
+            isinstance(v, (ExpandRef, ExpandPlaceholder))
+            for v in itertools.chain(self.with_.values(), (self.run or {}).values())
+        )
 
     def get_dependency_ids(self) -> set[str]:
         """Ids of the tasks this task depends on: explicit ``needs`` plus any XCom references."""
         ids = set(self.needs)
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
             ids.update(value.iter_dependency_task_ids())
+        if self.expand_kwargs is not None:
+            ids.update(self.expand_kwargs.iter_dependency_task_ids())
         return ids
 
     @classmethod
@@ -539,15 +919,21 @@ class Task(BaseModel):
         }
 
         properties = schema["properties"]
+        arguments_schema = {
+            **properties["with"],
+            "properties": {EXPAND_KEY: properties.pop(EXPAND_KEY)["anyOf"][0]},  # Drop the null branch.
+            "propertyNames": {"anyOf": [{"const": EXPAND_KEY}, {"not": {"pattern": r"^\$"}}]},
+        }
+        properties["with"] = {"title": properties["with"]["title"], **arguments_schema}
         properties["uses"] = {
             "title": properties["uses"]["title"],
             "type": ["string", "null"],
             "minLength": 1,
         }
         properties["run"] = {
+            **arguments_schema,
             "title": properties["run"]["title"],
             "type": ["object", "null"],
-            "additionalProperties": properties["with"]["additionalProperties"],
         }
         properties["extends"] = {
             "title": properties["extends"]["title"],
@@ -685,6 +1071,14 @@ class DagDocument(BaseModel):
         # untouched, so normal field validation reports it as a ValidationError.
         if not isinstance(templates, dict) or not isinstance(tasks, list):
             return data
+        for name, spec in templates.items():
+            if not isinstance(spec, dict):
+                continue  # Reported when a task extends it.
+            for key in ("with", "run"):
+                if not isinstance(args := spec.get(key), dict):
+                    continue
+                if EXPAND_KEY in args or any(_get_marker_key(v) == EXPAND_KEY for v in args.values()):
+                    raise ValueError(f"only a task can use $expand, not template {name!r}")
         resolved = []
         for task in tasks:
             if not isinstance(task, dict) or "extends" not in task:
@@ -696,7 +1090,14 @@ class DagDocument(BaseModel):
             merged: dict = {}
             for name in extends:
                 merged = _merge_task(merged, _expand_template(name, templates))
-            resolved.append(_merge_task(merged, {k: v for k, v in task.items() if k != "extends"}))
+            merged = _merge_task(merged, {k: v for k, v in task.items() if k != "extends"})
+            if _has_placeholder(run := merged.get("run")) and EXPAND_KEY not in run:
+                sources = [n for n in extends if _has_placeholder(_expand_template(n, templates).get("run"))]
+                raise ValueError(
+                    f"task {task.get('id')!r} inherits {{$: expand}} from template(s) {sources}, "
+                    "but its 'run:' has no $expand key"
+                )
+            resolved.append(merged)
         return {**data, "tasks": resolved}
 
     @model_validator(mode="after")
