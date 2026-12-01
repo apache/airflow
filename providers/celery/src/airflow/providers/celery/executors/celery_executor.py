@@ -313,8 +313,9 @@ class CeleryExecutor(BaseExecutor):
 
     def end(self, synchronous: bool = False) -> None:
         if synchronous:
-            while any(
-                workload.state not in celery_states.READY_STATES for workload in self.workloads.values()
+            while self.workloads and any(
+                state not in celery_states.READY_STATES
+                for state, _ in self.bulk_state_fetcher.get_many(self.workloads.values()).values()
             ):
                 time.sleep(5)
         self.sync()
@@ -363,10 +364,6 @@ class CeleryExecutor(BaseExecutor):
         for celery_task_id, (state, info) in states_by_celery_task_id.items():
             result, ti = celery_tasks[celery_task_id]
             result.backend = cached_celery_backend
-            if isinstance(result.result, BaseException):
-                # Log the exception we got from the remote end
-                e = result.result
-                self.log.warning("Task %s failed with error", ti.key, exc_info=e)
 
             # Set the correct elements of the state dicts, then update this
             # like we just queried it.
