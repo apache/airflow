@@ -5303,7 +5303,7 @@ def test_clear_task_instances_removes_stale_start_date_deadlines(
     interval = datetime.timedelta(minutes=30)
     deadline_alert = DeadlineAlertModel(
         serialized_dag_id=serialized_dag_id,
-        reference=DeadlineReference.DAGRUN_START_DATE.serialize_reference(),
+        reference=DeadlineReference.DAGRUN_EXECUTION_STARTED.serialize_reference(),
         interval=serialize(interval),
         callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
     )

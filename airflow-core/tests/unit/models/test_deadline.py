@@ -786,7 +786,7 @@ class TestDeadlineReference:
         queued_reference = DeadlineReference.DAGRUN_QUEUED_AT
         assert isinstance(queued_reference, DagRunQueuedAtDeadline)
 
-        start_date_reference = DeadlineReference.DAGRUN_START_DATE
+        start_date_reference = DeadlineReference.DAGRUN_EXECUTION_STARTED
         assert isinstance(start_date_reference, DagRunStartDateDeadline)
 
         average_runtime_reference = DeadlineReference.AVERAGE_RUNTIME()

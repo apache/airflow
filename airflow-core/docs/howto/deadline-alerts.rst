@@ -106,7 +106,7 @@ Airflow provides several built-in reference points that you can use with Deadlin
     after it was scheduled to start, regardless of when (or if) it actually began executing.
     Useful for ensuring scheduled Dags complete before their next scheduled run.
 
-``DeadlineReference.DAGRUN_START_DATE``
+``DeadlineReference.DAGRUN_EXECUTION_STARTED``
     Measures time from when the Dag run enters the running state. Useful for
     monitoring how long a Dag run takes to complete after starting, excluding
     its initial time in the queue. Individual tasks may still be waiting to
@@ -437,7 +437,7 @@ To alert if a Dag run has not completed within 30 minutes of starting:
 .. code-block:: python
 
     DeadlineAlert(
-        reference=DeadlineReference.DAGRUN_START_DATE,
+        reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
         interval=timedelta(minutes=30),
         callback=notify_team,
     )

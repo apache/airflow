@@ -9508,7 +9508,7 @@ class TestSchedulerJob:
                     )
                     for reference in (
                         DeadlineReference.DAGRUN_QUEUED_AT,
-                        DeadlineReference.DAGRUN_START_DATE,
+                        DeadlineReference.DAGRUN_EXECUTION_STARTED,
                     )
                 ],
             ) as dag:
