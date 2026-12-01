@@ -489,12 +489,19 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "expected_dag_id"),
+        [
+            pytest.param("POST", "body_dag_id", id="create-reads-the-body"),
+            pytest.param("GET", "query_dag_id", id="list-ignores-the-body"),
+        ],
+    )
     @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_backfill_authorized_from_body(
-        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
+    async def test_requires_access_backfill_authorized_without_backfill_id(
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session, method, expected_dag_id
     ):
-        """With no backfill_id in the path, dag_id comes from the request body (POST backfill)."""
+        """With no backfill_id in the path, POST routes read the Dag from the body, the list from the query string."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
@@ -502,45 +509,16 @@ class TestFastApiSecurity:
 
         request = Mock()
         request.path_params = {}
-        request.json = AsyncMock(return_value={"dag_id": "body_dag_id"})
-
-        user = Mock()
-
-        inner = requires_access_backfill("POST")
-        await inner(request, user)
-
-        auth_manager.is_authorized_dag.assert_called_once_with(
-            method="POST",
-            access_entity=DagAccessEntity.RUN,
-            details=DagDetails(id="body_dag_id", team_name="team1"),
-            user=user,
-        )
-
-    @pytest.mark.db_test
-    @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async", autospec=True)
-    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_backfill_list_ignores_the_body_dag_id(
-        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
-    ):
-        """The list route reads its Dag from the query string, so that is the Dag authorized."""
-        auth_manager = Mock()
-        auth_manager.is_authorized_dag.return_value = True
-        mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = None
-
-        request = Mock()
-        request.path_params = {}
         request.query_params = {"dag_id": "query_dag_id"}
         request.json = AsyncMock(return_value={"dag_id": "body_dag_id"})
         user = Mock()
 
-        await requires_access_backfill("GET")(request, user)
+        await requires_access_backfill(method)(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
-            method="GET",
+            method=method,
             access_entity=DagAccessEntity.RUN,
-            details=DagDetails(id="query_dag_id", team_name=None),
+            details=DagDetails(id=expected_dag_id, team_name="team1"),
             user=user,
         )
 
