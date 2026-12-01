@@ -1289,7 +1289,8 @@ class PermittedTriggerFilter(OrmClause[None]):
 
     A task trigger needs Task Instance read on the Dag of its task instance, a callback trigger Dag Run read on
     the Dag of its callback (as the deadlines of a Dag run do), and an asset watcher's trigger read on an asset
-    one of its watchers watches. Team access is the auth manager's, through those Dags and assets.
+    one of its watchers watches. A finished trigger is kept after its watcher goes, so it is readable through
+    the asset it recorded. Team access is the auth manager's, through those Dags and assets.
     """
 
     def __init__(
@@ -1320,6 +1321,12 @@ class PermittedTriggerFilter(OrmClause[None]):
                     ti_id.is_(None),
                     callback_id.is_(None),
                     Trigger.id.in_(_select_triggers_watching(self.asset_ids)),
+                ),
+                # A finished watcher trigger no longer has its watcher row; it stays readable through
+                # the asset it recorded.
+                and_(
+                    Trigger.finished_at.is_not(None),
+                    Trigger.used_by_ref["asset_id"].as_integer().in_(self.asset_ids),
                 ),
             )
         )

@@ -61,7 +61,7 @@ from airflow.api_fastapi.core_api.security import (
     requires_access_trigger,
     requires_access_trigger_logs,
 )
-from airflow.models.asset import AssetWatcherModel
+from airflow.models.asset import AssetModel, AssetWatcherModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.dynamic_region import SENTINEL_REGION_ID
@@ -155,6 +155,11 @@ def _get_scheduled_dag_ids(
 ) -> dict[int, list[str]]:
     """Return the readable Dags scheduled on each readable asset the triggers watch; one query for them all."""
     asset_ids = {w.asset_id for trigger in triggers for w in trigger.asset_watchers} & readable_asset_ids
+    # A finished watcher trigger no longer has its watcher row; its recorded asset still names them.
+    for trigger in triggers:
+        recorded = (trigger.used_by_ref or {}).get("asset_id")
+        if trigger.finished_at is not None and isinstance(recorded, int) and recorded in readable_asset_ids:
+            asset_ids.add(recorded)
     # No readable Dag, nothing to list: skip reading every Dag scheduled on the assets only to drop it.
     if not asset_ids or not (readable := readable_dag_ids()):
         return {}
@@ -163,6 +168,48 @@ def _get_scheduled_dag_ids(
         if dag_id in readable:
             scheduled[asset_id].add(dag_id)
     return {asset_id: sorted(dag_ids) for asset_id, dag_ids in scheduled.items()}
+
+
+def _get_finished_asset_watchers(
+    triggers: Iterable[Trigger],
+    *,
+    readable_asset_ids: set[int],
+    scheduled_dag_ids: dict[int, list[str]],
+    session: Session,
+) -> dict[int, list[TriggerAssetWatcherReferenceResponse]]:
+    """Name the asset each finished watcher trigger recorded, as its watcher row is gone; one query for all."""
+    recorded: dict[int, tuple[int, str | None]] = {}
+    for trigger in triggers:
+        ref = trigger.used_by_ref or {}
+        asset_id = ref.get("asset_id")
+        if (
+            trigger.finished_at is not None
+            and ref.get("kind") == "asset_watcher"
+            and isinstance(asset_id, int)
+            and asset_id in readable_asset_ids
+        ):
+            recorded[trigger.id] = (asset_id, ref.get("watcher_name"))
+    if not recorded:
+        return {}
+    assets = {
+        asset.id: asset
+        for asset in session.scalars(
+            select(AssetModel).where(AssetModel.id.in_({a for a, _ in recorded.values()}))
+        )
+    }
+    return {
+        trigger_id: [
+            TriggerAssetWatcherReferenceResponse(
+                asset_id=asset_id,
+                asset_name=assets[asset_id].name,
+                asset_uri=assets[asset_id].uri,
+                watcher_name=watcher_name or "",
+                scheduled_dag_ids=scheduled_dag_ids.get(asset_id, []),
+            )
+        ]
+        for trigger_id, (asset_id, watcher_name) in recorded.items()
+        if asset_id in assets
+    }
 
 
 def _get_public_map_indexes(triggers: Iterable[Trigger], *, session: Session) -> dict[UUID, int]:
@@ -186,6 +233,7 @@ def _build_response(
     callback_dag_run_ids: dict[UUID, str],
     public_map_indexes: dict[UUID, int],
     scheduled_dag_ids: dict[int, list[str]],
+    finished_asset_watchers: dict[int, list[TriggerAssetWatcherReferenceResponse]],
 ) -> TriggerDetailResponse | None:
     """
     Describe a trigger and what it is used by, the same way for every kind; ``None`` if that just let go.
@@ -197,19 +245,35 @@ def _build_response(
     task_instance = None
     if kind == TriggerKind.TASK:
         ti = trigger.task_instance
-        if ti is None or (map_index := public_map_indexes.get(ti.id)) is None:
-            # Its task instance was deleted (with its Dag or run) after the page was read.
+        if ti is not None and (map_index := public_map_indexes.get(ti.id)) is not None:
+            task_instance = TriggerTaskInstanceReferenceResponse(
+                dag_id=ti.dag_id,
+                dag_run_id=ti.run_id,
+                task_id=ti.task_id,
+                map_index=map_index,
+                try_number=ti.try_number,
+                state=ti.state,
+            )
+        elif trigger.finished_at is None:
+            # Its task instance was deleted (with its Dag or run) after the page was read. A finished
+            # trigger outlives it and is still shown, with no task instance to name.
             return None
-        task_instance = TriggerTaskInstanceReferenceResponse(
-            dag_id=ti.dag_id,
-            dag_run_id=ti.run_id,
-            task_id=ti.task_id,
-            map_index=map_index,
-            try_number=ti.try_number,
-            state=ti.state,
-        )
     callback = trigger.callback if kind == TriggerKind.CALLBACK else None
     job = trigger.triggerer_job
+    asset_watchers = [
+        TriggerAssetWatcherReferenceResponse(
+            asset_id=watcher.asset_id,
+            asset_name=watcher.asset.name,
+            asset_uri=watcher.asset.uri,
+            watcher_name=watcher.name,
+            scheduled_dag_ids=scheduled_dag_ids.get(watcher.asset_id, []),
+        )
+        for watcher in sorted(trigger.asset_watchers, key=lambda w: (w.asset_id, w.name))
+        if watcher.asset_id in readable_asset_ids
+    ]
+    if not asset_watchers and trigger.finished_at is not None:
+        # Its watcher rows are gone; name the asset it recorded instead.
+        asset_watchers = finished_asset_watchers.get(trigger.id, [])
     return TriggerDetailResponse(
         id=trigger.id,
         kind=kind,
@@ -235,17 +299,7 @@ def _build_response(
             dag_run_id=callback_dag_run_ids.get(callback.id),
             state=callback.state,
         ),
-        asset_watchers=[
-            TriggerAssetWatcherReferenceResponse(
-                asset_id=watcher.asset_id,
-                asset_name=watcher.asset.name,
-                asset_uri=watcher.asset.uri,
-                watcher_name=watcher.name,
-                scheduled_dag_ids=scheduled_dag_ids.get(watcher.asset_id, []),
-            )
-            for watcher in sorted(trigger.asset_watchers, key=lambda w: (w.asset_id, w.name))
-            if watcher.asset_id in readable_asset_ids
-        ],
+        asset_watchers=asset_watchers,
     )
 
 
@@ -322,6 +376,12 @@ def get_triggers(
         readable_dag_ids=readable_dag_ids,
         session=session,
     )
+    finished_asset_watchers = _get_finished_asset_watchers(
+        triggers,
+        readable_asset_ids=readable_triggers_filter.asset_ids,
+        scheduled_dag_ids=scheduled_dag_ids,
+        session=session,
+    )
     responses = (
         _build_response(
             trigger,
@@ -329,6 +389,7 @@ def get_triggers(
             callback_dag_run_ids=callback_dag_run_ids,
             public_map_indexes=public_map_indexes,
             scheduled_dag_ids=scheduled_dag_ids,
+            finished_asset_watchers=finished_asset_watchers,
         )
         for trigger in triggers
     )
@@ -353,22 +414,28 @@ def get_trigger(
     trigger = session.scalars(
         readable_triggers_filter.to_orm(_build_triggers_select()).where(Trigger.id == trigger_id).limit(1)
     ).one_or_none()
-    response = (
-        None
-        if trigger is None
-        else _build_response(
+    if trigger is None:
+        response = None
+    else:
+        scheduled_dag_ids = _get_scheduled_dag_ids(
+            [trigger],
+            readable_asset_ids=readable_triggers_filter.asset_ids,
+            readable_dag_ids=readable_dag_ids,
+            session=session,
+        )
+        response = _build_response(
             trigger,
             readable_asset_ids=readable_triggers_filter.asset_ids,
             callback_dag_run_ids=_get_callback_dag_run_ids([trigger], session=session),
             public_map_indexes=_get_public_map_indexes([trigger], session=session),
-            scheduled_dag_ids=_get_scheduled_dag_ids(
+            scheduled_dag_ids=scheduled_dag_ids,
+            finished_asset_watchers=_get_finished_asset_watchers(
                 [trigger],
                 readable_asset_ids=readable_triggers_filter.asset_ids,
-                readable_dag_ids=readable_dag_ids,
+                scheduled_dag_ids=scheduled_dag_ids,
                 session=session,
             ),
         )
-    )
     if response is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The trigger with ID `{trigger_id}` was not found")
     return response

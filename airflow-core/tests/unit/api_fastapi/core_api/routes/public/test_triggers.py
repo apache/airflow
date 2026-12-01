@@ -131,6 +131,13 @@ def _watcher(session, name, trigger):
     session.flush()
     session.add(AssetWatcherModel(name=f"{name}_watcher", asset_id=asset.id, trigger_id=trigger.id))
     session.add(AssetActive.for_asset(asset))
+    if trigger.used_by_ref is None:
+        # What ``add_asset_trigger_references`` records when it adds the watcher.
+        trigger.used_by_ref = {
+            "kind": "asset_watcher",
+            "asset_id": asset.id,
+            "watcher_name": f"{name}_watcher",
+        }
     session.flush()
     return asset
 
@@ -762,6 +769,82 @@ class TestGetTriggers:
 
         assert response.status_code == 200
         assert response.json()["triggers"] == []
+
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
+    def test_lists_a_finished_watcher_trigger_after_its_watcher_is_gone(
+        self, mock_dag_ids, mock_assets, test_client, session
+    ):
+        trigger = _trigger(
+            session,
+            "finished_watcher",
+            consecutive_failures=2,
+            last_failed_at=NOW - timedelta(seconds=5),
+            last_error="ConnectionError: token expired",
+        )
+        asset = _watcher(session, "finished_watcher", trigger)
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        mock_dag_ids.return_value = set()
+        mock_assets.return_value = {asset.id}
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}")
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "asset_watcher", "finished")
+        ]
+        assert listed["triggers"][0]["finished_at"] is not None
+        assert detail.status_code == 200
+        assert detail.json()["last_error"] == "ConnectionError: token expired"
+        assert detail.json()["asset_watchers"] == [
+            {
+                "asset_id": asset.id,
+                "asset_name": asset.name,
+                "asset_uri": asset.uri,
+                "watcher_name": "finished_watcher_watcher",
+                "scheduled_dag_ids": [],
+            }
+        ]
+
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True, return_value=set())
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True, return_value=set())
+    def test_a_finished_watcher_trigger_is_not_shown_without_its_asset(self, _, __, test_client, session):
+        trigger = _trigger(session, "finished_watcher", consecutive_failures=2, last_failed_at=NOW)
+        _watcher(session, "finished_watcher", trigger)
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        assert test_client.get("/triggers").json() == {"triggers": [], "total_entries": 0}
+        assert test_client.get(f"/triggers/{trigger.id}").status_code == 404
+
+    def test_lists_a_finished_task_trigger_after_its_task_instance_is_gone(
+        self, test_client, session, create_task_instance
+    ):
+        trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
+        _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "task", "finished")
+        ]
+        assert detail["dag_id"] == "dag_finished_task"
+        assert detail["task_instance"] is None
 
     def test_should_respond_401(self, unauthenticated_test_client):
         assert unauthenticated_test_client.get("/triggers").status_code == 401
