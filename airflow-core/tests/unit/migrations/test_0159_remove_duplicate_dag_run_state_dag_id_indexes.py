@@ -17,16 +17,45 @@
 # under the License.
 from __future__ import annotations
 
+from io import StringIO
+
 import pytest
 import sqlalchemy as sa
+from alembic.operations import Operations
+from alembic.runtime.environment import EnvironmentContext
+from alembic.script import ScriptDirectory
 
 from airflow import settings
-from airflow.utils.db import downgrade, upgradedb
+from airflow.utils.db import _get_alembic_config, downgrade, upgradedb
 
 pytestmark = pytest.mark.db_test
 
 _REVISION = "9f8d3473abf9"
 _DOWN_REVISION = "feb8b1e719ee"
+
+
+@pytest.mark.parametrize(
+    ("step", "guard", "statement"),
+    [
+        ("upgrade", "> 0", "DROP INDEX idx_dag_run_queued_dags ON dag_run"),
+        ("downgrade", "= 0", "CREATE INDEX idx_dag_run_queued_dags ON dag_run (state, dag_id)"),
+    ],
+)
+def test_offline_mysql_sql_guards_on_index_existence(step, guard, statement):
+    config = _get_alembic_config()
+    script = ScriptDirectory.from_config(config)
+    output = StringIO()
+    with EnvironmentContext(config, script, as_sql=True, output_buffer=output) as env:
+        env.configure(dialect_name="mysql", as_sql=True, output_buffer=output)
+        with Operations.context(env.get_context()):
+            getattr(script.get_revision(_REVISION).module, step)()
+
+    sql = output.getvalue()
+    assert "information_schema.STATISTICS" in sql
+    assert f"INDEX_NAME = 'idx_dag_run_queued_dags') {guard},'{statement}','select 1')" in sql
+    assert "prepare stmt from @var;" in sql
+    assert "execute stmt;" in sql
+    assert "deallocate prepare stmt;" in sql
 
 
 class TestMigration0159RemoveDuplicateDagRunStateDagIdIndexes:
