@@ -51,8 +51,10 @@ const renderValue = (value: string) => {
 };
 
 describe("XComEntry", () => {
-  it("opens long values in a dialog from the View full button", async () => {
-    const longValue = Array.from({ length: 20 }, (_, index) => `Line ${String(index + 1)}`).join("\n");
+  it.each([
+    Array.from({ length: 20 }, (_, index) => `Line ${String(index + 1)}`).join("\n"),
+    "x".repeat(201),
+  ])("opens long value %# in a dialog from the View full button", async (longValue) => {
 
     renderValue(longValue);
 
