@@ -19,14 +19,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import textwrap
-<<<<<<< HEAD
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
-=======
-from datetime import UTC, datetime, timedelta, timezone
-from unittest.mock import AsyncMock
->>>>>>> 342875a895 (Add PollingTrigger compatibility support for older Airflow versions)
 
 import pytest
 
@@ -371,7 +366,6 @@ class TestStandIn:
 
         with pytest.raises(ValueError, match="end_time"):
             self.make_trigger(end_time=deadline)
-<<<<<<< HEAD
 
 
 class AliasedPollingTrigger(_polling_trigger.PollingTrigger):
@@ -513,5 +507,3 @@ class TestPollingTriggerExtensions:
             assert (await TestStandIn.collect_events(trigger))[0].payload["status"] == "timeout"
 
         assert lifecycle == ["enter", "exit"]
-=======
->>>>>>> 342875a895 (Add PollingTrigger compatibility support for older Airflow versions)

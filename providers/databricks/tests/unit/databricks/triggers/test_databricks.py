@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
@@ -878,6 +878,29 @@ class TestDatabricksWarehouseStateTrigger:
         deadline_check.assert_called_once()
         mock_a_get_warehouse_state.assert_awaited_once_with(WAREHOUSE_ID)
         mock_sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
+    async def test_nonretryable_error_takes_precedence_over_expired_deadline(self, mock_get_state):
+        """Preserve an API failure when the deadline expires during the state request."""
+        trigger = DatabricksWarehouseStateTrigger(
+            warehouse_id=WAREHOUSE_ID,
+            target_state="RUNNING",
+            databricks_conn_id=DEFAULT_CONN_ID,
+            polling_period_seconds=POLLING_INTERVAL_SECONDS,
+            end_time=WAREHOUSE_END_TIME,
+        )
+
+        async def fail_after_deadline(*args):
+            trigger.end_time = datetime.now(UTC) - timedelta(seconds=1)
+            raise RuntimeError("Databricks API failure")
+
+        mock_get_state.side_effect = fail_after_deadline
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [TriggerEvent({"status": "error", "message": "Databricks API failure"})]
+        mock_get_state.assert_awaited_once_with(WAREHOUSE_ID)
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
