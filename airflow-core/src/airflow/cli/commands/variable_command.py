@@ -210,6 +210,6 @@ def variables_export(args):
             else:
                 var_dict[var.key] = val
 
-    with args.file as varfile:
+    with open(args.file, "w", encoding="UTF-8") as varfile:
         json.dump(var_dict, varfile, sort_keys=True, indent=4)
         print_export_output("Variables", var_dict, varfile)
