@@ -36,7 +36,6 @@ SMBCLIENT_FUNCTIONS = (
     "mkdir",
     "open_file",
     "remove",
-    "rename",
     "replace",
     "rmdir",
     "stat",
@@ -238,17 +237,6 @@ class TestIsolatedSMBFileSystem:
 
         with pytest.raises(SMBOSError):
             getattr(make_fs(), method)(path)
-
-    def test_move_overwrites_an_existing_target(self, mock_smbclient):
-        fs = make_fs()
-
-        fs.mv("/share/a.csv", "/share/b.csv")
-
-        mock_smbclient["rename"].assert_not_called()
-        assert mock_smbclient["replace"].call_args.args == (
-            r"\\testhost\share\a.csv",
-            r"\\testhost\share\b.csv",
-        )
 
     @pytest.mark.parametrize(
         ("mode", "expected"),

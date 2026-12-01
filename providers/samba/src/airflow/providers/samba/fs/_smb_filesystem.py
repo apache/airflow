@@ -99,8 +99,9 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     def info(self, path, **kwargs):
         return super().info(path, **{**kwargs, **self._session_kwargs})
 
-    # fsspec answers exists, isdir and isfile with False for any error, so a wrong password or a share
-    # the user may not open would look like a missing path. Only a missing path or share is False here.
+    # fsspec answers exists, isdir and isfile with False when SMB reports an error, so a wrong password
+    # or a share the user may not open would look like a missing path. Only a missing path or share is
+    # False here. Tracked upstream in https://github.com/fsspec/filesystem_spec/issues/1379.
     def _get_info_if_present(self, path, **kwargs):
         try:
             return self.info(path, **kwargs)
