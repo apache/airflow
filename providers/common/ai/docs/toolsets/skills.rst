@@ -223,6 +223,45 @@ When the agent is durable, which is the default for a task that can retry on Air
 (:ref:`durable-execution`), a script that has run is replayed from the journal on a retry instead of
 running again.
 
+.. _agent-skills-observability:
+
+Seeing which skills a run used
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When ``AirflowSkills`` or ``AgentSkillsToolset`` runs inside an Airflow task, it publishes on XCom,
+under the key ``__AIRFLOW__COMMON_AI_SKILLS__``, every skill it offered the agent: its name and
+description, where it came from, and how many times the agent loaded it and called
+``read_skill_resource`` and ``run_skill_script`` for it. A load is a ``load_capability`` call for
+``AirflowSkills`` and a ``load_skill`` call for ``AgentSkillsToolset``; both are counted under
+``load_skill``, which is what the AI Model tab uses to show a skill as loaded. A local skill names its
+path on the worker. A ``GitSkills`` skill names the repository, its path inside the repository,
+the ``branch`` you set and the commit that was cloned, so a run that behaves differently
+from an earlier one can be traced to a change in the skill between two commits.
+
+The :ref:`AI Model tab <howto/observability:model-tab>` shows this list, loaded skills
+first, with a link to the skill's folder at that commit for a repository on GitHub or
+GitLab, and says so when the sources held no skills. The list is published when an agent run ends.
+Calls made before a tool-approval pause or a human-review regeneration still count, and so do calls a
+durable retry replays.
+Only calls the tool answered count: a denied, retried, failed or interrupted call does not,
+while a script that exits with an error still does, since ``run_skill_script`` returns its
+output. A ``message_history`` seeded from another task does not add that task's calls, and
+calls that a history processor or compaction removes from the transcript are not counted.
+``calls`` totals ``calls_by_run``, which keeps the calls of each agent run that made any
+under its pydantic-ai run id.
+A run that fails still publishes, with the calls it made before it failed. A run that is cancelled
+publishes nothing.
+A run resumed from a tool-approval pause and a human-review regeneration each clone the
+repository again, so the source shows the commit the latest run cloned. An
+``AgentSkillsToolset`` built by a function, which the agent wraps in pydantic-ai's
+``DynamicToolset``, is built and cloned again on every model step unless you pass
+``DynamicToolset(fn, per_run_step=False)``.
+Several ``AgentSkillsToolset`` on one agent, each wrapped with ``prefixed()`` to keep their tool
+names apart, share the same list. An agent that has both an ``AirflowSkills`` and an
+``AgentSkillsToolset`` publishes one list with the skills of both; for a skill name both offer, the
+run's calls are those counted by ``AgentSkillsToolset``, which publishes last. Nothing is published when
+the task sets ``do_xcom_push=False``.
+
 When a run cannot start
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -280,7 +319,8 @@ Migrating from ``AgentSkillsToolset``
 -------------------------------------
 
 ``AgentSkillsToolset`` is deprecated and emits an ``AirflowProviderDeprecationWarning`` when you create
-it. It will be removed in a later release of this provider, and ``pydantic-ai-skills``, the package it
+it. It wraps ``SkillsToolset`` from ``pydantic-ai-skills``, which 2.0 removed, so the ``skills`` extra
+keeps ``pydantic-ai-skills`` below 2. It will be removed in a later release of this provider, and ``pydantic-ai-skills``, the package it
 needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills``.
 
 .. list-table::
@@ -301,6 +341,9 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
      - ``load_capability``; the catalog is part of the prompt
    * - ``exclude_resources=[...]``, ``max_retries=...``
      - The same parameters
+   * - Skills XCom and AI Model tab: a load is a ``load_skill`` call
+     - The same XCom key and fields; a ``load_capability`` call is counted under ``load_skill``, so the
+       tab shows loaded skills the same way. See :ref:`agent-skills-observability`.
    * - A script inherits the worker's whole environment
      - A script receives only ``PATH``, ``HOME``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``. Name any other
        variable it needs in ``inherit_env``. A migrated script that relied on one, such as ``HTTP_PROXY``,
@@ -334,14 +377,6 @@ tool to hide. To offer fewer skills, use ``include`` or ``exclude``.
 How ``AirflowSkills`` behaves differently is listed under
 :ref:`AirflowSkills <agent-skills-airflow-skills>` above, from where skills are found to what a
 script path means.
-
-.. warning::
-
-    The skills telemetry is not migrated yet. The skills XCom (``__AIRFLOW__COMMON_AI_SKILLS__``) and
-    the skills list in the :ref:`AI Model tab <howto/observability:model-tab>` come from
-    ``AgentSkillsToolset``, and the tab counts a skill as loaded when the agent called ``load_skill``.
-    ``AirflowSkills`` publishes no skills XCom and loads a skill with ``load_capability``, so a task
-    that uses it shows no skills in the tab.
 
 .. _agent-skills-deprecated-toolset:
 
@@ -379,37 +414,6 @@ The model is offered ``list_skills``, ``load_skill``, ``read_skill_resource`` an
 ``run_skill_script``, minus the tools in ``exclude_tools``. ``exclude_resources`` hides files from
 the resource tools only; a skill's scripts can still read them, so pair it with
 ``exclude_tools={"run_skill_script"}`` when the files are sensitive.
-
-.. _agent-skills-observability:
-
-Seeing which skills a run used
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-When ``AgentSkillsToolset`` runs inside an Airflow task, it publishes on XCom, under the key
-``__AIRFLOW__COMMON_AI_SKILLS__``, every skill it offered the agent: its name and
-description, where it came from, and how many times the agent called ``load_skill``,
-``read_skill_resource`` and ``run_skill_script`` for it. A local skill names its path on
-the worker. A ``GitSkills`` skill names the repository, its path inside the repository,
-the ``branch`` you set and the commit that was cloned, so a run that behaves differently
-from an earlier one can be traced to a change in the skill between two commits.
-
-The :ref:`AI Model tab <howto/observability:model-tab>` shows this list, loaded skills
-first, with a link to the skill's folder at that commit for a repository on GitHub or
-GitLab, and says so when the sources held no skills. Calls made before a tool-approval
-pause or a human-review regeneration still count, and so do calls a durable retry replays.
-Only calls the tool answered count: a denied, retried, failed or interrupted call does not,
-while a script that exits with an error still does, since ``run_skill_script`` returns its
-output. A ``message_history`` seeded from another task does not add that task's calls, and
-calls that a history processor or compaction removes from the transcript are not counted.
-``calls`` totals ``calls_by_run``, which keeps the calls of each agent run that made any
-under its pydantic-ai run id.
-A run resumed from a tool-approval pause and a human-review regeneration each clone the
-repository again, so the source shows the commit the latest run cloned. A toolset built by
-a function, which the agent wraps in pydantic-ai's ``DynamicToolset``, is built and cloned
-again on every model step unless you pass ``DynamicToolset(fn, per_run_step=False)``.
-Several skills toolsets on one agent, each wrapped with ``prefixed()`` to keep their tool
-names apart, share the same list. Nothing is published when the task sets
-``do_xcom_push=False``.
 
 ``AgentSkillsToolset`` parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
