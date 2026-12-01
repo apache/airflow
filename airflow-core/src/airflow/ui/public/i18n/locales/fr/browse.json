@@ -28,6 +28,9 @@
         "lastParsed": "Dernière analyse",
         "parseDuration": "Durée d'analyse"
       },
+      "file_many": "Fichiers",
+      "file_one": "Fichier",
+      "file_other": "Fichiers",
       "importErrorForbidden": "Vous n'avez pas l'autorisation de lire cette erreur d'import.",
       "importErrorGone": "Cette erreur d'import n'est plus enregistrée. Elle a probablement été corrigée par une nouvelle analyse.",
       "neverParsed": "Jamais",
