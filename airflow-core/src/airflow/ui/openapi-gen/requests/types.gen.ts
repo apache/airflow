@@ -1596,7 +1596,7 @@ export type DagVersionResponse = {
  * This is the set of allowable values for the ``warning_type`` field
  * in the DagWarning model.
  */
-export type DagWarningType = 'asset conflict' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
+export type DagWarningType = 'asset conflict' | 'asset partition pending' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
 
 /**
  * How much of a component's work has a live instance covering it.
@@ -1663,6 +1663,27 @@ export type EventLogResponse = {
     dag_display_name?: string | null;
     task_display_name?: string | null;
     team_name?: string | null;
+};
+
+/**
+ * Executor info serializer for responses.
+ */
+export type ExecutorInfoResponse = {
+    status: HealthStatus | null;
+    latest_executor_heartbeat: string | null;
+    detailed_status: DetailedHealthStatus | null;
+    instances?: Array<ExecutorInstanceInfoResponse> | null;
+};
+
+/**
+ * Executor instance info serializer for responses.
+ */
+export type ExecutorInstanceInfoResponse = {
+    hostname: string | null;
+    executor: string | null;
+    latest_executor_heartbeat: string | null;
+    team_names: Array<(string)>;
+    health_check_result: HealthCheckResult | null;
 };
 
 /**
@@ -1810,6 +1831,17 @@ export type HTTPValidationError = {
 };
 
 /**
+ * Explicit outcome of a component's own last health check.
+ *
+ * Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+ * this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+ * Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+ * from "never checked" or "check is hanging", which is why this is a value of its own rather than
+ * being inferred from heartbeat recency.
+ */
+export type HealthCheckResult = 'healthy' | 'unhealthy' | 'unknown';
+
+/**
  * Health serializer for responses.
  */
 export type HealthInfoResponse = {
@@ -1817,6 +1849,7 @@ export type HealthInfoResponse = {
     scheduler: SchedulerInfoResponse;
     triggerer: TriggererInfoResponse;
     dag_processor?: DagProcessorInfoResponse | null;
+    executor?: ExecutorInfoResponse | null;
 };
 
 /**
@@ -2207,6 +2240,7 @@ export type ProviderInfoResponse = {
     bundles?: Array<ProviderIntegrationModulesInfo> | null;
     asset_uris?: Array<ProviderAssetUriInfo> | null;
     dialects?: Array<ProviderDialectInfo> | null;
+    object_storage_providers?: Array<ProviderObjectStorageProviderInfo> | null;
     transfers?: Array<ProviderTransferInfo> | null;
     connection_types?: Array<ProviderConnectionTypeInfo> | null;
     extra_links?: Array<(string)> | null;
@@ -2245,6 +2279,14 @@ export type ProviderIntegrationInfo = {
 export type ProviderIntegrationModulesInfo = {
     integration_name: string;
     python_modules: Array<(string)>;
+};
+
+/**
+ * DataFusion object storage provider provided by a provider.
+ */
+export type ProviderObjectStorageProviderInfo = {
+    storage_type?: string | null;
+    provider_class_name?: string | null;
 };
 
 /**
