@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
 from functools import singledispatch
 from traceback import format_exception
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Row
     from sqlalchemy.sql import ColumnElement, Select
 
+    from airflow.models.dagbag import DBDagBag
     from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 TRIGGER_FAIL_REPR = "__fail__"
@@ -249,9 +250,8 @@ class Trigger(Base):
         from airflow.crypto import get_fernet
         from airflow.sdk.serde import deserialize
 
-        # We weren't able to encrypt the kwargs in all migration paths,
-        # so we need to handle the case where they are not encrypted.
-        # Triggers aren't long lasting, so we can skip encrypting them now.
+        # Plaintext JSON comes from running without a fernet key, the offline 2.9 migration,
+        # or task deferrals in older Airflow 3 releases.
         if encrypted_kwargs.startswith("{"):
             decrypted_kwargs = json.loads(encrypted_kwargs)
         else:
@@ -274,7 +274,11 @@ class Trigger(Base):
         """Encrypts data with a new key. See: :ref:`security/fernet`."""
         from airflow.crypto import get_fernet
 
-        self.encrypted_kwargs = get_fernet().rotate(self.encrypted_kwargs.encode("utf-8")).decode("utf-8")
+        fernet = get_fernet()
+        if self.encrypted_kwargs.startswith("{"):
+            self.encrypted_kwargs = fernet.encrypt(self.encrypted_kwargs.encode("utf-8")).decode("utf-8")
+        else:
+            self.encrypted_kwargs = fernet.rotate(self.encrypted_kwargs.encode("utf-8")).decode("utf-8")
 
     @classmethod
     def from_object(cls, trigger: BaseTrigger) -> Trigger:
@@ -288,6 +292,7 @@ class Trigger(Base):
         classpath: str,
         serialized_kwargs: dict[str, Any],
         queue: str | None = None,
+        team_name: str | None = None,
         *,
         dag_id: str | None = None,
         used_by_ref: dict[str, Any] | None = None,
@@ -295,10 +300,17 @@ class Trigger(Base):
         """
         Create a trigger row from kwargs that are already in their serde-encoded form.
 
-        The kwargs are stored exactly as given and decoded by the triggerer when it creates
-        the trigger, the same as kwargs stored by :meth:`from_object`.
+        The kwargs are encrypted without being re-serialized and decoded by the triggerer when it
+        creates the trigger, the same as kwargs stored by :meth:`from_object`.
         """
-        trigger = cls(classpath=classpath, kwargs={}, queue=queue, dag_id=dag_id, used_by_ref=used_by_ref)
+        trigger = cls(
+            classpath=classpath,
+            kwargs={},
+            queue=queue,
+            team_name=team_name,
+            dag_id=dag_id,
+            used_by_ref=used_by_ref,
+        )
         trigger.encrypted_kwargs = cls._encrypt_serialized_kwargs(serialized_kwargs)
         return trigger
 
@@ -374,20 +386,34 @@ class Trigger(Base):
 
     @classmethod
     @provide_session
-    def submit_event(cls, trigger_id, event: TriggerEvent, *, session: Session = NEW_SESSION) -> None:
+    def submit_event(
+        cls,
+        trigger_id,
+        event: TriggerEvent,
+        *,
+        session: Session = NEW_SESSION,
+        callback_sink: list[Callable[[], None]] | None = None,
+    ) -> None:
         """
         Fire an event.
 
         Resume all tasks that were in deferred state.
         Send an event to all assets associated to the trigger.
+
+        :param callback_sink: If specified, asset listener callbacks are added into the
+            list instead of executed inline, so the caller can run them after commit.
         """
+        from airflow.models.dagbag import DBDagBag
+
+        # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
+        dag_bag = DBDagBag()
         # Resume deferred tasks
         for task_instance in session.scalars(
             select(TaskInstance).where(
                 TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED
             )
         ):
-            handle_event_submit(event, task_instance=task_instance, session=session)
+            handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
 
         # Send an event to assets
         trigger = session.scalars(
@@ -404,6 +430,7 @@ class Trigger(Base):
                 extra={"from_trigger": True, "payload": event.payload},
                 partition_key=event.partition_key if isinstance(event, AssetTriggerEvent) else None,
                 session=session,
+                callback_sink=callback_sink,
             )
         if trigger.callback:
             trigger.callback.handle_event(event, session)
@@ -742,7 +769,11 @@ class Trigger(Base):
                 else:
                     filtered_query = filtered_query.filter(cls.team_name.is_(None))
 
-            locked_query = with_row_locks(filtered_query.limit(remaining_capacity), session, skip_locked=True)
+            # Without of=cls the joined task_instance/callback rows are locked too, blocking scheduler
+            # writes to them until commit, and SKIP LOCKED skips triggers whose joined rows are locked.
+            locked_query = with_row_locks(
+                filtered_query.limit(remaining_capacity), session, of=cls, skip_locked=True
+            )
             result.extend(session.execute(locked_query).all())
 
         return result
@@ -802,7 +833,9 @@ def _fail_unresumable_task_instance(
 
 
 @singledispatch
-def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, session: Session) -> None:
+def handle_event_submit(
+    event: TriggerEvent, *, task_instance: TaskInstance, session: Session, dag_bag: DBDagBag | None = None
+) -> None:
     """
     Handle the submit event for a given task instance.
 
@@ -823,6 +856,7 @@ def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, ses
 
     :param task_instance: The task instance to handle the submit event for.
     :param session: The session to be used for the database callback sink.
+    :param dag_bag: Unused here; accepted so callers can pass one Dag bag for every event type.
     """
     from airflow.sdk.serde import serialize
 
@@ -886,8 +920,10 @@ def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, ses
     session.flush()
 
 
-@handle_event_submit.register
-def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session) -> None:
+@handle_event_submit.register(BaseTaskEndEvent)
+def _(
+    event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session, dag_bag: DBDagBag | None = None
+) -> None:
     """
     Submit event for the given task instance.
 
@@ -895,6 +931,8 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
 
     :param task_instance: The task instance to be submitted.
     :param session: The session to be used for the database callback sink.
+    :param dag_bag: Dag bag to load the task's Dag from; pass one shared bag when submitting the
+        same event for several task instances so each Dag version is deserialized once.
     """
     from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
         TaskInstance as TIDataModel,
@@ -908,7 +946,9 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
 
     callback_type = event.task_instance_state
     should_retry = False
-    dag_bag = DBDagBag()
+    needs_callback = True
+    if dag_bag is None:
+        dag_bag = DBDagBag()
 
     if event.task_instance_state == TaskInstanceState.FAILED:
         # Load the serialized task so retry eligibility matches the normal task path.
@@ -923,10 +963,19 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
             )
         if should_retry:
             callback_type = TaskInstanceState.UP_FOR_RETRY
+    elif event.task_instance_state == TaskInstanceState.SUCCESS:
+        # The Dag processor parses the whole Dag file to serve a callback request, so skip the
+        # request when the task has no success callback to run.
+        try:
+            dag = dag_bag.get_dag_for_run(dag_run=task_instance.dag_run, session=session)
+            if dag is not None:
+                needs_callback = dag.get_task(task_instance.task_id).has_on_success_callback
+        except Exception:
+            log.exception("Could not load task for %s; sending its success callback request", task_instance)
 
     def _submit_callback_if_necessary() -> None:
         """Submit a callback request if the task state is SUCCESS, FAILED, or UP_FOR_RETRY."""
-        if callback_type in (
+        if needs_callback and callback_type in (
             TaskInstanceState.SUCCESS,
             TaskInstanceState.FAILED,
             TaskInstanceState.UP_FOR_RETRY,
