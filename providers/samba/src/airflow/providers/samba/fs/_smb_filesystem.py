@@ -137,7 +137,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
 
     def makedirs(self, path, exist_ok=False):
         # smbclient.makedirs retries the share root forever when the share is missing, so the walk up
-        # stops at the share here.
+        # stops at the share here. Tracked upstream in https://github.com/jborean93/smbprotocol/issues/372.
         if not _share_has_path(path):
             return
         try:
