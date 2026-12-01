@@ -33,9 +33,9 @@ import (
 
 // resolveExecutionTimeout reads ti_context.execution_timeout. As in Python, zero means no timeout
 // and a negative value has already elapsed. The timeout cancels ctx, the task's context, with
-// sdk.TaskTimeout as the cause, and then waits on stop, its parent, for the supervisor's SIGTERM.
+// sdk.TaskTimeout as the cause, and then waits on shutdown, its parent, for the supervisor's SIGTERM.
 func resolveExecutionTimeout(
-	stop context.Context,
+	shutdown context.Context,
 	ctx context.Context,
 	cancel context.CancelCauseFunc,
 	fromContext any,
@@ -58,31 +58,31 @@ func resolveExecutionTimeout(
 		return nil, fmt.Errorf("execution_timeout of %g seconds has already elapsed", seconds)
 	}
 	return enabledExecutionTimeout{
-		seconds: seconds,
-		logger:  logger,
-		client:  client,
-		stop:    stop,
-		ctx:     ctx,
-		cancel:  cancel,
+		seconds:  seconds,
+		logger:   logger,
+		client:   client,
+		shutdown: shutdown,
+		ctx:      ctx,
+		cancel:   cancel,
 	}, nil
 }
 
 type enabledExecutionTimeout struct {
-	seconds float64
-	logger  *slog.Logger
-	client  *CoordinatorClient
-	stop    context.Context
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
+	seconds  float64
+	logger   *slog.Logger
+	client   *CoordinatorClient
+	shutdown context.Context
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
 }
 
 // Run arms the supervisor, which sends SIGTERM killed_task_cleanup_time after the timeout, and
 // does not call fn if the supervisor rejects that. At the timeout it cancels the task's ctx
-// with sdk.TaskTimeout, then waits until fn returns or the supervisor's SIGTERM cancels stop.
+// with sdk.TaskTimeout, then waits until fn returns or the supervisor's SIGTERM cancels shutdown.
 // A panic in fn is raised again in the caller's goroutine.
 func (t enabledExecutionTimeout) Run(fn func()) error {
 	_, err := t.client.comm.Communicate(
-		t.stop,
+		t.shutdown,
 		genmodels.SetExecutionTimeout{TimeoutSeconds: t.seconds},
 	)
 	if err != nil {
@@ -122,7 +122,7 @@ func (t enabledExecutionTimeout) Run(fn func()) error {
 		)
 		select {
 		case <-done:
-		case <-t.stop.Done():
+		case <-t.shutdown.Done():
 		}
 	}
 	return timeoutErr
