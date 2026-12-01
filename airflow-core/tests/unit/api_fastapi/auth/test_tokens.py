@@ -37,6 +37,7 @@ from airflow.api_fastapi.auth.tokens import (
     JWTValidator,
     generate_private_key,
     get_sig_validation_args,
+    get_signing_key,
     key_to_jwk_dict,
     key_to_pem,
 )
@@ -134,6 +135,13 @@ def test_with_secret_key():
     assert generator._private_key is None
     assert generator.kid == "not-used"
     assert generator.signing_arg == "abc"
+
+
+def test_get_signing_key_generates_secret():
+    with conf_vars({("api_auth", "jwt_secret"): ""}):
+        secret_key = get_signing_key("api_auth", "jwt_secret")
+
+    assert len(secret_key) >= 64
 
 
 def test_secret_key_token_includes_kid_in_header():
