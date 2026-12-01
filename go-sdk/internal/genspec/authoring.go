@@ -176,12 +176,15 @@ var taskShape = authoringShape{
 		"doc_yaml":               "a legacy rendering of the task's docs; only doc_md is exposed",
 	},
 	override: map[string]propertyOverride{
-		"start_date":                {goType: "time.Time", imports: []string{"time"}},
-		"end_date":                  {goType: "time.Time", imports: []string{"time"}},
-		"execution_timeout":         {goType: "time.Duration", imports: []string{"time"}},
+		"start_date": {goType: "time.Time", imports: []string{"time"}},
+		"end_date":   {goType: "time.Time", imports: []string{"time"}},
+		// 0 means "no timeout" and "no retries", while the defaults come from
+		// [core] default_task_execution_timeout and [core] default_task_retries, so an
+		// author has to be able to say 0 and be heard.
+		"execution_timeout":         {goType: "time.Duration", imports: []string{"time"}, pointer: true},
 		"retry_delay":               {goType: "time.Duration", imports: []string{"time"}},
 		"max_retry_delay":           {goType: "time.Duration", imports: []string{"time"}},
-		"retries":                   {goType: "int"},
+		"retries":                   {goType: "int", pointer: true},
 		"pool_slots":                {goType: "int"},
 		"priority_weight":           {goType: "int"},
 		"max_active_tis_per_dag":    {goType: "int"},

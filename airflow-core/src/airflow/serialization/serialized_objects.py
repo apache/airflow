@@ -2181,12 +2181,18 @@ class DagSerialization(BaseSerialization):
         # Native runtimes cannot read Airflow's task defaults, so supply the table a Python Dag
         # carries. generate_client_defaults() already drops every value equal to its schema
         # default, which leaves exactly the config-backed fields. A default the payload already
-        # carries wins.
-        client_defaults = serialized_obj.setdefault("client_defaults", {})
-        client_defaults["tasks"] = {
-            **OperatorSerialization.generate_client_defaults(),
-            **client_defaults.get("tasks", {}),
+        # carries wins. execution_timeout stays unset so the worker applies its own default.
+        task_defaults = {
+            key: value
+            for key, value in OperatorSerialization.generate_client_defaults().items()
+            if key != "execution_timeout"
         }
+        if not task_defaults:
+            return
+        client_defaults = serialized_obj.setdefault("client_defaults", {})
+        if not isinstance(client_defaults, dict) or not isinstance(client_defaults.get("tasks", {}), dict):
+            return  # validate_serialized_dag reports the malformed payload.
+        client_defaults["tasks"] = {**task_defaults, **client_defaults.get("tasks", {})}
 
     @classmethod
     def validate_serialized_dag(cls, serialized_obj: dict[str, Any]) -> SerializedDAG:

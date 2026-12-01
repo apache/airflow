@@ -55,15 +55,12 @@ private val DAG_RUN_STATE_NAMES = listOf("queued", "running", "success", "failed
  * @property key Schema property name, e.g. `retry_delay`.
  * @property attribute Annotation attribute name, e.g. `retryDelay`.
  * @property type Accepted value shape.
- * @property defaultJson Schema default as raw JSON, or `null` when the schema
- *    declares no default.
  * @property notBlank Whether a value for this key must not be blank.
  */
 class Field(
   val key: String,
   val attribute: String,
   val type: FieldType,
-  val defaultJson: String?,
   val notBlank: Boolean = false,
 ) {
   /**

@@ -254,7 +254,9 @@ def compare_dag(python: dict[str, Any], sdk: dict[str, Any], task_defaults: dict
             not_compared -= {"task_type"}
         problems.extend(
             f"task {task_id}: {problem}"
-            for problem in compare_fields(python_task["__var"], sdk_task["__var"], not_compared, task_defaults)
+            for problem in compare_fields(
+                python_task["__var"], sdk_task["__var"], not_compared, task_defaults
+            )
         )
     return problems
 

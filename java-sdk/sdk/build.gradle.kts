@@ -273,7 +273,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val fieldType: String,
         val attrType: String,
         val attrDefault: String,
-        val defaultJson: String?,
         val doc: String,
         val notBlank: Boolean = false,
     )
@@ -319,7 +318,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "STRING",
                     "String",
                     quote(default.asText("")),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "boolean" ->
@@ -329,7 +327,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "BOOLEAN",
                     "Boolean",
                     default.asBoolean(false).toString(),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "integer", "number" ->
@@ -340,7 +337,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "NUMBER",
                         "Double",
                         if (defaultJson != null) default.asDouble().toString() else "-1.0",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -350,7 +346,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "INTEGER",
                         "Int",
                         if (defaultJson != null) default.asInt().toString() else "-1",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 }
@@ -365,7 +360,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     } else {
                         quote("")
                     },
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 duration such as `\"PT5M\"`.",
                 )
             "datetime" ->
@@ -375,7 +369,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "DATETIME",
                     "String",
                     quote(""),
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 date-time such as `\"2026-01-01T00:00:00Z\"`.",
                 )
             "array" ->
@@ -386,7 +379,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING_ARRAY",
                         "Array<String>",
                         "[]",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -455,7 +447,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "`\"@once\"`, `\"@continuous\"`, a cron expression, or empty for no schedule.",
                     ),
                 )
@@ -471,7 +462,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "Queue each task of the Dag runs on, unless the task sets its own `queue`. It cannot be blank.",
                     ),
                 )
@@ -808,14 +798,12 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
         fun tableLines(fields: List<DslField>): String =
             fields.joinToString("\n") { f ->
-                val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
                 listOf(
                     "      \"${f.key}\" to",
                     "        Field(",
                     "          \"${f.key}\",",
                     "          \"${f.attribute}\",",
                     "          FieldType.${f.fieldType},",
-                    "          $defaultRepr,",
                     "          ${f.notBlank},",
                     "        ),",
                 ).joinToString("\n")
