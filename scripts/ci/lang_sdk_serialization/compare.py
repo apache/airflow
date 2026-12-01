@@ -31,7 +31,8 @@ a copy of test_dags.yaml and of the JSON file to write appended, and writes each
         pnpm --dir ts-sdk exec tsx tests/conformance/serialize_typescript.ts
 
 A Dag of test_dags.yaml may list the features that it ``requires`` of an SDK. ``--supports`` names the
-features the SDK has, as a comma-separated list or ``all``, and the copy of test_dags.yaml holds only
+features the SDK has, as a comma-separated list where ``all`` stands for every feature and ``-name``
+takes one out, as in ``all,-loops``. The copy of test_dags.yaml holds only
 the Dags whose features are all among them. A Dag that requires nothing is always in it, and the SDK
 has to write exactly the Dags of the copy.
 
@@ -67,16 +68,20 @@ PYTHON_SERIALIZER_VENV = REPO_ROOT / ".build" / "lang-sdk-serialization-venv"
 # The features that a Dag of test_dags.yaml may require of an SDK. The comment at the top of
 # test_dags.yaml says what each one adds to a Dag.
 FEATURES = frozenset(
-    {"branch", "switch", "edge_labels", "group_options", "trigger_dag_run", "literal_inputs"}
+    {"branch", "switch", "edge_labels", "group_options", "trigger_dag_run", "literal_inputs", "loops"}
 )
 
 # Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
 DAG_KEYS_NOT_COMPARED = frozenset({"fileloc", "relative_fileloc", "_processor_dags_folder"})
 
+# Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
+LOOP_GATE_TASK_TYPE = "LoopGateOperator"
+
 TASK_KEYS_NOT_COMPARED = frozenset(
     {
         # Operator identity: Python names the Python class that ran, a language SDK a fixed pair.
-        # Neither is ever imported on the Airflow side.
+        # Neither is ever imported on the Airflow side. A loop's gate is the exception, since core
+        # finds it by this type; compare_dag checks it.
         "task_type",
         "_task_module",
         # The SDK's marker for a task in its language, which Python has no equivalent for.
@@ -94,13 +99,19 @@ TASK_KEYS_NOT_COMPARED = frozenset(
 
 
 def parse_features(value: str) -> frozenset[str]:
-    """Read the value of ``--supports``: ``all``, or feature names separated by commas."""
-    if value == "all":
-        return FEATURES
-    features = frozenset(name for name in value.split(",") if name)
-    if unknown := features - FEATURES:
+    """
+    Read the value of ``--supports``: names separated by commas, ``all`` for every feature.
+
+    A ``-name`` takes a feature out wherever it stands, so ``-loops,all`` and ``all,-loops`` agree.
+    """
+    names = [name for name in value.split(",") if name]
+    added = {name for name in names if not name.startswith("-")}
+    removed = {name.removeprefix("-") for name in names if name.startswith("-")}
+    if "all" in removed:
+        raise SystemExit("--supports cannot take out `all`; name the features the SDK has instead")
+    if unknown := (added | removed) - FEATURES - {"all"}:
         raise SystemExit(f"--supports names {sorted(unknown)}, which are not among {sorted(FEATURES)}")
-    return features
+    return frozenset(FEATURES if "all" in added else added) - removed
 
 
 CASE_START = re.compile(r"^  - dag_id: (\S+)\s*$")
@@ -231,11 +242,12 @@ def compare_dag(python: dict[str, Any], sdk: dict[str, Any], defaults: dict[str,
         task_id = python_task["__var"]["task_id"]
         if sdk_task["__type"] != python_task["__type"]:
             problems.append(f"task {task_id} is a {sdk_task['__type']!r}, not a {python_task['__type']!r}")
+        not_compared = TASK_KEYS_NOT_COMPARED
+        if LOOP_GATE_TASK_TYPE in (python_task["__var"].get("task_type"), sdk_task["__var"].get("task_type")):
+            not_compared -= {"task_type"}
         problems.extend(
             f"task {task_id}: {problem}"
-            for problem in compare_fields(
-                python_task["__var"], sdk_task["__var"], TASK_KEYS_NOT_COMPARED, defaults
-            )
+            for problem in compare_fields(python_task["__var"], sdk_task["__var"], not_compared, defaults)
         )
     return problems
 
@@ -267,7 +279,8 @@ def main(argv: list[str] | None = None) -> int:
         "--supports",
         default="",
         type=parse_features,
-        help="the features the SDK has, as names separated by commas or `all`; none by default",
+        help="the features the SDK has, as names separated by commas, where `all` stands for every "
+        "feature and `-name` takes one out; none by default",
     )
     parser.add_argument("command", nargs="+", help="the SDK's serializer, after --")
     args = parser.parse_args(argv)

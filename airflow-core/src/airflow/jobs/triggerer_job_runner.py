@@ -36,7 +36,18 @@ from datetime import datetime
 from pathlib import Path
 from socket import SHUT_RD, socket
 from traceback import format_exception
-from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, ClassVar, Literal, NamedTuple, TextIO, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    BinaryIO,
+    ClassVar,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TextIO,
+    TypedDict,
+)
 from uuid import uuid4
 
 import anyio
@@ -712,11 +723,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     runner: TriggerRunner | None = None
     stop: bool = False
 
-    # Timestamp of the last message received from the TriggerRunner subprocess.  Updated on
-    # every message; if it goes silent for longer than runner_health_check_threshold the
-    # subprocess's async event loop has likely deadlocked.  Initialised to +inf so the watchdog
-    # stays silent until the first message arrives — avoids false positives on slow/cold-start
-    # hosts where startup can exceed the threshold.
+    # Timestamp of the last handled message from the TriggerRunner subprocess.  Updated when
+    # the handling of a message ends; if the subprocess goes silent for longer than
+    # runner_health_check_threshold its async event loop has likely deadlocked.  Initialised to
+    # +inf so the watchdog stays silent until the first message is handled — avoids false
+    # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
 
@@ -831,12 +842,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             yield
         finally:
             _handling_trigger_ti_id.reset(token)
+            # Set when the request is done, not when it arrives: the runner waits for the reply, so
+            # the time spent on the request is not its silence.
+            self._last_runner_comms = time.monotonic()
 
     def _handle_request(self, msg: ToTriggerSupervisor, log: FilteringBoundLogger, req_id: int) -> None:
 
         resp: BaseModel | None = None
         dump_opts: dict[str, bool] = {}
-        self._last_runner_comms = time.monotonic()
 
         if isinstance(msg, messages.TriggerStateChanges):
             # Events before failures: a trigger that fired and then failed starts a new count.
@@ -1026,7 +1039,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "subclasses without a metadata-DB Job must override this method."
             )
         elapsed = time.monotonic() - self._last_runner_comms
-        if self.runner_health_check_threshold > 0 and elapsed > self.runner_health_check_threshold:
+        if (
+            self.runner_health_check_threshold > 0
+            and elapsed > self.runner_health_check_threshold
+            # The work of this loop since the sockets were last read can outlast the threshold on its
+            # own. The runner is not silent while a request from it is still waiting to be read.
+            and not self._has_unread_runner_request()
+        ):
             if not self._runner_comms_silence_logged:
                 log.error(
                     "TriggerRunner subprocess event loop appears deadlocked: no communication received "
@@ -1039,6 +1058,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return
         self._runner_comms_silence_logged = False
         perform_heartbeat(self.job, heartbeat_callback=self.heartbeat_callback, only_if_necessary=True)
+
+    def _has_unread_runner_request(self) -> bool:
+        """Return whether data from the runner is waiting unread on the request socket."""
+        return any(key.fileobj is self.stdin for key, _ in self.selector.select(timeout=0))
 
     def heartbeat_callback(self, session: Session | None = None) -> None:
         stats.incr("triggerer_heartbeat", 1, 1, tags=prune_dict({"team_name": self.team_name}))
@@ -1603,6 +1626,7 @@ class TriggerDetails(TypedDict):
 
     task: asyncio.Task
     is_watcher: bool
+    is_asset_watcher: NotRequired[bool]
     name: str
     events: int
 
@@ -1988,6 +2012,7 @@ class TriggerRunner:
             self.triggers[trigger_id] = {
                 "task": task,
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
+                "is_asset_watcher": workload.watched_assets is not None,
                 "name": trigger_name,
                 "events": 0,
             }
@@ -2057,14 +2082,23 @@ class TriggerRunner:
                         trigger=details["name"],
                         trigger_id=trigger_id,
                     )
-            # See if this exited without sending an event, in which case
-            # any task instances depending on it need to be failed
-            if details["events"] == 0:
-                self.log.error(
-                    "Trigger exited without sending an event. Dependent tasks will be failed.",
-                    name=details["name"],
-                    trigger_id=trigger_id,
-                )
+            # See if this exited without sending an event, or if a watcher
+            # failed after sending an event. A deferred task is resumed by
+            # its first event, but a watcher is restarted and must still
+            # record a failure so repeated crashes are visible.
+            if details["events"] == 0 or (details.get("is_asset_watcher", False) and saved_exc is not None):
+                if details["events"] == 0:
+                    self.log.error(
+                        "Trigger exited without sending an event. Dependent tasks will be failed.",
+                        name=details["name"],
+                        trigger_id=trigger_id,
+                    )
+                else:
+                    self.log.error(
+                        "Watcher exited with an error after sending an event.",
+                        name=details["name"],
+                        trigger_id=trigger_id,
+                    )
                 # TODO: better formatting of the exception?
                 self.failed_triggers.append((trigger_id, saved_exc))
         return finished_ids
