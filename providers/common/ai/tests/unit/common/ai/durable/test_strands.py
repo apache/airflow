@@ -34,12 +34,13 @@ if not AIRFLOW_V_3_3_PLUS:
 
 pytest.importorskip("strands")
 
-from strands import Agent, tool
+from strands import Agent, ToolContext, tool
 from strands.storage import InMemoryStorage
 from strands.types.exceptions import MaxTokensReachedException
 
 from airflow.providers.common.ai.durable import strands as durable_strands
 from airflow.providers.common.ai.durable.strands import invoke_durably
+from airflow.providers.common.ai.exceptions import UnsupportedToolDeferralError
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from unit.common.ai.durable.test_task_state_store import FakeTaskStateStore
@@ -121,6 +122,7 @@ class _Task:
         fail_at_turn: int | None = None,
         truncate_at_turn: int | None = None,
         kill_in_tool: str | None = None,
+        interrupt_in: tuple[str, ...] = (),
         map_index: int = -1,
         loop: Any = None,
         **kwargs: Any,
@@ -128,26 +130,28 @@ class _Task:
         ti = _TaskInstance(map_index=map_index)
         model = _ScriptedModel(self.model_turns, fail_at_turn, truncate_at_turn)
 
-        def call(name: str) -> str:
+        def call(name: str, tool_context: ToolContext) -> str:
+            if name in interrupt_in:
+                tool_context.interrupt(f"confirm {name}", reason=f"{name} needs a human")
             self.tool_calls[name] += 1
             if name == kill_in_tool:
                 raise _WorkerKilled
             return f"{name} done"
 
-        @tool
-        def first() -> str:
+        @tool(context=True)
+        def first(tool_context: ToolContext) -> str:
             """First tool."""
-            return call("first")
+            return call("first", tool_context)
 
-        @tool
-        def second() -> str:
+        @tool(context=True)
+        def second(tool_context: ToolContext) -> str:
             """Second tool."""
-            return call("second")
+            return call("second", tool_context)
 
-        @tool
-        def third() -> str:
+        @tool(context=True)
+        def third(tool_context: ToolContext) -> str:
             """Third tool."""
-            return call("third")
+            return call("third", tool_context)
 
         def factory(**durable_kwargs: Any) -> Agent:
             agent = Agent(model=model, tools=[first, second, third], callback_handler=None, **durable_kwargs)
@@ -174,6 +178,27 @@ def task():
 class TestInvokeDurably:
     def test_runs_the_agent_to_its_answer(self, task):
         assert task.run() == "done"
+        assert task.tool_calls == {"first": 1, "second": 1, "third": 1}
+
+    @pytest.mark.parametrize(
+        ("interrupt_in", "expected"),
+        [
+            pytest.param(("first",), "confirm first", id="one interrupt"),
+            pytest.param(("second", "third"), "confirm second, confirm third", id="two tools in one cycle"),
+        ],
+    )
+    def test_an_interrupt_fails_the_task_naming_it(self, task, interrupt_in, expected):
+        with pytest.raises(UnsupportedToolDeferralError, match=expected):
+            task.run(interrupt_in=interrupt_in)
+
+    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(self, task):
+        with pytest.raises(UnsupportedToolDeferralError):
+            task.run(interrupt_in=("first",))
+        assert task.store.store
+
+        assert task.run() == "done"
+
+        assert task.model_turns == [0, 1, 2]
         assert task.tool_calls == {"first": 1, "second": 1, "third": 1}
 
     def test_a_retry_resumes_after_the_last_finished_cycle(self, task):
