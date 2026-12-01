@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import socket
 import sys
-from datetime import datetime
+from typing import cast
 
 import pendulum
 
@@ -41,8 +41,8 @@ with DAG(
 
 
 if __name__ == "__main__":
-    positional = [arg for arg in sys.argv[1:] if not arg.startswith("-")]
-    logical_date = pendulum.parse(positional[0]) if positional else None
-    if logical_date is not None and not isinstance(logical_date, datetime):
-        raise SystemExit(f"Expected a datetime logical date, got {logical_date!r}")
-    dag.test(logical_date=logical_date, use_executor="--use-executor" in sys.argv)
+    # parse() is typed as a date/time/duration union. The test always passes a datetime.
+    dag.test(
+        logical_date=cast("pendulum.DateTime", pendulum.parse(sys.argv[1])),
+        use_executor="--use-executor" in sys.argv,
+    )

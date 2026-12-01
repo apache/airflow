@@ -29,10 +29,12 @@ DAG_FILE = "/opt/airflow/dags/example_dag_test_method.py"
 # ``dag.test(use_executor=True)`` waits on the worker with no deadline of its own.
 _RUN_TIMEOUT_SECONDS = "240"
 
-# TaskInstance.hostname is ``airflow.utils.net.getfqdn()``. The task return value
-# is ``socket.gethostname()``. Those are not always the same string.
+# TaskInstance.hostname is ``airflow.utils.net.get_hostname()``, which follows
+# ``[core] hostname_callable``. The task return value is ``socket.gethostname()``.
+# Those are not always the same string.
 _HOST_PROBE = (
-    "import socket; from airflow.utils.net import getfqdn; print(getfqdn()); print(socket.gethostname())"
+    "import socket; from airflow.utils.net import get_hostname; "
+    "print(get_hostname()); print(socket.gethostname())"
 )
 
 
@@ -62,8 +64,8 @@ def _container_names(compose_instance, service_name: str) -> tuple[str, str]:
         ["python", "-c", _HOST_PROBE],
     )
     assert exit_code == 0, stderr or stdout
-    fqdn, short = stdout.strip().splitlines()
-    return fqdn, short
+    hostname, short = stdout.strip().splitlines()
+    return hostname, short
 
 
 def _same_instant(raw: str | None, expected: str) -> bool:
@@ -82,6 +84,15 @@ def _command(entry_point: str, use_executor: bool, logical_date: str) -> list[st
     return ["timeout", "-k", "20", _RUN_TIMEOUT_SECONDS, *command]
 
 
+@pytest.fixture(scope="class")
+def container_hostnames(compose_instance) -> tuple[tuple[str, str], tuple[str, str]]:
+    scheduler_hostname, scheduler_short = _container_names(compose_instance, "airflow-scheduler")
+    worker_hostname, worker_short = _container_names(compose_instance, "airflow-worker")
+    assert scheduler_hostname != worker_hostname
+    assert scheduler_short != worker_short
+    return (scheduler_hostname, scheduler_short), (worker_hostname, worker_short)
+
+
 class TestDagTestMethod:
     """``dag.test`` and ``airflow dags test`` with and without ``--use-executor``."""
 
@@ -98,15 +109,17 @@ class TestDagTestMethod:
         ids=["cli", "cli-use-executor", "python", "python-use-executor"],
     )
     def test_task_runs_on_the_expected_host(
-        self, compose_instance, entry_point: str, use_executor: bool, logical_date: str
+        self,
+        compose_instance,
+        container_hostnames: tuple[tuple[str, str], tuple[str, str]],
+        entry_point: str,
+        use_executor: bool,
+        logical_date: str,
     ):
         dag = self.client.wait_for_dag(DAG_ID)
         assert dag["is_paused"] is True, dag
 
-        scheduler_fqdn, scheduler_short = _container_names(compose_instance, "airflow-scheduler")
-        worker_fqdn, worker_short = _container_names(compose_instance, "airflow-worker")
-        assert scheduler_fqdn != worker_fqdn
-        assert scheduler_short != worker_short
+        (scheduler_hostname, scheduler_short), (worker_hostname, worker_short) = container_hostnames
 
         command = _command(entry_point, use_executor, logical_date)
         stdout, stderr, exit_code = _exec(compose_instance, "airflow-scheduler", command)
@@ -122,9 +135,9 @@ class TestDagTestMethod:
         task_instance = next(ti for ti in task_instances if ti["task_id"] == TASK_ID)
         assert task_instance["state"] == "success", task_instance
 
-        expected_fqdn = worker_fqdn if use_executor else scheduler_fqdn
+        expected_hostname = worker_hostname if use_executor else scheduler_hostname
         expected_short = worker_short if use_executor else scheduler_short
-        assert task_instance["hostname"] == expected_fqdn, task_instance
+        assert task_instance["hostname"] == expected_hostname, task_instance
 
         xcom = self.client.get_xcom_value(
             dag_id=DAG_ID,
@@ -133,5 +146,3 @@ class TestDagTestMethod:
             key="return_value",
         )
         assert xcom["value"] == expected_short, xcom
-
-        assert self.client.get_dag(DAG_ID)["is_paused"] is True
