@@ -242,15 +242,24 @@ class TestFtpFilesystem:
 
         assert fs.dircache.listings_expiry_time == expiry
 
-    @pytest.mark.parametrize("mode", ["wb", "ab", "xb"])
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            pytest.param("_open", ("/data/dir/a.csv", "wb"), id="open-wb"),
+            pytest.param("_open", ("/data/dir/a.csv", "ab"), id="open-ab"),
+            pytest.param("_open", ("/data/dir/a.csv", "xb"), id="open-xb"),
+            pytest.param("mv", ("/data/a.csv", "/data/dir/a.csv"), id="mv"),
+        ],
+    )
     @mock.patch.object(FTPFileSystem, "makedirs", autospec=True)
+    @mock.patch.object(FTPFileSystem, "mv", autospec=True)
     @mock.patch.object(FTPFileSystem, "_open", autospec=True)
-    def test_open_for_writing_creates_missing_folders(
-        self, _mock_parent_open, mock_makedirs, mock_connect, mode
+    def test_writing_or_moving_creates_missing_folders(
+        self, _mock_parent_open, _mock_parent_mv, mock_makedirs, mock_connect, method, args
     ):
         fs = _LongLivedFTPFileSystem(host="testhost")
 
-        fs._open("/data/dir/a.csv", mode)
+        getattr(fs, method)(*args)
 
         mock_makedirs.assert_called_once_with(fs, "/data/dir", exist_ok=True)
 

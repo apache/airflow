@@ -45,7 +45,7 @@ class _LongLivedFTPFileSystem(FTPFileSystem):
     few seconds by default for the same reason, as fsspec would otherwise keep them for the life of
     the process and never see files that another client creates.
 
-    Writing a file also creates its missing folders unless ``auto_mkdir`` is False. FTP refuses a
+    Writing or moving a file also creates its missing folders unless ``auto_mkdir`` is False. FTP refuses a
     file whose folder does not exist, and ``ObjectStoragePath.copy`` between stores writes each
     file without creating its folders first.
     """
@@ -76,12 +76,16 @@ class _LongLivedFTPFileSystem(FTPFileSystem):
             self._ensure_connected()
         return super().ls(path, detail=detail, **kwargs)
 
-    def _open(self, path, mode="rb", **kwargs):
-        self._ensure_connected()
+    def _create_parent_folders(self, path) -> None:
         parent = self._parent(path)
         # fsspec does not count the root as an existing folder, so makedirs would try to create it.
-        if self.auto_mkdir and mode != "rb" and parent != self.root_marker:
+        if self.auto_mkdir and parent != self.root_marker:
             self.makedirs(parent, exist_ok=True)
+
+    def _open(self, path, mode="rb", **kwargs):
+        self._ensure_connected()
+        if mode != "rb":
+            self._create_parent_folders(path)
         return super()._open(path, mode=mode, **kwargs)
 
     def get_file(self, rpath, lpath, **kwargs):
@@ -106,6 +110,7 @@ class _LongLivedFTPFileSystem(FTPFileSystem):
 
     def mv(self, path1, path2, **kwargs):
         self._ensure_connected()
+        self._create_parent_folders(path2)
         return super().mv(path1, path2, **kwargs)
 
 
