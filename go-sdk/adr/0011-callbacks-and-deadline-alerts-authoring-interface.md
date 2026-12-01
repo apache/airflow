@@ -40,13 +40,15 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    `has_on_*_callback` flags, which the serializer sets when a field is non-empty.
 2. **A callback is an `airflow.CallbackFunc` or a `python.CallbackRef`.** A `CallbackFunc` takes an
    `airflow.CallbackContext`, which embeds `context.Context` and gives the client, the logger and
-   the callback's details, with `DagRun()` as on `airflow.Context`. `TaskInstance()` also returns
-   whether there is one, since a Dag or deadline callback has none. A returned error or a panic is
-   logged; through `execute_callback` it also fails the run. There the client serves what the
+   the callback's details in core ADR-0020's shape, which follows ADR-0018. `TaskInstance()`
+   returns the task instance and whether there is one, since only a task callback has one; its
+   nested `DagRun` is nil when the request has no run context, as for a task that ended in the
+   triggerer. `DagRun()` does the same for a Dag or deadline callback. A returned error or a panic
+   is logged; through `execute_callback` it also fails the run. There the client serves what the
    callback supervisor serves (core ADR-0020 decision 5), and task-scoped calls such as XCom writes
-   and the task state store throw. The missed deadline is `MissedDeadline()`, since `Deadline()`
-   belongs to the embedded `context.Context`, and the error message is `ErrorMessage()`, so the
-   context does not satisfy `error`.
+   and the task state store return an error. The missed deadline is `MissedDeadline()`, since
+   `Deadline()` belongs to the embedded `context.Context`, and the error message is
+   `ErrorMessage()`, so the context does not satisfy `error`.
 3. **`DagSpec.Deadline` takes `[]airflow.DeadlineAlert`.** Built-in references come from the
    `deadline` package, and a custom reference is `python.DeadlineReferenceRef`. `Interval` is a
    `time.Duration`. An alert whose callback is a `CallbackFunc` must have a `Name` unique in the
@@ -56,8 +58,9 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    rejects it outside a deadline alert. Each interface has one exported method, since a type in
    another package cannot implement an unexported one. The `Executor` option of `python.CallbackRef`
    is rejected at registration outside a deadline alert.
-5. **`TaskSpec` gets an `Email []string` field.** The existing `EmailOnFailure` and `EmailOnRetry`
-   fields take effect only when `Email` is set, as in Python, and their "no effect yet" docs go.
+5. **`TaskSpec` drops `EmailOnFailure` and `EmailOnRetry`.** Core ADR-0020 adds no task email, so
+   the fields would never take effect. A failure or retry email is
+   `python.CallbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
 
 ## Signatures
 
@@ -71,10 +74,8 @@ type CallbackContext struct{ context.Context /* unexported */ }
 func (c CallbackContext) Client() sdk.Client
 func (c CallbackContext) Logger() *slog.Logger
 func (c CallbackContext) Source() CallbackSource                  // SourceTask, SourceDag, SourceDeadline
-func (c CallbackContext) DagID() string
-func (c CallbackContext) RunID() string
-func (c CallbackContext) DagRun() DagRun
-func (c CallbackContext) TaskInstance() (TaskInstance, bool)      // task callbacks
+func (c CallbackContext) TaskInstance() (TaskInstance, bool)      // task callbacks; ADR-0018's ti, DagRun *DagRun
+func (c CallbackContext) DagRun() (DagRun, bool)                  // Dag and deadline callbacks
 func (c CallbackContext) ErrorMessage() string                    // failure and retry callbacks
 func (c CallbackContext) Reason() string                          // Dag callbacks
 func (c CallbackContext) MissedDeadline() (DeadlineInfo, bool)    // DeadlineInfo{ID string; DeadlineTime time.Time}
@@ -87,7 +88,6 @@ type DagSpec struct {
 type TaskSpec struct {
     OnExecuteCallback, OnSuccessCallback, OnFailureCallback []Callback
     OnRetryCallback, OnSkippedCallback                      []Callback
-    Email                                                   []string
     /* ... */
 }
 type DeadlineReference interface{ DeadlineReferenceJSON() map[string]any }
@@ -131,18 +131,27 @@ func notifyTeam(ctx airflow.CallbackContext) error {
     if err != nil {
         return err
     }
-    ctx.Logger().Info("succeeded", "dag_id", ctx.DagID(), "run_id", ctx.RunID(), "notify", channel)
+    run, _ := ctx.DagRun()
+    ctx.Logger().Info("succeeded", "dag_id", run.DagID, "run_id", run.RunID, "notify", channel)
     return nil
 }
 
 func page(ctx airflow.CallbackContext) error {
-    ctx.Logger().Error("failed", "dag_id", ctx.DagID(), "error", ctx.ErrorMessage())
+    run, _ := ctx.DagRun()
+    ctx.Logger().Error("failed", "dag_id", run.DagID, "reason", ctx.Reason())
+    return nil
+}
+
+func pageTask(ctx airflow.CallbackContext) error {
+    ti, _ := ctx.TaskInstance()
+    ctx.Logger().Error("task failed", "task_id", ti.TaskID, "try", ti.TryNumber, "error", ctx.ErrorMessage())
     return nil
 }
 
 func escalate(ctx airflow.CallbackContext) error {
+    run, _ := ctx.DagRun()
     if d, ok := ctx.MissedDeadline(); ok {
-        return fmt.Errorf("%s missed %s", ctx.DagID(), d.DeadlineTime)
+        return fmt.Errorf("%s missed %s", run.DagID, d.DeadlineTime)
     }
     return nil
 }
@@ -172,13 +181,15 @@ func newDag() *airflow.DagRef {
             ctx.Logger().Info("starting")
             return nil
         })},
-        OnSuccessCallback: []airflow.Callback{airflow.CallbackFunc(notifyTeam)},
-        OnFailureCallback: []airflow.Callback{airflow.CallbackFunc(page),
-            python.CallbackRef("my_plugin.alerts.notify", map[string]any{"channel": "#oncall"})},
-        OnRetryCallback:   []airflow.Callback{airflow.CallbackFunc(page)},
-        OnSkippedCallback: []airflow.Callback{airflow.CallbackFunc(page)},
-        Email:             []string{"oncall@example.com"},
-        EmailOnRetry:      new(bool),
+        OnFailureCallback: []airflow.Callback{airflow.CallbackFunc(pageTask),
+            python.CallbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier",
+                map[string]any{"to": "oncall@example.com"})},
+        OnRetryCallback:   []airflow.Callback{airflow.CallbackFunc(pageTask)},
+        OnSkippedCallback: []airflow.Callback{airflow.CallbackFunc(func(ctx airflow.CallbackContext) error {
+            ti, _ := ctx.TaskInstance()
+            ctx.Logger().Info("skipped", "task_id", ti.TaskID)
+            return nil
+        })},
     })
     return dag
 }
@@ -186,12 +197,12 @@ func newDag() *airflow.DagRef {
 
 ## Consequences
 
-- `internal/genspec` stops excluding `deadline` and adds the callback fields; the serializer writes
-  `has_on_*_callback` from them, and stops omitting `email_on_failure` and `email_on_retry`, which
-  it writes only when `Email` is set.
+- `internal/genspec` stops excluding `deadline`, adds the callback fields and leaves out
+  `email_on_failure` and `email_on_retry`; the serializer writes `has_on_*_callback` from the
+  callback fields.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted` or `RunStubTaskStartHooks` as its first message, then `RunPythonCallback`,
-  `RunStubTaskEndHooks`, `SendFailureEmail` and `SendRetryEmail` as needed. `TaskState` and
+  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
+  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
   `RetryTask` carry the failure message in their new `error`.
 - `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
   `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new

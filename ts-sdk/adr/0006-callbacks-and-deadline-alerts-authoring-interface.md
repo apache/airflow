@@ -40,8 +40,11 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    may be async, since it runs in the runtime. `getClient()` works inside it. On a task end an error
    it throws is logged. When the callback runs through `execute_callback`, the error also fails the
    run. There the client serves what the callback supervisor serves (core ADR-0020 decision 5), and
-   task-scoped calls such as XCom writes and the task state store throw. `CallbackContext` has flat
-   fields, as `TaskContext` does: the ids, the run's `conf`, `logicalDate` and the data interval.
+   task-scoped calls such as XCom writes and the task state store throw. `CallbackContext` follows
+   core ADR-0020's shape, which follows ADR-0018: `ti`, with its nested `dagRun`, is set only for a
+   task callback, and the top-level `dagRun` only for a Dag or deadline callback. Each is null
+   otherwise, and `ti.dagRun` is null when the request has no run context, as for a task that ended
+   in the triggerer.
 3. **`DagSpec.deadline` takes `DeadlineAlert` objects.** Built-in references come from the
    `deadlines` module, and a custom reference is `python.deadlineReferenceRef`. `interval` is
    seconds. An alert whose callback is a function must have a `name` unique in the Dag.
@@ -49,9 +52,9 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    types accept `asyncCallbackRef` only in a deadline alert. The `executor` option of `callbackRef`
    is also accepted only there, and the SDK rejects it elsewhere when it builds the Dag. Each ref is
    a plain object. The `python` module and `JsonObject` come from ADR-0019, which this ADR extends.
-5. **`TaskSpec` gets an `email` field.** It takes one address or an array. The existing
-   `emailOnFailure` and `emailOnRetry` fields take effect only when `email` is set, as in Python:
-   the serializer stops omitting them and writes them only when `email` is set.
+5. **`TaskSpec` drops `emailOnFailure` and `emailOnRetry`.** Core ADR-0020 adds no task email, so
+   the fields would never take effect. The generator leaves them out of the task fields. A failure
+   or retry email is `callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
 
 ## Signatures
 
@@ -73,21 +76,13 @@ interface TaskSpec {
   readonly onFailureCallback?: Callbacks;
   readonly onRetryCallback?: Callbacks;
   readonly onSkippedCallback?: Callbacks;
-  readonly email?: string | string[];
   /* ... */
 }
 
 interface CallbackContext {
   readonly source: "task" | "dag" | "deadline";
-  readonly dagId: string;
-  readonly runId: string;
-  readonly taskId: string | null;       // task callbacks
-  readonly tryNumber: number | null;    // task callbacks
-  readonly mapIndex: number | null;     // task callbacks
-  readonly conf: Readonly<Record<string, JsonValue>>;
-  readonly logicalDate: Date | null;
-  readonly dataIntervalStart: Date | null;
-  readonly dataIntervalEnd: Date | null;
+  readonly ti: TaskInstance | null;     // task callbacks: ADR-0018's ti, whose dagRun can be null
+  readonly dagRun: DagRun | null;       // Dag and deadline callbacks
   readonly error: string | null;        // failure and retry callbacks
   readonly reason: string | null;       // Dag callbacks
   readonly deadline: { id: string; deadlineTime: Date } | null;   // deadline callbacks
@@ -119,10 +114,11 @@ import { asyncCallbackRef, callbackRef, deadlineReferenceRef } from "@apache-air
 
 async function notifyTeam(ctx: CallbackContext) {
   const channel = await getClient().getVariable("ops_channel");
-  console.log(`${ctx.dagId} ${ctx.runId} succeeded, notifying ${channel}`);
+  console.log(`${ctx.dagRun?.dagId} ${ctx.dagRun?.runId} succeeded, notifying ${channel}`);
 }
-const page = (ctx: CallbackContext) => console.error(`${ctx.dagId} failed: ${ctx.error}`);
-const escalate = (ctx: CallbackContext) => console.error(`${ctx.dagId} missed ${ctx.deadline?.deadlineTime}`);
+const page = (ctx: CallbackContext) => console.error(`${ctx.dagRun?.dagId} failed: ${ctx.reason}`);
+const pageTask = (ctx: CallbackContext) => console.error(`${ctx.ti?.taskId} failed: ${ctx.error}`);
+const escalate = (ctx: CallbackContext) => console.error(`${ctx.dagRun?.dagId} missed ${ctx.deadline?.deadlineTime}`);
 
 const dag = new Dag("daily_report", {
   queue: "typescript",
@@ -142,13 +138,13 @@ const dag = new Dag("daily_report", {
 });
 
 dag.task(async function load() { /* ... */ }, {
-  onExecuteCallback: (ctx) => console.log(`starting try ${ctx.tryNumber}`),
-  onSuccessCallback: notifyTeam,
-  onFailureCallback: [page, callbackRef("my_plugin.alerts.notify", { channel: "#oncall" })],
-  onRetryCallback: page,
-  onSkippedCallback: (ctx) => console.log(`${ctx.taskId} skipped`),
-  email: ["oncall@example.com"],
-  emailOnRetry: false,
+  onExecuteCallback: (ctx) => console.log(`starting try ${ctx.ti?.tryNumber}`),
+  onFailureCallback: [
+    pageTask,
+    callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", { to: "oncall@example.com" }),
+  ],
+  onRetryCallback: pageTask,
+  onSkippedCallback: (ctx) => console.log(`${ctx.ti?.taskId} skipped`),
 });
 ```
 
@@ -156,14 +152,15 @@ dag.task(async function load() { /* ... */ }, {
 
 - The serializer writes `has_on_*_callback` from these fields and the deadline alerts into
   `deadline`, which it writes as `null` today.
-- `DAG_SPEC_KEYS` and `TASK_SPEC_KEYS` gain the new fields, and `package.json` exports the
+- `DAG_SPEC_KEYS` and `TASK_SPEC_KEYS` gain the new fields, and `TASK_SPEC_KEYS` loses
+  `emailOnFailure` and `emailOnRetry` with the generated fields. `package.json` exports the
   `./deadlines` subpath beside ADR-0019's `./python`.
 - `deepFreeze` removes each object from its seen set on the way back up, so it detects only a
   cycle and one ref can appear more than once in a spec. Today it throws "refers back to itself"
   for a repeated plain object.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted` or `RunStubTaskStartHooks` as its first message, then `RunPythonCallback`,
-  `RunStubTaskEndHooks`, `SendFailureEmail` and `SendRetryEmail` as needed. `TaskState` and
+  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
+  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
   `RetryTask` carry the failure message in their new `error`.
 - `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
   `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
