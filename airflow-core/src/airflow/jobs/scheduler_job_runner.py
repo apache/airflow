@@ -2250,7 +2250,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 available_ids.append(ti_id)
             else:
                 key = TaskInstanceUuid(ti_id)
-                executor.event_buffer.setdefault(key, event_buffer.pop(key))
+                executor._requeue_task_event(
+                    key=key, event=event_buffer.pop(key), failure_info=failure_info_by_key.pop(key, None)
+                )
                 num_requeued += 1
         asset_loader, alias_loader = _eager_load_dag_run_for_validation()
         query = (
@@ -2491,7 +2493,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             for key in unprocessed_keys:
                 if key.id in live_ids:
-                    executor.event_buffer.setdefault(key, event_buffer.pop(key))
+                    executor._requeue_task_event(
+                        key=key, event=event_buffer.pop(key), failure_info=failure_info_by_key.pop(key, None)
+                    )
                     num_requeued += 1
                 else:
                     cls.logger().warning(

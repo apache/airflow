@@ -976,6 +976,44 @@ class TestSchedulerJob:
         runner._process_executor_events(executor=executor, session=session)
         assert not executor.event_buffer
 
+    @pytest.mark.parametrize("lock_run", [False, True], ids=["task", "regional-run"])
+    @pytest.mark.parametrize("legacy", [False, True], ids=["uuid", "legacy"])
+    def test_deferred_executor_failure_retains_cause(
+        self, dag_maker: DagMaker, session: Session, lock_run: bool, legacy: bool
+    ) -> None:
+        if session.get_bind().dialect.name == "sqlite":
+            pytest.skip("SQLite has no row locks")
+        with dag_maker(serialized=True, session=session):
+            EmptyOperator(task_id="task", retries=0)
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task_id="task", session=session)
+        assert ti is not None
+        ti.state = TaskInstanceState.QUEUED
+        if lock_run:
+            ti.region_index = 0
+        session.commit()
+
+        key = TaskInstanceUuid(ti.id)
+        executor = MockExecutor(do_update=False)
+        runner = SchedulerJobRunner(job=Job(), executors=[executor])
+        executor._register_task(ti=ti)
+        executor.fail(
+            key=ti.key if legacy else key,
+            info="rejected",
+            failure_kind=TaskFailureKind.INFRA,
+            reason="QueueRejected",
+        )
+        with create_session(scoped=False) as locker:
+            if lock_run:
+                locker.scalar(select(DagRun.id).where(DagRun.id == dr.id).with_for_update())
+            else:
+                locker.scalar(select(TaskInstance.id).where(TaskInstance.id == ti.id).with_for_update())
+            with create_session(scoped=False) as other:
+                runner._process_executor_events(executor=executor, session=other)
+
+        assert executor.event_buffer[key] == (TaskInstanceState.FAILED, "rejected")
+        assert executor.get_task_failure_info(key) == (TaskFailureKind.INFRA, "QueueRejected")
+
     @pytest.mark.parametrize(
         ("region_index", "requeued"),
         [pytest.param(-1, False, id="unmapped"), pytest.param(0, True, id="regional")],

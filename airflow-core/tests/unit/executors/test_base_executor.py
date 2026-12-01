@@ -1031,6 +1031,19 @@ def test_legacy_failure_discards_previous_failure_info() -> None:
     assert executor.get_task_failure_info(key) is None
 
 
+def test_requeue_keeps_newer_event_and_its_cause() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceUuid(uuid4())
+    executor.fail(key=key, info="new event", reason="WorkerLost")
+    executor._requeue_task_event(
+        key=key,
+        event=(TaskInstanceState.FAILED, "old event"),
+        failure_info=(TaskFailureKind.INFRA, "Rejected"),
+    )
+    assert executor.event_buffer[key] == (TaskInstanceState.FAILED, "new event")
+    assert executor.get_task_failure_info(key) == (None, "WorkerLost")
+
+
 def test_state_success():
     executor = BaseExecutor()
     key = TaskInstanceUuid(uuid4())

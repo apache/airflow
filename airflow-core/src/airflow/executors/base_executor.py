@@ -847,6 +847,18 @@ class BaseExecutor(LoggingMixin):
         """Return and clear the failure cause reported for ``key``."""
         return self._task_failure_info.pop(key, None)
 
+    def _requeue_task_event(
+        self,
+        key: TaskInstanceUuid,
+        event: EventBufferValueType,
+        failure_info: tuple[TaskFailureKind | None, str | None] | None,
+    ) -> None:
+        """Return a deferred event and its cause unless a newer event has arrived."""
+        if key not in self.event_buffer:
+            self.event_buffer[key] = event
+            if failure_info is not None:
+                self._task_failure_info[key] = failure_info
+
     def _drain_events_with_task_ids(
         self, dag_ids=None
     ) -> tuple[dict[WorkloadKey, EventBufferValueType], dict[TaskInstanceUuid, TaskInstanceKey]]:
