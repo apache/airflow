@@ -66,9 +66,16 @@ describe("createErrorToaster", () => {
       name: "validation entries",
     },
     {
-      detail: { reason: "already running" },
-      expected: "reason: already running",
-      name: "a mapping",
+      detail: {
+        message: "Serious error when handling your request. Check logs for more details - look for ID abc123",
+        orig_error: "hidden",
+        reason: "Unique constraint violation",
+        statement: "hidden",
+      },
+      expected:
+        "message: Serious error when handling your request. Check logs for more details - look for ID abc123, " +
+        "orig_error: hidden, reason: Unique constraint violation, statement: hidden",
+      name: "a database error mapping",
     },
   ])("shows the API detail given as $name instead of the bare status text", ({ detail, expected }) => {
     const createToast = showToast({ body: { detail }, message: "Conflict", status: 409 });

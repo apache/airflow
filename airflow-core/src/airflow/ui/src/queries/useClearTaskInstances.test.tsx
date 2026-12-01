@@ -85,9 +85,12 @@ it("invalidates the Dag named in each request when one clear spans several Dags"
   expect(queryClient.getQueryState(firstDagRun)?.isInvalidated).toBe(false);
 });
 
-it("shows why the API refused to clear instead of the bare status text", async () => {
+it.each([
+  "Cannot clear running task instances",
+  "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state.",
+])("shows why the API refused to clear instead of the bare status text: %s", async (detail) => {
   vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockRejectedValue({
-    body: { detail: "Cannot clear running task instances" },
+    body: { detail },
     message: "Conflict",
     status: 409,
   });
@@ -99,8 +102,6 @@ it("shows why the API refused to clear instead of the bare status text", async (
   act(() => result.current.mutate({ dagId: "dag", requestBody: { dag_run_id: "run" } }));
 
   await waitFor(() =>
-    expect(createToast).toHaveBeenCalledWith(
-      expect.objectContaining({ description: "Cannot clear running task instances", type: "error" }),
-    ),
+    expect(createToast).toHaveBeenCalledWith(expect.objectContaining({ description: detail, type: "error" })),
   );
 });
