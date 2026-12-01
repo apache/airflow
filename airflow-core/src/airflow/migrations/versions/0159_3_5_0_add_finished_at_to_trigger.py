@@ -7,6 +7,8 @@
 # "License"); you may not use this file except in compliance
 # with the License.  You may obtain a copy of the License at
 #
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -18,7 +20,7 @@
 Add finished_at to trigger.
 
 Revision ID: 3f9a1c2b7d4e
-Revises: d8c6f3a129b0
+Revises: feb8b1e719ee
 Create Date: 2026-11-14 00:00:00.000000
 
 """
