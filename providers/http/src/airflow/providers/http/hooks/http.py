@@ -150,7 +150,8 @@ def _process_extra_options_from_connection(
 
 def _redirect_leaves_origin(old_url: str, new_url: str) -> bool:
     # Same origin rule as HttpHook / requests, so the two cannot drift.
-    return Session().should_strip_auth(old_url, new_url)
+    with Session() as session:
+        return session.should_strip_auth(old_url, new_url)
 
 
 def _build_connection_header_middleware(names: set[str]) -> ClientMiddlewareType:
@@ -742,12 +743,14 @@ class AsyncHttpSession(LoggingMixin):
         if connection_header_names is None:
             connection_header_names = set(self.config.connection_headers)
         if connection_header_names:
-            # Per-request middlewares= replaces session middleware; compose both.
-            session_middlewares = self._session._middlewares if self._session is not None else ()
+            # A per-request middlewares= replaces the session's, middlewares=() included; keep that.
+            if "middlewares" in extra_options:
+                other_middlewares = tuple(extra_options["middlewares"] or ())
+            else:
+                other_middlewares = self._session._middlewares if self._session is not None else ()
             extra_options["middlewares"] = (
                 _build_connection_header_middleware(connection_header_names),
-                *session_middlewares,
-                *(extra_options.get("middlewares") or ()),
+                *other_middlewares,
             )
         return await self._request(
             url,

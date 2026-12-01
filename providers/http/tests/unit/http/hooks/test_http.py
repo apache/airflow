@@ -1288,8 +1288,18 @@ class TestHttpAsyncHook:
         assert callable(middlewares[0])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("request_middlewares", "expected_after_ours"),
+        [
+            pytest.param(None, ("session",), id="session-middlewares-kept"),
+            pytest.param(("extra",), ("extra",), id="per-request-replaces-session"),
+            pytest.param((), (), id="empty-per-request-disables-session"),
+        ],
+    )
     @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
-    async def test_async_extra_headers_compose_middlewares(self, mocked_get, create_connection_without_db):
+    async def test_async_extra_headers_compose_middlewares(
+        self, mocked_get, create_connection_without_db, request_middlewares, expected_after_ours
+    ):
         create_connection_without_db(
             Connection(
                 conn_id="http_redirect_conn",
@@ -1310,14 +1320,19 @@ class TestHttpAsyncHook:
         async def extra_mw(req, handler):
             return await handler(req)
 
+        by_name = {"session": session_mw, "extra": extra_mw}
+        extra_options = (
+            {}
+            if request_middlewares is None
+            else {"middlewares": tuple(by_name[name] for name in request_middlewares)}
+        )
+
         async with aiohttp.ClientSession(middlewares=(session_mw,)) as session:
-            await hook.run(session=session, endpoint="v1", extra_options={"middlewares": (extra_mw,)})
+            await hook.run(session=session, endpoint="v1", extra_options=extra_options)
 
         middlewares = mocked_get.call_args.kwargs["middlewares"]
-        assert middlewares[0] is not session_mw
-        assert middlewares[0] is not extra_mw
-        assert middlewares[1] is session_mw
-        assert middlewares[2] is extra_mw
+        assert middlewares[0] not in (session_mw, extra_mw)
+        assert middlewares[1:] == tuple(by_name[name] for name in expected_after_ours)
 
     @pytest.mark.asyncio
     @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
