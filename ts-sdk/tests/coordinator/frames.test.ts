@@ -48,15 +48,17 @@ describe("frames", () => {
   });
 
   it.each([
-    ["a Date", { fetchedAt: new Date(0) }],
-    ["a Buffer", [Buffer.from("abc")]],
-    ["a Map", new Map([["a", 1]])],
-    ["a Set", new Set([1])],
-    ["a Point", new Point()],
-  ])("rejects a request holding %s", (description, value) => {
+    ["a Date", "value.fetchedAt", { fetchedAt: new Date(0) }],
+    ["a Buffer", "value[0]", [Buffer.from("abc")]],
+    ["a Map", "value", new Map([["a", 1]])],
+    ["a Set", "value", new Set([1])],
+    ["a Point", "value", new Point()],
+  ])("rejects a request holding %s at %s", (description, path, value) => {
     const encode = () => encodeRequest(0, { type: "SetXCom", key: "k", value });
     expect(encode).toThrow(TypeError);
-    expect(encode).toThrow(`SetXCom request holds ${description}, which JSON cannot carry`);
+    expect(encode).toThrow(
+      `SetXCom request holds ${description} at ${path}, which JSON cannot carry`,
+    );
   });
 
   it("round-trips a response frame with error", () => {

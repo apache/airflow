@@ -28,19 +28,24 @@ import { isPlainRecord } from "./dag.js";
  * A value JSON cannot carry, such as a `Date` or a `Map`, is rejected with a `TypeError`
  * rather than reaching the other side as something else.
  */
-export function toPlainJson(value: unknown, label: string): JsonValue {
+export function toPlainJson(value: unknown, label: string, path = ""): JsonValue {
   if (value === null || value === undefined) return null;
   if (typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) return value.map((item) => toPlainJson(item, label));
+  if (Array.isArray(value)) {
+    return value.map((item, index) => toPlainJson(item, label, `${path}[${index}]`));
+  }
   if (isPlainRecord(value)) {
     const copy: Record<string, JsonValue> = {};
-    for (const [key, item] of Object.entries(value)) copy[key] = toPlainJson(item, label);
+    for (const [key, item] of Object.entries(value)) {
+      copy[key] = toPlainJson(item, label, path ? `${path}.${key}` : key);
+    }
     return copy;
   }
+  const where = path ? ` at ${path}` : "";
   throw new TypeError(
-    `${label} holds ${describeType(value)}, which JSON cannot carry; pass a string, a finite ` +
-      "number, a boolean, null, an array or a plain object",
+    `${label} holds ${describeType(value)}${where}, which JSON cannot carry; pass a string, a ` +
+      "finite number, a boolean, null, an array or a plain object",
   );
 }
 

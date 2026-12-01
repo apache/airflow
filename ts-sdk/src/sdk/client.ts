@@ -183,9 +183,6 @@ export interface TaskStateStore {
   /**
    * Delete a key.
    *
-   * Resolves even when the key does not exist — the Execution API's delete
-   * route is idempotent and does not report a missing key as an error.
-   *
    * @throws `TypeError` when `key` is not a string.
    * @throws `RangeError` when `key` is empty.
    */
