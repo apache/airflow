@@ -116,15 +116,7 @@ const sourceFields = ["logger", "chan", "lineno", "filename", "loc"];
 
 // Fields bound once per task-instance process via bind_contextvars — identical on every log line,
 // so we strip them from per-line rendering and show them once as a preamble instead.
-export const tiContextFields = [
-  "ti_id",
-  "dag_id",
-  "task_id",
-  "run_id",
-  "try_number",
-  "map_index",
-  "dag_tags",
-];
+export const tiContextFields = ["ti_id", "dag_id", "task_id", "run_id", "try_number", "map_index"];
 
 export const renderTIContextPreamble = (
   context: Record<string, unknown>,
@@ -172,34 +164,18 @@ const extractFromStructuredDatum = (
   return Object.keys(ctx).length > 0 ? ctx : undefined;
 };
 
-export const maxContextSearchRecords = 100;
-
 export const extractTIContext = (
   data: TaskInstancesLogResponse["content"],
 ): Record<string, unknown> | undefined => {
-  const merged: Record<string, unknown> = {};
-  let firstIndex: number | undefined;
-
-  // dag_tags is bound after the TI identity fields, so look a bounded distance past the first
-  // record; with dag_tags_in_logs off, an unbounded search would scan the whole log.
-  for (const [index, datum] of data.entries()) {
-    if (firstIndex !== undefined && index - firstIndex > maxContextSearchRecords) {
-      break;
-    }
+  for (const datum of data) {
     const ctx = extractFromStructuredDatum(datum);
 
     if (ctx !== undefined) {
-      firstIndex ??= index;
-      for (const [field, value] of Object.entries(ctx)) {
-        merged[field] ??= value;
-      }
-      if (Object.keys(merged).length === tiContextFields.length) {
-        break;
-      }
+      return ctx;
     }
   }
 
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  return undefined;
 };
 
 const renderStructuredLogImpl = ({
@@ -351,7 +327,8 @@ const renderStructuredLogImpl = ({
       if (!showSource && sourceFields.includes(key)) {
         continue; // eslint-disable-line no-continue
       }
-      if (tiContextFields.includes(key)) {
+      // dag_tags is for external log routing and constant per attempt; the Dag page already shows tags.
+      if (tiContextFields.includes(key) || key === "dag_tags") {
         continue; // eslint-disable-line no-continue
       }
       const val = reStructured[key] as boolean | number | object | string | null;
