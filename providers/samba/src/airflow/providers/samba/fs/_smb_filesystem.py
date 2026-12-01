@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 from stat import S_ISDIR
 from typing import Any
 
@@ -30,8 +31,15 @@ from fsspec.implementations.smb import (
     _as_unc_path,
     _share_has_path,
 )
+from smbprotocol.exceptions import SMBOSError
+from smbprotocol.header import NtStatus
 
 from airflow.providers.samba.hooks.samba import _get_auth_protocol
+
+
+def _is_missing(error: SMBOSError) -> bool:
+    # Samba reports a missing share as ENOENT, Azure Files as STATUS_BAD_NETWORK_NAME.
+    return error.errno == errno.ENOENT or error.ntstatus == NtStatus.STATUS_BAD_NETWORK_NAME
 
 
 class _SMBFileOpener(SMBFileOpener):
@@ -89,6 +97,27 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
 
     def info(self, path, **kwargs):
         return super().info(path, **{**kwargs, **self._session_kwargs})
+
+    # fsspec answers exists, isdir and isfile with False for any error, so a wrong password or a share
+    # the user may not open would look like a missing path. Only a missing path or share is False here.
+    def _get_info_if_present(self, path, **kwargs):
+        try:
+            return self.info(path, **kwargs)
+        except SMBOSError as e:
+            if _is_missing(e):
+                return None
+            raise
+
+    def exists(self, path, **kwargs):
+        return self._get_info_if_present(path, **kwargs) is not None
+
+    def isdir(self, path):
+        info = self._get_info_if_present(path)
+        return info is not None and info["type"] == "directory"
+
+    def isfile(self, path):
+        info = self._get_info_if_present(path)
+        return info is not None and info["type"] == "file"
 
     def created(self, path):
         stats = smbclient.stat(_as_unc_path(self.host, path), port=self._port, **self._session_kwargs)

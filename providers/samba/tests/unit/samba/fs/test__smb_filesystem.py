@@ -23,6 +23,8 @@ from unittest import mock
 import pytest
 import smbclient
 from smbclient._os import SMBStatResult
+from smbprotocol.exceptions import SMBOSError
+from smbprotocol.header import NtStatus
 
 from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem, _SMBFileOpener
 
@@ -179,3 +181,43 @@ class TestAirflowSMBFileSystem:
             r"\\testhost\share\a.csv",
             r"\\testhost\share\b.csv",
         )
+
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            pytest.param(stat.S_IFREG, (True, False, True), id="file"),
+            pytest.param(stat.S_IFDIR, (True, True, False), id="folder"),
+        ],
+    )
+    def test_exists_isdir_isfile_for_an_existing_path(self, mock_smbclient, mode, expected):
+        mock_smbclient["stat"].return_value = make_stat(mode)
+        fs = make_fs()
+
+        assert (fs.exists("/share/a"), fs.isdir("/share/a"), fs.isfile("/share/a")) == expected
+
+    @pytest.mark.parametrize("method", ["exists", "isdir", "isfile"])
+    @pytest.mark.parametrize(
+        "status",
+        [
+            pytest.param(NtStatus.STATUS_OBJECT_NAME_NOT_FOUND, id="missing-path"),
+            pytest.param(NtStatus.STATUS_BAD_NETWORK_NAME, id="missing-share"),
+        ],
+    )
+    def test_missing_path_or_share_is_false(self, mock_smbclient, method, status):
+        mock_smbclient["stat"].side_effect = SMBOSError(status, r"\\testhost\share\a")
+
+        assert getattr(make_fs(), method)("/share/a") is False
+
+    @pytest.mark.parametrize("method", ["exists", "isdir", "isfile"])
+    @pytest.mark.parametrize(
+        "status",
+        [
+            pytest.param(NtStatus.STATUS_LOGON_FAILURE, id="wrong-password"),
+            pytest.param(NtStatus.STATUS_ACCESS_DENIED, id="access-denied"),
+        ],
+    )
+    def test_other_errors_are_raised(self, mock_smbclient, method, status):
+        mock_smbclient["stat"].side_effect = SMBOSError(status, r"\\testhost\share\a")
+
+        with pytest.raises(SMBOSError):
+            getattr(make_fs(), method)("/share/a")
