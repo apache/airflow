@@ -25,7 +25,7 @@ import { buildOperatorContext, runOperator } from "../../src/coordinator/operato
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import { Dag } from "../../src/sdk/dag.js";
 import type { Operator, OperatorContext, OperatorOutcome } from "../../src/sdk/operator.js";
-import type { TaskContext } from "../../src/sdk/task.js";
+import { getContext, type TaskContext } from "../../src/sdk/task.js";
 
 const SUCCEEDED = {
   type: "SucceedTask",
@@ -46,11 +46,14 @@ function makeContext(tiContext: Record<string, unknown> = {}) {
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const error = vi.fn();
   const fail = vi.fn((message: string) => ({ type: "TaskState", state: "failed", message }));
+  const ctx = { taskId: "t", signal: new AbortController().signal } as TaskContext;
+  const client = { setXCom, skipDownstreamTasks } as unknown as CoordinatorClient;
   const op = buildOperatorContext({
     details: makeDetails(tiContext),
     dag: new Dag("d"),
-    ctx: { taskId: "t", signal: new AbortController().signal } as TaskContext,
-    client: { setXCom, skipDownstreamTasks } as unknown as CoordinatorClient,
+    ctx,
+    client,
+    scope: { ctx, client },
     logs: { error } as unknown as LogChannel,
     fail: fail as unknown as OperatorContext["fail"],
   });
@@ -142,6 +145,12 @@ describe("buildOperatorContext", () => {
     expect(setXCom).toHaveBeenCalledWith({ key: "return_value", value: { ok: true } });
   });
 
+  it("runs a callable in the task's scope", () => {
+    const { op } = makeContext();
+
+    expect(op.runInScope(() => getContext().taskId)).toBe("t");
+  });
+
   it("skips tasks as SkipMixin does", async () => {
     const { op, setXCom, skipDownstreamTasks } = makeContext();
 
@@ -157,13 +166,13 @@ describe("buildOperatorContext", () => {
   it.each([
     [undefined, null],
     [30, "PT30S"],
-  ])("parks with a timeout of %s as %s", (timeoutSeconds, timeout) => {
+  ])("parks with a timeout of %s as %s", (timeout, expected) => {
     const { op } = makeContext();
 
-    expect(op.awaitInput({ timeoutSeconds })).toEqual({
+    expect(op.awaitInput({ timeout })).toEqual({
       type: "AwaitInputTask",
       state: "awaiting_input",
-      timeout,
+      timeout: expected,
       next_method: "execute_complete",
       next_kwargs: {},
     });
@@ -178,7 +187,7 @@ describe("buildOperatorContext", () => {
   it("defers to the trigger, resuming through execute_complete", () => {
     const { op } = makeContext();
 
-    expect(op.defer({ classpath: "pkg.Trigger", kwargs: { a: 1 }, timeoutSeconds: 5 })).toEqual({
+    expect(op.defer({ classpath: "pkg.Trigger", kwargs: { a: 1 }, timeout: 5 })).toEqual({
       type: "DeferTask",
       state: "deferred",
       classpath: "pkg.Trigger",

@@ -42,10 +42,19 @@ from airflow.sdk.state import AssetScope, BaseStoreBackend, TaskScope
 
 SECTION = "common.io"
 
+_WRITE_CHUNK_CHARS = 1024 * 1024
+
 
 @cache
 def _get_base_path() -> ObjectStoragePath:
-    return ObjectStoragePath(conf.get_mandatory_value(SECTION, "state_store_objectstorage_path"))
+    path = conf.get_mandatory_value(SECTION, "state_store_objectstorage_path")
+    # _is_storage_ref only recognises URLs, so a schemeless ref would be parsed as JSON on read.
+    if not urlsplit(path).scheme:
+        raise ValueError(
+            f"[{SECTION}] state_store_objectstorage_path must be a URL with a scheme, such as "
+            f"s3://conn_id@bucket/task-state or file:///path/to/task-state; got {path!r}."
+        )
+    return ObjectStoragePath(path)
 
 
 @cache
@@ -102,7 +111,10 @@ def _write_to_object_storage(path: ObjectStoragePath, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     compression = _get_compression()
     with path.open(mode="wb", compression=compression) as f:
-        f.write(value.encode("utf-8"))
+        # Encode slice by slice instead of making a full bytes copy of the string. Buffered
+        # filesystems such as s3fs copy each write into an upload buffer that they flush per block.
+        for start in range(0, len(value), _WRITE_CHUNK_CHARS):
+            f.write(value[start : start + _WRITE_CHUNK_CHARS].encode("utf-8"))
 
 
 def _read_from_object_storage(path: ObjectStoragePath) -> str | None:
@@ -114,10 +126,11 @@ def _read_from_object_storage(path: ObjectStoragePath) -> str | None:
 
 
 def _is_storage_ref(value: str) -> bool:
+    base_path = _get_base_path()
     try:
         if not urlsplit(value).scheme:
             return False
-        return ObjectStoragePath(value).is_relative_to(_get_base_path())
+        return ObjectStoragePath(value).is_relative_to(base_path)
     except Exception:
         return False
 
@@ -207,7 +220,8 @@ class StateStoreObjectStorageBackend(BaseStoreBackend):
 
     def serialize_task_state_store_to_ref(self, *, value: JsonValue, key: str, scope: TaskScope) -> str:
         serialized = json.dumps(value)
-        if len(serialized.encode()) < _get_threshold():
+        # json.dumps escapes non-ASCII characters, so the string's length is its size in bytes.
+        if len(serialized) < _get_threshold():
             return serialized
         path = _build_task_path(scope, key)
         _write_to_object_storage(path, serialized)
@@ -225,7 +239,8 @@ class StateStoreObjectStorageBackend(BaseStoreBackend):
 
     def serialize_asset_state_store_to_ref(self, *, value: JsonValue, key: str, scope: AssetScope) -> str:
         serialized = json.dumps(value)
-        if len(serialized.encode()) < _get_threshold():
+        # json.dumps escapes non-ASCII characters, so the string's length is its size in bytes.
+        if len(serialized) < _get_threshold():
             return serialized
         path = _build_asset_path(scope, key)
         _write_to_object_storage(path, serialized)
