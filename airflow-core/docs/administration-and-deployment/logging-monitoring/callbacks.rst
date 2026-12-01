@@ -117,12 +117,13 @@ The context mapping contains:
 
 * ``dag`` -- the Dag object
 * ``reason`` -- always ``"skipped_intervals"``
-* ``skipped_range`` -- a :class:`~airflow.timetables.base.DataInterval` from the
-  previous automated run's ``data_interval_end`` to the new run's ``data_interval_start``
+* ``skipped_range`` -- a :class:`~airflow.timetables.base.DataInterval` that starts at the
+  logical date of the first skipped run and ends just before the logical date of the new run
 
 To enumerate every skipped interval, call
 :meth:`~airflow.serialization.definitions.dag.SerializedDAG.iter_dagrun_infos_between`
-on ``context["dag"]`` with ``skipped_range.start`` and ``skipped_range.end``.
+on ``context["dag"]`` with ``skipped_range.start`` and ``skipped_range.end``. It yields exactly
+the skipped runs; the previous and new runs are not included.
 
 Example:
 

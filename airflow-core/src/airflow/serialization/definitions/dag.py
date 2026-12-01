@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import functools
 import itertools
 import operator
@@ -67,7 +68,6 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
-    import datetime
     from collections.abc import Collection, Iterable, Sequence
     from typing import Any, Literal
     from uuid import UUID
@@ -585,6 +585,11 @@ class SerializedDAG:
         Returns ``None`` when there is no schedulable gap (including consecutive
         zero-width trigger-timetable runs, where wall-clock endpoints differ
         but the expected next logical date matches the new run).
+
+        The returned ``skipped_range`` starts at the first skipped run's logical
+        date and ends just before *new_info*'s logical date, so passing its
+        bounds to :meth:`iter_dagrun_infos_between` yields exactly the skipped
+        runs.
         """
         if prev_info.data_interval is None or new_info.data_interval is None:
             return None
@@ -602,12 +607,11 @@ class SerializedDAG:
         if expected.logical_date >= new_info.logical_date:
             return None
 
-        from airflow._shared.timezones import timezone
-
+        # iter_dagrun_infos_between includes both bounds, so the end must stop short of the new run.
         return SkippedIntervalsSummary(
             skipped_range=DataInterval(
-                start=timezone.coerce_datetime(prev_interval_end),
-                end=timezone.coerce_datetime(new_interval_start),
+                start=coerce_datetime(expected.logical_date),
+                end=coerce_datetime(new_info.logical_date) - datetime.timedelta(microseconds=1),
             ),
         )
 
