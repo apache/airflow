@@ -1959,6 +1959,83 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         return reset_ids
 
+    def _handle_expired_deadlines(self, *, session: Session) -> None:
+        """
+        Handle the expired deadlines that have not been handled yet.
+
+        Each deadline is loaded and handled in its own savepoint. If that fails, for example because the
+        deadline's callback cannot be loaded, the deadline is marked as missed and its callback as failed,
+        and the other deadlines are still handled. Letting the error escape would abort the scheduler loop,
+        and every restarted scheduler would pick up the same deadline and fail again.
+        """
+        # Lock expired, unhandled deadlines with FOR UPDATE SKIP LOCKED so concurrent HA scheduler
+        # replicas don't both process the same row and create duplicate callbacks. Only the ids are
+        # selected here, so that a deadline whose callback cannot be loaded fails in its own savepoint.
+        deadline_ids = session.scalars(
+            with_row_locks(
+                select(Deadline.id)
+                .where(Deadline.deadline_time < datetime.now(timezone.utc))
+                .where(~Deadline.missed),
+                of=Deadline,
+                session=session,
+                skip_locked=True,
+                key_share=False,
+            )
+        ).all()
+        for deadline_id in deadline_ids:
+            try:
+                with session.begin_nested():
+                    deadline = session.scalars(
+                        select(Deadline)
+                        .where(Deadline.id == deadline_id)
+                        .options(selectinload(Deadline.callback), selectinload(Deadline.dagrun))
+                    ).one()
+                    deadline.handle_miss(session)
+            except Exception as e:
+                dag_id, run_id = self._fail_expired_deadline(deadline_id, type(e).__name__, session=session)
+                self.log.exception(
+                    "Failed to handle expired deadline %s for Dag %s, run %s. Marked the deadline as missed "
+                    "and its callback as failed",
+                    deadline_id,
+                    dag_id,
+                    run_id,
+                )
+
+    @staticmethod
+    def _fail_expired_deadline(
+        deadline_id: UUID, reason: str, *, session: Session
+    ) -> tuple[str | None, str | None]:
+        """
+        Mark a deadline as missed and fail its callback, without loading the callback.
+
+        Plain UPDATEs are used because loading the callback's data may be what failed. The callback's
+        output only gets the exception type; the full error goes to the scheduler log.
+
+        :return: The Dag id and run id of the deadline's Dag run, for logging.
+        """
+        callback_id, dag_id, run_id = session.execute(
+            select(Deadline.callback_id, DagRun.dag_id, DagRun.run_id)
+            .outerjoin(DagRun, DagRun.id == Deadline.dagrun_id)
+            .where(Deadline.id == deadline_id)
+        ).one()
+        session.execute(
+            update(Deadline)
+            .where(Deadline.id == deadline_id)
+            .values(missed=True)
+            .execution_options(synchronize_session=False)
+        )
+        session.execute(
+            update(Callback)
+            .where(Callback.id == callback_id)
+            .values(
+                state=CallbackState.FAILED,
+                output=f"Not queued: handling the expired deadline raised {reason}",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        stats.incr("deadline_alerts.deadline_handling_failed", tags=prune_dict({"dag_id": dag_id}))
+        return dag_id, run_id
+
     def _enqueue_executor_callbacks(self, session: Session) -> None:
         """
         Enqueue ExecutorCallback workloads to executors.
@@ -2789,25 +2866,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         self.log.exception("Something went wrong when trying to save task event logs.")
 
                 with create_session() as session:
-                    # Lock expired, unhandled deadlines with FOR UPDATE SKIP LOCKED so
-                    # concurrent HA scheduler replicas don't both process the same row
-                    # and create duplicate callbacks.
-                    deadline_query = (
-                        select(Deadline)
-                        .where(Deadline.deadline_time < datetime.now(timezone.utc))
-                        .where(~Deadline.missed)
-                        .options(selectinload(Deadline.callback), selectinload(Deadline.dagrun))
-                    )
-                    for deadline in session.scalars(
-                        with_row_locks(
-                            deadline_query,
-                            of=Deadline,
-                            session=session,
-                            skip_locked=True,
-                            key_share=False,
-                        )
-                    ):
-                        deadline.handle_miss(session)
+                    self._handle_expired_deadlines(session=session)
 
                     # Route ExecutorCallback workloads to executors (similar to task routing)
                     self._enqueue_executor_callbacks(session)
