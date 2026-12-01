@@ -1497,7 +1497,8 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
     for url in (given_url, target_url):
         # A browser skips every slash after "http:" or "https:", so "http:///other" names "other",
         # while urllib reads no authority and urljoin resolves it onto the base.
-        if url.startswith("//") or (urlparse(url).scheme and not urlparse(url).netloc):
+        parsed_url = urlparse(url)
+        if url.startswith("//") or (parsed_url.scheme and not parsed_url.netloc):
             return False
     given_netloc = urlparse(given_url).netloc
     for base_url, parsed_base in parsed_bases:
