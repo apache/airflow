@@ -129,7 +129,7 @@ def publish_skills_xcom(
             for entry in ti.xcom_pull(key=SKILLS_XCOM_KEY, task_ids=ti.task_id, map_indexes=ti.map_index)
             or []
         }
-        skills = {}
+        skills: dict[str, dict[str, Any]] = {}
         for offered in list_offered():
             calls_by_run = dict(stored.get(offered.name, {}).get("calls_by_run", {}))
             # A run that made no call to the skill is left out, so the XCom grows with calls,
