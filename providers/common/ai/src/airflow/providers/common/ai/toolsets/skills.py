@@ -31,21 +31,14 @@ removed when the toolset context exits.
 from __future__ import annotations
 
 import dataclasses
-import logging
-import os
 import warnings
-from collections import Counter, defaultdict
 from importlib import metadata
-from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-
-from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.skills import SkillSource, _materialize_skills, _SkillsLocation
-from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
+from airflow.providers.common.ai.utils.skills_xcom import OfferedSkill, publish_skills_xcom
 from airflow.providers.common.ai.utils.toolset_base import validate_max_retries
-from airflow.providers.common.compat.sdk import get_current_context
 
 # pydantic-ai-skills 2.0 removed SkillsToolset, leaving only SkillsCapability, so the
 # ``skills`` extra caps it below 2.
@@ -60,60 +53,22 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from pydantic_ai._run_context import RunContext
-    from pydantic_ai.messages import InstructionPart, ModelMessage
+    from pydantic_ai.messages import InstructionPart, ModelMessage, ToolCallPart
     from pydantic_ai.toolsets.abstract import ToolsetTool
-
-log = logging.getLogger(__name__)
 
 # The pydantic-ai-skills tools that act on one skill, named by their ``skill_name`` argument.
 _PER_SKILL_TOOLS = frozenset({"load_skill", "read_skill_resource", "run_skill_script"})
 
 
-def _describe_skill_source(skill_uri: str, locations: list[_SkillsLocation]) -> dict[str, Any]:
-    """Name where a discovered skill came from: its local path, or its repository, path and commit."""
-    skill_dir = os.path.realpath(skill_uri)
-    # Nested sources can both contain the skill; the deepest one is where it came from.
-    owner, owner_root = None, ""
-    for location in locations:
-        root = os.path.realpath(location.directory)
-        if os.path.commonpath([skill_dir, root]) == root and len(root) > len(owner_root):
-            owner, owner_root = location, root
-    if owner is None or owner.git is None:
-        return {"path": skill_dir}
-    return {
-        # GitSkills rejects a repo_url carrying credentials, so it is safe to publish.
-        "repo_url": owner.git.repo_url,
-        "path": PurePosixPath(owner.git.path, Path(skill_dir).relative_to(owner_root).as_posix()).as_posix(),
-        "branch": owner.git.branch,
-        "commit": owner.commit,
-    }
-
-
-def _count_skill_calls(messages: Sequence[ModelMessage], run_id: str) -> defaultdict[str, Counter[str]]:
-    """Count, per skill, the calls to each per-skill tool that succeeded in the agent run ``run_id``."""
-    calls: dict[str, ToolCallPart] = {}
-    counts: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    for message in messages:
-        for part in message.parts:
-            # A call approved after a pause was made in the paused run, so calls are matched across
-            # the whole transcript while only this run's returns are counted.
-            if isinstance(part, ToolCallPart):
-                calls[part.tool_call_id] = part
-            elif (
-                isinstance(part, ToolReturnPart)
-                and message.run_id == run_id
-                # A denied, failed or interrupted call never ran the skill tool to completion.
-                and part.outcome == "success"
-                and (call := calls.get(part.tool_call_id))
-            ):
-                # Two skills toolsets on one agent need ``prefixed()`` to keep their tool names apart.
-                tool = next(
-                    (t for t in _PER_SKILL_TOOLS if call.tool_name == t or call.tool_name.endswith(f"_{t}")),
-                    None,
-                )
-                if tool is not None and isinstance(skill_name := call.args_as_dict().get("skill_name"), str):
-                    counts[skill_name][tool] += 1
-    return counts
+def _attribute_pydantic_ai_skills_call(call: ToolCallPart) -> tuple[str, str] | None:
+    # Two skills toolsets on one agent need ``prefixed()`` to keep their tool names apart.
+    tool = next(
+        (t for t in _PER_SKILL_TOOLS if call.tool_name == t or call.tool_name.endswith(f"_{t}")),
+        None,
+    )
+    if tool is not None and isinstance(skill_name := call.args_as_dict().get("skill_name"), str):
+        return skill_name, tool
+    return None
 
 
 class AgentSkillsToolset(AbstractToolset):
@@ -126,7 +81,9 @@ class AgentSkillsToolset(AbstractToolset):
         See :ref:`howto/stability`.
 
     .. deprecated::
-        Use :class:`~airflow.providers.common.ai.skills.AirflowSkills` with
+        ``AgentSkillsToolset`` wraps ``SkillsToolset``, which ``pydantic-ai-skills`` 2.0 removed, so it
+        needs ``pydantic-ai-skills`` below 2. Use
+        :class:`~airflow.providers.common.ai.skills.AirflowSkills` with
         ``AgentOperator(capabilities=[...])`` instead. This toolset will be removed in a future
         release, and the ``pydantic-ai-skills`` package it needs will then leave the ``skills`` extra.
 
@@ -163,8 +120,10 @@ class AgentSkillsToolset(AbstractToolset):
         max_retries: int | None = None,
     ) -> None:
         warnings.warn(
-            "AgentSkillsToolset is deprecated and will be removed in a future release. Use "
-            "airflow.providers.common.ai.skills.AirflowSkills with AgentOperator(capabilities=[...]) instead.",
+            "AgentSkillsToolset is deprecated because it wraps SkillsToolset, which pydantic-ai-skills 2.0 "
+            "removed, so it only works with pydantic-ai-skills below 2 and will be removed in a future "
+            "release. Use airflow.providers.common.ai.skills.AirflowSkills with "
+            "AgentOperator(capabilities=[...]) instead.",
             category=AirflowProviderDeprecationWarning,
             stacklevel=2,
         )
@@ -253,46 +212,15 @@ class AgentSkillsToolset(AbstractToolset):
 
     def _push_skills_xcom(self) -> None:
         """Publish the skills offered to the agent and the skill tools it called, for the AI Model tab."""
-        try:
-            context = get_current_context()
-        except RuntimeError:
-            # Used outside an Airflow task: there is no task instance to publish on.
-            return
-        run_id = self._run_id
-        if run_id is None or not context["ti"].task.do_xcom_push:
-            return
-        # Telemetry only: a failure here must not fail the run or skip the clean-up after it.
-        try:
-            # Only this run's calls: history seeded from another task holds that task's calls.
-            counts = _count_skill_calls(self._messages, run_id)
-            # An earlier run of this try (before an approval pause or a review regeneration), or
-            # another skills toolset on this run's agent, may have published already. Calls are kept
-            # per run: another toolset of this run counts the same calls and replaces them, while an
-            # earlier run's stay. XComs from an earlier try are cleared before this one starts.
-            ti = context["ti"]
-            stored = {
-                entry["name"]: entry
-                for entry in ti.xcom_pull(key=SKILLS_XCOM_KEY, task_ids=ti.task_id, map_indexes=ti.map_index)
-                or []
-            }
-            skills = {}
-            for name, skill in self._inner.skills.items():
-                calls_by_run = dict(stored.get(name, {}).get("calls_by_run", {}))
-                # A run that made no call to the skill is left out, so the XCom grows with calls,
-                # not with every resume of a paused run.
-                if calls := counts.get(name):
-                    calls_by_run[run_id] = dict(calls)
-                skills[name] = {
-                    "name": name,
-                    "description": skill.description,
-                    "source": _describe_skill_source(skill.uri, self._locations),
-                    "calls": dict(sum((Counter(calls) for calls in calls_by_run.values()), Counter())),
-                    "calls_by_run": calls_by_run,
-                }
-            merged = stored | skills
-            ti.xcom_push(key=SKILLS_XCOM_KEY, value=[merged[name] for name in sorted(merged)])
-        except Exception:
-            log.warning("Failed to push the skills XCom", exc_info=True)
+        publish_skills_xcom(
+            run_id=self._run_id,
+            messages=self._messages,
+            attribute=_attribute_pydantic_ai_skills_call,
+            list_offered=lambda: (
+                OfferedSkill(name, skill.description, skill.uri) for name, skill in self._inner.skills.items()
+            ),
+            locations=self._locations,
+        )
 
     def _require_inner(self) -> Any:
         if self._inner is None:

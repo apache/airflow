@@ -61,10 +61,13 @@ from pydantic_ai.tools import AgentDepsT
 
 from airflow.providers.common.ai.exceptions import SkillsConfigurationError
 from airflow.providers.common.ai.utils.skill_files import TOOLSET_ID, build_skill_files_toolset
+from airflow.providers.common.ai.utils.skills_xcom import OfferedSkill, publish_skills_xcom
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from pydantic_ai.capabilities import WrapRunHandler
+    from pydantic_ai.messages import ModelMessage, ToolCallPart
+    from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.run import AgentRunResult
     from pydantic_ai.toolsets import AbstractToolset
     from pydantic_ai.workspaces import LocalWorkspaceBackend
@@ -126,6 +129,22 @@ class _SkillsLocation:
     directory: str
     git: GitSkills | None = None
     commit: str | None = None
+
+
+@dataclass(frozen=True)
+class _PublishedSkills:
+    """What a run of ``AirflowSkills`` publishes to the skills XCom when it ends."""
+
+    run_id: str | None
+    locations: tuple[_SkillsLocation, ...]
+    skills: tuple[OfferedSkill, ...]
+
+
+@dataclass
+class _RunMessages:
+    """The message list of one run, as of the last model request."""
+
+    messages: Sequence[ModelMessage] = ()
 
 
 def _clone_git(source: GitSkills) -> tuple[str, str, str | None]:
@@ -287,6 +306,20 @@ def _discard_run(
     cleanup()
 
 
+def _attribute_airflow_skills_call(call: ToolCallPart) -> tuple[str, str] | None:
+    # Exact names, not suffixes: AirflowSkills cannot be ``prefixed()``, and a suffix match would count
+    # the tools of a prefixed AgentSkillsToolset on the same agent.
+    args = call.args_as_dict()
+    if call.tool_name == "load_capability" and isinstance(skill_name := args.get("id"), str):
+        # Counted under ``load_skill`` because the AI Model tab shows a skill as loaded by ``calls.load_skill``.
+        return skill_name, "load_skill"
+    if call.tool_name in {"read_skill_resource", "run_skill_script"} and isinstance(
+        skill_name := args.get("skill_name"), str
+    ):
+        return skill_name, call.tool_name
+    return None
+
+
 class AirflowSkills(AbstractCapability[AgentDepsT]):
     """
     Offer `Agent Skills <https://agentskills.io>`__ from local directories and Git repositories to an agent.
@@ -307,6 +340,9 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
 
     One instance can serve several runs at once if their run ids differ. Two runs with the same run id
     overwrite each other's skill directories.
+
+    Inside an Airflow task, each agent run ends by publishing the skills it offered, and the skill tools
+    the agent called for each, to the skills XCom; see :ref:`agent-skills-observability`.
 
     :param sources: Skill library directories and :class:`GitSkills` descriptors. Each directory
         holds one sub-directory per skill. When two sources hold a skill of the same name, the one
@@ -374,6 +410,9 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         )
         self._script_env_names = env_names if scripts is not None else []
         self._finalizer: weakref.finalize | None = None
+        # Set on the copy that serves a run, which is what ``wrap_run`` publishes from.
+        self._published_skills: _PublishedSkills | None = None
+        self._run_messages: _RunMessages | None = None
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -419,6 +458,9 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
                 )
             catalog = await skills.load()
             skill_dirs = {skill.name: Path(skill.directory) for skill in catalog.skills}
+            offered_skills = tuple(
+                OfferedSkill(skill.name, skill.description, skill.directory) for skill in catalog.skills
+            )
             offered = await skills.for_run(ctx)
         except (ValueError, TypeError) as error:
             cleanup()
@@ -430,14 +472,43 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         if missing:
             log.warning("inherit_env names variables the worker has not set: %s", ", ".join(missing))
         run = copy.copy(self)
+        run._published_skills = _PublishedSkills(ctx.run_id, tuple(locations), offered_skills)
+        run._run_messages = _RunMessages()
         self._runs[run_id] = skill_dirs
         run._finalizer = weakref.finalize(run, _discard_run, self._runs, run_id, skill_dirs, cleanup)
         return CombinedCapability([run, offered])
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentDepsT], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        # The ctx of ``wrap_run`` holds only an empty snapshot, so keep the live list from every model
+        # request. A history processor can replace the list, which is why each request overwrites it.
+        if self._run_messages is not None:
+            self._run_messages.messages = ctx.messages
+        return request_context
 
     async def wrap_run(self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
         if self._finalizer is None:
             return await handler()
         try:
-            return await handler()
+            try:
+                result = await handler()
+            except Exception:
+                self._publish_skills_xcom()
+                raise
+            self._publish_skills_xcom()
+            return result
         finally:
             self._finalizer()
+
+    def _publish_skills_xcom(self) -> None:
+        published = self._published_skills
+        if published is None or self._run_messages is None:
+            return
+        publish_skills_xcom(
+            run_id=published.run_id,
+            messages=self._run_messages.messages,
+            attribute=_attribute_airflow_skills_call,
+            list_offered=lambda: published.skills,
+            locations=published.locations,
+        )
