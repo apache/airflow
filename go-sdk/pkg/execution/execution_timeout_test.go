@@ -277,9 +277,34 @@ func newEnabledTimeout(
 		NewCoordinatorComm(&responses, io.Discard, discardLogger()),
 		testTIID,
 	)
-	ctx, timeout, err := resolveExecutionTimeout(stop, seconds, discardLogger(), client)
+	ctx, cancel := context.WithCancelCause(stop)
+	t.Cleanup(func() { cancel(nil) })
+	timeout, err := resolveExecutionTimeout(stop, ctx, cancel, seconds, discardLogger(), client)
 	require.NoError(t, err)
 	return ctx, timeout
+}
+
+// TestRunTaskCancelsTheTaskContextWhenItReturns pins that the context the timeout derives for the
+// task is cancelled once RunTask returns, even when the task finishes in time.
+func TestRunTaskCancelsTheTaskContextWhenItReturns(t *testing.T) {
+	var taskCtx context.Context
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("task", func(ctx contexttest.Context) error {
+			taskCtx = ctx
+			return nil
+		})
+	})
+	details := newStartupDetails("task")
+	details.TIContext.ExecutionTimeout = 30
+	var responses bytes.Buffer
+	require.NoError(t, writeFrame(&responses, encodeResponseFrame(t, 0, map[string]any{}, nil)))
+	comm := NewCoordinatorComm(&responses, io.Discard, discardLogger())
+
+	result := RunTask(context.Background(), b, details, comm, discardLogger())
+
+	assertSucceedTask(t, result)
+	require.NotNil(t, taskCtx)
+	assert.ErrorIs(t, taskCtx.Err(), context.Canceled)
 }
 
 // TestEnabledExecutionTimeoutReportsAtTheSupervisorStop pins that the runtime waits for a task that
