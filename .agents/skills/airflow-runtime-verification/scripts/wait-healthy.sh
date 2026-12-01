@@ -18,7 +18,8 @@
 
 # Wait until the metadatabase, scheduler, triggerer and Dag processor all report healthy.
 # Usage: wait-healthy.sh <run> [timeout_seconds, default 300]
-# Exit 0 when healthy; 1 on timeout, after printing the end of standalone.log.
+# Prints the address of the API server and exits 0 when healthy; 1 on timeout, after printing the
+# end of standalone.log.
 set -euo pipefail
 
 # shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
@@ -28,11 +29,14 @@ TIMEOUT="${2:-300}"
 
 deadline=$((SECONDS + TIMEOUT))
 while [[ ${SECONDS} -lt ${deadline} ]]; do
-    healthy=$(curl -sf "http://localhost:${WEB_PORT}/api/v2/monitor/health" \
-        | grep -o '"status":"healthy"' | wc -l | tr -d ' ' || true)
-    if [[ "${healthy}" == "4" ]]; then
-        echo "healthy: http://localhost:${WEB_PORT}"
-        exit 0
+    port="$(web_port || true)"
+    if [[ -n "${port}" ]]; then
+        healthy=$(curl -sf "http://localhost:${port}/api/v2/monitor/health" \
+            | grep -o '"status":"healthy"' | wc -l | tr -d ' ' || true)
+        if [[ "${healthy}" == "4" ]]; then
+            echo "healthy: http://localhost:${port}"
+            exit 0
+        fi
     fi
     sleep 5
 done

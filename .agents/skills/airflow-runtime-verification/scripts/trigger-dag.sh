@@ -28,6 +28,7 @@ DAG_ID="${2:-}"
 [[ -n "${DAG_ID}" ]] || die "pass the dag_id"
 CONF="${3:-}"
 [[ -n "${CONF}" ]] || CONF="{}"
+WEB_PORT="$(web_port)" || die "no running airflow container in compose project ${PROJECT}"
 API="http://localhost:${WEB_PORT}/api/v2"
 
 deadline=$((SECONDS + 60))

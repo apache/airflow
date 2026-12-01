@@ -29,7 +29,7 @@ substitute environment.
 
 Replace `<run>` with a short name for this verification (lowercase letters, digits, dashes). Use a
 new `<run>` for every start. The compose project of the instance is `verify-<run>`, and `<web>` is
-the host port of its API server, which step 2 picks. The sections that step 1 finds use these
+the host port of its API server, which step 3 prints. The sections that step 1 finds use these
 names, plus `<dag_id>` and `<dag_run_id>` for the Dag and the run under test. Run every command
 from the root of the checkout under test. The scripts live in [`scripts/`](scripts/) next to this
 file; call them by their literal path, so that permission rules and command guards can see what
@@ -62,10 +62,9 @@ runs.
    .agents/skills/airflow-runtime-verification/scripts/start.sh <run> --backend postgres --python 3.11
    ```
 
-   It picks four free host ports that no other run of this repository holds, in any worktree, and
-   writes them to `files/verify/<run>/instance.env`: `WEB_PORT` there is `<web>`. Then it runs
-   `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
-   `files/verify/<run>/standalone.log`. `airflow standalone` runs the API server, the scheduler, the
+   It runs `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
+   `files/verify/<run>/standalone.log`. Docker picks the host ports of the instance, so two runs
+   never get the same one. `airflow standalone` runs the API server, the scheduler, the
    Dag processor and the triggerer with the `LocalExecutor`, with the example Dags off and every
    user an administrator. Use the Python version and the backend the task names (`postgres`,
    `mysql` or `sqlite`); pass both every time, because Breeze remembers the last ones used. The
@@ -79,8 +78,8 @@ runs.
    ```
 
    It waits up to 300 seconds (a second argument changes that) for `metadatabase`, `scheduler`,
-   `triggerer` and `dag_processor` to report healthy. On a timeout it exits with `1` and prints the
-   end of `standalone.log`, which holds the reason.
+   `triggerer` and `dag_processor` to report healthy, then prints `healthy: http://localhost:<web>`.
+   On a timeout it exits with `1` and prints the end of `standalone.log`, which holds the reason.
 
 4. **Check that the instance runs this checkout.**
 
@@ -88,8 +87,8 @@ runs.
    .agents/skills/airflow-runtime-verification/scripts/check-checkout.sh <run>
    ```
 
-   It exits with `1` unless the container of the run publishes `<web>` on port 8080 and mounts
-   `airflow-core` of this checkout. It prints the container name, which changes with every start.
+   It exits with `1` unless the container of the run publishes port 8080 and mounts `airflow-core`
+   of this checkout. It prints `<web>` and the container name, which changes with every start.
    Repeat the check whenever a result is surprising. The scheduler and the API server load the
    Python sources when they start: after editing `airflow-core/` or `task-sdk/`, remove the
    instance and start it again.
@@ -113,9 +112,9 @@ runs.
    .agents/skills/airflow-runtime-verification/scripts/stop.sh <run>
    ```
 
-   It runs `breeze down --project-name verify-<run>` and gives the ports of the run back. The
-   background command from step 2 then exits with code 143; that is expected. Delete the Dag files
-   this run added to `files/dags/`. The evidence stays.
+   It runs `breeze down --project-name verify-<run>`. The background command from step 2 then
+   exits with code 143; that is expected. Delete the Dag files this run added to `files/dags/`. The
+   evidence stays.
 
 ## What counts as proof
 

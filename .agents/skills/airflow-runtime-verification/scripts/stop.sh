@@ -26,5 +26,4 @@ load_instance "${1:-}"
 
 cd "${CHECKOUT}"
 breeze down --project-name "${PROJECT}"
-echo "STOPPED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${RUN_DIR}/instance.env"
 echo "removed ${PROJECT}; evidence stays in ${RUN_DIR}"

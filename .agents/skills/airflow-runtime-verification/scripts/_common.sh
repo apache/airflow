@@ -36,3 +36,16 @@ load_instance() {
     # shellcheck source=/dev/null
     source "${RUN_DIR}/instance.env"
 }
+
+airflow_container() {
+    docker ps --filter "label=com.docker.compose.project=${PROJECT}" \
+        --filter label=com.docker.compose.service=airflow --format '{{.Names}}' | head -n 1
+}
+
+# Docker picks the host ports of an instance, so the port of the API server is read from the container.
+web_port() {
+    local container
+    container="$(airflow_container)"
+    [[ -n "${container}" ]] || return 1
+    docker port "${container}" 8080/tcp | head -n 1 | sed 's/.*://'
+}
