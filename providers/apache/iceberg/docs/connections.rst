@@ -20,10 +20,12 @@
 Connecting to Iceberg
 =====================
 
-The Iceberg connection type connects to an Iceberg REST catalog using ``pyiceberg``.
+The Iceberg connection type connects to an Iceberg catalog using ``pyiceberg``.
+The catalog is a REST catalog by default; any other catalog type pyiceberg supports,
+such as AWS Glue, SQL or Hive, can be selected in the connection extra.
 The hook provides catalog introspection (list namespaces, list tables, read schemas,
-inspect partitions and snapshots) and OAuth2 token generation for external engines
-like Spark, Trino, and Flink.
+inspect partitions and snapshots), table writes, and OAuth2 token generation for
+external engines like Spark, Trino, and Flink.
 
 After installing the Iceberg provider in your Airflow environment, the corresponding
 connection type of ``iceberg`` will be available.
@@ -65,6 +67,37 @@ Extra (Optional)
 
     For AWS/GCP/Azure deployments, prefer using IAM roles or environment-based
     credentials and pass only the ``warehouse`` path in extra.
+
+    Set ``type`` to use a catalog other than REST. For example, for the AWS Glue catalog:
+
+    .. code-block:: json
+
+        {
+            "type": "glue",
+            "warehouse": "s3://my-warehouse/"
+        }
+
+    The Catalog URI, Client ID and Client Secret fields apply to REST catalogs; leave them empty
+    for Glue. Other catalog types take their settings from extra as documented by pyiceberg.
+
+Using credentials from an AWS connection
+----------------------------------------
+
+``IcebergHook`` and ``IcebergWriteOperator`` accept an optional ``aws_conn_id``. When it is set,
+the hook fetches credentials (including temporary session credentials from an assumed role) and
+the region from that AWS connection and passes them to the catalog and its S3 FileIO as
+``client.access-key-id``, ``client.secret-access-key``, ``client.session-token`` and
+``client.region``. These override the same keys in extra.
+
+This needs the Amazon provider, installed with the ``amazon`` extra:
+
+.. code-block:: bash
+
+    pip install 'apache-airflow-providers-apache-iceberg[amazon]'
+
+.. code-block:: python
+
+    IcebergHook(iceberg_conn_id="iceberg_glue", aws_conn_id="aws_default")
 
 Migration from 1.x
 -------------------
