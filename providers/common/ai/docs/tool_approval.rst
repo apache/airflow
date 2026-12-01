@@ -170,6 +170,63 @@ The arguments shown to the reviewer pass through Airflow's secrets masker first,
 so a value under a key such as ``api_key`` or ``password``, or a value already
 registered as a secret, is shown masked.
 
+Notify the reviewer
+-------------------
+
+Airflow sends no notification when a task pauses, so a reviewer who is not watching
+**Required Actions** does not know a call is waiting. Pass ``tool_approval_notifiers``
+a notifier, or a list of them, and each one is called every time the task pauses for
+an approval:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_tool_approval_notifiers]
+    :end-before: [END howto_agent_tool_approval_notifiers]
+
+Any Airflow notifier works here. The example's ``LogNotifier`` writes its message to
+the task log, so it runs without a Slack or SMTP connection:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_log_notifier]
+    :end-before: [END howto_agent_hitl_log_notifier]
+
+A notifier's templates read the request as ``{{ task.subject }}`` and
+``{{ task.body }}``. They hold the text the Required Actions page shows, so the
+tool arguments have been through Airflow's secrets masker, which hides values under
+keys such as ``api_key`` and values registered as secrets, and nothing else. Where the
+arguments can be sensitive, send only ``{{ task.subject }}`` and the link into channels
+outside Airflow's auth boundary. ``{{ ti.log_url }}`` links to the task instance.
+Set ``[api] base_url`` to the address reviewers open, or the link points at
+``localhost:8080``. The message appears in the task log just before the task parks:
+
+.. code-block:: text
+
+    Approve refund_order for task `handle_ticket` (request 1)
+    The agent wants to run:
+
+    **refund_order**
+
+    ```json
+    {
+      "order_id": 7
+    }
+    ```
+    Decide at http://localhost:8080/dags/example_agent_tool_approval_notifiers/runs/manual__2026-12-01T20%3A23%3A46.112070%2B00%3A00/tasks/handle_ticket?try_number=1
+    Waiting for approval of refund_order
+    Pausing task as AWAITING_INPUT.
+
+On Airflow 3.4 and later, where a run can pause more than once, each pause sends its
+own message with the request's number in the subject. Resuming after an answer sends
+nothing; only a new pause does. With durable execution, a retry that replays a recorded
+answer asks nobody and sends nothing.
+
+The templates are rendered before the request is written. One that cannot render
+fails the task then, with nothing left waiting for an answer. Sending happens after
+the request is written: a notifier that raises there is logged as
+``Notifier <notifier> failed; the request stays open``, the remaining notifiers still
+run, and the task pauses as usual.
+
 .. _howto/tool_approval_judge:
 
 Let a decision model approve the routine calls
