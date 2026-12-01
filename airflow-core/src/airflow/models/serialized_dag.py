@@ -584,17 +584,11 @@ class SerializedDagModel(Base):
 
         # Fetch the serialized_dag (last_updated, dag_hash) of the latest DagVersion per dag_id,
         # outer join with dv_subq so None is set when latest dag version has no serialized entry.
-        sd_subq = (
-            select(
-                dv_subq.c.dag_id,
-                cls.last_updated.label("last_updated"),
-                cls.dag_hash.label("dag_hash"),
-            )
+        sd_rows = session.execute(
+            select(dv_subq.c.dag_id, cls.last_updated, cls.dag_hash)
             .where(dv_subq.c.rn == 1)
             .outerjoin(cls, cls.dag_version_id == dv_subq.c.id)
-            .subquery()
-        )
-        sd_rows = session.execute(select(sd_subq.c.dag_id, sd_subq.c.last_updated, sd_subq.c.dag_hash)).all()
+        ).all()
         sd_by_dag_id: dict[str, tuple[datetime | None, str | None]] = {
             row.dag_id: (row.last_updated, row.dag_hash) for row in sd_rows
         }
