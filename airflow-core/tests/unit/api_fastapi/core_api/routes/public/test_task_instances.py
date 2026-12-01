@@ -31,6 +31,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.selectable import Select
 
+from airflow._shared.observability.metrics import stats
 from airflow._shared.secrets_masker import mask_secret
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones.timezone import datetime
@@ -40,6 +41,7 @@ from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
+from airflow.listeners import hookimpl
 from airflow.models import DagModel, DagRun, Log, TaskInstance
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
@@ -72,6 +74,14 @@ from tests_common.test_utils.mock_operators import MockOperator
 from tests_common.test_utils.taskinstance import create_task_instance
 from tests_common.test_utils.team import attach_dag_to_team
 from unit.listeners.class_listener import ClassBasedListener
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fastapi.testclient import TestClient
+    from pytest_mock import MockerFixture
+
+    from airflow._shared.state import TaskFailureKind
 
 pytestmark = pytest.mark.db_test
 
@@ -6769,6 +6779,35 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
         assert response2.status_code == 200
         assert response2.json()["state"] == state
         assert listener.state == listener_state
+
+    def test_patch_failed_task_reports_manual_failure(
+        self,
+        test_client: TestClient,
+        session: Session,
+        listener_manager: Callable[[object], None],
+        mocker: MockerFixture,
+    ) -> None:
+        received: list[tuple[str, TaskFailureKind | None, str | None]] = []
+
+        class Listener:
+            @hookimpl
+            def on_task_instance_failed(
+                self, task_instance: TaskInstance, failure_kind: TaskFailureKind | None, reason: str | None
+            ) -> None:
+                received.append((task_instance.task_id, failure_kind, reason))
+
+        self.create_task_instances(session=session)
+        listener_manager(Listener())
+        increments = mocker.spy(obj=stats._get_backend(), name="incr")
+
+        response = test_client.patch(url=self.ENDPOINT_URL, json={"new_state": "failed"})
+
+        assert response.status_code == 200, response.text
+        assert test_client.get(self.ENDPOINT_URL).json()["state"] == "failed"
+        assert received == [(self.TASK_ID, "manual", None)]
+        assert {"ti_failures", "operator_failures"}.isdisjoint(
+            call.args[0] for call in increments.call_args_list
+        )
 
     def test_patch_task_instance_listener_sees_note_when_note_and_state_both_patched(
         self, test_client, session, listener_manager
