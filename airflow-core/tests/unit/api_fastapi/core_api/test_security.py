@@ -458,7 +458,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_authorized_from_path(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
@@ -489,7 +489,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_authorized_from_body(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
@@ -518,7 +518,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_unauthorized(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
@@ -550,7 +550,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_forbidden_when_the_dag_is_readable(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
@@ -574,7 +574,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_unknown_id_ignores_the_request_dag_id(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
@@ -604,7 +604,7 @@ class TestFastApiSecurity:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @pytest.mark.parametrize("backfill_id", ["42", "42.0", "42.00"])
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_authorizes_the_backfill_the_handler_will_act_on(
         self, mock_get_auth_manager, mock_get_team_name, backfill_id, backfill_lookup_session
@@ -649,7 +649,7 @@ class TestFastApiSecurity:
             pytest.param({}, {"dag_id": "body_dag"}, id="dag-in-body"),
         ],
     )
-    @patch.object(DagModel, "get_team_name_async")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_closes_its_session_before_authorizing(
         self,

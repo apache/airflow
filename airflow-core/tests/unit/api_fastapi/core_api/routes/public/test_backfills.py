@@ -1813,12 +1813,10 @@ class TestUnpauseBackfill(TestBackfillEndpoint):
 
 class TestBackfillAuthorizationOffEventLoop(TestBackfillEndpoint):
     """
-    ``requires_access_backfill`` is an async dependency, so its lookups must not run sync SQL on the
-    event loop: a blocked loop cannot release the connections the sync handlers hold, see
-    https://github.com/apache/airflow/issues/76425.
+    ``requires_access_backfill`` must not run sync SQL on the event loop.
 
-    The sweep in ``test_event_loop_blocking.py`` uses an empty DB, so it never reaches the Dag team
-    lookup that follows a found backfill, nor a ``dag_id`` named in the query string or the body.
+    The sweep in ``test_event_loop_blocking.py`` uses an empty DB, so it misses the team lookup and the
+    query-string and body ``dag_id`` routes.
     """
 
     @pytest.mark.parametrize(
