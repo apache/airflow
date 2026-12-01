@@ -39,9 +39,18 @@ def make_args(**kwargs) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
-def test_requires_one_selector(capsys):
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        pytest.param({}, id="none"),
+        pytest.param({"run_id": ""}, id="empty-run-id"),
+        pytest.param({"logical_date": ""}, id="empty-logical-date"),
+        pytest.param({"run_id": "", "logical_date": ""}, id="both-empty"),
+    ],
+)
+def test_requires_one_selector(capsys, selectors):
     with pytest.raises(SystemExit) as exc:
-        _validate_selectors(make_args())
+        _validate_selectors(make_args(**selectors))
 
     assert exc.value.code == 1
     assert "Provide either" in capsys.readouterr().out
@@ -55,12 +64,14 @@ def test_rejects_both_selectors(capsys):
     assert "Provide either" in capsys.readouterr().out
 
 
-def test_accepts_run_id_only():
-    _validate_selectors(make_args(run_id="run_1"))
+@pytest.mark.parametrize("logical_date", [None, ""])
+def test_accepts_run_id_only(logical_date):
+    _validate_selectors(make_args(run_id="run_1", logical_date=logical_date))
 
 
-def test_accepts_logical_date_only():
-    _validate_selectors(make_args(logical_date="2026-01-01T00:00:00Z"))
+@pytest.mark.parametrize("run_id", [None, ""])
+def test_accepts_logical_date_only(run_id):
+    _validate_selectors(make_args(run_id=run_id, logical_date="2026-01-01T00:00:00Z"))
 
 
 def server_error(status_code: int) -> ServerResponseError:
