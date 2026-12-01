@@ -151,11 +151,11 @@ class TestChartQuality:
             "x-docsSectionOrder": [],
             "properties": {
                 "referenced": {
-                    "$ref": "#/definitions/shared",
+                    "$ref": "#/$defs/shared",
                     "x-docsSection": "General",
                 }
             },
-            "definitions": {
+            "$defs": {
                 "shared": {
                     "description": "Referenced property",
                     "default": "value",
@@ -168,7 +168,7 @@ class TestChartQuality:
         schema["properties"]["referenced"].pop(required_field, None)
         assert not _get_schema_metadata_errors(schema, validator)
 
-        schema["definitions"]["shared"].pop(required_field)
+        schema["$defs"]["shared"].pop(required_field)
         errors = _get_schema_metadata_errors(schema, validator)
         assert any(list(error.absolute_path) == ["properties", "referenced"] for error in errors)
 
@@ -206,9 +206,8 @@ class TestChartQuality:
     def test_schema_examples_validate_against_their_own_schema(self, path):
         """Examples are rendered verbatim into the parameters reference, so they must be valid values."""
         schema = SCHEMAS_WITH_EXAMPLES[path]
-        validator = validators.validator_for(VALUES_SCHEMA)(
-            {**schema, "definitions": VALUES_SCHEMA["definitions"]}
-        )
+        validator = validators.validator_for(VALUES_SCHEMA)({**schema, "$defs": VALUES_SCHEMA["$defs"]})
+
         for example in schema["examples"]:
             # chart/docs/conf.py renders each example of an array parameter as a single list element
             instance = [example] if schema.get("type") == "array" else example

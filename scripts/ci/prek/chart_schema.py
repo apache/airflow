@@ -45,7 +45,7 @@ KNOWN_INVALID_TYPES = {
 }
 VENDORED_PATHS = {
     # We don't want to check the upstream k8s definitions
-    "$['definitions']['io.k8s",
+    "$['$defs']['io.k8s",
 }
 
 SCHEMA = json.loads((CHART_DIR / "values.schema.json").read_text())
