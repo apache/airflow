@@ -440,6 +440,24 @@ func TestTriggerDagRunFailsAtItsExecutionTimeout(t *testing.T) {
 	assert.NotContains(t, supervisor.types(), "GetDagRunState")
 }
 
+// TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout pins that a panic in a TriggerDagRun task
+// under an execution_timeout fails the task instead of crashing the runtime.
+func TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout(t *testing.T) {
+	triggerTestEnv(t, nil)
+	defaultTriggerEnv.now = func() time.Time { panic("boom") }
+	supervisor := &triggerSupervisor{}
+
+	result := runTriggerTask(t, bundle.TriggerSpec{DagID: "downstream"}, supervisor,
+		func(details *genmodels.StartupDetails) {
+			details.TIContext.ShouldRetry = true
+			details.TIContext.ExecutionTimeout = 30
+		},
+	)
+
+	assertRetryTask(t, result, "panic: boom")
+	assert.Equal(t, []string{"SetExecutionTimeout"}, supervisor.types())
+}
+
 func TestTriggerDagRunDefers(t *testing.T) {
 	poke := 90 * time.Second
 	tests := []struct {
