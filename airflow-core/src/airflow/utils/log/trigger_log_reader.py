@@ -85,6 +85,8 @@ _STORE_COULD_NOT_READ = "Could not read logs from "
 # How Azure Blob Storage, which does not raise either, says in its sources that a listing or a blob failed.
 _STORE_COULD_NOT_LIST = "could not list blobs"
 _STORE_BLOB_NOT_READ = "Unable to read remote blob"
+# How OSS, HDFS and CloudWatch say in their sources that a listing failed before they read by exact name.
+_HANDLER_COULD_NOT_LIST = "Could not list "
 _REMOTE_NOT_READ_AFTER_FAILURE = (
     "Remote logs of older triggerer jobs were not read: the remote log store failed."
 )
@@ -678,7 +680,9 @@ def _stop_at_error(lines: Iterable[str], notices: list[str]) -> Generator[str, N
 
 def _is_unread(source: str) -> bool:
     """Whether a source says that something could not be read."""
-    unread = source.startswith(("Could not read", _STORE_COULD_NOT_LIST, _STORE_BLOB_NOT_READ))
+    unread = source.startswith(
+        ("Could not read", _STORE_COULD_NOT_LIST, _HANDLER_COULD_NOT_LIST, _STORE_BLOB_NOT_READ)
+    )
     return unread and not _is_folder(source)
 
 
