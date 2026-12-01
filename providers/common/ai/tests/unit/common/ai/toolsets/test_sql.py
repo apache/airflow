@@ -2161,6 +2161,16 @@ class TestSQLToolsetAllowedColumns:
             assert "write the expression itself or its position" in message
         assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
 
+    def test_syntax_the_column_check_does_not_know_is_refused(self):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = "duckdb"
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, "SELECT #3 FROM customers")
+
+        assert "a positional column reference such as #1" in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
     def test_a_refusal_that_is_not_about_an_alias_has_no_rewrite_hint(self):
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(_make_column_toolset(), "SELECT email FROM customers")

@@ -428,6 +428,10 @@ _DEFAULT_SCHEMA_PLACEHOLDER = "__airflow_default_schema__"
 # a copy qualification makes (``GROUP BY 1`` becomes the projection) keeps the original's.
 _WRITTEN_COLUMN = "airflow_written_column"
 
+# Key in ``Expression.meta`` under which every SELECT carries the names its output columns were
+# given as written (see ``_find_written_output_names``), set before qualification.
+_WRITTEN_OUTPUT_NAMES = "airflow_written_output_names"
+
 
 class _WrittenColumn(NamedTuple):
     """How a column was written, before qualification rewrote it."""
@@ -446,7 +450,7 @@ class ColumnScan(NamedTuple):
     #: Bare column names that more than one allowed source has, so no table can be named.
     ambiguous: list[str]
     #: Constructs whose column reads cannot be traced (``SELECT *`` on a restricted table, a
-    #: quoted column identifier, a statement that is not a query).
+    #: quoted column identifier, syntax outside the allowlist, a statement that is not a query).
     unverifiable: list[str]
     #: Names in ``denied`` or ``ambiguous`` that are an output alias of their SELECT, written
     #: outside its select list. Whether the name is a column of any table plays no part.
@@ -482,18 +486,271 @@ def _find_restricted_tables(
     )
 
 
-def _has_quoted_column_identifier(statement: exp.Expr) -> bool:
-    """Report whether a column reference or ``USING`` list in ``statement`` has a quoted identifier."""
-    for column in statement.find_all(exp.Column):
-        parts = (column.args.get(part) for part in ("this", "table", "db", "catalog"))
-        if any(isinstance(part, exp.Identifier) and part.args.get("quoted") for part in parts):
-            return True
-    return any(
-        identifier.args.get("quoted")
-        for join in statement.find_all(exp.Join)
-        for using in join.args.get("using") or []
-        for identifier in using.find_all(exp.Identifier)
-    )
+# The syntax a query that reaches a restricted table may use. The column check follows column
+# reads through these and nothing else, so anything missing here (a DuckDB ``#3``, a ``COLUMNS(...)``
+# pattern, a lambda, PIVOT) is refused rather than read past. Matched by exact type: sqlglot models
+# some dialect forms as subclasses, which then need an entry of their own.
+_COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
+    {
+        # Query structure. The names these carry are allowed only in the slots of _NAME_SLOTS.
+        exp.Select,
+        exp.Union,
+        exp.Intersect,
+        exp.Except,
+        exp.Subquery,
+        exp.With,
+        exp.CTE,
+        exp.From,
+        exp.Join,
+        exp.Lateral,
+        exp.Where,
+        exp.Group,
+        exp.Having,
+        exp.Qualify,
+        exp.Order,
+        exp.Ordered,
+        exp.Limit,
+        exp.Offset,
+        exp.Fetch,
+        exp.LimitOptions,
+        exp.Distinct,
+        exp.Table,
+        exp.TableAlias,
+        exp.Alias,
+        exp.Values,
+        exp.Tuple,
+        exp.Unnest,
+        exp.Window,
+        exp.WindowSpec,
+        exp.GroupingSets,
+        exp.Cube,
+        exp.Rollup,
+        # A column read, resolved by _ColumnReadFinder, and a wildcard, refused by _find_star_reads.
+        exp.Column,
+        exp.Star,
+        # Operators and predicates.
+        exp.And,
+        exp.Or,
+        exp.Not,
+        exp.Paren,
+        exp.Neg,
+        exp.EQ,
+        exp.NEQ,
+        exp.GT,
+        exp.GTE,
+        exp.LT,
+        exp.LTE,
+        exp.Is,
+        exp.In,
+        exp.Exists,
+        exp.Between,
+        exp.Like,
+        exp.ILike,
+        exp.Add,
+        exp.Sub,
+        exp.Mul,
+        exp.Div,
+        exp.Mod,
+        exp.DPipe,
+        # Literals and types.
+        exp.Literal,
+        exp.Null,
+        exp.Boolean,
+        exp.Array,
+        exp.Interval,
+        exp.Cast,
+        exp.TryCast,
+        exp.DataType,
+        exp.DataTypeParam,
+        # Conditionals.
+        exp.Case,
+        exp.If,
+        exp.Coalesce,
+        exp.Nullif,
+        exp.Greatest,
+        exp.Least,
+        # Aggregates and their clauses.
+        exp.Count,
+        exp.CountIf,
+        exp.Sum,
+        exp.Avg,
+        exp.Min,
+        exp.Max,
+        exp.Stddev,
+        exp.StddevPop,
+        exp.Variance,
+        exp.VariancePop,
+        exp.ArrayAgg,
+        exp.GroupConcat,
+        exp.PercentileCont,
+        exp.PercentileDisc,
+        exp.Median,
+        exp.WithinGroup,
+        exp.Filter,
+        # Window functions.
+        exp.RowNumber,
+        exp.Rank,
+        exp.DenseRank,
+        exp.PercentRank,
+        exp.Ntile,
+        exp.Lag,
+        exp.Lead,
+        exp.FirstValue,
+        exp.LastValue,
+        exp.NthValue,
+        exp.CumeDist,
+        # Math.
+        exp.Abs,
+        exp.Round,
+        exp.Floor,
+        exp.Ceil,
+        exp.Sqrt,
+        exp.Pow,
+        exp.Ln,
+        exp.Sign,
+        exp.SafeDivide,
+        # Strings. A LIKE or regex pattern is matched against the value, never against column names.
+        exp.Lower,
+        exp.Upper,
+        exp.Length,
+        exp.Substring,
+        exp.Trim,
+        exp.Replace,
+        exp.Concat,
+        exp.Left,
+        exp.Right,
+        exp.Pad,
+        exp.Initcap,
+        exp.StrPosition,
+        exp.SplitPart,
+        exp.StringToArray,
+        exp.ArraySize,
+        exp.MD5,
+        exp.MD5Digest,
+        exp.RegexpLike,
+        exp.RegexpReplace,
+        # Dates. A unit is a Var, allowed in the slots of _NAME_SLOTS.
+        exp.CurrentDate,
+        exp.CurrentTimestamp,
+        exp.Date,
+        exp.DateAdd,
+        exp.DateSub,
+        exp.DateDiff,
+        exp.DateTrunc,
+        exp.TimestampTrunc,
+        exp.Extract,
+        exp.TimeToStr,
+        exp.ToChar,
+        exp.TsOrDsToTimestamp,
+        exp.TsOrDsToDate,
+        # JSON. A path names keys inside the value, not columns.
+        exp.JSONExtract,
+        exp.JSONExtractScalar,
+        exp.JSONPath,
+        exp.JSONPathRoot,
+        exp.JSONPathKey,
+        exp.JSONPathSubscript,
+        # A function sqlglot cannot type. Only those in allowed_functions get this far.
+        exp.Anonymous,
+    }
+)
+
+# Where a bare name may appear, as (parent type, arg key). A name anywhere else may be read as a
+# column through syntax the check does not follow (a lambda parameter, an UNPIVOT column list).
+_NAME_SLOTS: Mapping[type[exp.Expr], frozenset[tuple[type[exp.Expr], str]]] = {
+    exp.Identifier: frozenset(
+        {
+            # Read as a column: checked by _ColumnReadFinder and _find_denied_using_names.
+            (exp.Column, "this"),
+            (exp.Column, "table"),
+            (exp.Column, "db"),
+            (exp.Column, "catalog"),
+            (exp.Join, "using"),
+            # A table, an alias, or a name the query gives; never looked up as a column.
+            (exp.Table, "this"),
+            (exp.Table, "db"),
+            (exp.Table, "catalog"),
+            (exp.TableAlias, "this"),
+            (exp.TableAlias, "columns"),
+            (exp.Alias, "alias"),
+            (exp.Window, "this"),
+            (exp.Window, "alias"),
+        }
+    ),
+    # A date or time unit.
+    exp.Var: frozenset(
+        {
+            (exp.Extract, "this"),
+            (exp.Interval, "unit"),
+            (exp.DateAdd, "unit"),
+            (exp.DateSub, "unit"),
+            (exp.DateDiff, "unit"),
+            (exp.TimestampTrunc, "unit"),
+        }
+    ),
+}
+
+# How a refusal names syntax outside the allowlist; anything else is named by its sqlglot type.
+_SYNTAX_LABELS: Mapping[type[exp.Expr], str] = {
+    exp.Parameter: "a positional column reference such as $1",
+    exp.PositionalColumn: "a positional column reference such as #1",
+    exp.Columns: "a COLUMNS(...) expression",
+    exp.Dot: "a dotted name that is not a plain column reference, such as 't'.'col'",
+}
+
+
+def _describe_syntax(node: exp.Expr) -> str:
+    """Name the syntax of ``node`` for a refusal."""
+    return _SYNTAX_LABELS.get(type(node), f"the {type(node).__name__} syntax")
+
+
+def _find_unchecked_syntax(
+    statement: exp.Expr, column_policy: Mapping[_TableKey, frozenset[str]], default_schema: str | None
+) -> list[str]:
+    """
+    Describe each part of ``statement`` the column check does not know to be safe, sorted and unique.
+
+    Decided by the statement and the names of the restricted tables alone. Besides the type and
+    position of each node: every part of a column and every ``USING`` name must be an unquoted
+    identifier, a join must not be ``NATURAL``, a ``LATERAL VIEW`` is refused, and a restricted
+    table must not rename its columns with an alias column list (``customers AS t(x, y, id)``).
+    """
+    found: set[str] = set()
+    for node in statement.walk():
+        kind = type(node)
+        if kind in _NAME_SLOTS:
+            parent = node.parent
+            if parent is None or (type(parent), node.arg_key) not in _NAME_SLOTS[kind]:
+                found.add(f"a name in the {type(parent).__name__} syntax")
+        elif kind not in _COLUMN_CHECKED_SYNTAX:
+            found.add(_describe_syntax(node))
+        elif kind is exp.Column:
+            for key in ("this", "table", "db", "catalog"):
+                part = node.args.get(key)
+                if part is None or (key == "this" and isinstance(part, exp.Star)):
+                    continue
+                if not isinstance(part, exp.Identifier):
+                    found.add(_SYNTAX_LABELS.get(type(part), "a column name that is not a plain identifier"))
+                elif part.args.get("quoted"):
+                    found.add("a quoted column identifier")
+        elif kind is exp.Join:
+            # NATURAL JOIN reads every column the two tables share without naming any of them.
+            if node.args.get("method") == "NATURAL":
+                found.add("a NATURAL JOIN")
+            for item in node.args.get("using") or []:
+                if not isinstance(item, exp.Identifier):
+                    found.add("a JOIN ... USING item that is not a plain name")
+                elif item.args.get("quoted"):
+                    found.add("a quoted column identifier")
+        elif kind is exp.Lateral and node.args.get("view"):
+            found.add("a LATERAL VIEW")
+        elif isinstance(node, exp.TableAlias) and node.columns:
+            table = node.parent
+            if isinstance(table, exp.Table) and _get_table_key(table, default_schema) in column_policy:
+                # The list renames the table's columns by position, so ``id`` could be any of them.
+                name = ".".join(part for part in (table.catalog, table.db, table.name) if part)
+                found.add(f"a column alias list on {name}")
+    return sorted(found)
 
 
 def _find_source(scope: Scope, name: str) -> exp.Table | Scope | None:
@@ -546,12 +803,63 @@ def _find_enclosing_scope(node: exp.Expr, scope_by_node: Mapping[int, Scope]) ->
     return scope_by_node[id(current)] if current is not None else None
 
 
-def _get_output_names(scope: Scope) -> set[str]:
-    """Return the case-folded names of the columns a query scope produces."""
+def _get_sqlglot_output_names(scope: Scope) -> set[str]:
+    """Return the case-folded names sqlglot gives the columns a query scope produces."""
     expression = scope.expression
     return (
         {name.casefold() for name in expression.named_selects} if isinstance(expression, exp.Query) else set()
     )
+
+
+def _list_alias_column_names(select: exp.Select) -> list[str]:
+    """Return the column list of the derived table, CTE or LATERAL subquery that ``select`` is the body of."""
+    node: exp.Expr = select
+    while (parent := node.parent) is not None:
+        if isinstance(parent, exp.SetOperation) and node.arg_key == "this":
+            node = parent
+            continue
+        if not isinstance(parent, (exp.Subquery, exp.Lateral, exp.CTE)):
+            break
+        alias = parent.args.get("alias")
+        if isinstance(alias, exp.TableAlias) and alias.columns:
+            return [column.name for column in alias.columns]
+        node = parent
+    return []
+
+
+def _find_written_output_names(select: exp.Select) -> frozenset[str]:
+    """
+    Return the case-folded names the SQL as written gives the output columns of ``select``.
+
+    A column list on the derived table, CTE or LATERAL subquery around it names the first columns;
+    otherwise an ``AS`` alias or a column written directly gives the name. A literal, ``CAST`` or
+    function without an alias gets none, though sqlglot and the databases make one up.
+    """
+    names: list[str | None] = []
+    for projection in select.expressions:
+        if isinstance(projection, exp.Alias):
+            names.append(projection.alias)
+        elif isinstance(projection, exp.Column) and not isinstance(projection.this, exp.Star):
+            names.append(projection.name)
+        else:
+            names.append(None)
+    listed = _list_alias_column_names(select)
+    return frozenset(name.casefold() for name in [*listed, *names[len(listed) :]] if name)
+
+
+def _get_written_output_names(scope: Scope) -> frozenset[str] | set[str]:
+    """
+    Return the names a query scope's output columns were given in the SQL as written.
+
+    A set operation is named by its leftmost SELECT. A SELECT that qualification replaced has no
+    record of its names, so it names nothing: a name is then refused rather than trusted.
+    """
+    expression = scope.expression
+    while isinstance(expression, (exp.SetOperation, exp.Subquery)):
+        expression = expression.this
+    if isinstance(expression, exp.Select):
+        return frozenset(expression.meta.get(_WRITTEN_OUTPUT_NAMES, ()))
+    return _get_sqlglot_output_names(scope)
 
 
 def _find_star_reads(
@@ -562,8 +870,8 @@ def _find_star_reads(
 
     Any ``*`` counts, wherever it sits, because a function can take it (Snowflake
     ``OBJECT_CONSTRUCT(*)``) and a filter can read through it. The one exception is the
-    argument of a plain ``COUNT(*)``, which reads no column. A DuckDB ``COLUMNS(...)``
-    expression is refused whatever it matches.
+    argument of a plain ``COUNT(*)``, which reads no column; ``COUNT(* EXCLUDE (...))`` or
+    ``COUNT(* ILIKE ...)`` is not plain.
     """
     found: set[str] = set()
     copy = statement.copy()
@@ -577,13 +885,11 @@ def _find_star_reads(
             if isinstance(source, exp.Table) and _get_table_key(source, default_schema) in column_policy
         ]
 
-    for node in copy.find_all(exp.Star, exp.Columns):
+    for node in copy.find_all(exp.Star):
         scope = _find_enclosing_scope(node, scope_by_node)
-        if isinstance(node, exp.Columns):
-            found.add("a COLUMNS(...) expression")
-            continue
         parent = node.parent
-        if isinstance(parent, exp.Count) and parent.this is node:
+        # Any modifier counts, so one sqlglot adds later is not exempt either.
+        if isinstance(parent, exp.Count) and parent.this is node and not any(node.args.values()):
             continue
         if isinstance(parent, exp.Column):
             sources = [_find_source(scope, parent.table)] if scope is not None else []
@@ -641,7 +947,7 @@ class _ColumnReadFinder:
     def _has_column(self, source: exp.Table | Scope, name: str) -> bool:
         if isinstance(source, exp.Table):
             return name in self._mapped_names.get(_get_qualified_key(source), ())
-        return name in _get_output_names(source)
+        return name in _get_written_output_names(source)
 
     def check_whole_row_references(self, qualified: exp.Expr) -> None:
         """Refuse a bare table alias (``SELECT c FROM t c``, ``row_to_json(c)``), which is the whole row."""
@@ -713,11 +1019,19 @@ class _ColumnReadFinder:
         self._resolve_bare_column(parts[0].casefold(), scope)
 
     def _is_output_column_name(self, column: exp.Column, name: str, scope: Scope, *, added: bool) -> bool:
-        """Report whether a bare ``column`` can only be an output column of its own query."""
+        """
+        Report whether a bare ``column`` can only be an output column of its own query.
+
+        A column qualification added names a projection it named itself. Otherwise only a name the
+        SQL as written gives an output column counts: the database reads ``ORDER BY email`` after
+        ``SELECT 'email'`` as a column of the table, not as the literal sqlglot calls ``email``.
+        """
         query = scope.expression
-        if name not in _get_output_names(scope):
+        if added:
+            return name in _get_sqlglot_output_names(scope)
+        if name not in _get_written_output_names(scope):
             return False
-        if added or isinstance(query, exp.SetOperation):
+        if isinstance(query, exp.SetOperation):
             return True
         ordered = column.parent
         return (
@@ -790,7 +1104,7 @@ class _ColumnReadFinder:
                 and not written.in_projection
                 and scope is not None
                 and isinstance(scope.expression, exp.Select)
-                and name in _get_output_names(scope)
+                and name in _get_written_output_names(scope)
             ):
                 aliases.add(name)
         return aliases
@@ -918,18 +1232,24 @@ def find_column_violations(
     the select list. Anything that cannot be resolved to a table is reported, never allowed:
     this is a guardrail, so a doubt means refuse.
 
+    A statement that reaches a restricted table may use only the syntax in
+    ``_COLUMN_CHECKED_SYNTAX``, with names only where ``_NAME_SLOTS`` allows them; anything else
+    is reported by name before any column is resolved (see :func:`_find_unchecked_syntax`).
+
     The columns of a restricted table that the policy does not allow are dropped from
     ``table_columns`` first, so nothing below, sqlglot included, can depend on them: the report
     is a function of the statement, the allowed columns and the unrestricted tables' columns.
 
     A bare name resolves only to a column of a table or to an output column of a derived
-    table, CTE or ``LATERAL`` subquery it reads from, never to an output alias of its own query
+    table, CTE or ``LATERAL`` subquery it reads from, named as the SQL is written (a column
+    list, an ``AS`` alias or a column written directly), never to an output alias of its own query
     or of a query around it. Wherever the name is looked up, a restricted table that does not
     allow it reports it, whether or not the table (or the cached column list) has such a
     column. So a denied column, a column the restricted table lacks, and an output alias read
     in any clause at any depth are reported the same way, and the result never tells whether
     the restricted table has a column of a given name. A bare ``ORDER BY`` name passes only on
-    a dialect known to read it as the output column, and the ``ORDER BY`` of a set operation
+    a dialect known to read it as the output column, and only when the SQL gives an output
+    column that name (a literal without an alias does not), and the ``ORDER BY`` of a set operation
     only names result columns. An ``ORDER BY`` or ``GROUP BY`` position, or an item that
     repeats a projection, is checked as that projection. A ``JOIN ... USING`` name is checked
     against the restricted tables joined so far, and a struct field ``name.field`` whose
@@ -957,18 +1277,10 @@ def find_column_violations(
     if (nested := next((n for n in statement.walk() if isinstance(n, _DML_TYPES)), None)) is not None:
         return ColumnScan([], [], [_describe_statement(nested, where)], [])
 
-    unverifiable: set[str] = set()
-    if _has_quoted_column_identifier(statement):
-        unverifiable.add("a quoted column identifier")
-    # NATURAL JOIN reads every column the two tables share without naming any of them.
-    if any(join.args.get("method") == "NATURAL" for join in statement.find_all(exp.Join)):
-        unverifiable.add("a NATURAL JOIN")
-    # Snowflake reads ``$1`` and ``t.$2`` as the columns at those positions, whatever they are named.
-    if any(
-        isinstance(parameter.this, exp.Literal) and not parameter.this.is_string
-        for parameter in statement.find_all(exp.Parameter)
-    ):
-        unverifiable.add("a positional column reference such as $1")
+    # Returned before sqlglot sees the statement: qualification is not known to handle this syntax,
+    # and an error it raised would hide the label behind _UNCHECKABLE_QUERY.
+    if syntax := _find_unchecked_syntax(statement, column_policy, default_schema):
+        return ColumnScan([], [], syntax, [])
 
     # A restricted table's columns that it does not allow never reach sqlglot or the checks below.
     # Every step after this one can then depend on the agent's query, the allowed columns and the
@@ -979,7 +1291,7 @@ def find_column_violations(
         for key, names in table_columns.items()
     }
     if using_denied := _find_denied_using_names(statement, column_policy, default_schema):
-        return ColumnScan(using_denied, [], sorted(unverifiable), [])
+        return ColumnScan(using_denied, [], [], [])
 
     mapped_names = {key: {name.casefold() for name in names} for key, names in visible_columns.items()}
     tree: dict[str, Any] = {}
@@ -993,8 +1305,10 @@ def find_column_violations(
     # Broad on purpose: whatever sqlglot raises, its text may name a column, so none of it is
     # passed on, and the query is refused.
     try:
-        unverifiable.update(_find_star_reads(statement, column_policy, default_schema))
+        unverifiable = set(_find_star_reads(statement, column_policy, default_schema))
         written = statement.copy()
+        for query in written.find_all(exp.Select):
+            query.meta[_WRITTEN_OUTPUT_NAMES] = _find_written_output_names(query)
         written_columns: list[tuple[exp.Column, list[exp.Expr]]] = []
         for column in written.find_all(exp.Column):
             select = column.find_ancestor(exp.Select)

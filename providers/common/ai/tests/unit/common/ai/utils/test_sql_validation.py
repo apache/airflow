@@ -24,11 +24,14 @@ from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify as real_qualify
 
 from airflow.providers.common.ai.utils.sql_validation import (
+    _COLUMN_CHECKED_SYNTAX,
     _DATA_MODIFYING_NODES,
+    _NAME_SLOTS,
     _UNCHECKABLE_QUERY,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
     _ColumnReadFinder,
+    _find_unchecked_syntax,
     collect_table_references,
     find_column_violations,
     parse_sql,
@@ -1341,6 +1344,117 @@ class TestFindColumnViolations:
 
         assert found.unverifiable == ["a positional column reference such as $1"]
 
+    @pytest.mark.parametrize("dialect", ["postgres", "duckdb", None], ids=str)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT id FROM customers AS t(x, y, id)",
+            "SELECT t.id FROM customers AS t(x, y, id)",
+            "SELECT 1 FROM customers AS t(x, y, id) WHERE id LIKE 'ann@%'",
+            "SELECT id FROM customers t(a, b, c)",
+            "SELECT id FROM customers WHERE id IN (SELECT id FROM customers AS t(x, y, id))",
+        ],
+        ids=["bare", "qualified", "where", "without_as", "in_subquery"],
+    )
+    def test_rejects_a_column_alias_list_on_a_restricted_table(self, sql, dialect):
+        """The list renames by position, so ``id`` here is the third column, ``email``."""
+        assert _find_violations(sql, dialect=dialect) == ([], [], ["a column alias list on customers"], [])
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT a FROM orders AS t(a, b, c, d)",
+            "SELECT c.id, t.b FROM customers c JOIN orders AS t(a, b, x, y) ON t.b = c.id",
+            "WITH k(n) AS (SELECT id FROM customers) SELECT n FROM k",
+            "SELECT d.n FROM (SELECT id FROM customers) AS d(n)",
+        ],
+        ids=[
+            "unrestricted_table_alone",
+            "unrestricted_table_beside",
+            "cte_column_list",
+            "derived_column_list",
+        ],
+    )
+    def test_accepts_a_column_alias_list_that_renames_no_restricted_table(self, sql):
+        assert _find_violations(sql) == ([], [], [], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "label"),
+        [
+            ("SELECT #3 FROM customers", "duckdb", "a positional column reference such as #1"),
+            ("SELECT #3 FROM customers c", "duckdb", "a positional column reference such as #1"),
+            (
+                "SELECT id FROM customers WHERE #3 = 'ann@x.com'",
+                "duckdb",
+                "a positional column reference such as #1",
+            ),
+            ("SELECT id FROM customers ORDER BY #3", "duckdb", "a positional column reference such as #1"),
+            (
+                "SELECT 'c'.'email' FROM customers c",
+                "sqlite",
+                "a dotted name that is not a plain column reference, such as 't'.'col'",
+            ),
+            ("SELECT COUNT(* EXCLUDE (id, name)) FROM customers", "snowflake", "SELECT * on customers"),
+            ("SELECT COUNT(* ILIKE 'e%') FROM customers", "snowflake", "SELECT * on customers"),
+            ("SELECT COUNT(* EXCLUDE (id, name)) FROM customers", "duckdb", "SELECT * on customers"),
+            ("SELECT t.'email' FROM customers t", "bigquery", "a column name that is not a plain identifier"),
+            ("SELECT CAST(id AS my_domain) FROM customers", "postgres", "a name in the DataType syntax"),
+            ("SELECT 1 FROM customers LATERAL VIEW my_udtf(name) t AS x", "databricks", "a LATERAL VIEW"),
+        ],
+        ids=[
+            "positional_select",
+            "positional_select_with_alias",
+            "positional_where",
+            "positional_order_by",
+            "string_as_identifier",
+            "count_star_exclude_snowflake",
+            "count_star_ilike_snowflake",
+            "count_star_exclude_duckdb",
+            "string_as_column_part",
+            "name_outside_a_known_slot",
+            "lateral_view_of_an_untyped_function",
+        ],
+    )
+    def test_rejects_syntax_the_column_check_does_not_know(self, sql, dialect, label):
+        assert _find_violations(sql, dialect=dialect) == ([], [], [label], [])
+
+    def test_syntax_outside_the_allowlist_passes_without_a_restricted_table(self):
+        assert _find_violations("SELECT #3 FROM orders", dialect="duckdb") == ([], [], [], [])
+
+    @pytest.mark.parametrize("dialect", ["postgres", "sqlite", "duckdb", "mysql"])
+    @pytest.mark.parametrize(
+        "expression", ["'email'", "CAST('email' AS TEXT)", "('email')"], ids=["literal", "cast", "paren"]
+    )
+    def test_rejects_an_unaliased_expression_named_in_order_by(self, expression, dialect):
+        """Only the SQL names an output column; ``ORDER BY email`` here sorts by ``customers.email``."""
+        sql = f"SELECT id, {expression} FROM customers ORDER BY email LIMIT 1"
+
+        assert _find_violations(sql, dialect=dialect) == (["customers.email"], [], [], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "denied"),
+        [
+            ("SELECT id, 'email' AS k FROM customers ORDER BY email", ["customers.email"]),
+            ("SELECT id AS email FROM customers ORDER BY email", []),
+            # The derived table has no column named email, so the database reads the outer one.
+            ("SELECT (SELECT email FROM (SELECT 'email') d) FROM customers", ["customers.email"]),
+            ("WITH d AS (SELECT 'email') SELECT (SELECT email FROM d) FROM customers", ["customers.email"]),
+            ("SELECT (SELECT email FROM (SELECT 'x') AS d(email)) FROM customers", []),
+            # A column written in the select list names its output column.
+            ("SELECT c.id FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY id", []),
+        ],
+        ids=[
+            "other_alias",
+            "explicit_alias",
+            "derived_literal",
+            "cte_literal",
+            "derived_column_list",
+            "qualified_column_in_join",
+        ],
+    )
+    def test_only_names_written_in_the_sql_are_output_columns(self, sql, denied):
+        assert _find_violations(sql) == (denied, [], [], [])
+
     def test_a_query_cannot_qualify_a_name_with_its_own_alias(self):
         """``l`` names no source inside ``l``, so ``l.n`` is read as field ``n`` of a column ``l``."""
         sql = "SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS n FROM products GROUP BY l.n) l"
@@ -1511,6 +1625,8 @@ _NAME_REFERENCES: dict[str, tuple[str, frozenset[str | None] | None]] = {
         None,
     ),
     "beside_derived_output": ("SELECT c.id FROM customers c, (SELECT 1 AS {c}) s WHERE {c} > 0", None),
+    # sqlglot names the literal ``{c}``; the database does not, so ORDER BY reads the column.
+    "order_by_unaliased_literal": ("SELECT id, '{c}' FROM customers ORDER BY {c}", None),
 }
 # Reads only allowed columns; the ORDER BY or GROUP BY item names a projection by position or repeats it.
 _PROJECTION_REFERENCES: dict[str, tuple[str, frozenset[str | None] | None]] = {
@@ -1560,6 +1676,7 @@ def _get_matrix_skip_reason(
     if ("in" in nesting or "scalar" in nesting) and reference in (
         "select_expression",
         "order_by_position_over_alias",
+        "order_by_unaliased_literal",
     ):
         return "an IN or scalar subquery returns one column"
     return None
@@ -1639,8 +1756,12 @@ _OUTSIDE_THE_MATRIX = {
         "WHEN MATCHED THEN UPDATE SET email = c.{c}",
         True,
     ),
-    "lambda_parameter": ("duckdb", "SELECT list_transform([1], {c} -> {c} + 1) FROM customers", False),
+    "lambda_parameter": ("duckdb", "SELECT list_transform([1], {c} -> {c} + 1) FROM customers", True),
     "cte_column_list": ("postgres", "WITH k({c}) AS (SELECT id FROM customers) SELECT {c} FROM k", False),
+    "positional_column_duckdb": ("duckdb", "SELECT #3 FROM customers WHERE {c} IS NULL", True),
+    "string_identifier": ("sqlite", "SELECT 'c'.'{c}' FROM customers c", True),
+    "column_alias_list": ("postgres", "SELECT id FROM customers AS t(x, y, {c})", True),
+    "count_star_exclude": ("snowflake", "SELECT COUNT(* EXCLUDE ({c})) FROM customers", True),
 }
 
 
@@ -1734,6 +1855,14 @@ def _list_isolation_cases() -> list:
         "qualified_hidden": "SELECT c.{c} FROM customers c JOIN orders o ON o.customer_id = c.id",
     }.items():
         cases.append(pytest.param(template, list(_ISOLATION_DIALECTS), id=name))
+    # Refused by syntax type while a hidden name sits elsewhere in the query.
+    for name, template in {
+        "positional_beside_hidden_name": (
+            "SELECT id FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.{c} IS NULL ORDER BY #1"
+        ),
+        "pivot_over_hidden_name": "SELECT 1 FROM customers PIVOT (count({c}) FOR region IN ('a')) p",
+    }.items():
+        cases.append(pytest.param(template, ["duckdb"], id=name))
     return cases
 
 
@@ -1760,16 +1889,24 @@ def test_columns_the_check_must_not_see_change_nothing(template, dialects):
     assert not wrong
 
 
+def _get_canary_dialect(dialects: frozenset[str | None] | None) -> str | None:
+    return "postgres" if dialects is None or "postgres" in dialects else min(dialects, key=str)
+
+
+def _is_refused_by_syntax(sql: str, dialect: str | None) -> bool:
+    """Report whether the syntax allowlist refuses ``sql``, so that qualification never runs on it."""
+    policy: dict[tuple[str | None, str | None, str], frozenset[str]] = {
+        (None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS
+    }
+    return bool(_find_unchecked_syntax(parse_sql(sql, dialect=dialect)[0], policy, None))
+
+
 _CANARY_QUERIES = [
     *(
-        pytest.param(
-            template.format(c="region"),
-            "postgres" if dialects is None or "postgres" in dialects else min(dialects, key=str),
-            [],
-            id=name,
-        )
+        pytest.param(template.format(c="region"), _get_canary_dialect(dialects), [], id=name)
         for name, (template, dialects) in _NAME_REFERENCES.items()
         if not name.startswith("struct_field")
+        and not _is_refused_by_syntax(template.format(c="region"), _get_canary_dialect(dialects))
     ),
     pytest.param(
         "SELECT region, count(*) AS n FROM customers GROUP BY 1 ORDER BY 2", "postgres", [], id="positions"
@@ -1878,6 +2015,349 @@ class TestColumnReadMatrix:
         assert not wrong
 
 
+# Everyday analysis queries over allowed columns, on the dialects each is written for. Each must pass,
+# so narrowing the syntax allowlist cannot start refusing them unnoticed.
+_ANALYSIS_DIALECTS = ("postgres", "mysql", "sqlite", "duckdb", "snowflake", "bigquery", None)
+_COMMON_ANALYSIS_QUERIES: dict[str, tuple[str, tuple[str | None, ...]]] = {
+    "group_by_aggregates": (
+        "SELECT region, count(*), min(id), max(name) FROM customers GROUP BY region",
+        _ANALYSIS_DIALECTS,
+    ),
+    "having_count_distinct": (
+        "SELECT region, count(DISTINCT name) AS n FROM customers GROUP BY region HAVING count(*) > 10 ORDER BY n DESC",
+        ("postgres", "mysql", "sqlite", "duckdb"),
+    ),
+    "join_sum_avg": (
+        "SELECT c.region, sum(o.amount) AS total, avg(o.amount) FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.region",
+        _ANALYSIS_DIALECTS,
+    ),
+    "row_number": (
+        "SELECT id, row_number() OVER (PARTITION BY region ORDER BY created_at) AS rn FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "rank_dense_rank": (
+        "SELECT id, rank() OVER (ORDER BY name), dense_rank() OVER (ORDER BY name) FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "lag": (
+        "SELECT c.id, o.amount, lag(o.amount) OVER (PARTITION BY c.id ORDER BY o.id) FROM customers c JOIN orders o ON o.customer_id = c.id",
+        _ANALYSIS_DIALECTS,
+    ),
+    "running_sum": (
+        "SELECT o.id, sum(o.amount) OVER (PARTITION BY c.region ORDER BY o.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        _ANALYSIS_DIALECTS,
+    ),
+    "lead_first_value": (
+        "SELECT id, lead(name, 1) OVER (ORDER BY id), first_value(name) OVER (PARTITION BY region ORDER BY id) FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "case_when": (
+        "SELECT id, CASE WHEN region = 'eu' THEN 'Europe' WHEN region IN ('us', 'ca') THEN 'America' ELSE 'other' END AS area FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "conditional_sum": (
+        "SELECT sum(CASE WHEN region = 'eu' THEN 1 ELSE 0 END) FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "date_trunc": (
+        "SELECT date_trunc('month', created_at) AS m, count(*) FROM customers GROUP BY 1 ORDER BY 1",
+        ("postgres", "duckdb", "snowflake", None),
+    ),
+    "extract": (
+        "SELECT EXTRACT(YEAR FROM created_at) AS y, count(*) FROM customers GROUP BY 1",
+        ("postgres", "mysql", "duckdb", "snowflake", "bigquery", None),
+    ),
+    "dateadd": (
+        "SELECT id FROM customers WHERE created_at > DATEADD(day, -30, CURRENT_DATE)",
+        ("snowflake", "tsql"),
+    ),
+    "date_part": ("SELECT date_part('dow', created_at) FROM customers", ("postgres", "duckdb", "snowflake")),
+    "interval_postgres": (
+        "SELECT id FROM customers WHERE created_at >= CURRENT_DATE - INTERVAL '7 days'",
+        ("postgres", "duckdb"),
+    ),
+    "interval_mysql": ("SELECT id FROM customers WHERE created_at >= NOW() - INTERVAL 7 DAY", ("mysql",)),
+    "strftime_sqlite": (
+        "SELECT strftime('%Y-%m', created_at), count(*) FROM customers GROUP BY 1",
+        ("sqlite",),
+    ),
+    "date_diff_bigquery": (
+        "SELECT DATE_DIFF(CURRENT_DATE(), DATE(created_at), DAY) FROM customers",
+        ("bigquery",),
+    ),
+    "date_format_mysql": ("SELECT DATE_FORMAT(created_at, '%Y-%m') FROM customers", ("mysql",)),
+    "to_char": ("SELECT to_char(created_at, 'YYYY-MM') FROM customers", ("postgres", "snowflake")),
+    "string_functions": (
+        "SELECT lower(name), upper(region), substr(name, 1, 3), length(name) FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "trim_replace": ("SELECT trim(name), replace(name, 'a', 'b') FROM customers", _ANALYSIS_DIALECTS),
+    "concat": (
+        "SELECT concat(name, ' (', region, ')') FROM customers",
+        ("postgres", "mysql", "duckdb", "snowflake", "bigquery", None),
+    ),
+    "concat_operator": (
+        "SELECT name || '-' || region FROM customers",
+        ("postgres", "sqlite", "duckdb", "snowflake", None),
+    ),
+    "cast": ("SELECT CAST(id AS VARCHAR(20)) FROM customers", _ANALYSIS_DIALECTS),
+    "cast_operator": ("SELECT id::text FROM customers", ("postgres", "duckdb", "snowflake")),
+    "try_cast": ("SELECT TRY_CAST(id AS INT) FROM customers", ("snowflake", "duckdb", "tsql")),
+    "in_not_in": (
+        "SELECT id FROM customers WHERE region NOT IN ('eu') AND id IN (SELECT customer_id FROM orders)",
+        _ANALYSIS_DIALECTS,
+    ),
+    "not_exists": (
+        "SELECT c.id FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)",
+        _ANALYSIS_DIALECTS,
+    ),
+    "coalesce_nullif": (
+        "SELECT coalesce(region, 'unknown'), nullif(name, '') FROM customers",
+        _ANALYSIS_DIALECTS,
+    ),
+    "like": ("SELECT id FROM customers WHERE name LIKE 'A%' AND region NOT LIKE '%x'", _ANALYSIS_DIALECTS),
+    "ilike": ("SELECT id FROM customers WHERE name ILIKE 'a%'", ("postgres", "duckdb", "snowflake")),
+    "between": (
+        "SELECT id FROM customers WHERE created_at BETWEEN '2024-01-01' AND '2024-12-31'",
+        _ANALYSIS_DIALECTS,
+    ),
+    "is_null": (
+        "SELECT count(*) FROM customers WHERE region IS NULL OR name IS NOT NULL",
+        _ANALYSIS_DIALECTS,
+    ),
+    "distinct": ("SELECT DISTINCT region FROM customers", _ANALYSIS_DIALECTS),
+    "limit_offset": ("SELECT id, name FROM customers ORDER BY id LIMIT 10 OFFSET 20", _ANALYSIS_DIALECTS),
+    "top": ("SELECT TOP 10 id FROM customers ORDER BY name", ("tsql",)),
+    "fetch_first": ("SELECT id FROM customers ORDER BY id FETCH FIRST 5 ROWS ONLY", ("postgres", "oracle")),
+    "nulls_last": (
+        "SELECT id FROM customers ORDER BY name DESC NULLS LAST",
+        ("postgres", "duckdb", "snowflake"),
+    ),
+    "json_arrow": (
+        "SELECT profile -> 'address' ->> 'zip' FROM customers WHERE profile ->> 'tier' = 'gold'",
+        ("postgres",),
+    ),
+    "json_colon": ("SELECT profile:city::string FROM customers", ("snowflake",)),
+    "json_extract": ("SELECT JSON_EXTRACT(profile, '$.city') FROM customers", ("mysql", "sqlite")),
+    "json_value": ("SELECT JSON_VALUE(profile, '$.city') FROM customers", ("bigquery",)),
+    "json_path_arrow": ("SELECT profile ->> '$.city' FROM customers", ("duckdb", "mysql", "sqlite")),
+    "left_join_count": (
+        "SELECT c.name, count(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name",
+        _ANALYSIS_DIALECTS,
+    ),
+    "three_tables": (
+        "SELECT c.name, p.sku FROM customers c JOIN orders o ON o.customer_id = c.id JOIN products p ON p.id = o.id",
+        _ANALYSIS_DIALECTS,
+    ),
+    "self_join": (
+        "SELECT a.id, b.id FROM customers a JOIN customers b ON a.region = b.region AND a.id < b.id",
+        _ANALYSIS_DIALECTS,
+    ),
+    "join_using_allowed": (
+        "SELECT c.name, o.amount FROM customers c JOIN orders o USING (id)",
+        _ANALYSIS_DIALECTS,
+    ),
+    "cte_top_n": (
+        "WITH totals AS (SELECT customer_id, sum(amount) AS total FROM orders GROUP BY customer_id) SELECT c.name, t.total FROM customers c JOIN totals t ON t.customer_id = c.id ORDER BY t.total DESC LIMIT 5",
+        _ANALYSIS_DIALECTS,
+    ),
+    "two_ctes": (
+        "WITH eu AS (SELECT id, name FROM customers WHERE region = 'eu'), big AS (SELECT customer_id FROM orders WHERE amount > 100) SELECT eu.name FROM eu WHERE eu.id IN (SELECT customer_id FROM big)",
+        _ANALYSIS_DIALECTS,
+    ),
+    "union_all": (
+        "SELECT id FROM customers WHERE region = 'eu' UNION ALL SELECT customer_id FROM orders",
+        _ANALYSIS_DIALECTS,
+    ),
+    "intersect": (
+        "SELECT id FROM customers INTERSECT SELECT customer_id FROM orders",
+        ("postgres", "duckdb", "snowflake", "sqlite", None),
+    ),
+    "math": (
+        "SELECT round(avg(o.amount), 2), abs(min(o.amount)) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        _ANALYSIS_DIALECTS,
+    ),
+    "percentile_cont": (
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "snowflake"),
+    ),
+    "if_mysql": ("SELECT IF(region = 'eu', 1, 0) FROM customers", ("mysql",)),
+    "string_agg": (
+        "SELECT region, string_agg(name, ', ') FROM customers GROUP BY region",
+        ("postgres", "duckdb"),
+    ),
+    "group_concat": ("SELECT region, GROUP_CONCAT(name) FROM customers GROUP BY region", ("mysql", "sqlite")),
+    "listagg": ("SELECT region, LISTAGG(name, ',') FROM customers GROUP BY region", ("snowflake",)),
+    "array_agg": (
+        "SELECT region, array_agg(id) FROM customers GROUP BY region",
+        ("postgres", "duckdb", "snowflake", "bigquery"),
+    ),
+    "greatest_least": (
+        "SELECT greatest(id, '0'), least(name, 'z') FROM customers",
+        ("postgres", "mysql", "duckdb", "snowflake", "bigquery"),
+    ),
+    "count_if": ("SELECT count_if(region = 'eu') FROM customers", ("snowflake", "duckdb")),
+    "qualify_latest": (
+        "SELECT id, name FROM customers QUALIFY row_number() OVER (PARTITION BY region ORDER BY created_at DESC) = 1",
+        ("snowflake", "duckdb", "bigquery"),
+    ),
+    "current_timestamp": (
+        "SELECT id FROM customers WHERE created_at < CURRENT_TIMESTAMP",
+        _ANALYSIS_DIALECTS,
+    ),
+    "regex_match": ("SELECT id FROM customers WHERE name ~ '^A'", ("postgres",)),
+    "regexp_like": ("SELECT id FROM customers WHERE REGEXP_LIKE(name, '^A')", ("snowflake", "mysql")),
+    "derived_table": (
+        "SELECT d.region, d.n FROM (SELECT region, count(*) AS n FROM customers GROUP BY region) d WHERE d.n > 1",
+        _ANALYSIS_DIALECTS,
+    ),
+    "scalar_subquery": (
+        "SELECT c.name, (SELECT count(*) FROM orders o WHERE o.customer_id = c.id) AS orders FROM customers c",
+        _ANALYSIS_DIALECTS,
+    ),
+    "boolean_logic": (
+        "SELECT id FROM customers WHERE NOT (region = 'eu' OR name <> 'a') AND id > '0'",
+        _ANALYSIS_DIALECTS,
+    ),
+    "window_more": (
+        "SELECT id, ntile(4) OVER (ORDER BY id), last_value(name) OVER (ORDER BY id), percent_rank() OVER (ORDER BY id) FROM customers",
+        ("postgres", "mysql", "duckdb", "snowflake", "bigquery", None),
+    ),
+    "stats": (
+        "SELECT floor(avg(o.amount)), ceil(max(o.amount)), stddev(o.amount), variance(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "mysql", "duckdb", "snowflake", None),
+    ),
+    "except_lte": (
+        "SELECT id FROM customers WHERE id <= '9' EXCEPT SELECT customer_id FROM orders",
+        ("postgres", "duckdb", "snowflake", "sqlite", None),
+    ),
+    "json_path_index": ("SELECT JSON_EXTRACT(profile, '$.items[0].sku') FROM customers", ("mysql",)),
+    "arithmetic": (
+        "SELECT o.amount * 2 + 1, o.amount / 3, o.amount % 2 FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "mysql", "duckdb", "snowflake", "sqlite", None),
+    ),
+    "now": ("SELECT id FROM customers WHERE created_at > now()", ("postgres", "mysql", "duckdb")),
+    "date_sub_mysql": (
+        "SELECT id FROM customers WHERE created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)",
+        ("mysql",),
+    ),
+    "datediff_snowflake": ("SELECT DATEDIFF(day, created_at, CURRENT_DATE) FROM customers", ("snowflake",)),
+    "cast_date": (
+        "SELECT CAST(created_at AS DATE), count(*) FROM customers GROUP BY 1",
+        ("postgres", "mysql", "snowflake", "duckdb", "bigquery", None),
+    ),
+    "cast_date_operator": ("SELECT created_at::date FROM customers", ("postgres", "snowflake", "duckdb")),
+    "to_date": ("SELECT TO_DATE(created_at) FROM customers", ("snowflake",)),
+    "extract_epoch": ("SELECT EXTRACT(EPOCH FROM created_at) FROM customers", ("postgres", "duckdb")),
+    "sqlite_date": ("SELECT date(created_at), julianday(created_at) FROM customers", ("sqlite",)),
+    "timestamp_trunc_bq": ("SELECT TIMESTAMP_TRUNC(created_at, MONTH) FROM customers", ("bigquery",)),
+    "format_timestamp_bq": ("SELECT FORMAT_TIMESTAMP('%Y', created_at) FROM customers", ("bigquery",)),
+    "datepart_tsql": ("SELECT DATEPART(year, created_at) FROM customers", ("tsql",)),
+    "getdate_tsql": ("SELECT id FROM customers WHERE created_at < GETDATE()", ("tsql",)),
+    "len_tsql": ("SELECT LEN(name), ISNULL(region, 'x') FROM customers", ("tsql",)),
+    "ifnull": ("SELECT IFNULL(region, 'x') FROM customers", ("mysql", "sqlite", "bigquery", "snowflake")),
+    "nvl": ("SELECT NVL(region, 'x') FROM customers", ("snowflake", "oracle")),
+    "position": ("SELECT position('a' IN name) FROM customers", ("postgres", "duckdb")),
+    "strpos": ("SELECT strpos(name, 'a') FROM customers", ("postgres", "duckdb", "bigquery")),
+    "left_right": (
+        "SELECT left(name, 2), right(name, 2) FROM customers",
+        ("postgres", "mysql", "snowflake", "duckdb"),
+    ),
+    "lpad": ("SELECT lpad(id, 5, '0') FROM customers", ("postgres", "mysql", "snowflake", "duckdb")),
+    "split_part": ("SELECT split_part(name, ' ', 1) FROM customers", ("postgres", "snowflake", "duckdb")),
+    "regexp_replace": (
+        "SELECT regexp_replace(name, '[^a-z]', '') FROM customers",
+        ("postgres", "snowflake", "duckdb", "bigquery"),
+    ),
+    "initcap": ("SELECT initcap(name) FROM customers", ("postgres", "snowflake", "oracle")),
+    "md5": ("SELECT md5(name) FROM customers", ("postgres", "mysql", "duckdb", "bigquery")),
+    "math_more": (
+        "SELECT sqrt(o.amount), power(o.amount, 2), ln(o.amount + 1), sign(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "duckdb", "snowflake"),
+    ),
+    "safe_divide": (
+        "SELECT SAFE_DIVIDE(o.amount, 2) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("bigquery",),
+    ),
+    "median": (
+        "SELECT median(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("snowflake", "duckdb"),
+    ),
+    "percentile_disc": (
+        "SELECT percentile_disc(0.9) WITHIN GROUP (ORDER BY o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "snowflake"),
+    ),
+    "count_filter": ("SELECT count(*) FILTER (WHERE region = 'eu') FROM customers", ("postgres", "duckdb")),
+    "string_to_array": ("SELECT array_length(string_to_array(name, ' '), 1) FROM customers", ("postgres",)),
+    "unnest_split": (
+        "SELECT c.id, u.part FROM customers c CROSS JOIN UNNEST(string_to_array(c.name, ' ')) AS u(part)",
+        ("postgres",),
+    ),
+    "cume_dist": (
+        "SELECT id, cume_dist() OVER (ORDER BY name) FROM customers",
+        ("postgres", "snowflake", "duckdb"),
+    ),
+    "nth_value": (
+        "SELECT id, nth_value(name, 2) OVER (ORDER BY id) FROM customers",
+        ("postgres", "snowflake", "duckdb"),
+    ),
+    "sum_distinct": (
+        "SELECT count(DISTINCT region), sum(DISTINCT o.amount) FROM customers c JOIN orders o ON o.customer_id = c.id",
+        ("postgres", "mysql", "snowflake", None),
+    ),
+    "having_alias_free": (
+        "SELECT region FROM customers GROUP BY region HAVING count(*) BETWEEN 2 AND 10",
+        ("postgres", "mysql", "snowflake", None),
+    ),
+    "not_between": (
+        "SELECT id FROM customers WHERE id NOT BETWEEN '1' AND '5'",
+        ("postgres", "mysql", "sqlite", None),
+    ),
+    "right_join": (
+        "SELECT c.name, o.amount FROM orders o RIGHT JOIN customers c ON o.customer_id = c.id",
+        ("postgres", "mysql", "snowflake", None),
+    ),
+    "full_join": (
+        "SELECT c.name, o.amount FROM orders o FULL OUTER JOIN customers c ON o.customer_id = c.id",
+        ("postgres", "snowflake", "duckdb", None),
+    ),
+    "cross_join": (
+        "SELECT c.name, p.sku FROM customers c CROSS JOIN products p",
+        ("postgres", "mysql", "snowflake", None),
+    ),
+    "recursive_cte": (
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT c.id, n.i FROM customers c CROSS JOIN n",
+        ("postgres", "duckdb", None),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("sql", "dialects"), list(_COMMON_ANALYSIS_QUERIES.values()), ids=list(_COMMON_ANALYSIS_QUERIES)
+)
+def test_accepts_common_analysis_queries(sql, dialects):
+    allowed = _ALLOWED_CUSTOMER_COLUMNS | {"created_at", "profile"}
+    table_columns = {
+        **{(None, None, table): columns for table, columns in _COLUMNS.items()},
+        (None, None, "customers"): [*_COLUMNS["customers"], "created_at", "profile"],
+    }
+    refused = {
+        dialect: found
+        for dialect in dialects
+        if (
+            found := _get_answer(
+                sql,
+                dialect,
+                column_policy={(None, None, "customers"): allowed},
+                table_columns=table_columns,
+            )
+        )
+        != ([], [], [], [])
+    }
+
+    assert not refused
+
+
 # sqlglot has no upper bound in pyproject.toml, so an upstream rename or split of an exp class
 # would otherwise make the read-only check silently stop recognising a write.
 # The tests below turn that drift into a CI failure; if one fails after a sqlglot bump, review
@@ -1963,6 +2443,37 @@ class TestSqlglotDriftTripwires:
             for denied in _DATA_MODIFYING_NODES:
                 assert not issubclass(allowed, denied), f"{allowed.__name__} is a kind of {denied.__name__}"
                 assert not issubclass(denied, allowed), f"{denied.__name__} is a kind of {allowed.__name__}"
+
+    def test_column_syntax_allowlist_never_admits_a_write(self):
+        for allowed in (*_COLUMN_CHECKED_SYNTAX, *_NAME_SLOTS):
+            for denied in _DATA_MODIFYING_NODES:
+                assert not issubclass(allowed, denied), f"{allowed.__name__} is a kind of {denied.__name__}"
+                assert not issubclass(denied, allowed), f"{denied.__name__} is a kind of {allowed.__name__}"
+
+    @pytest.mark.parametrize(
+        "node_type",
+        [
+            exp.Lambda,
+            exp.Pivot,
+            exp.MatchRecognize,
+            exp.Connect,
+            exp.Prior,
+            exp.Explode,
+            exp.TableSample,
+            exp.Kwarg,
+            exp.PropertyEQ,
+            exp.Placeholder,
+            exp.Parameter,
+            exp.PositionalColumn,
+            exp.Columns,
+            exp.Dot,
+        ],
+        ids=lambda node_type: node_type.__name__,
+    )
+    def test_column_syntax_allowlist_leaves_out_syntax_it_cannot_follow(self, node_type):
+        """Each binds or reads names the column check does not resolve; see the allowed_columns docs."""
+        assert node_type not in _COLUMN_CHECKED_SYNTAX
+        assert node_type not in _NAME_SLOTS
 
     @pytest.mark.parametrize("dialect", _DIALECTS)
     @pytest.mark.parametrize(
