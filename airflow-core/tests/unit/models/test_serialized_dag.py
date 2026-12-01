@@ -919,7 +919,8 @@ class TestSerializedDagModel:
         self, dag_maker, session
     ):
         """
-        Test that dynamic DAG update creates a SerializedDagModel if it doesn't exist.
+        Test that write_dag creates a new DagVersion with a SerializedDagModel when a
+        version exists but its serialized row is missing.
         """
         with dag_maker(dag_id="test_missing_serdag", serialized=True, session=session):
             EmptyOperator(task_id="task1")
@@ -968,6 +969,7 @@ class TestSerializedDagModel:
         serialized_dag = SDM.get("test_missing_serdag", session=session)
         assert serialized_dag is not None
         assert serialized_dag.dag_version_id == latest_version.id
+        assert latest_version.id != dag_version.id
 
     def test_write_dag_returns_false_when_update_finds_no_serialized_row(self, dag_maker, session):
         """
@@ -1010,9 +1012,7 @@ class TestSerializedDagModel:
             dag_version=dag_version,
         )
         # Change the dag so the hash differs, forcing the dynamic-update branch.
-        from airflow.sdk.definitions.dag import DAG as SdkDAG
-
-        new_dag_obj = SdkDAG(dag_id="test_rowcount_zero", schedule=None)
+        new_dag_obj = DAG(dag_id="test_rowcount_zero")
         with new_dag_obj:
             EmptyOperator(task_id="task1")
             EmptyOperator(task_id="task2")
@@ -1030,12 +1030,15 @@ class TestSerializedDagModel:
         assert result is False
         assert SDM.get("test_rowcount_zero", session=session) is None
 
-    def test_latest_dag_version_with_no_serialized_row_and_changed_hash_heals(self, dag_maker, session):
+    @pytest.mark.parametrize("hash_changed", [True, False], ids=["changed_hash", "unchanged_hash"])
+    def test_latest_dag_version_with_no_serialized_row_heals(self, dag_maker, session, hash_changed):
         """
-        v1 has a serialized row, v2 is a bare DagVersion (no serialized row), and
-        the incoming Dag hash differs from v1's. The v2 dag should be serialized successfully
+        v1 has a serialized row and v2 is a bare DagVersion (no serialized row). Whether the
+        incoming Dag hash differs from v1's or matches it, a new v3 should be created with the
+        serialized row attached to it, leaving v2 bare.
         """
-        with dag_maker(dag_id="test_v2_bare_changed_hash", session=session) as dag:
+        dag_id = "test_v2_bare_heals"
+        with dag_maker(dag_id=dag_id, session=session) as dag:
             EmptyOperator(task_id="task1")
 
         lazy_dag = LazyDeserializedDAG.from_dag(dag)
@@ -1043,29 +1046,32 @@ class TestSerializedDagModel:
         session.commit()
 
         # Create a bare v2 DagVersion with no corresponding serialized row.
-        DagVersion.write_dag(dag_id="test_v2_bare_changed_hash", bundle_name="test_bundle", session=session)
+        DagVersion.write_dag(dag_id=dag_id, bundle_name="test_bundle", session=session)
         session.commit()
 
         v2 = session.scalar(
             select(DagVersion)
-            .where(DagVersion.dag_id == "test_v2_bare_changed_hash")
+            .where(DagVersion.dag_id == dag_id)
             .order_by(DagVersion.version_number.desc())
             .limit(1)
         )
         assert v2 is not None
         assert v2.version_number == 2
 
-        # A changed dag produces a different hash — bypasses the unchanged-hash short-circuit.
-        from airflow.sdk.definitions.dag import DAG as SdkDAG
-
-        changed_dag = SdkDAG(dag_id="test_v2_bare_changed_hash", schedule=None)
-        with changed_dag:
-            EmptyOperator(task_id="task1")
-            EmptyOperator(task_id="task2")
-        changed_lazy = LazyDeserializedDAG.from_dag(changed_dag)
+        if hash_changed:
+            # A changed dag produces a different hash — bypasses the unchanged-hash short-circuit.
+            changed_dag = DAG(dag_id=dag_id)
+            with changed_dag:
+                EmptyOperator(task_id="task1")
+                EmptyOperator(task_id="task2")
+            incoming = LazyDeserializedDAG.from_dag(changed_dag)
+        else:
+            # Same dag — same hash as v1. Without the fix the prefetch returns v1's hash (inner
+            # join excludes v2), the unchanged-hash guard fires, and v2 never gets a serialized row.
+            incoming = lazy_dag
 
         result = SDM.write_dag(
-            dag=changed_lazy,
+            dag=incoming,
             bundle_name="test_bundle",
             bundle_version=None,
             min_update_interval=None,
@@ -1078,59 +1084,7 @@ class TestSerializedDagModel:
         # row attached to it — v2 stays bare. Assert the latest version now has a serialized row.
         latest = session.scalar(
             select(DagVersion)
-            .where(DagVersion.dag_id == "test_v2_bare_changed_hash")
-            .order_by(DagVersion.version_number.desc())
-            .limit(1)
-        )
-        assert latest is not None
-        assert latest.version_number == 3
-        assert session.scalar(select(SDM).where(SDM.dag_version_id == latest.id)) is not None
-
-    def test_latest_dag_version_with_no_serialized_row_and_unchanged_hash_heals(self, dag_maker, session):
-        """
-        v1 has a serialized row, v2 is a bare DagVersion (no serialized row), and
-        the incoming Dag hash matches v1's. The v2 dag should be serialized successfully
-        """
-        with dag_maker(dag_id="test_v2_bare_unchanged_hash", session=session) as dag:
-            EmptyOperator(task_id="task1")
-
-        lazy_dag = LazyDeserializedDAG.from_dag(dag)
-        SDM.write_dag(dag=lazy_dag, bundle_name="test_bundle", bundle_version=None, session=session)
-        session.commit()
-
-        v1_hash = session.scalar(select(SDM.dag_hash).where(SDM.dag_id == "test_v2_bare_unchanged_hash"))
-        assert v1_hash is not None
-
-        # Create a bare v2 DagVersion with no corresponding serialized row.
-        DagVersion.write_dag(dag_id="test_v2_bare_unchanged_hash", bundle_name="test_bundle", session=session)
-        session.commit()
-
-        v2 = session.scalar(
-            select(DagVersion)
-            .where(DagVersion.dag_id == "test_v2_bare_unchanged_hash")
-            .order_by(DagVersion.version_number.desc())
-            .limit(1)
-        )
-        assert v2 is not None
-        assert v2.version_number == 2
-
-        # Same dag — same hash as v1. Without the fix the prefetch returns v1's hash (inner
-        # join excludes v2), the unchanged-hash guard fires, and v2 never gets a serialized row.
-        result = SDM.write_dag(
-            dag=lazy_dag,
-            bundle_name="test_bundle",
-            bundle_version=None,
-            min_update_interval=None,
-            session=session,
-        )
-        session.commit()
-
-        assert result is True
-        # The code falls through to DagVersion.write_dag, creating a new v3 with the serialized
-        # row attached to it — v2 stays bare. Assert the latest version now has a serialized row.
-        latest = session.scalar(
-            select(DagVersion)
-            .where(DagVersion.dag_id == "test_v2_bare_unchanged_hash")
+            .where(DagVersion.dag_id == dag_id)
             .order_by(DagVersion.version_number.desc())
             .limit(1)
         )

@@ -595,7 +595,7 @@ class SerializedDagModel(Base):
             .subquery()
         )
         sd_rows = session.execute(select(sd_subq.c.dag_id, sd_subq.c.last_updated, sd_subq.c.dag_hash)).all()
-        sd_by_dag_id: dict[str, tuple[datetime, str]] = {
+        sd_by_dag_id: dict[str, tuple[datetime | None, str | None]] = {
             row.dag_id: (row.last_updated, row.dag_hash) for row in sd_rows
         }
 
