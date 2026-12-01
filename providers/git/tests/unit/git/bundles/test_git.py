@@ -31,7 +31,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from git import RemoteReference, Repo
+from git import Git as GitCmd, RemoteReference, Repo
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
 from airflow.dag_processing.bundles import base as bundle_base
@@ -1070,7 +1070,8 @@ class TestGitDagBundle:
         )
         bundle.initialize()
         assert mock_gitRepo.clone_from.call_count == 2
-        assert mock_gitRepo.return_value.git.checkout.call_count == 1
+        # Once in the staging clone, once more in _initialize, where it is a no-op on a fresh clone
+        assert mock_gitRepo.return_value.git.checkout.call_count == 2
 
     @mock.patch("airflow.providers.git.bundles.git.Repo")
     def test_refresh_with_git_connection(self, mock_gitRepo):
@@ -2062,6 +2063,38 @@ class TestGitDagBundle:
 
         assert not staging_path.exists()
         assert {f.name for f in bundle.repo_path.iterdir() if f.is_file()} == {"test_dag.py"}
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_interrupted_checkout_of_tracking_ref_leaves_no_working_repo(self, mock_githook, git_repo):
+        """Checking out a tracking ref that is not the default branch must also finish before the rename."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        repo.git.checkout("-b", "release")
+        release_file = repo_path / "release_dag.py"
+        release_file.write_text("release only")
+        repo.index.add([release_file])
+        repo.index.commit("Release commit")
+        repo.git.checkout(GIT_DEFAULT_BRANCH)
+
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
+
+        def checkout_then_get_killed(git_cmd, *args, **kwargs):
+            # git writes the target's files before it updates the index, so a process killed in
+            # that window leaves files the index does not know about, and every later checkout
+            # refuses to overwrite them.
+            (Path(git_cmd._working_dir) / "release_dag.py").write_text("partial")
+            raise KeyboardInterrupt("killed mid-checkout")
+
+        with mock.patch.object(GitCmd, "checkout", checkout_then_get_killed, create=True):
+            with pytest.raises(KeyboardInterrupt):
+                bundle.initialize()
+
+        assert not bundle.repo_path.exists()
+        assert not bundle._staging_repo_path.exists()
+
+        bundle.initialize()
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py", "release_dag.py"}
+        assert_repo_is_closed(bundle)
 
     @mock.patch("airflow.providers.git.bundles.git.shutil.rmtree")
     @mock.patch("airflow.providers.git.bundles.git.os.path.exists")

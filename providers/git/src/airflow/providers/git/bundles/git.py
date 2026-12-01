@@ -238,6 +238,7 @@ class GitDagBundle(BaseDagBundle):
                 raise RuntimeError("Error cloning repository") from e
             except InvalidGitRepositoryError as e:
                 raise RuntimeError(f"Invalid git repository at {self.repo_path}") from e
+            # A fresh clone is already on tracking_ref, so this only moves a reused repo_path.
             # If tracking_ref was just repointed to a SHA that predates this working clone's
             # last fetch, this checkout fails until the clone is fetched or storage is cleared;
             # tracked at https://github.com/apache/airflow/issues/71388
@@ -318,6 +319,8 @@ class GitDagBundle(BaseDagBundle):
         the tracking ref, and nothing removes it. Cloning into a sibling directory and renaming
         it means an interrupted clone never leaves a half-written ``repo_path``, so the next
         initialization clones again rather than reusing a repository that can never recover.
+        The tracking ref is checked out here too, before the rename, because an interrupted
+        checkout leaves the same unrecoverable state as an interrupted clone.
         """
         staging_path = self._staging_repo_path
         # Left behind by an attempt that did not survive long enough to clean up after itself.
@@ -328,19 +331,19 @@ class GitDagBundle(BaseDagBundle):
             Repo.clone_from(
                 url=self.bare_repo_path,
                 to_path=staging_path,
-                multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else None,
+                multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else ["--no-checkout"],
             )
-            if self.sparse_dirs:
-                self._log.info("Setting up sparse checkout")
-                repo = Repo(staging_path)
-                try:
+            repo = Repo(staging_path)
+            try:
+                if self.sparse_dirs:
+                    self._log.info("Setting up sparse checkout")
                     repo.git.sparse_checkout("init", "--cone")
                     repo.git.sparse_checkout("set", *self.sparse_dirs)
-                    repo.git.checkout(self.tracking_ref)
-                finally:
-                    # The rename below moves this repository's working directory, so let go of
-                    # the git processes it is holding open first.
-                    repo.close()
+                repo.git.checkout(self.tracking_ref)
+            finally:
+                # The rename below moves this repository's working directory, so let go of
+                # the git processes it is holding open first.
+                repo.close()
             # git clone used to create this for us when it wrote straight into repo_path.
             self.repo_path.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staging_path, self.repo_path)
