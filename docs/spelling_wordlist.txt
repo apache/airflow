@@ -1490,6 +1490,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery
