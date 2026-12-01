@@ -39,8 +39,9 @@ from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
+from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.trigger import RecordedFailure, handle_event_submit
-from airflow.models.xcom import XComModel
+from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.serialization.encoders import encode_trigger
@@ -986,6 +987,47 @@ def test_submit_event_task_end_success_sends_callback_request_when_task_cannot_b
     session.flush()
 
     mock_send.assert_called_once()
+
+
+def test_submit_event_task_end_pushes_xcoms_in_the_caller_transaction(session, create_task_instance):
+    """The caller can roll back task completion, its callback request, and its XComs together."""
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+    ti_id = task_instance.id
+    count_callback_requests = select(func.count()).select_from(DbCallbackRequest)
+    callback_requests_before = session.scalar(count_callback_requests)
+    xcom_ids = select(XComModelV2.id).where(XComModelV2.task_instance_id == ti_id)
+
+    commit_count = 0
+
+    def count_commit(committed_session):
+        nonlocal commit_count
+        commit_count += 1
+
+    event.listen(session.__class__, "after_commit", count_commit)
+    try:
+        Trigger.submit_event(
+            trigger.id, TaskSuccessEvent(xcoms={"return_value": "x", "other": "y"}), session=session
+        )
+    finally:
+        event.remove(session.__class__, "after_commit", count_commit)
+    # Written in the open transaction, so the rollback below has something to undo.
+    assert session.scalar(count_callback_requests) == callback_requests_before + 1
+    assert len(session.scalars(xcom_ids).all()) == 2
+    session.rollback()
+
+    assert commit_count == 0
+    assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == State.DEFERRED
+    assert session.scalars(xcom_ids).all() == []
+    assert session.scalar(count_callback_requests) == callback_requests_before
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
