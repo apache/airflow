@@ -2230,6 +2230,7 @@ class TestSQLToolsetAllowedColumns:
             "SELECT region, count(*) FROM customers GROUP BY 1 ORDER BY 2",
             "SELECT region, count(*) FROM customers GROUP BY region ORDER BY count(*)",
             "SELECT count(*) AS n FROM orders GROUP BY id HAVING n > 1",
+            "SELECT date_trunc('month', name), count(*) FROM customers GROUP BY 1",
         ],
         ids=[
             "count_star",
@@ -2250,6 +2251,7 @@ class TestSQLToolsetAllowedColumns:
             "position",
             "repeated_expression",
             "alias_without_restricted_table",
+            "date_part_string",
         ],
     )
     def test_query_accepts_allowed_columns_used_directly(self, sql, dialect_name):

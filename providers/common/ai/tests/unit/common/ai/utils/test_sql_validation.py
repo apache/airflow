@@ -28,6 +28,7 @@ from airflow.providers.common.ai.utils.sql_validation import (
     _DATA_MODIFYING_NODES,
     _NAME_SLOTS,
     _UNCHECKABLE_QUERY,
+    _WRITTEN_OUTPUT_NAMES,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
     _ColumnReadFinder,
@@ -698,7 +699,7 @@ def _find_violations(sql: str, *, dialect: str | None = "postgres", schema: str 
         "default_schema": schema,
         "dialect": dialect,
     }
-    return find_column_violations(parse_sql(sql, dialect=dialect)[0], **{**kwargs, **overrides})
+    return find_column_violations(parse_sql(sql, dialect=dialect)[0], sql=sql, **{**kwargs, **overrides})
 
 
 class TestFindColumnViolations:
@@ -1347,7 +1348,7 @@ class TestFindColumnViolations:
     def test_rejects_a_positional_column(self, sql):
         found = _find_violations(sql, dialect="snowflake")
 
-        assert found.unverifiable == ["a positional column reference such as $1"]
+        assert found.unverifiable == ["a $ parameter such as $1 or $name"]
 
     @pytest.mark.parametrize("dialect", ["postgres", "duckdb", None], ids=str)
     @pytest.mark.parametrize(
@@ -1437,16 +1438,46 @@ class TestFindColumnViolations:
         assert _find_violations(sql, dialect=dialect) == (["customers.email"], [], [], [])
 
     @pytest.mark.parametrize(
-        ("sql", "denied"),
+        ("sql", "dialect", "denied"),
         [
-            ("SELECT id, 'email' AS k FROM customers ORDER BY email", ["customers.email"]),
-            ("SELECT id AS email FROM customers ORDER BY email", []),
+            ("SELECT id, 'email' AS k FROM customers ORDER BY email", "postgres", ["customers.email"]),
+            ("SELECT id AS email FROM customers ORDER BY email", "postgres", []),
             # The derived table has no column named email, so the database reads the outer one.
-            ("SELECT (SELECT email FROM (SELECT 'email') d) FROM customers", ["customers.email"]),
-            ("WITH d AS (SELECT 'email') SELECT (SELECT email FROM d) FROM customers", ["customers.email"]),
-            ("SELECT (SELECT email FROM (SELECT 'x') AS d(email)) FROM customers", []),
+            ("SELECT (SELECT email FROM (SELECT 'email') d) FROM customers", "postgres", ["customers.email"]),
+            (
+                "WITH d AS (SELECT 'email') SELECT (SELECT email FROM d) FROM customers",
+                "postgres",
+                ["customers.email"],
+            ),
+            ("SELECT (SELECT email FROM (SELECT 'x') AS d(email)) FROM customers", "postgres", []),
             # A column written in the select list names its output column.
-            ("SELECT c.id FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY id", []),
+            (
+                "SELECT c.id FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY id",
+                "postgres",
+                [],
+            ),
+            # A quoted name is case-sensitive on the database, so "EMAIL" does not name email there.
+            ('SELECT id AS "EMAIL" FROM customers ORDER BY email', "postgres", ["customers.email"]),
+            (
+                'SELECT (SELECT email FROM (SELECT o.id AS "EMAIL" FROM orders o) d) FROM customers',
+                "postgres",
+                ["customers.email"],
+            ),
+            (
+                'SELECT (SELECT email FROM (SELECT o.id FROM orders o) d("EMAIL")) FROM customers',
+                "postgres",
+                ["customers.email"],
+            ),
+            (
+                'WITH d("EMAIL") AS (SELECT o.id FROM orders o) SELECT (SELECT email FROM d) FROM customers',
+                "postgres",
+                ["customers.email"],
+            ),
+            (
+                'SELECT (SELECT email FROM (SELECT o.id AS "email" FROM orders o) d) FROM customers',
+                "snowflake",
+                ["customers.email"],
+            ),
         ],
         ids=[
             "other_alias",
@@ -1455,10 +1486,154 @@ class TestFindColumnViolations:
             "cte_literal",
             "derived_column_list",
             "qualified_column_in_join",
+            "quoted_alias",
+            "quoted_derived_alias",
+            "quoted_derived_column_list",
+            "quoted_cte_column_list",
+            "quoted_alias_snowflake",
         ],
     )
-    def test_only_names_written_in_the_sql_are_output_columns(self, sql, denied):
-        assert _find_violations(sql) == (denied, [], [], [])
+    def test_only_names_written_in_the_sql_are_output_columns(self, sql, dialect, denied):
+        assert _find_violations(sql, dialect=dialect) == (denied, [], [], [])
+
+    # ``created_at`` is an allowed column of customers, for the date functions below.
+    _WITH_CREATED_AT = {
+        "column_policy": {(None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS | {"created_at"}},
+        "table_columns": {
+            **{(None, None, table): columns for table, columns in _COLUMNS.items()},
+            (None, None, "customers"): [*_COLUMNS["customers"], "created_at"],
+        },
+    }
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "label"),
+        [
+            (
+                "SELECT date_trunc(email, created_at) FROM customers",
+                "duckdb",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT date_diff(email, created_at, created_at) FROM customers",
+                "duckdb",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT datediff(email, created_at, created_at) FROM customers",
+                "duckdb",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT id FROM customers ORDER BY date_diff(email, created_at, created_at)",
+                "duckdb",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT date_trunc(email, created_at) FROM customers",
+                "postgres",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT date_part(email, created_at) FROM customers",
+                "postgres",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT DATEADD(email, 1, created_at) FROM customers",
+                "snowflake",
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT date_trunc(email, created_at) FROM customers",
+                None,
+                "a date part that is not a known unit",
+            ),
+            (
+                "SELECT date_trunc(email, created_at) FROM customers",
+                "mysql",
+                "a date part that is not a known unit",
+            ),
+            # DuckDB reads an unquoted date part as a column: it would read a column named day.
+            (
+                "SELECT date_trunc(day, created_at) FROM customers",
+                "duckdb",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT date_part(day, created_at) FROM customers",
+                "postgres",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT date_trunc(day, created_at) FROM customers",
+                None,
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT trunc(created_at, day) FROM customers",
+                "spark",
+                "a date part that is not written as a string literal",
+            ),
+        ],
+        ids=[
+            "duckdb_date_trunc",
+            "duckdb_date_diff",
+            "duckdb_datediff",
+            "duckdb_date_diff_in_order_by",
+            "postgres_date_trunc",
+            "postgres_date_part",
+            "snowflake_dateadd",
+            "unknown_dialect_date_trunc",
+            "mysql_date_trunc",
+            "duckdb_unquoted_unit",
+            "postgres_unquoted_unit",
+            "unknown_dialect_unquoted_unit",
+            "spark_trunc_unquoted_unit",
+        ],
+    )
+    def test_rejects_a_date_part_the_database_may_read_as_a_column(self, sql, dialect, label):
+        assert _find_violations(sql, dialect=dialect, **self._WITH_CREATED_AT) == ([], [], [label], [])
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT date_trunc('day', created_at) FROM customers", "duckdb"),
+            ("SELECT date_trunc('day', created_at) FROM customers", "postgres"),
+            ("SELECT date_trunc('day', created_at) FROM customers", None),
+            ("SELECT date_diff('day', created_at, created_at) FROM customers", "duckdb"),
+            ("SELECT DATEADD(day, 1, created_at) FROM customers", "snowflake"),
+            ("SELECT EXTRACT(dow FROM created_at) FROM customers", "postgres"),
+            ("SELECT EXTRACT(day FROM created_at) FROM customers", "duckdb"),
+            ("SELECT created_at + INTERVAL 1 day FROM customers", "duckdb"),
+            ("SELECT date_add(created_at, INTERVAL 1 day) FROM customers", "duckdb"),
+            ("SELECT trunc(created_at, 'MM') FROM customers", "oracle"),
+        ],
+        ids=[
+            "duckdb_string_unit",
+            "postgres_string_unit",
+            "unknown_dialect_string_unit",
+            "duckdb_date_diff_string_unit",
+            "snowflake_keyword_unit",
+            "postgres_extract",
+            "duckdb_extract",
+            "duckdb_interval",
+            "duckdb_date_add_interval",
+            "oracle_trunc_string_unit",
+        ],
+    )
+    def test_accepts_a_date_part_written_as_a_string_or_keyword(self, sql, dialect):
+        assert _find_violations(sql, dialect=dialect, **self._WITH_CREATED_AT) == ([], [], [], [])
+
+    def test_a_date_part_is_refused_without_the_sql_text_where_it_could_be_a_column(self):
+        sql = "SELECT date_trunc('day', created_at) FROM customers"
+        found = find_column_violations(
+            parse_sql(sql, dialect="duckdb")[0],
+            default_schema=None,
+            dialect="duckdb",
+            **self._WITH_CREATED_AT,
+        )
+
+        assert found == ([], [], ["a date part that is not written as a string literal"], [])
 
     def test_a_query_cannot_qualify_a_name_with_its_own_alias(self):
         """``l`` names no source inside ``l``, so ``l.n`` is read as field ``n`` of a column ``l``."""
@@ -1767,6 +1942,7 @@ _OUTSIDE_THE_MATRIX = {
     "string_identifier": ("sqlite", "SELECT 'c'.'{c}' FROM customers c", True),
     "column_alias_list": ("postgres", "SELECT id FROM customers AS t(x, y, {c})", True),
     "count_star_exclude": ("snowflake", "SELECT COUNT(* EXCLUDE ({c})) FROM customers", True),
+    "date_part_column": ("duckdb", "SELECT date_trunc({c}, created_at) FROM customers", True),
 }
 
 
@@ -1903,7 +2079,8 @@ def _is_refused_by_syntax(sql: str, dialect: str | None) -> bool:
     policy: dict[tuple[str | None, str | None, str], frozenset[str]] = {
         (None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS
     }
-    return bool(_find_unchecked_syntax(parse_sql(sql, dialect=dialect)[0], policy, None))
+    statement = parse_sql(sql, dialect=dialect)[0]
+    return bool(_find_unchecked_syntax(statement, policy, None, dialect=dialect, sql=sql))
 
 
 _CANARY_QUERIES = [
@@ -1966,6 +2143,29 @@ class TestColumnsQualificationReplaces:
             side_effect=self._qualify_replacing(drop_email),
         ):
             found = _find_violations("SELECT id FROM customers WHERE email IS NULL")
+
+        assert found.denied == ["customers.email"]
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT id, 'email' FROM customers ORDER BY email",
+            "SELECT (SELECT email FROM (SELECT 'email') d) FROM customers",
+        ],
+        ids=["order_by", "derived_table"],
+    )
+    def test_a_select_that_lost_its_written_names_names_no_output_column(self, sql):
+        def drop_written_names(qualified):
+            for select in qualified.find_all(exp.Select):
+                select.meta.pop(_WRITTEN_OUTPUT_NAMES, None)
+            return qualified
+
+        with mock.patch(
+            "airflow.providers.common.ai.utils.sql_validation.qualify",
+            autospec=True,
+            side_effect=self._qualify_replacing(drop_written_names),
+        ):
+            found = _find_violations(sql)
 
         assert found.denied == ["customers.email"]
 
@@ -2333,6 +2533,32 @@ _COMMON_ANALYSIS_QUERIES: dict[str, tuple[str, tuple[str | None, ...]]] = {
     "recursive_cte": (
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT c.id, n.i FROM customers c CROSS JOIN n",
         ("postgres", "duckdb", None),
+    ),
+    "is_distinct_from": (
+        "SELECT id FROM customers WHERE name IS DISTINCT FROM region OR name IS NOT DISTINCT FROM 'a'",
+        ("postgres", "duckdb"),
+    ),
+    "bool_aggregates": (
+        "SELECT bool_and(id > '0'), bool_or(name = 'a') FROM customers",
+        ("postgres", "duckdb"),
+    ),
+    "string_reverse_repeat": (
+        "SELECT reverse(name), repeat(name, 2), starts_with(name, 'a') FROM customers",
+        ("duckdb",),
+    ),
+    "math_log_exp": (
+        "SELECT log10(o.amount), exp(o.amount), trunc(o.amount), random() FROM orders o "
+        "JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "duckdb"),
+    ),
+    "to_timestamp_epoch": (
+        "SELECT to_timestamp(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
+        ("postgres", "duckdb"),
+    ),
+    "date_part_strings": (
+        "SELECT date_trunc('week', created_at), date_part('year', created_at), "
+        "date_diff('day', created_at, created_at) FROM customers",
+        ("duckdb",),
     ),
 }
 

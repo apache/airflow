@@ -34,6 +34,7 @@ from sqlglot.errors import ErrorLevel
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 from sqlglot.schema import MappingSchema
+from sqlglot.tokens import TokenType
 
 # Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
 # value never breaks parsing (sqlglot raises on an unknown dialect).
@@ -429,7 +430,7 @@ _DEFAULT_SCHEMA_PLACEHOLDER = "__airflow_default_schema__"
 _WRITTEN_COLUMN = "airflow_written_column"
 
 # Key in ``Expression.meta`` under which every SELECT carries the names its output columns were
-# given as written (see ``_find_written_output_names``), set before qualification.
+# given as written (see ``_build_written_output_names``), set before qualification.
 _WRITTEN_OUTPUT_NAMES = "airflow_written_output_names"
 
 
@@ -536,6 +537,8 @@ _COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
         exp.Neg,
         exp.EQ,
         exp.NEQ,
+        exp.NullSafeEQ,
+        exp.NullSafeNEQ,
         exp.GT,
         exp.GTE,
         exp.LT,
@@ -580,6 +583,8 @@ _COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
         exp.StddevPop,
         exp.Variance,
         exp.VariancePop,
+        exp.LogicalAnd,
+        exp.LogicalOr,
         exp.ArrayAgg,
         exp.GroupConcat,
         exp.PercentileCont,
@@ -605,6 +610,10 @@ _COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
         exp.Floor,
         exp.Ceil,
         exp.Sqrt,
+        exp.Log,
+        exp.Exp,
+        exp.Trunc,
+        exp.Rand,
         exp.Pow,
         exp.Ln,
         exp.Sign,
@@ -621,6 +630,9 @@ _COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
         exp.Right,
         exp.Pad,
         exp.Initcap,
+        exp.Reverse,
+        exp.Repeat,
+        exp.StartsWith,
         exp.StrPosition,
         exp.SplitPart,
         exp.StringToArray,
@@ -643,6 +655,7 @@ _COLUMN_CHECKED_SYNTAX: frozenset[type[exp.Expr]] = frozenset(
         exp.ToChar,
         exp.TsOrDsToTimestamp,
         exp.TsOrDsToDate,
+        exp.UnixToTime,
         # JSON. A path names keys inside the value, not columns.
         exp.JSONExtract,
         exp.JSONExtractScalar,
@@ -690,9 +703,131 @@ _NAME_SLOTS: Mapping[type[exp.Expr], frozenset[tuple[type[exp.Expr], str]]] = {
     ),
 }
 
+# Where sqlglot puts the date part of a date function or an INTERVAL, as a Var or a Literal. It
+# makes one out of whatever was written there, a string, a keyword or a column name alike.
+_DATE_PART_SLOTS: frozenset[tuple[type[exp.Expr], str]] = frozenset(
+    {
+        (exp.Extract, "this"),
+        (exp.Interval, "unit"),
+        (exp.DateAdd, "unit"),
+        (exp.DateSub, "unit"),
+        (exp.DateDiff, "unit"),
+        (exp.DateTrunc, "unit"),
+        (exp.TimestampTrunc, "unit"),
+    }
+)
+
+# Date part names, case-folded, across the dialects. A name outside this set in a date part slot
+# may be a column the database reads (DuckDB ``date_diff(email, ...)``), so it is refused.
+_DATE_PARTS: frozenset[str] = frozenset(
+    {
+        *("millennium", "millenniums", "millennia", "century", "centuries", "decade", "decades"),
+        *("year", "years", "yr", "yrs", "y", "yy", "yyyy", "isoyear", "yearofweek", "yearofweekiso"),
+        *("quarter", "quarters", "qtr", "qtrs", "q", "qq"),
+        *("month", "months", "mon", "mons", "mm", "m"),
+        *("week", "weeks", "w", "wk", "wks", "ww", "weekday", "weekofyear", "isoweek", "weekiso"),
+        *("day", "days", "d", "dd", "dayofmonth", "dayofweek", "dayofweekiso", "dow", "dw", "isodow"),
+        *("dayofyear", "doy", "dy"),
+        *("hour", "hours", "h", "hh", "hr", "hrs"),
+        *("minute", "minutes", "mi", "min", "mins", "n"),
+        *("second", "seconds", "s", "sec", "secs", "ss"),
+        *("millisecond", "milliseconds", "ms", "msec", "msecs"),
+        *("microsecond", "microseconds", "us", "usec", "usecs", "mcs"),
+        *("nanosecond", "nanoseconds", "ns", "nsec", "nsecs"),
+        *("epoch", "epoch_second", "epoch_millisecond", "epoch_microsecond", "epoch_nanosecond"),
+        *("timezone", "timezone_hour", "timezone_minute", "tz", "tzh", "tzm"),
+    }
+)
+
+# Dialects whose date functions take the date part as a keyword, never as an expression, so an
+# unquoted ``day`` there cannot be a column. Every other dialect, the unknown one included, is
+# treated as DuckDB is: ``date_trunc(day, x)`` reads a column named ``day`` when the table has one.
+_DATE_PART_KEYWORD_DIALECTS: frozenset[str] = frozenset({"snowflake", "bigquery", "tsql", "mysql"})
+
+# Functions whose first argument is the date part where it is an expression: written as a string
+# there (``date_trunc('day', x)``) it cannot name a column.
+_DATE_PART_FIRST_FUNCTIONS: frozenset[str] = frozenset(
+    {
+        *("date_trunc", "datetrunc", "date_part", "datepart", "date_diff", "datediff"),
+        *("date_add", "dateadd", "date_sub", "datesub", "timestampdiff", "timestampadd"),
+    }
+)
+
+
+def _count_written_date_parts(sql: str | None, dialect: str | None) -> int:
+    """
+    Count, in the SQL text, the date parts of date functions that no database can read as a column.
+
+    A date part counts when it is the keyword of ``EXTRACT``, a string as the first argument of
+    a function in ``_DATE_PART_FIRST_FUNCTIONS``, or a string as the last argument of ``trunc``.
+    The parsed statement cannot tell, since sqlglot turns ``'day'``, ``day`` and ``email`` there
+    into the same node. Nothing counts when the text is missing, does not tokenize or holds more
+    than one statement, so every date part is then refused where the dialect evaluates it.
+    """
+    if sql is None:
+        return 0
+    try:
+        tokens = sqlglot.tokenize(sql, read=dialect)
+    except Exception:
+        return 0
+    if any(
+        token.token_type == TokenType.SEMICOLON and following.token_type != TokenType.SEMICOLON
+        for token, following in zip(tokens, tokens[1:])
+    ):
+        return 0
+    kinds = [token.token_type for token in tokens]
+    written = 0
+    for index, token in enumerate(tokens):
+        name = token.text.casefold()
+        if kinds[index + 1 : index + 2] != [TokenType.L_PAREN]:
+            continue
+        if name == "extract":
+            written += 1
+        elif name in _DATE_PART_FIRST_FUNCTIONS:
+            written += kinds[index + 2 : index + 4] == [TokenType.STRING, TokenType.COMMA]
+        elif name == "trunc":
+            depth, end = 0, index + 1
+            for end in range(index + 1, len(tokens)):
+                depth += {TokenType.L_PAREN: 1, TokenType.R_PAREN: -1}.get(kinds[end], 0)
+                if depth == 0:
+                    break
+            written += kinds[end - 2 : end] == [TokenType.COMMA, TokenType.STRING]
+    return written
+
+
+def _find_unchecked_date_parts(statement: exp.Expr, sql: str | None, dialect: str | None) -> list[str]:
+    """
+    Describe the date parts of ``statement`` that a database may read as a column.
+
+    A date part must be a known date part name. Where the dialect evaluates it as an expression,
+    each date part must also have been written as a string or a keyword (see
+    ``_count_written_date_parts``); otherwise ``date_trunc(day, x)`` would read a column named
+    ``day``, if the table has one, and fail if it does not. The unit of an ``INTERVAL`` is a
+    keyword everywhere; one that sqlglot folds into a date function is checked as its date part.
+    """
+    found: set[str] = set()
+    parts = 0
+    for node in statement.walk():
+        if node.parent is None or (type(node.parent), node.arg_key) not in _DATE_PART_SLOTS:
+            continue
+        if not isinstance(node, (exp.Var, exp.Literal)):
+            continue
+        if node.name.casefold() not in _DATE_PARTS:
+            found.add("a date part that is not a known unit")
+        elif not isinstance(node.parent, exp.Interval):
+            parts += 1
+    if (
+        parts
+        and dialect not in _DATE_PART_KEYWORD_DIALECTS
+        and parts > _count_written_date_parts(sql, dialect)
+    ):
+        found.add("a date part that is not written as a string literal")
+    return sorted(found)
+
+
 # How a refusal names syntax outside the allowlist; anything else is named by its sqlglot type.
 _SYNTAX_LABELS: Mapping[type[exp.Expr], str] = {
-    exp.Parameter: "a positional column reference such as $1",
+    exp.Parameter: "a $ parameter such as $1 or $name",
     exp.PositionalColumn: "a positional column reference such as #1",
     exp.Columns: "a COLUMNS(...) expression",
     exp.Dot: "a dotted name that is not a plain column reference, such as 't'.'col'",
@@ -705,17 +840,24 @@ def _describe_syntax(node: exp.Expr) -> str:
 
 
 def _find_unchecked_syntax(
-    statement: exp.Expr, column_policy: Mapping[_TableKey, frozenset[str]], default_schema: str | None
+    statement: exp.Expr,
+    column_policy: Mapping[_TableKey, frozenset[str]],
+    default_schema: str | None,
+    *,
+    dialect: str | None,
+    sql: str | None,
 ) -> list[str]:
     """
     Describe each part of ``statement`` the column check does not know to be safe, sorted and unique.
 
-    Decided by the statement and the names of the restricted tables alone. Besides the type and
-    position of each node: every part of a column and every ``USING`` name must be an unquoted
-    identifier, a join must not be ``NATURAL``, a ``LATERAL VIEW`` is refused, and a restricted
-    table must not rename its columns with an alias column list (``customers AS t(x, y, id)``).
+    Decided by the statement, its SQL text, the dialect and the names of the restricted tables
+    alone. Besides the type and position of each node: every part of a column and every ``USING``
+    name must be an unquoted identifier, a join must not be ``NATURAL``, a ``LATERAL VIEW`` is
+    refused, a restricted table must not rename its columns with an alias column list
+    (``customers AS t(x, y, id)``), and a date part must not be one a database may read as a column
+    (see :func:`_find_unchecked_date_parts`).
     """
-    found: set[str] = set()
+    found: set[str] = set(_find_unchecked_date_parts(statement, sql, dialect))
     for node in statement.walk():
         kind = type(node)
         if kind in _NAME_SLOTS:
@@ -811,7 +953,19 @@ def _get_sqlglot_output_names(scope: Scope) -> set[str]:
     )
 
 
-def _list_alias_column_names(select: exp.Select) -> list[str]:
+def _get_unquoted_name(identifier: exp.Expr | None) -> str | None:
+    """
+    Return the name of an unquoted identifier, or ``None``.
+
+    A quoted name is case-sensitive on the database (``"EMAIL"`` is not ``email`` on PostgreSQL),
+    while the check compares names case-folded, so a quoted name names nothing here.
+    """
+    if not isinstance(identifier, exp.Identifier) or identifier.args.get("quoted"):
+        return None
+    return identifier.name
+
+
+def _list_alias_column_names(select: exp.Select) -> list[str | None]:
     """Return the column list of the derived table, CTE or LATERAL subquery that ``select`` is the body of."""
     node: exp.Expr = select
     while (parent := node.parent) is not None:
@@ -822,25 +976,26 @@ def _list_alias_column_names(select: exp.Select) -> list[str]:
             break
         alias = parent.args.get("alias")
         if isinstance(alias, exp.TableAlias) and alias.columns:
-            return [column.name for column in alias.columns]
+            return [_get_unquoted_name(column) for column in alias.columns]
         node = parent
     return []
 
 
-def _find_written_output_names(select: exp.Select) -> frozenset[str]:
+def _build_written_output_names(select: exp.Select) -> frozenset[str]:
     """
     Return the case-folded names the SQL as written gives the output columns of ``select``.
 
     A column list on the derived table, CTE or LATERAL subquery around it names the first columns;
-    otherwise an ``AS`` alias or a column written directly gives the name. A literal, ``CAST`` or
-    function without an alias gets none, though sqlglot and the databases make one up.
+    otherwise an unquoted ``AS`` alias or a column written directly gives the name. A literal,
+    ``CAST`` or function without an alias gets none, though sqlglot and the databases make one up,
+    and neither does a quoted name.
     """
     names: list[str | None] = []
     for projection in select.expressions:
         if isinstance(projection, exp.Alias):
-            names.append(projection.alias)
+            names.append(_get_unquoted_name(projection.args.get("alias")))
         elif isinstance(projection, exp.Column) and not isinstance(projection.this, exp.Star):
-            names.append(projection.name)
+            names.append(_get_unquoted_name(projection.this))
         else:
             names.append(None)
     listed = _list_alias_column_names(select)
@@ -1222,6 +1377,7 @@ def find_column_violations(
     table_columns: Mapping[_TableKey, Sequence[str]],
     default_schema: str | None,
     dialect: str | None,
+    sql: str | None = None,
 ) -> ColumnScan:
     """
     Report every read of a column that a restricted table does not allow.
@@ -1262,6 +1418,9 @@ def find_column_violations(
         not (resolving an unqualified column needs all the tables in scope).
     :param default_schema: Schema of an unqualified table reference, or ``None``.
     :param dialect: sqlglot dialect used to normalize identifiers.
+    :param sql: The SQL text ``statement`` was parsed from. It shows whether a date part was
+        written as a string, which the parsed statement does not; without it, a date part in a
+        dialect that evaluates it as an expression (``date_trunc('day', x)`` on DuckDB) is refused.
     :raises SQLSafetyError: With one fixed sentence if the statement cannot be analyzed, for
         whatever reason; the cause's text is not passed on, since it could name a column.
     """
@@ -1279,7 +1438,7 @@ def find_column_violations(
 
     # Returned before sqlglot sees the statement: qualification is not known to handle this syntax,
     # and an error it raised would hide the label behind _UNCHECKABLE_QUERY.
-    if syntax := _find_unchecked_syntax(statement, column_policy, default_schema):
+    if syntax := _find_unchecked_syntax(statement, column_policy, default_schema, dialect=dialect, sql=sql):
         return ColumnScan([], [], syntax, [])
 
     # A restricted table's columns that it does not allow never reach sqlglot or the checks below.
@@ -1308,7 +1467,7 @@ def find_column_violations(
         unverifiable = set(_find_star_reads(statement, column_policy, default_schema))
         written = statement.copy()
         for query in written.find_all(exp.Select):
-            query.meta[_WRITTEN_OUTPUT_NAMES] = _find_written_output_names(query)
+            query.meta[_WRITTEN_OUTPUT_NAMES] = _build_written_output_names(query)
         written_columns: list[tuple[exp.Column, list[exp.Expr]]] = []
         for column in written.find_all(exp.Column):
             select = column.find_ancestor(exp.Select)

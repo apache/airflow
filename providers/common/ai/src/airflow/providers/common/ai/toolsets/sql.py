@@ -318,7 +318,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         any write that reaches a restricted table. Such a query may also use only the syntax and
         functions the check is known to follow; anything else, such as a positional column
         (``$1``, DuckDB ``#3``), a DuckDB ``COLUMNS(...)`` expression, a column alias list on a
-        restricted table or ``PIVOT``, is refused by name. The rejection names the offending column so the
+        restricted table, ``PIVOT``, or a date part not written as a string where the database
+        may read it as a column (``date_trunc(day, x)`` on DuckDB), is refused by name. The rejection names the offending column so the
         agent can retry; it reads the same whether the column is denied or does not exist on
         that table, because the names of the columns a restricted table does not allow are
         dropped before the query is checked, and a query sqlglot cannot analyze gets one fixed
@@ -327,8 +328,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         table, CTE or ``LATERAL`` subquery included: it passes only as a bare ``ORDER BY`` name on
         PostgreSQL, MySQL, SQLite and DuckDB, and in the ``ORDER BY`` of a set operation. Anywhere
         else, on any dialect, write the expression or its position (``GROUP BY 1``, ``ORDER BY 2``).
-        Only an ``AS`` alias or a column written in the select list names an output column; a
-        literal or ``CAST`` without an alias does not.
+        Only an unquoted ``AS`` alias or a column written in the select list names an output
+        column; a literal or ``CAST`` without an alias, or a quoted alias, does not.
         A bare column name, a ``JOIN ... USING`` name and the column of a struct field
         (``address.city``) are refused when a restricted table they could be read from does not
         allow them, even if another table has that column: qualify it with that table's alias.
@@ -909,7 +910,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             )
         if statements is not None:
             self._enforce_allowed_tables(statements)
-            self._enforce_allowed_columns(statements, dialect=dialect)
+            self._enforce_allowed_columns(statements, dialect=dialect, sql=sql)
 
     def _check_query(self, sql: str) -> str:
         # Resolve the dialect best-effort: if the connection can't be reached we
@@ -957,7 +958,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 f"{', '.join(sorted(set(disallowed)))}. Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
 
-    def _enforce_allowed_columns(self, statements: list[Any], *, dialect: str | None) -> None:
+    def _enforce_allowed_columns(self, statements: list[Any], *, dialect: str | None, sql: str) -> None:
         """
         Reject a parsed query that reads a column ``allowed_columns`` does not allow.
 
@@ -989,6 +990,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 table_columns=table_columns,
                 default_schema=self._schema,
                 dialect=dialect,
+                sql=sql,
             )
             denied.update(found.denied)
             ambiguous.update(found.ambiguous)
