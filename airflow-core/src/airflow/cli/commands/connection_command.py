@@ -263,13 +263,13 @@ def connections_export(args):
     if args.format or args.file_format:
         provided_file_format = f".{(args.format or args.file_format).lower()}"
 
-    with args.file as f:
+    with open(args.file, "w", encoding="UTF-8") as f:
         if is_stdout(f):
             filetype = provided_file_format or default_format
         elif provided_file_format:
             filetype = provided_file_format
         else:
-            filetype = Path(args.file.name).suffix.lower()
+            filetype = Path(args.file).suffix.lower()
             if filetype not in file_formats:
                 raise SystemExit(
                     f"Unsupported file format. The file must have the extension {', '.join(file_formats)}."
