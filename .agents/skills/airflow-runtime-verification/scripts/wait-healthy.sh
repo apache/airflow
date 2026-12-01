@@ -21,7 +21,7 @@
 # Exit 0 when healthy; 1 on timeout, after printing the end of standalone.log.
 set -euo pipefail
 
-# shellcheck source=_common.sh
+# shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
 TIMEOUT="${2:-300}"

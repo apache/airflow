@@ -44,35 +44,20 @@ verify_probe()
 
 ### Parse, trigger, wait
 
-1. Wait until the Dag is parsed. The Dag processor looks for new files every 5 seconds:
+```bash
+.agents/skills/airflow-runtime-verification/scripts/trigger-dag.sh <run> <dag_id> '{"key": "value"}'
+```
 
-   ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' http://localhost:<web>/api/v2/dags/<dag_id>
-   ```
+It waits up to a minute for the Dag to be parsed (the Dag processor looks for new files every 5
+seconds), unpauses it, triggers a run through `POST /api/v2/dags/<dag_id>/dagRuns` with the run
+configuration given as the optional third argument, and polls the run for up to 10 minutes. It
+prints `dag_run_id=...` and `state=...`, and exits with `0` when the run succeeds, `2` when it fails
+and `1` on any other error. When the Dag is not parsed in time it prints
+`GET /api/v2/importErrors`: a file that fails to import is listed there with its traceback.
 
-   `200` means parsed. If it is still `404` after half a minute, read
-   `curl -s http://localhost:<web>/api/v2/importErrors`: a file that fails to import is listed there
-   with its traceback.
-
-2. Unpause and trigger. A new Dag starts paused, and a run of a paused Dag stays `queued` until
-   the Dag is unpaused.
-
-   ```bash
-   curl -s -X PATCH -H 'Content-Type: application/json' \
-     http://localhost:<web>/api/v2/dags/<dag_id> -d '{"is_paused": false}'
-   curl -s -X POST -H 'Content-Type: application/json' \
-     http://localhost:<web>/api/v2/dags/<dag_id>/dagRuns -d '{"logical_date": null}'
-   ```
-
-   The second response holds `dag_run_id`. Put it in double quotes wherever a later command uses
-   it. A body without `logical_date` is rejected with `422`. Add `"conf": {...}` to pass run
-   configuration.
-
-3. Poll the run until `state` is `success` or `failed`:
-
-   ```bash
-   curl -s "http://localhost:<web>/api/v2/dags/<dag_id>/dagRuns/<dag_run_id>"
-   ```
+Put the `dag_run_id` in double quotes wherever a later command uses it. To drive the API by hand,
+note that a new Dag starts paused, a run of a paused Dag stays `queued` until the Dag is unpaused,
+and a trigger body without `logical_date` is rejected with `422`.
 
 ### Read the result
 

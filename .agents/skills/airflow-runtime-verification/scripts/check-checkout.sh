@@ -21,7 +21,7 @@
 # Prints the container name; exit 1 when the port or the mounted sources do not match.
 set -euo pipefail
 
-# shellcheck source=_common.sh
+# shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
 

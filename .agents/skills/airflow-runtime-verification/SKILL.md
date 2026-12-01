@@ -27,11 +27,13 @@ substitute environment.
 
 ## Workflow
 
-Replace `<run>` with a short name for this verification (lowercase letters, digits, dashes) and
-`<web>`, `<ssh>`, `<flower>`, `<postgres>` with four free host ports, for example `31080`, `31022`,
-`31055`, `31032`. Use a new `<run>` for every start. The compose project of the instance is
-`verify-<run>`. The sections that step 1 finds use these names, plus `<dag_id>` and `<dag_run_id>`
-for the Dag and the run under test. Run every command from the root of the checkout under test.
+Replace `<run>` with a short name for this verification (lowercase letters, digits, dashes). Use a
+new `<run>` for every start. The compose project of the instance is `verify-<run>`, and `<web>` is
+the host port of its API server, which step 2 picks. The sections that step 1 finds use these
+names, plus `<dag_id>` and `<dag_run_id>` for the Dag and the run under test. Run every command
+from the root of the checkout under test. The scripts live in [`scripts/`](scripts/) next to this
+file; call them by their literal path, so that permission rules and command guards can see what
+runs.
 
 1. **Find the recipes of the changed area.** Each area keeps its recipe in the
    `## Runtime verification` section of an `AGENTS.md` next to its code. Run this in the worktree of
@@ -50,56 +52,47 @@ for the Dag and the run under test. Run every command from the root of the check
 
    If it prints nothing, follow the baseline Dag run in
    [`task-sdk/AGENTS.md`](../../../task-sdk/AGENTS.md#runtime-verification), and name in the report
-   the changed folders that have no section of their own. A section can name options to add to the
+   the changed folders that have no section of their own. A section can name options for the
    start in step 2.
 
 2. **Start Airflow in its own compose project.** Run this as a background command; it keeps running
    until the instance is removed.
 
    ```bash
-   mkdir -p files/verify/<run>
-   ANSWER=no WEB_HOST_PORT=<web> SSH_PORT=<ssh> FLOWER_HOST_PORT=<flower> POSTGRES_HOST_PORT=<postgres> \
-     breeze shell --project-name verify-<run> --backend postgres --python 3.11 --quiet \
-     "AIRFLOW__CORE__LOAD_EXAMPLES=False AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True airflow standalone" \
-     > files/verify/<run>/standalone.log 2>&1 < /dev/null
+   .agents/skills/airflow-runtime-verification/scripts/start.sh <run> --backend postgres --python 3.11
    ```
 
-   `airflow standalone` runs the API server, the scheduler, the Dag processor and the triggerer with
-   the `LocalExecutor`. `--project-name` and the four ports keep the instance apart from the default
-   Breeze environment and from other runs. Use the Python version and the backend the task names;
-   pass both every time, because Breeze remembers the last ones used. With `--backend mysql` the
-   database port is `MYSQL_HOST_PORT`; `sqlite` publishes none. Without
-   `AIRFLOW__CORE__LOAD_EXAMPLES=False` the instance parses the example Dags of core and of every
-   provider. `ANSWER=no` answers the question Breeze asks when the CI image is older than the
-   checkout ("Do you want to build the image"): the start goes on with the image that exists.
+   It picks four free host ports that no other run of this repository holds, in any worktree, and
+   writes them to `files/verify/<run>/instance.env`: `WEB_PORT` there is `<web>`. Then it runs
+   `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
+   `files/verify/<run>/standalone.log`. `airflow standalone` runs the API server, the scheduler, the
+   Dag processor and the triggerer with the `LocalExecutor`, with the example Dags off and every
+   user an administrator. Use the Python version and the backend the task names (`postgres`,
+   `mysql` or `sqlite`); pass both every time, because Breeze remembers the last ones used. The
+   script sets `ANSWER=no`, which answers the question Breeze asks when the CI image is older than
+   the checkout ("Do you want to build the image"): the start goes on with the image that exists.
 
 3. **Wait until every component is healthy.** An open port is not enough.
 
    ```bash
-   for attempt in $(seq 1 60); do
-     healthy=$(curl -sf http://localhost:<web>/api/v2/monitor/health | grep -o '"status":"healthy"' | wc -l)
-     [ "$healthy" -eq 4 ] && echo "healthy" && break
-     sleep 5
-   done
+   .agents/skills/airflow-runtime-verification/scripts/wait-healthy.sh <run>
    ```
 
-   The four are `metadatabase`, `scheduler`, `triggerer` and `dag_processor`. If the loop ends
-   without printing `healthy`, the reason is at the end of `files/verify/<run>/standalone.log`.
+   It waits up to 300 seconds (a second argument changes that) for `metadatabase`, `scheduler`,
+   `triggerer` and `dag_processor` to report healthy. On a timeout it exits with `1` and prints the
+   end of `standalone.log`, which holds the reason.
 
-4. **Check that the instance runs this checkout.** Find the container, then the sources it mounts:
+4. **Check that the instance runs this checkout.**
 
    ```bash
-   docker ps --filter label=com.docker.compose.project=verify-<run> \
-     --filter label=com.docker.compose.service=airflow --format '{{.Names}} {{.Ports}}'
-   docker inspect <container> \
-     --format '{{range .Mounts}}{{if eq .Destination "/opt/airflow/airflow-core"}}{{.Source}}{{end}}{{end}}'
+   .agents/skills/airflow-runtime-verification/scripts/check-checkout.sh <run>
    ```
 
-   The first command prints the container name, which ends in a random suffix and changes with
-   every start, and its ports, which must contain `<web>->8080`. The second must print `airflow-core`
-   of this checkout (Docker Desktop on macOS puts `/host_mnt` in front of the path). Repeat the check
-   whenever a result is surprising. The scheduler and the API server load the Python sources when
-   they start: after editing `airflow-core/` or `task-sdk/`, remove the instance and start it again.
+   It exits with `1` unless the container of the run publishes `<web>` on port 8080 and mounts
+   `airflow-core` of this checkout. It prints the container name, which changes with every start.
+   Repeat the check whenever a result is surprising. The scheduler and the API server load the
+   Python sources when they start: after editing `airflow-core/` or `task-sdk/`, remove the
+   instance and start it again.
 
 5. **Drive it the way a user would.** Follow every section that step 1 found. Prove the change on
    the surface the user of the change touches, and read the result back from a second one.
@@ -117,11 +110,12 @@ for the Dag and the run under test. Run every command from the root of the check
 7. **Remove the instance.**
 
    ```bash
-   breeze down --project-name verify-<run>
+   .agents/skills/airflow-runtime-verification/scripts/stop.sh <run>
    ```
 
-   The background command from step 2 then exits with code 143; that is expected. Delete the Dag
-   files this run added to `files/dags/`. The evidence stays.
+   It runs `breeze down --project-name verify-<run>` and gives the ports of the run back. The
+   background command from step 2 then exits with code 143; that is expected. Delete the Dag files
+   this run added to `files/dags/`. The evidence stays.
 
 ## What counts as proof
 
@@ -143,10 +137,10 @@ for the Dag and the run under test. Run every command from the root of the check
   import, for example `ModuleNotFoundError` for a provider, rebase onto a recent `main` or rebuild
   with `breeze ci-image build --python 3.11`.
 - Every user is an administrator in this instance, so permissions are not exercised, and the
-  recipes send no credentials. For a change about authentication or permissions, leave out
-  `AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS`. A request without a token then gets `401`. Get a
-  token for one of the users Breeze configures (`admin`, `viewer`, `user`, `op`, each with its name
-  as the password) and send it with every request:
+  recipes send no credentials. For a change about authentication or permissions, add
+  `--require-login` to `start.sh`. A request without a token then gets `401`, and `trigger-dag.sh`
+  stops with an error on that instance. Get a token for one of the users Breeze configures (`admin`,
+  `viewer`, `user`, `op`, each with its name as the password) and send it with every request:
 
   ```bash
   curl -s -X POST -H 'Content-Type: application/json' http://localhost:<web>/auth/token \

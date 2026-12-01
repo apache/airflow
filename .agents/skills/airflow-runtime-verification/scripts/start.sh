@@ -17,11 +17,12 @@
 # under the License.
 
 # Start an isolated "airflow standalone" for one verification run and keep it in the foreground.
-# Usage: start.sh <run> [--backend postgres|mysql|sqlite] [--python <version>]
+# Usage: start.sh <run> [--backend postgres|mysql|sqlite] [--python <version>] [--require-login]
 # Run it as a background command; it ends when stop.sh removes the instance (exit code 143).
+# With --require-login not every user is an administrator, so a request needs a token.
 set -euo pipefail
 
-# shellcheck source=_common.sh
+# shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 
 RUN="${1:-}"
@@ -29,13 +30,17 @@ require_run "${RUN}"
 shift
 BACKEND="postgres"
 PYTHON="3.11"
+AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --backend) BACKEND="$2"; shift 2 ;;
         --python) PYTHON="$2"; shift 2 ;;
+        --require-login) AIRFLOW_ENV="AIRFLOW__CORE__LOAD_EXAMPLES=False"; shift ;;
         *) die "unknown option $1" ;;
     esac
 done
+# instance.env is sourced by the other scripts, so only plain values go into it.
+[[ "${PYTHON}" =~ ^3\.[0-9]+$ ]] || die "python must be a version such as 3.11"
 case "${BACKEND}" in
     postgres) DB_PORT_VAR="POSTGRES_HOST_PORT" ;;
     mysql) DB_PORT_VAR="MYSQL_HOST_PORT" ;;
@@ -48,13 +53,25 @@ RUN_DIR="${CHECKOUT}/files/verify/${RUN}"
 [[ -e "${RUN_DIR}" ]] && die "${RUN_DIR} exists: use a new run name for every start"
 mkdir -p "${RUN_DIR}"
 
-# A port is taken when something on the host accepts a connection on it. Ports handed out by
-# other runs that are still starting are skipped through their instance.env files.
+# A run holds its ports from start.sh until stop.sh, also while its container does not listen yet.
+# A before and after check starts two runs from two worktrees, so every worktree counts.
+held_ports() {
+    local worktree env_file
+    git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r worktree; do
+        for env_file in "${worktree}"/files/verify/*/instance.env; do
+            [[ -f "${env_file}" ]] || continue
+            if ! grep -q '^STOPPED_AT=' "${env_file}"; then
+                sed -n 's/^[A-Z]*_PORT=//p' "${env_file}"
+            fi
+        done
+    done
+}
+HELD_PORTS=" $(held_ports | tr '\n' ' ')"
+
+# A port is also taken when something on the host accepts a connection on it.
 is_free() {
     local port="$1"
-    if grep -qs "=${port}\$" "${CHECKOUT}"/files/verify/*/instance.env; then
-        return 1
-    fi
+    [[ "${HELD_PORTS}" != *" ${port} "* ]] || return 1
     ! (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
 }
 
@@ -86,5 +103,5 @@ if [[ -n "${DB_PORT_VAR}" ]]; then
     export "${DB_PORT_VAR}=${PORTS[3]}"
 fi
 exec breeze shell --project-name "verify-${RUN}" --backend "${BACKEND}" --python "${PYTHON}" --quiet \
-    "AIRFLOW__CORE__LOAD_EXAMPLES=False AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True airflow standalone" \
+    "${AIRFLOW_ENV} airflow standalone" \
     > "${RUN_DIR}/standalone.log" 2>&1 < /dev/null

@@ -21,7 +21,7 @@
 # Prints dag_run_id=... and state=...; exit 0 on success, 2 when the run failed, 1 on any other error.
 set -euo pipefail
 
-# shellcheck source=_common.sh
+# shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
 DAG_ID="${2:-}"
@@ -31,7 +31,10 @@ CONF="${3:-}"
 API="http://localhost:${WEB_PORT}/api/v2"
 
 deadline=$((SECONDS + 60))
-until [[ "$(curl -s -o /dev/null -w '%{http_code}' "${API}/dags/${DAG_ID}")" == "200" ]]; do
+while true; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' "${API}/dags/${DAG_ID}" || true)
+    [[ "${code}" != "200" ]] || break
+    [[ "${code}" != "401" ]] || die "the API asks for a token: this script works only on an instance started without --require-login"
     if [[ ${SECONDS} -ge ${deadline} ]]; then
         echo "${DAG_ID} not parsed after 60s; import errors:" >&2
         curl -s "${API}/importErrors" >&2
