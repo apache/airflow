@@ -24,7 +24,6 @@ class TestOnTaskInstanceFailedAcceptsFailureKind:
     def test_listener_with_failure_kind_receives_it(self, listener_manager):
         received: dict[str, str | None] = {"failure_kind": None, "reason": None}
 
-        # An implementation-side default overrides the caller's value in pluggy.
         class InfraListener:
             @hookimpl
             def on_task_instance_failed(

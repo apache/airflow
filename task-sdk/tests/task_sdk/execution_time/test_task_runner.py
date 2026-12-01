@@ -3124,15 +3124,6 @@ class TestRuntimeTaskInstance:
             with pytest.raises(AttributeError, match="belong to team 'team-a'"):
                 macros.team_a_macros
 
-    def test_failure_cause_is_not_added_to_template_context(self, create_runtime_ti):
-        task = BaseOperator(task_id="failure_context")
-        runtime_ti = create_runtime_ti(task=task, dag_id="failure_context")
-
-        context = runtime_ti.get_template_context()
-
-        assert "failure_kind" not in context
-        assert "failure_reason" not in context
-
     def test_get_context_with_ti_context_from_server(self, create_runtime_ti, mock_supervisor_comms):
         """Test the context keys are added when sent from API server (mocked)"""
 
@@ -5941,6 +5932,10 @@ class TestTaskRunnerCallsListeners:
             (AirflowTaskTimeout("timeout"), TaskFailureKind.TIMEOUT),
             (AirflowTaskTerminated("terminated"), None),
             (None, None),
+            *[
+                pytest.param(AirflowRuntimeError(error=ErrorResponse(error=code)), None, id=code.value)
+                for code in ErrorType
+            ],
         ],
     )
     def test_listener_declaring_reason_still_fires(

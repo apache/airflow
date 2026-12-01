@@ -40,8 +40,9 @@ metrics:
     name_variables: ["job_name"]
 
   - name: "operator_failures"
-    description: "Operator ``{operator_name}`` failures. Tagged backends include ``failure_kind``:
-    ``infra``, ``application``, ``timeout``, ``manual``, or ``unclassified``."
+    description: "Operator ``{operator_name}`` failures. Tagged backends record the reported
+    ``failure_kind`` or ``unclassified`` if the cause is unknown. Marking a task failed through
+    the API notifies listeners without incrementing this counter."
     type: "counter"
     legacy_name: "operator_failures_{operator_name}"
     name_variables: ["operator_name"]

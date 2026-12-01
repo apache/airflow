@@ -193,23 +193,21 @@ These can be useful if your code has extra knowledge about its environment and w
 Failure causes
 --------------
 
-Airflow reports a failure category when the worker or executor can establish the cause:
-``infra``, ``application``, ``timeout``, or ``manual``. Otherwise the category remains unset.
-Failure listeners and scheduler logs can also receive a short producer-owned reason,
-such as Kubernetes ``PreemptionByScheduler``.
+The Task SDK reports ``application`` for a task exception and ``timeout`` for an execution
+timeout. A termination signal or an error from the SDK runtime does not identify a cause.
+Worker-side listeners receive these values locally. Airflow does not store them or send
+them to the scheduler. When a user marks a task failed through the API, the API notifies
+listeners with ``manual``.
 
-Custom executors can report metadata through
-:meth:`~airflow.executors.base_executor.BaseExecutor.fail` while keeping the existing ``info`` argument.
-SDK-observed causes reach worker-side consumers; they are not persisted or sent to the scheduler.
-
-Worker loss, ``SIGKILL``, ``OOMKilled``, and pod deletion do not identify an infrastructure
-failure on their own. Kubernetes ``Evicted`` alone is also ambiguous because workload
-storage-limit violations use the same reason. A documented disruption condition can supply
-the missing evidence. An executor can retain a diagnostic reason while leaving the category unset.
+A custom executor can pass a category and a short reason to
+:meth:`~airflow.executors.base_executor.BaseExecutor.fail`. For example, an executor that
+knows the backend rejected a task for an infrastructure reason can report ``infra``.
+An executor that knows only that a worker stopped can send a reason without a category.
 
 Tagged metrics backends add a bounded ``failure_kind`` label to ``ti_failures`` and
 ``operator_failures``. An unset cause becomes ``unclassified`` in metrics only; listener
-arguments retain ``None``. Classic StatsD retains aggregate counts but drops these tags.
+arguments retain ``None``. Marking a task failed through the API does not increment either counter.
+Classic StatsD retains aggregate counts but drops these tags.
 
 Classification does not grant attempts, change retry or clear behavior, or add fields to the
 Dag callback context. See :doc:`/administration-and-deployment/listeners` for consuming

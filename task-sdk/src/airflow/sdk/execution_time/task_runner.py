@@ -2051,7 +2051,7 @@ def _terminal_failure(ti: RuntimeTaskInstance) -> TaskState:
 
 
 def _get_task_failure_kind(error: BaseException | None) -> TaskFailureKind | None:
-    if error is None or isinstance(error, AirflowTaskTerminated):
+    if error is None or isinstance(error, (AirflowTaskTerminated, AirflowRuntimeError)):
         return None
     return TaskFailureKind.TIMEOUT if isinstance(error, AirflowTaskTimeout) else TaskFailureKind.APPLICATION
 
