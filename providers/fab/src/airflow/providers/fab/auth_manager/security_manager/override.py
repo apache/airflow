@@ -67,7 +67,7 @@ from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import InstanceState, joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from airflow.providers.common.compat.sdk import AirflowConfigException, conf
@@ -1802,25 +1802,34 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
     def update_user(self, user: User) -> bool:
         try:
-            existing_user = self.session.get(self.user_model, user.id)
+            user_state = inspect(user, raiseerr=False)
+            if isinstance(user_state, InstanceState) and user_state.detached:
+                user_id = user_state.identity[0] if user_state.identity else user.id
+                unloaded: Collection[str] = user_state.unloaded
+            else:
+                user_id = user.id
+                unloaded = ()
+            existing_user = self.session.get(self.user_model, user_id)
             if existing_user:
                 existing_role_ids = {r.id for r in existing_user.roles}
                 existing_group_ids = {grp.id for grp in existing_user.groups}
-                new_role_ids = {r.id for r in user.roles}
-                new_group_ids = {grp.id for grp in user.groups}
+                new_role_ids = existing_role_ids if "roles" in unloaded else {r.id for r in user.roles}
+                new_group_ids = (
+                    existing_group_ids if "groups" in unloaded else {grp.id for grp in user.groups}
+                )
                 if existing_role_ids != new_role_ids or existing_group_ids != new_group_ids:
                     user.changed_on = datetime.datetime.now(tz=datetime.UTC)
             merged_user = self.session.merge(user)
             self.session.commit()
             self._reset_user_permissions_cache(merged_user)
-            log.info(const.LOGMSG_INF_SEC_UPD_USER, user)
+            log.info(const.LOGMSG_INF_SEC_UPD_USER, merged_user)
         except Exception as e:
             log.error(const.LOGMSG_ERR_SEC_UPD_USER, e)
             self.session.rollback()
             return False
         from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
-        FabAuthManager.evict_cached_user(user.id)
+        FabAuthManager.evict_cached_user(merged_user.id)
         return True
 
     @staticmethod

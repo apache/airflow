@@ -32,7 +32,7 @@ from flask_appbuilder import expose, has_access
 from flask_appbuilder.models.sqla.interface import SQLAInterface
 from flask_appbuilder.views import BaseView, ModelView
 from packaging.version import Version
-from sqlalchemy import Date, Float, Integer, String, delete
+from sqlalchemy import Date, Float, Integer, String, delete, inspect, select
 from werkzeug.security import generate_password_hash
 
 try:
@@ -56,6 +56,7 @@ from airflow.models.dag import DAG
 from airflow.models.dagbundle import DagBundleModel
 from airflow.providers.common.compat.sqlalchemy.orm import mapped_column
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+from airflow.providers.fab.auth_manager.models import User
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.security_manager.override import (
     DagAccessControlValidationError,
@@ -1464,3 +1465,33 @@ def test_resource_name_does_not_collide_with_reserved_resource_names():
     # Regression: a Dag literally named "DAGs" (the global resource name, and a valid
     # dag_id) must resolve to its own per-DAG resource, never the global one.
     assert permissions.resource_name(permissions.RESOURCE_DAG, permissions.RESOURCE_DAG) == "DAG:DAGs"
+
+
+def test_update_user_detached_instance(app, security_manager):
+    """update_user must succeed when passed a detached User with unloaded lazy relationships."""
+    try:
+        created_user = create_user(app, "detached_user_before")
+        user_id = created_user.id
+
+        security_manager.session.expunge_all()
+        detached_user = security_manager.session.scalar(select(User).where(User.id == user_id))
+        assert detached_user is not None
+        security_manager.session.expunge(detached_user)
+
+        detached_state = inspect(detached_user)
+        assert detached_state.detached
+        assert "groups" in detached_state.unloaded
+
+        detached_user.username = "detached_user_after"
+        assert security_manager.update_user(detached_user) is True
+
+        security_manager.update_user_auth_stat(detached_user)
+
+        updated_user = security_manager.find_user("detached_user_after")
+        assert updated_user is not None
+        assert updated_user.id == user_id
+        assert updated_user.login_count == 1
+        assert security_manager.find_user("detached_user_before") is None
+    finally:
+        delete_user(app, "detached_user_before")
+        delete_user(app, "detached_user_after")

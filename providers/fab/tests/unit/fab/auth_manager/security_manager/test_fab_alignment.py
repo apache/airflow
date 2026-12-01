@@ -34,7 +34,7 @@ from unittest import mock
 from unittest.mock import Mock
 
 from flask_appbuilder.security.manager import BaseSecurityManager
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstanceState, Session
 
 from airflow.providers.fab.auth_manager.models import Role
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
@@ -407,3 +407,130 @@ class TestUpdateUserChangedOn:
         assert result is True
         assert user.changed_on is not None
         assert user.changed_on.tzinfo == datetime.UTC
+
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    def test_update_user_detached_with_unloaded_groups_does_not_raise(self, mock_log, mock_inspect):
+        sm = EmptySecurityManager()
+
+        role = Mock(spec=Role, id=1)
+        mock_group = Mock(id=10)
+
+        existing_user = Mock()
+        existing_user.roles = [role]
+        existing_user.groups = [mock_group]
+
+        class _DetachedUser:
+            id = 42
+            roles = [role]
+            changed_on = None
+
+            @property
+            def groups(self):
+                raise AssertionError("groups should not be accessed on detached user")
+
+        user = _DetachedUser()
+        mock_inspect.return_value = Mock(
+            spec=InstanceState, detached=True, identity=(42,), unloaded=frozenset({"groups"})
+        )
+
+        mock_session = Mock(spec=Session)
+        mock_session.get.return_value = existing_user
+        sm.user_model = Mock
+
+        with mock.patch.object(EmptySecurityManager, "session", mock_session):
+            result = sm.update_user(user)
+
+        assert result is True
+        assert user.changed_on is None
+        mock_session.get.assert_called_once_with(sm.user_model, 42)
+        mock_session.merge.assert_called_once_with(user)
+        mock_session.commit.assert_called_once()
+
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    def test_update_user_detached_with_changed_roles_and_unloaded_groups(self, mock_log, mock_inspect):
+        sm = EmptySecurityManager()
+
+        old_role = Mock(spec=Role, id=1)
+        new_role = Mock(spec=Role, id=2)
+        mock_group = Mock(id=10)
+
+        existing_user = Mock()
+        existing_user.roles = [old_role]
+        existing_user.groups = [mock_group]
+
+        class _DetachedUser:
+            id = 42
+            roles = [new_role]
+            changed_on = None
+
+            @property
+            def groups(self):
+                raise AssertionError("groups should not be accessed on detached user")
+
+        user = _DetachedUser()
+        mock_inspect.return_value = Mock(
+            spec=InstanceState, detached=True, identity=(42,), unloaded=frozenset({"groups"})
+        )
+
+        mock_session = Mock(spec=Session)
+        mock_session.get.return_value = existing_user
+        sm.user_model = Mock
+
+        with mock.patch.object(EmptySecurityManager, "session", mock_session):
+            result = sm.update_user(user)
+
+        assert result is True
+        assert user.changed_on is not None
+        assert user.changed_on.tzinfo == datetime.UTC
+        mock_session.merge.assert_called_once_with(user)
+        mock_session.commit.assert_called_once()
+
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    def test_update_user_detached_expired_uses_identity(self, mock_log, mock_inspect):
+        sm = EmptySecurityManager()
+
+        role = Mock(spec=Role, id=1)
+        mock_group = Mock(id=10)
+
+        existing_user = Mock()
+        existing_user.roles = [role]
+        existing_user.groups = [mock_group]
+
+        class _ExpiredDetachedUser:
+            changed_on = None
+
+            @property
+            def id(self):
+                raise AssertionError("id should not be accessed on expired detached user")
+
+            @property
+            def roles(self):
+                raise AssertionError("roles should not be accessed on detached user")
+
+            @property
+            def groups(self):
+                raise AssertionError("groups should not be accessed on detached user")
+
+        user = _ExpiredDetachedUser()
+        mock_inspect.return_value = Mock(
+            spec=InstanceState,
+            detached=True,
+            identity=(42,),
+            unloaded=frozenset({"id", "roles", "groups"}),
+        )
+
+        mock_session = Mock(spec=Session)
+        mock_session.get.return_value = existing_user
+        sm.user_model = Mock
+
+        with mock.patch.object(EmptySecurityManager, "session", mock_session):
+            result = sm.update_user(user)
+
+        assert result is True
+        assert user.changed_on is None
+        mock_session.get.assert_called_once_with(sm.user_model, 42)
+        mock_session.merge.assert_called_once_with(user)
+        mock_session.commit.assert_called_once()
