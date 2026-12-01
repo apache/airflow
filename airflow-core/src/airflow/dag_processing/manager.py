@@ -418,7 +418,12 @@ class DagFileProcessorManager(LoggingMixin):
     """
 
     work_source: RequestedWorkSource = attrs.field(
-        default=attrs.Factory(lambda self: self._create_requested_work_source(), takes_self=True)
+        default=attrs.Factory(
+            lambda self: DatabaseRequestedWorkSource(
+                self._claim_priority_files, self._fetch_callbacks_from_db
+            ),
+            takes_self=True,
+        )
     )
 
     _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
@@ -456,19 +461,9 @@ class DagFileProcessorManager(LoggingMixin):
         """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
         self.log.info("Exiting gracefully upon receiving signal %s", signum)
         self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
-        if self.api_client is None:
-            self.terminate()
-            self.end()
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
-
-    def _create_requested_work_source(self) -> RequestedWorkSource:
-        if self.api_client is not None:
-            from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
-
-            return ExecutionAPIWorkSource(self.api_client)
-        return DatabaseRequestedWorkSource(self._claim_priority_files, self._fetch_callbacks_from_db)
 
     def _create_bundle_manager(self) -> DagBundlesManager:
         if self.api_client is None:
@@ -934,8 +929,6 @@ class DagFileProcessorManager(LoggingMixin):
     def fetch_callbacks(self) -> list[CallbackRequest]:
         """Claim callbacks only for bundles whose live source can run them."""
         limit = 0 if self._is_draining() else self.max_callbacks_per_loop
-        if self.api_client is None:
-            return self.work_source.fetch_callbacks(self._dag_bundles, limit=limit)
         bundles = [
             bundle
             for bundle in self._dag_bundles
@@ -2547,7 +2540,7 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _get_dispatch_source(self, file: DagFileInfo) -> DagParseSource | None:
         if file in self._callback_to_execute and (
-            file.bundle_version is not None or self._is_live_callback_source_ready(file.bundle_name)
+            file.bundle_version is not None or self._can_run_on_live_callback_source(file)
         ):
             return DagParseSource.for_callback(file.bundle_version)
         if (
@@ -2563,18 +2556,25 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _is_live_callback_source_ready(self, bundle_name: str) -> bool:
         """
-        Whether an unversioned callback can run against the bundle's live source.
+        Whether unversioned callbacks can run against the bundle's live source.
 
-        A pending refresh must drain first. With the API, a failed refresh that may have changed the source
-        must also succeed, or the child could find no Dag; the claim keeps the callback while it waits. The
-        database source has already deleted the callback, so it runs against the existing checkout instead
-        of waiting in memory, where a restart would lose it.
+        A pending refresh must drain first, and a failed refresh that may have changed the source must
+        succeed, or the child could find no Dag.
         """
         if bundle_name in self._bundles_waiting_for_refresh:
             return False
-        if self.api_client is None:
-            return True
         return bundle_name not in self._bundles_needing_refresh or bundle_name in self._bundle_parse_sources
+
+    def _can_run_on_live_callback_source(self, file: DagFileInfo) -> bool:
+        if self._is_live_callback_source_ready(file.bundle_name):
+            return True
+        if file.bundle_name in self._bundles_waiting_for_refresh:
+            return False
+        # Only a claim keeps a callback while it waits for a failed refresh to succeed. Callbacks the source
+        # no longer holds run against the existing checkout, as a restart would lose them while they wait.
+        return not any(
+            self.work_source.has_callback_claim(request) for request in self._callback_to_execute[file]
+        )
 
     def _has_priority_request(self, file: DagFileInfo) -> bool:
         # A claim outlives the queue marker when its file is requeued behind a running or stale import.

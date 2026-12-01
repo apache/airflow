@@ -49,6 +49,7 @@ from airflow.dag_processing.api_client import (
     DagProcessorAPIClient,
     DagProcessorRegistrationRetired,
 )
+from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.local import LocalDagBundle
 from airflow.dag_processing.manager import DagFileProcessorManager
 from airflow.jobs.job import Job
@@ -282,7 +283,9 @@ def test_finite_processor_resolves_lost_claim_before_exit(
         transport=LostAcknowledgmentTransport("/claim"),
     ) as processor:
         job_id = processor.register_job()
-        manager = DagFileProcessorManager(api_client=processor, max_runs=1)
+        manager = DagFileProcessorManager(
+            api_client=processor, work_source=ExecutionAPIWorkSource(processor), max_runs=1
+        )
         manager._dag_bundles = [bundle]
         poll = manager.fetch_callbacks if kind == "callbacks" else manager.claim_priority_files
         assert poll() == []

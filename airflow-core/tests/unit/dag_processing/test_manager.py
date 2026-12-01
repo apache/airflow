@@ -96,6 +96,7 @@ from airflow.dag_processing.processor import (
     DagParseSource,
     _parse_file,
 )
+from airflow.dag_processing.requested_work import RequestedWorkSource
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel, DbCallbackRequest
 from airflow.models.asset import TaskOutletAssetReference
@@ -3749,11 +3750,12 @@ class TestDagFileProcessorManager:
         assert not manager._bundles_waiting_for_refresh
 
     @pytest.mark.parametrize(
-        ("api_mode", "dispatched"), [(False, True), (True, False)], ids=["database", "api"]
+        ("claimed", "dispatched"), [(False, True), (True, False)], ids=["unclaimed", "claimed"]
     )
-    def test_unversioned_callback_waits_for_a_failed_refresh_only_in_api_mode(self, api_mode, dispatched):
-        client = mock.create_autospec(DagProcessorAPIClient, instance=True) if api_mode else None
-        manager = DagFileProcessorManager(max_runs=1, api_client=client)
+    def test_unversioned_callback_waits_for_a_failed_refresh_only_when_claimed(self, claimed, dispatched):
+        work_source = mock.create_autospec(RequestedWorkSource, instance=True)
+        work_source.has_callback_claim.return_value = claimed
+        manager = DagFileProcessorManager(max_runs=1, work_source=work_source)
         file = DagFileInfo(bundle_name="testing", rel_path=Path("callback.py"))
         manager._callback_to_execute[file] = [mock.create_autospec(DagCallbackRequest, instance=True)]
         # A failed refresh that may have changed the source leaves the bundle without a parse source.

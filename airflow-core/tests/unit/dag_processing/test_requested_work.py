@@ -32,7 +32,7 @@ from airflow.dag_processing.manager import DagFileInfo, DagFileProcessorManager,
 from airflow.dag_processing.processor import DagFileProcessorProcess
 from airflow.dag_processing.requested_work import DatabaseRequestedWorkSource, RequestedWorkSource
 
-from unit.dag_processing.requested_work_helpers import make_work
+from unit.dag_processing.requested_work_helpers import create_manager, get_api_work_source, make_work
 
 
 def test_default_source_does_not_claim_or_retain_work():
@@ -141,8 +141,8 @@ def test_manager_settles_observed_callbacks_and_retries_the_rest(interrupted, re
 @mock.patch("airflow.dag_processing.manager.kill_child_processes_by_pids", autospec=True)
 def test_shutdown_acknowledges_missing_targets_reported_while_stopping(kill_children):
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
-    manager = DagFileProcessorManager(max_runs=1, api_client=client)
-    source = manager.work_source
+    manager = create_manager(max_runs=1, api_client=client)
+    source = get_api_work_source(manager)
     bundle = mock.create_autospec(BaseDagBundle, instance=True)
     bundle.name = "test"
     bundle.is_initialized = True
