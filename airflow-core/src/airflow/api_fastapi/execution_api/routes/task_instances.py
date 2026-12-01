@@ -1414,6 +1414,10 @@ def ti_put_rtif(
         [
             (status.HTTP_404_NOT_FOUND, "Task Instance not found"),
             (
+                status.HTTP_410_GONE,
+                "Task Instance not found in the TI table but exists in the Task Instance History table",
+            ),
+            (
                 HTTP_422_UNPROCESSABLE_CONTENT,
                 "Invalid rendered_map_index value",
             ),
@@ -1450,6 +1454,7 @@ def ti_patch_rendered_map_index(
             select(TI.id, TI.working_set)
             .where(TI.id == task_instance_id)
             .execution_options(include_all_attempts=True)
+            .limit(1)
         ).first()
         if row is None:
             log.error("Task Instance not found")
