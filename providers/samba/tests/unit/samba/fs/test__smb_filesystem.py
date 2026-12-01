@@ -153,7 +153,10 @@ class TestIsolatedSMBFileSystem:
         [
             pytest.param("_open", ("/share/dir/a.csv", "wb"), id="open"),
             pytest.param("_open", ("/share/dir/a.csv", "wb", -1, False), id="open-without-autocommit"),
+            pytest.param("_open", ("/share/dir/a.csv", "ab"), id="open-for-append"),
+            pytest.param("_open", ("/share/dir/a.csv", "xb"), id="open-exclusive"),
             pytest.param("cp_file", ("/share/a.csv", "/share/dir/a.csv"), id="cp_file"),
+            pytest.param("mv", ("/share/a.csv", "/share/dir/a.csv"), id="mv"),
         ],
     )
     def test_writing_creates_missing_folders(self, mock_smbclient, method, args):
@@ -165,10 +168,18 @@ class TestIsolatedSMBFileSystem:
         assert call.args == (r"\\testhost\share\dir",)
         assert_sends_session(call, fs)
 
-    def test_writing_leaves_folders_alone_when_auto_mkdir_is_off(self, mock_smbclient):
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            pytest.param("_open", ("/share/dir/a.csv", "wb"), id="open"),
+            pytest.param("_open", ("/share/dir/a.csv", "ab"), id="open-for-append"),
+            pytest.param("mv", ("/share/a.csv", "/share/dir/a.csv"), id="mv"),
+        ],
+    )
+    def test_writing_leaves_folders_alone_when_auto_mkdir_is_off(self, mock_smbclient, method, args):
         fs = make_fs(auto_mkdir=False)
 
-        fs._open("/share/dir/a.csv", "wb")
+        getattr(fs, method)(*args)
 
         mock_smbclient["mkdir"].assert_not_called()
 

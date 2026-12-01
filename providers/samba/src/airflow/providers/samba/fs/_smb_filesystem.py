@@ -68,7 +68,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     on first use and again after the server drops it. The shared pool is tracked upstream in
     https://github.com/fsspec/filesystem_spec/issues/2006.
 
-    Writing a file also creates its missing folders unless ``auto_mkdir`` is False. SMB refuses a file
+    Writing or moving a file also creates its missing folders unless ``auto_mkdir`` is False. SMB refuses a file
     whose folder does not exist, and ``ObjectStoragePath.copy`` between stores writes each file
     without creating its folders first.
     """
@@ -182,6 +182,9 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
                 session_kwargs=self._session_kwargs,
                 **kwargs,
             )
+        # fsspec creates the folders itself for "w".
+        if self.auto_mkdir and ("a" in mode or "x" in mode):
+            self.makedirs(self._parent(path), exist_ok=True)
         return super()._open(
             path,
             mode=mode,
@@ -212,6 +215,8 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     def mv(self, path1, path2, recursive=None, maxdepth=None, **kwargs):
         # fsspec's SMB mv uses smbclient.rename, which refuses an existing target, while a move overwrites
         # a file on other filesystems and ObjectStoragePath.replace promises to.
+        if self.auto_mkdir:
+            self.makedirs(self._parent(path2), exist_ok=True)
         smbclient.replace(
             _as_unc_path(self.host, path1),
             _as_unc_path(self.host, path2),
