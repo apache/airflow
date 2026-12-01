@@ -1136,7 +1136,7 @@ class TestCliDags:
         )
         session.commit()
 
-        with pytest.raises(AirflowException, match="non-deletable state"):
+        with pytest.raises(SystemExit, match="non-deletable state"):
             dag_command.dag_delete_runs(
                 self.parser.parse_args(
                     [

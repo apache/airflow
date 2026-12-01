@@ -157,7 +157,7 @@ def dag_delete_runs(args, *, session: Session = NEW_SESSION) -> None:
     deletable_states = {DagRunState.QUEUED.value, DagRunState.SUCCESS.value, DagRunState.FAILED.value}
     non_deletable = [f"{run.run_id} ({run.state})" for run in runs if run.state not in deletable_states]
     if non_deletable:
-        raise AirflowException(
+        raise SystemExit(
             f"Cannot delete DAG runs for '{args.dag_id}' in non-deletable state(s): "
             f"{', '.join(non_deletable)}"
         )
