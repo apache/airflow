@@ -744,17 +744,6 @@ _DATE_PARTS: frozenset[str] = frozenset(
 # treated as DuckDB is: ``date_trunc(day, x)`` reads a column named ``day`` when the table has one.
 _DATE_PART_KEYWORD_DIALECTS: frozenset[str] = frozenset({"snowflake", "bigquery", "tsql", "mysql"})
 
-# Functions whose first argument is the date part where it is an expression: written as a string
-# there (``date_trunc('day', x)``) it cannot name a column. ``trunc`` takes it last, and
-# ``EXTRACT`` takes a keyword.
-_DATE_PART_FIRST_FUNCTIONS: frozenset[str] = frozenset(
-    {
-        *("date_trunc", "datetrunc", "date_part", "datepart", "date_diff", "datediff"),
-        *("date_add", "dateadd", "date_sub", "datesub", "timestampdiff", "timestampadd"),
-    }
-)
-_DATE_PART_CALLS: frozenset[str] = _DATE_PART_FIRST_FUNCTIONS | {"trunc", "extract"}
-
 
 def _count_date_parts(expression: exp.Expr) -> int:
     """Count the known date parts of date functions in ``expression``; INTERVAL units are keywords."""
@@ -769,105 +758,68 @@ def _count_date_parts(expression: exp.Expr) -> int:
     )
 
 
-def _list_call_arguments(kinds: Sequence[TokenType], start: int, end: int) -> list[range]:
-    """Split the tokens between the parentheses at ``start`` and ``end`` into top-level arguments."""
-    arguments: list[range] = []
-    depth, first = 0, start + 1
-    for index in range(start + 1, end):
-        depth += {TokenType.L_PAREN: 1, TokenType.R_PAREN: -1}.get(kinds[index], 0)
-        if depth == 0 and kinds[index] == TokenType.COMMA:
-            arguments.append(range(first, index))
-            first = index + 1
-    arguments.append(range(first, end))
-    return arguments
-
-
-def _has_unwritten_date_part(statement: exp.Expr, sql: str | None, dialect: str | None) -> bool:
+def _count_keyword_extracts(sql: str | None, dialect: str | None) -> int:
     """
-    Report whether a date part of ``statement`` may not have been written as a string or keyword.
+    Count the calls in ``sql`` written exactly ``EXTRACT(<unit> FROM ...)`` that sqlglot parses as one.
 
-    sqlglot turns ``'day'``, ``day`` and ``email`` in a date part position into the same node, so
-    the SQL text decides, one call at a time: each call to a function in ``_DATE_PART_CALLS`` is
-    parsed on its own, and the date parts it makes itself (not those of calls nested in it) need
-    that call's own evidence: a string naming a unit as its first argument, as the last argument
-    of ``trunc``, or the keyword of ``EXTRACT``. Evidence is never pooled across calls, so a string
-    elsewhere (``trunc(score, '1')``) cannot vouch for ``date_trunc(day, x)``. Every date part of
-    the statement must come from such a call; one made by any other function is refused. Without
-    the text, or with more than one statement in it, any date part is refused.
+    The field of that form is a keyword in the grammar, so it never names a column; sqlglot makes
+    the same node out of ``extract(day, x)`` and ``date_part(day, x)``, where ``day`` may be one.
+    Each counted call makes its own date part in the statement, so the caller's count of date parts
+    exceeds this one whenever any other date part is present. Nothing counts when the text is
+    missing, does not tokenize or holds more than one statement.
     """
-    parts = _count_date_parts(statement)
-    if not parts:
-        return False
     if sql is None:
-        return True
+        return 0
     try:
         tokens = sqlglot.tokenize(sql, read=dialect)
     except Exception:
-        return True
+        return 0
     kinds = [token.token_type for token in tokens]
     if any(
         kind == TokenType.SEMICOLON and following != TokenType.SEMICOLON
         for kind, following in zip(kinds, kinds[1:])
     ):
-        return True
-    calls: list[tuple[int, int]] = []
-    for index, token in enumerate(tokens):
-        if token.text.casefold() not in _DATE_PART_CALLS or kinds[index + 1 : index + 2] != [
-            TokenType.L_PAREN
-        ]:
+        return 0
+    count = 0
+    for index, token in enumerate(tokens[:-3]):
+        unit = tokens[index + 2]
+        if not (
+            token.text.casefold() == "extract"
+            and kinds[index + 1] == TokenType.L_PAREN
+            and unit.token_type not in (TokenType.STRING, TokenType.IDENTIFIER)
+            and unit.text.casefold() in _DATE_PARTS
+            and kinds[index + 3] == TokenType.FROM
+        ):
             continue
         depth = 0
         for end in range(index + 1, len(tokens)):
             depth += {TokenType.L_PAREN: 1, TokenType.R_PAREN: -1}.get(kinds[end], 0)
             if depth == 0:
-                calls.append((index, end))
                 break
         else:
-            return True
-    totals: dict[tuple[int, int], int] = {}
-    for start, end in calls:
+            continue
         try:
-            snippet = sqlglot.parse_one(
-                "SELECT " + sql[tokens[start].start : tokens[end].end + 1],
-                read=dialect,
-                error_level=ErrorLevel.RAISE,
+            call = sqlglot.parse_one(
+                "SELECT " + sql[token.start : tokens[end].end + 1], read=dialect, error_level=ErrorLevel.RAISE
             )
         except Exception:
-            return True
-        totals[(start, end)] = _count_date_parts(snippet)
-
-    def list_children(start: int, end: int) -> list[tuple[int, int]]:
-        inner = [call for call in calls if start < call[0] and call[1] < end]
-        return [call for call in inner if not any(o[0] < call[0] and call[1] < o[1] for o in inner)]
-
-    for start, end in calls:
-        own = totals[(start, end)] - sum(totals[child] for child in list_children(start, end))
-        if own == 0:
             continue
-        name = tokens[start].text.casefold()
-        arguments = _list_call_arguments(kinds, start + 1, end)
-        evidence = arguments[-1] if name == "trunc" else arguments[0]
-        # The field of EXTRACT is a keyword in its grammar, never an expression.
-        written = name == "extract" or (
-            len(evidence) == 1
-            and kinds[evidence[0]] == TokenType.STRING
-            and tokens[evidence[0]].text.casefold() in _DATE_PARTS
-        )
-        if own > 1 or not written:
-            return True
-    outermost = list_children(-1, len(tokens))
-    return sum(totals[call] for call in outermost) != parts
+        # A sqlglot that parsed this form into something else would make it vouch for nothing.
+        if call.expressions and isinstance(call.expressions[0], exp.Extract):
+            count += 1
+    return count
 
 
 def _find_unchecked_date_parts(statement: exp.Expr, sql: str | None, dialect: str | None) -> list[str]:
     """
     Describe the date parts of ``statement`` that a database may read as a column.
 
-    A date part must be a known date part name. Where the dialect evaluates it as an expression,
-    it must also have been written as a string or a keyword (see ``_has_unwritten_date_part``);
-    otherwise ``date_trunc(day, x)`` would read a column named ``day``, if the table has one, and
-    fail if it does not. The unit of an ``INTERVAL`` is a keyword everywhere; one that sqlglot
-    folds into a date function is checked as its date part.
+    A date part must be a known date part name. Outside ``_DATE_PART_KEYWORD_DIALECTS`` a date
+    function may read its date part as an expression, from whichever argument sqlglot took it
+    (``date_add('epoch', INTERVAL '1 day', timezone)`` on PostgreSQL), so every date part a function
+    makes is refused there, except ``EXTRACT(<unit> FROM ...)`` written in exactly that form (see
+    :func:`_count_keyword_extracts`). The unit of an ``INTERVAL`` is a keyword and is not affected;
+    one that sqlglot folds into a date function is a date part of that function and is refused.
     """
     found: set[str] = set()
     for node in statement.walk():
@@ -878,8 +830,11 @@ def _find_unchecked_date_parts(statement: exp.Expr, sql: str | None, dialect: st
             and node.name.casefold() not in _DATE_PARTS
         ):
             found.add("a date part that is not a known unit")
-    if dialect not in _DATE_PART_KEYWORD_DIALECTS and _has_unwritten_date_part(statement, sql, dialect):
-        found.add("a date part that is not written as a string literal")
+    if dialect not in _DATE_PART_KEYWORD_DIALECTS and (parts := _count_date_parts(statement)):
+        # Each counted EXTRACT makes one date part of the statement; more counted than there are
+        # means one was not parsed alike in context, so it vouches for nothing.
+        if parts != _count_keyword_extracts(sql, dialect):
+            found.add("a date function with a date part, other than EXTRACT(<unit> FROM ...)")
     return sorted(found)
 
 
@@ -1476,9 +1431,9 @@ def find_column_violations(
         not (resolving an unqualified column needs all the tables in scope).
     :param default_schema: Schema of an unqualified table reference, or ``None``.
     :param dialect: sqlglot dialect used to normalize identifiers.
-    :param sql: The SQL text ``statement`` was parsed from. It shows whether a date part was
-        written as a string, which the parsed statement does not; without it, a date part in a
-        dialect that evaluates it as an expression (``date_trunc('day', x)`` on DuckDB) is refused.
+    :param sql: The SQL text ``statement`` was parsed from. It shows whether an ``EXTRACT`` was
+        written ``EXTRACT(<unit> FROM ...)``, which the parsed statement does not; without it, that
+        ``EXTRACT`` is refused like any other date function where the date part may be a column.
     :raises SQLSafetyError: With one fixed sentence if the statement cannot be analyzed, for
         whatever reason; the cause's text is not passed on, since it could name a column.
     """

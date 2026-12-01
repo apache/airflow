@@ -318,8 +318,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         any write that reaches a restricted table. Such a query may also use only the syntax and
         functions the check is known to follow; anything else, such as a positional column
         (``$1``, DuckDB ``#3``), a DuckDB ``COLUMNS(...)`` expression, a column alias list on a
-        restricted table, ``PIVOT``, or a date part not written as a string where the database
-        may read it as a column (``date_trunc(day, x)`` on DuckDB), is refused by name. The rejection names the offending column so the
+        restricted table, ``PIVOT``, or, outside Snowflake, BigQuery, SQL Server and MySQL, a
+        date function that takes a date part (only ``EXTRACT(year FROM x)`` passes), is refused by
+        name. The rejection names the offending column so the
         agent can retry; it reads the same whether the column is denied or does not exist on
         that table, because the names of the columns a restricted table does not allow are
         dropped before the query is checked, and a query sqlglot cannot analyze gets one fixed

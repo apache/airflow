@@ -292,8 +292,9 @@ if another table has that column; qualify it. A ``*`` in a query over a
 restricted table is refused wherever it sits, apart from a plain ``COUNT(*)``. Such a query may
 also use only the syntax and functions the check is known to follow; anything else, such as a
 DuckDB ``#3`` or ``COLUMNS(...)``, a column alias list on a restricted table, ``PIVOT`` or a
-lambda, is refused by name. So is a date part that may be read as a column: outside
-Snowflake, BigQuery, SQL Server and MySQL, write it as a string, ``date_trunc('day', x)``.
+lambda, is refused by name. So is, outside Snowflake, BigQuery, SQL Server and MySQL, any date
+function that takes a date part, since the database may read the date part as a column; there
+use ``EXTRACT(year FROM x)`` or date arithmetic such as ``x >= TIMESTAMP '2024-01-01'``.
 
 Like ``allowed_tables``, this is an application-level guardrail and not a boundary:
 combine it with the database's column-level ``GRANT`` or masking policies. Table comments

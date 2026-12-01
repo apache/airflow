@@ -20,6 +20,7 @@ import re
 from unittest import mock
 
 import pytest
+import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify as real_qualify
 
@@ -704,6 +705,9 @@ _DATE_TABLE_COLUMNS = {
     (None, None, "customers"): [*_COLUMNS["customers"], "created_at", "score"],
 }
 _WITH_DATE_COLUMNS = {"column_policy": _DATE_COLUMN_POLICY, "table_columns": _DATE_TABLE_COLUMNS}
+_DATE_FUNCTION_REFUSAL = "a date function with a date part, other than EXTRACT(<unit> FROM ...)"
+# Kept before any test patches it, to stand in for a sqlglot that parses EXTRACT differently.
+real_parse_one = sqlglot.parse_one
 
 # A call that takes a string where a date part may go, but that sqlglot gives no date part. Each
 # must not vouch for a bare ``day`` elsewhere in the query.
@@ -1593,65 +1597,92 @@ class TestFindColumnViolations:
             (
                 "SELECT date_trunc(day, created_at) FROM customers",
                 "duckdb",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT date_part(day, created_at) FROM customers",
                 "postgres",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT date_trunc(day, created_at) FROM customers",
                 None,
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT trunc(created_at, day) FROM customers",
                 "spark",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT id, trunc(score, '1') AS t, date_trunc(day, created_at) FROM customers",
                 "duckdb",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT id, date_trunc(day, created_at), date_add('2024-01-01', INTERVAL 1 DAY) FROM customers",
                 "duckdb",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT datediff('2024-01-01', created_at), date_trunc(day, created_at) FROM customers",
                 "postgres",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT trunc(score, '1'), date_trunc(day, created_at) FROM customers",
                 "trino",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 "SELECT trunc(score, '1'), date_trunc(day, created_at) FROM customers",
                 None,
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             (
                 'SELECT date_trunc("day", created_at) FROM customers',
                 "duckdb",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             # A date function not on the list, so no call of its own can vouch for its date part.
             (
                 "SELECT timestamp_trunc(created_at, day) FROM customers",
                 "duckdb",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
             # sqlglot takes the date part from the bare day, not from the string before it.
             (
                 "SELECT date_trunc('2024-01-01', day) FROM customers",
                 "doris",
-                "a date part that is not written as a string literal",
+                _DATE_FUNCTION_REFUSAL,
             ),
+            # sqlglot takes the date part from an argument other than the first.
+            (
+                "SELECT id, date_add('epoch', INTERVAL '1 day', timezone) FROM customers",
+                "postgres",
+                _DATE_FUNCTION_REFUSAL,
+            ),
+            ("SELECT date_diff('day', created_at, day) FROM customers", "postgres", _DATE_FUNCTION_REFUSAL),
+            ("SELECT trunc(created_at, day, 'MM') FROM customers", "hive", _DATE_FUNCTION_REFUSAL),
+            # The comma form makes the same node as EXTRACT(day FROM ...), but day may be a column.
+            ("SELECT extract(day, created_at) FROM customers", "postgres", _DATE_FUNCTION_REFUSAL),
+            ("SELECT extract(day, created_at) FROM customers", None, _DATE_FUNCTION_REFUSAL),
+            ('SELECT EXTRACT("day" FROM created_at) FROM customers', "postgres", _DATE_FUNCTION_REFUSAL),
+            (
+                "SELECT EXTRACT(year FROM created_at), date_part(day, created_at) FROM customers",
+                "postgres",
+                _DATE_FUNCTION_REFUSAL,
+            ),
+            # A date part written as a string is refused too: the argument it comes from is not fixed.
+            ("SELECT date_trunc('day', created_at) FROM customers", "duckdb", _DATE_FUNCTION_REFUSAL),
+            ("SELECT date_trunc('day', created_at) FROM customers", "postgres", _DATE_FUNCTION_REFUSAL),
+            ("SELECT date_trunc('day', created_at) FROM customers", None, _DATE_FUNCTION_REFUSAL),
+            (
+                "SELECT date_diff('day', created_at, created_at) FROM customers",
+                "duckdb",
+                _DATE_FUNCTION_REFUSAL,
+            ),
+            ("SELECT trunc(created_at, 'MM') FROM customers", "oracle", _DATE_FUNCTION_REFUSAL),
         ],
         ids=[
             "duckdb_date_trunc",
@@ -1675,6 +1706,18 @@ class TestFindColumnViolations:
             "duckdb_quoted_unit",
             "duckdb_unlisted_function",
             "doris_string_is_not_the_date_part",
+            "postgres_date_add_third_argument",
+            "postgres_date_diff_third_argument",
+            "hive_trunc_middle_argument",
+            "postgres_extract_comma_form",
+            "unknown_dialect_extract_comma_form",
+            "postgres_extract_quoted_unit",
+            "postgres_extract_beside_date_part",
+            "duckdb_string_unit",
+            "postgres_string_unit",
+            "unknown_dialect_string_unit",
+            "duckdb_date_diff_string_unit",
+            "oracle_trunc_string_unit",
         ],
     )
     def test_rejects_a_date_part_the_database_may_read_as_a_column(self, sql, dialect, label):
@@ -1683,35 +1726,29 @@ class TestFindColumnViolations:
     @pytest.mark.parametrize(
         ("sql", "dialect"),
         [
-            ("SELECT date_trunc('day', created_at) FROM customers", "duckdb"),
-            ("SELECT date_trunc('day', created_at) FROM customers", "postgres"),
-            ("SELECT date_trunc('day', created_at) FROM customers", None),
-            ("SELECT date_diff('day', created_at, created_at) FROM customers", "duckdb"),
             ("SELECT DATEADD(day, 1, created_at) FROM customers", "snowflake"),
             ("SELECT EXTRACT(dow FROM created_at) FROM customers", "postgres"),
             ("SELECT EXTRACT(day FROM created_at) FROM customers", "duckdb"),
+            ("SELECT EXTRACT(year FROM created_at), count(*) FROM customers GROUP BY 1", None),
             ("SELECT created_at + INTERVAL 1 day FROM customers", "duckdb"),
+            ("SELECT id FROM customers WHERE created_at >= TIMESTAMP '2024-01-01'", "postgres"),
             ("SELECT date_add(created_at, INTERVAL 1 day) FROM customers", "duckdb"),
-            ("SELECT trunc(created_at, 'MM') FROM customers", "oracle"),
         ],
         ids=[
-            "duckdb_string_unit",
-            "postgres_string_unit",
-            "unknown_dialect_string_unit",
-            "duckdb_date_diff_string_unit",
             "snowflake_keyword_unit",
             "postgres_extract",
             "duckdb_extract",
+            "unknown_dialect_extract",
             "duckdb_interval",
+            "postgres_timestamp_literal",
             "duckdb_date_add_interval",
-            "oracle_trunc_string_unit",
         ],
     )
-    def test_accepts_a_date_part_written_as_a_string_or_keyword(self, sql, dialect):
+    def test_accepts_extract_from_and_date_arithmetic(self, sql, dialect):
         assert _find_violations(sql, dialect=dialect, **_WITH_DATE_COLUMNS) == ([], [], [], [])
 
-    def test_a_date_part_is_refused_without_the_sql_text_where_it_could_be_a_column(self):
-        sql = "SELECT date_trunc('day', created_at) FROM customers"
+    def test_extract_from_is_refused_without_the_sql_text(self):
+        sql = "SELECT EXTRACT(day FROM created_at) FROM customers"
         found = find_column_violations(
             parse_sql(sql, dialect="duckdb")[0],
             default_schema=None,
@@ -1719,7 +1756,32 @@ class TestFindColumnViolations:
             **_WITH_DATE_COLUMNS,
         )
 
-        assert found == ([], [], ["a date part that is not written as a string literal"], [])
+        assert found == ([], [], [_DATE_FUNCTION_REFUSAL], [])
+
+    def test_extract_from_is_refused_in_text_with_more_than_one_statement(self):
+        sql = "SELECT EXTRACT(day FROM created_at) FROM customers"
+        found = find_column_violations(
+            parse_sql(sql, dialect="postgres")[0],
+            default_schema=None,
+            dialect="postgres",
+            sql=f"{sql}; SELECT 1",
+            **_WITH_DATE_COLUMNS,
+        )
+
+        assert found == ([], [], [_DATE_FUNCTION_REFUSAL], [])
+
+    @mock.patch(
+        "airflow.providers.common.ai.utils.sql_validation.sqlglot.parse_one",
+        autospec=True,
+        side_effect=lambda *args, **kwargs: real_parse_one("SELECT 1"),
+    )
+    def test_an_extract_not_parsed_as_extract_on_its_own_vouches_for_nothing(self, mock_parse_one):
+        sql = "SELECT EXTRACT(day FROM created_at) FROM customers"
+
+        found = _find_violations(sql, **_WITH_DATE_COLUMNS)
+
+        assert found == ([], [], [_DATE_FUNCTION_REFUSAL], [])
+        mock_parse_one.assert_called_once()
 
     @pytest.mark.parametrize(
         ("decoy", "dialect"),
@@ -2366,7 +2428,8 @@ _COMMON_ANALYSIS_QUERIES: dict[str, tuple[str, tuple[str | None, ...]]] = {
     ),
     "date_trunc": (
         "SELECT date_trunc('month', created_at) AS m, count(*) FROM customers GROUP BY 1 ORDER BY 1",
-        ("postgres", "duckdb", "snowflake", None),
+        # Refused on the dialects that may read a date part as a column; see the date part tests.
+        ("snowflake",),
     ),
     "extract": (
         "SELECT EXTRACT(YEAR FROM created_at) AS y, count(*) FROM customers GROUP BY 1",
@@ -2376,7 +2439,7 @@ _COMMON_ANALYSIS_QUERIES: dict[str, tuple[str, tuple[str | None, ...]]] = {
         "SELECT id FROM customers WHERE created_at > DATEADD(day, -30, CURRENT_DATE)",
         ("snowflake", "tsql"),
     ),
-    "date_part": ("SELECT date_part('dow', created_at) FROM customers", ("postgres", "duckdb", "snowflake")),
+    "date_part": ("SELECT date_part('dow', created_at) FROM customers", ("duckdb", "snowflake")),
     "interval_postgres": (
         "SELECT id FROM customers WHERE created_at >= CURRENT_DATE - INTERVAL '7 days'",
         ("postgres", "duckdb"),
@@ -2655,10 +2718,10 @@ _COMMON_ANALYSIS_QUERIES: dict[str, tuple[str, tuple[str | None, ...]]] = {
         "SELECT to_timestamp(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id",
         ("postgres", "duckdb"),
     ),
-    "date_part_strings": (
-        "SELECT date_trunc('week', created_at), date_part('year', created_at), "
-        "date_diff('day', created_at, created_at) FROM customers",
-        ("duckdb",),
+    "extract_and_timestamp_bounds": (
+        "SELECT EXTRACT(week FROM created_at), EXTRACT(year FROM created_at) FROM customers "
+        "WHERE created_at >= TIMESTAMP '2024-01-01' AND created_at < TIMESTAMP '2024-01-01' + INTERVAL '1 month'",
+        ("duckdb", "postgres", None),
     ),
 }
 
