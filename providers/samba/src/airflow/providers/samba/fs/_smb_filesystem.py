@@ -129,13 +129,31 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         return datetime.datetime.fromtimestamp(stats.st_mtime, tz=datetime.UTC)
 
     def mkdir(self, path, create_parents=True, **kwargs):
-        return super().mkdir(path, create_parents=create_parents, **{**kwargs, **self._session_kwargs})
+        if create_parents:
+            self.makedirs(path)
+        else:
+            self._create_folder(path, exist_ok=False)
 
     def makedirs(self, path, exist_ok=False):
-        if _share_has_path(path):
-            smbclient.makedirs(
-                _as_unc_path(self.host, path), exist_ok=exist_ok, port=self._port, **self._session_kwargs
-            )
+        # smbclient.makedirs retries the share root forever when the share is missing, so the walk up
+        # stops at the share here.
+        if not _share_has_path(path):
+            return
+        try:
+            self._create_folder(path, exist_ok)
+        except SMBOSError as e:
+            parent = self._parent(path)
+            if e.errno != errno.ENOENT or not _share_has_path(parent):
+                raise
+            self.makedirs(parent, exist_ok=True)
+            self._create_folder(path, exist_ok)
+
+    def _create_folder(self, path, exist_ok):
+        try:
+            smbclient.mkdir(_as_unc_path(self.host, path), port=self._port, **self._session_kwargs)
+        except SMBOSError as e:
+            if not (exist_ok and e.errno == errno.EEXIST):
+                raise
 
     def rmdir(self, path):
         if _share_has_path(path):

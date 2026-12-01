@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import datetime
 import stat
 from unittest import mock
@@ -32,7 +33,7 @@ from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem, _
 SMBCLIENT_FUNCTIONS = (
     "copyfile",
     "listdir",
-    "makedirs",
+    "mkdir",
     "open_file",
     "remove",
     "rename",
@@ -92,8 +93,8 @@ class TestIsolatedSMBFileSystem:
             pytest.param("info", ("/share/a.csv",), "stat", id="info"),
             pytest.param("created", ("/share/a.csv",), "stat", id="created"),
             pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
-            pytest.param("mkdir", ("/share/new",), "makedirs", id="mkdir"),
-            pytest.param("makedirs", ("/share/new",), "makedirs", id="makedirs"),
+            pytest.param("mkdir", ("/share/new",), "mkdir", id="mkdir"),
+            pytest.param("makedirs", ("/share/new",), "mkdir", id="makedirs"),
             pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
             pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
             pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
@@ -144,8 +145,8 @@ class TestIsolatedSMBFileSystem:
         fs.cp_file("/share/dir", "/share/dir_copy")
 
         mock_smbclient["copyfile"].assert_not_called()
-        assert mock_smbclient["makedirs"].call_args.args == (r"\\testhost\share\dir_copy",)
-        assert_sends_session(mock_smbclient["makedirs"].call_args, fs)
+        assert mock_smbclient["mkdir"].call_args.args == (r"\\testhost\share\dir_copy",)
+        assert_sends_session(mock_smbclient["mkdir"].call_args, fs)
 
     @pytest.mark.parametrize(
         ("method", "args"),
@@ -160,9 +161,8 @@ class TestIsolatedSMBFileSystem:
 
         getattr(fs, method)(*args)
 
-        call = mock_smbclient["makedirs"].call_args
+        call = mock_smbclient["mkdir"].call_args
         assert call.args == (r"\\testhost\share\dir",)
-        assert call.kwargs["exist_ok"] is True
         assert_sends_session(call, fs)
 
     def test_writing_leaves_folders_alone_when_auto_mkdir_is_off(self, mock_smbclient):
@@ -170,7 +170,63 @@ class TestIsolatedSMBFileSystem:
 
         fs._open("/share/dir/a.csv", "wb")
 
-        mock_smbclient["makedirs"].assert_not_called()
+        mock_smbclient["mkdir"].assert_not_called()
+
+    def test_makedirs_creates_missing_parents(self, mock_smbclient):
+        mock_smbclient["mkdir"].side_effect = [
+            SMBOSError(NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, r"\\testhost\share\a\b"),
+            None,
+            None,
+        ]
+
+        make_fs().makedirs("/share/a/b")
+
+        assert [call.args[0] for call in mock_smbclient["mkdir"].call_args_list] == [
+            r"\\testhost\share\a\b",
+            r"\\testhost\share\a",
+            r"\\testhost\share\a\b",
+        ]
+
+    @pytest.mark.parametrize(
+        ("exist_ok", "expectation"),
+        [
+            pytest.param(True, contextlib.nullcontext(), id="exist-ok"),
+            pytest.param(False, pytest.raises(SMBOSError), id="not-exist-ok"),
+        ],
+    )
+    def test_makedirs_on_an_existing_folder(self, mock_smbclient, exist_ok, expectation):
+        mock_smbclient["mkdir"].side_effect = SMBOSError(
+            NtStatus.STATUS_OBJECT_NAME_COLLISION, r"\\testhost\share\a"
+        )
+
+        with expectation:
+            make_fs().makedirs("/share/a", exist_ok=exist_ok)
+
+    @pytest.mark.parametrize("method", ["makedirs", "mkdir"])
+    @pytest.mark.parametrize(
+        ("path", "errors"),
+        [
+            pytest.param(
+                "/nosuchshare/a/b",
+                SMBOSError(NtStatus.STATUS_NOT_FOUND, r"\\testhost\nosuchshare"),
+                id="missing-share",
+            ),
+            pytest.param(
+                "/share/a.csv/b",
+                [
+                    SMBOSError(NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, r"\\testhost\share\a.csv\b"),
+                    SMBOSError(NtStatus.STATUS_OBJECT_NAME_COLLISION, r"\\testhost\share\a.csv"),
+                    SMBOSError(NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, r"\\testhost\share\a.csv\b"),
+                ],
+                id="below-a-file",
+            ),
+        ],
+    )
+    def test_folder_creation_raises_instead_of_retrying(self, mock_smbclient, method, path, errors):
+        mock_smbclient["mkdir"].side_effect = errors
+
+        with pytest.raises(SMBOSError):
+            getattr(make_fs(), method)(path)
 
     def test_move_overwrites_an_existing_target(self, mock_smbclient):
         fs = make_fs()
