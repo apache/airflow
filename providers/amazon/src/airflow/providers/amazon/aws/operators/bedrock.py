@@ -691,9 +691,15 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
         :ref:`howto/operator:BedrockCreateKnowledgeBaseOperator`
 
     :param name: The name of the knowledge base. (templated)
-    :param embedding_model_arn: ARN of the model used to create vector embeddings for the knowledge base. (templated)
+    :param embedding_model_arn: ARN of the model used to create vector embeddings for the knowledge base.
+        Required if ``knowledge_base_config`` is not provided. Ignored when ``knowledge_base_config`` is set. (templated)
     :param role_arn: The ARN of the IAM role with permissions to create the knowledge base. (templated)
-    :param storage_config: Configuration details of the vector database used for the knowledge base. (templated)
+    :param storage_config: Configuration details of the vector database used for the knowledge base.
+        Optional when ``knowledge_base_config`` is provided and the knowledge base type is not VECTOR. (templated)
+    :param knowledge_base_config: Full knowledgeBaseConfiguration dict passed directly to the API.
+        Use this for non-VECTOR knowledge bases (e.g. KENDRA) that do not require an embedding model.
+        When set, ``embedding_model_arn`` is ignored. ``storage_config`` is still required if you
+        supply a custom VECTOR configuration via this parameter. (templated)
     :param wait_for_indexing: Vector indexing can take some time and there is no apparent way to check the state
         before trying to create the Knowledge Base.  If this is True, and creation fails due to the index not
         being available, the operator will wait and retry.  (default: True) (templated)
