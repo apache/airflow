@@ -39,8 +39,11 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    overload, since a lambda only converts to a functional interface.
 2. **`Callback` is a functional interface** taking a `CallbackContext` and a `Client`, as
    `Task.execute` takes a `Context` and a `Client`. An exception it throws is logged; through
-   `execute_callback` it also fails the run (core ADR-0020 decision 5). `CallbackContext` exposes
-   `dagRun` and `ti` as fields, as `Context` does. `Client` gets a second internal constructor over
+   `execute_callback` it also fails the run (core ADR-0020 decision 5). `CallbackContext` follows
+   core ADR-0020's shape, which follows ADR-0018: `ti`, with its nested `dagRun`, is set only for a
+   task callback, and the top-level `dagRun` only for a Dag or deadline callback. Each is null
+   otherwise, and `ti.dagRun` is null when the request has no run context, as for a task that ended
+   in the triggerer. `Client` gets a second internal constructor over
    a callback scope, for a callback that runs through `execute_callback`: `getXCom` takes its Dag
    and run defaults from the startup message's Dag run, it serves what the callback supervisor
    serves (core ADR-0020 decision 5), and task-scoped calls such as XCom writes and the task state
@@ -62,10 +65,9 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    annotation run in source order. Python references on the annotation surface are left to a
    follow-up, since an annotation attribute cannot hold a `Map` of kwargs. Custom deadline
    references are left to the same follow-up.
-6. **Tasks get an email recipient.** `TaskRef.email(String...)` on the interface surface and
-   `@Airflow.Task(email = {...})` on the annotation surface set it. The serializer stops omitting
-   `email_on_failure` and `email_on_retry`, and writes them only when the task has an email, as
-   Python does.
+6. **Tasks get no email.** Core ADR-0020 adds no task email, so the serializer keeps omitting
+   `email_on_failure` and `email_on_retry`. A failure or retry email is
+   `Python.callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
 
 ## Signatures
 
@@ -77,8 +79,8 @@ interface Callback {
 }
 final class CallbackContext {
   public final CallbackSource source;    // TASK, DAG, DEADLINE
-  public final DagRun dagRun;
-  public final TaskInstance ti;          // task callbacks, otherwise null
+  public final TaskInstance ti;          // task callbacks, otherwise null; ADR-0018's ti with a nested dagRun
+  public final DagRun dagRun;            // Dag and deadline callbacks, otherwise null
   public final String error;             // failure and retry callbacks
   public final String reason;            // Dag callbacks
   public final DeadlineInfo deadline;    // deadline callbacks: id, deadlineTime (OffsetDateTime)
@@ -99,7 +101,6 @@ TaskRef<T> onSuccessCallback(Callback... callbacks);
 TaskRef<T> onFailureCallback(Callback... callbacks);
 TaskRef<T> onRetryCallback(Callback... callbacks);
 TaskRef<T> onSkippedCallback(Callback... callbacks);
-TaskRef<T> email(String... addresses);
 
 final class DeadlineAlert {
   DeadlineAlert(String name, DeadlineReference reference, Duration interval, Callback callback);
@@ -125,7 +126,6 @@ static PythonAsyncCallback asyncCallbackRef(String path, Map<String, Object> kwa
 static DeadlineReference deadlineReferenceRef(String path, Map<String, Object> kwargs);
 
 // org.apache.airflow.sdk.Airflow (annotation surface)
-@interface Task { /* ... */ String[] email() default {}; }
 @interface OnSuccessCallback { String task() default ""; }   // "" means a Dag callback
 @interface OnFailureCallback { String task() default ""; }
 @interface OnExecuteCallback { String task(); }
@@ -160,7 +160,11 @@ public class Reports {
   }
 
   static void page(CallbackContext context, Client client) {
-    System.err.printf("%s failed: %s%n", context.dagRun.dagId, context.error);
+    System.err.printf("%s failed: %s%n", context.dagRun.dagId, context.reason);
+  }
+
+  static void pageTask(CallbackContext context, Client client) {
+    System.err.printf("%s try %d failed: %s%n", context.ti.taskId, context.ti.tryNumber, context.error);
   }
 
   static void escalate(CallbackContext context, Client client) {
@@ -184,13 +188,11 @@ public class Reports {
                 Duration.ofMinutes(30), Reports::escalate));
     dag.task("load", Load.class)
         .onExecuteCallback((context, client) -> System.out.println("starting try " + context.ti.tryNumber))
-        .onSuccessCallback(Reports::notifyTeam)
-        .onFailureCallback(Reports::page)
-        .onFailureCallback(Python.callbackRef("my_plugin.alerts.notify", Map.of("channel", "#oncall")))
-        .onRetryCallback(Reports::page)
-        .onSkippedCallback(Reports::page)
-        .email("oncall@example.com")
-        .config("email_on_retry", false);
+        .onFailureCallback(Reports::pageTask)
+        .onFailureCallback(Python.callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier",
+            Map.of("to", "oncall@example.com")))
+        .onRetryCallback(Reports::pageTask)
+        .onSkippedCallback((context, client) -> System.out.println(context.ti.taskId + " skipped"));
     return dag;
   }
 
@@ -206,16 +208,18 @@ The annotation surface:
 ```java
 @Airflow.Dag(id = "daily_report_annotated", queue = "java")
 public class DailyReport {
-  @Airflow.Task(email = {"oncall@example.com"})
+  @Airflow.Task(id = "load")
   public void load(Client client) { /* ... */ }
 
   @Airflow.OnSuccessCallback
   public void notifyTeam(CallbackContext context, Client client) { /* ... */ }
 
   @Airflow.OnFailureCallback
+  public void page(CallbackContext context, Client client) { /* ... */ }
+
   @Airflow.OnFailureCallback(task = "load")
   @Airflow.OnRetryCallback(task = "load")
-  public void page(CallbackContext context, Client client) { /* ... */ }
+  public void pageTask(CallbackContext context, Client client) { /* ... */ }
 
   @Airflow.OnExecuteCallback(task = "load")
   @Airflow.OnSkippedCallback(task = "load")
@@ -247,8 +251,8 @@ public class DailyReport {
 - The serializer writes `has_on_*_callback` from these calls and the deadline alerts into
   `deadline`, which it writes as `null` today.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted` or `RunStubTaskStartHooks` as its first message, then `RunPythonCallback`,
-  `RunStubTaskEndHooks`, `SendFailureEmail` and `SendRetryEmail` as needed. `TaskState` and
+  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
+  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
   `RetryTask` carry the failure message in their new `error`.
 - `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
   `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
