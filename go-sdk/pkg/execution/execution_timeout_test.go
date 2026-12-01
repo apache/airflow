@@ -267,7 +267,7 @@ func TestServeRecoversAPanicUnderAnExecutionTimeoutEndToEnd(t *testing.T) {
 // supervisor that accepts SetExecutionTimeout.
 func newEnabledTimeout(
 	t *testing.T,
-	stop context.Context,
+	shutdown context.Context,
 	seconds float64,
 ) (context.Context, bundle.ExecutionTimeout) {
 	t.Helper()
@@ -277,9 +277,9 @@ func newEnabledTimeout(
 		NewCoordinatorComm(&responses, io.Discard, discardLogger()),
 		testTIID,
 	)
-	ctx, cancel := context.WithCancelCause(stop)
+	ctx, cancel := context.WithCancelCause(shutdown)
 	t.Cleanup(func() { cancel(nil) })
-	timeout, err := resolveExecutionTimeout(stop, ctx, cancel, seconds, discardLogger(), client)
+	timeout, err := resolveExecutionTimeout(shutdown, ctx, cancel, seconds, discardLogger(), client)
 	require.NoError(t, err)
 	return ctx, timeout
 }
@@ -311,11 +311,11 @@ func TestRunTaskCancelsTheTaskContextWhenItReturns(t *testing.T) {
 // ignores its ctx after the timeout until the supervisor's SIGTERM, and then reports the timeout
 // without waiting for the task any longer.
 func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
-	stop, sigterm := context.WithCancel(context.Background())
+	shutdown, sigterm := context.WithCancel(context.Background())
 	defer sigterm()
 	release := make(chan struct{})
 	defer close(release)
-	_, timeout := newEnabledTimeout(t, stop, 0.01)
+	_, timeout := newEnabledTimeout(t, shutdown, 0.01)
 	errs := make(chan error, 1)
 	go func() {
 		errs <- timeout.Run(func() { <-release })
@@ -340,9 +340,9 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 // TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout pins that a SIGTERM before the
 // timeout is not reported as a timeout: the runtime waits for the task and keeps its outcome.
 func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testing.T) {
-	stop, sigterm := context.WithCancel(context.Background())
-	ctx, timeout := newEnabledTimeout(t, stop, 3600)
-	// Run sends SetExecutionTimeout on stop first, so the SIGTERM must come after the task starts.
+	shutdown, sigterm := context.WithCancel(context.Background())
+	ctx, timeout := newEnabledTimeout(t, shutdown, 3600)
+	// Run sends SetExecutionTimeout on shutdown first, so the SIGTERM must come after the task starts.
 	started := make(chan struct{})
 	causes := make(chan error, 1)
 	// The task cannot return before the test closes cleanedUp, so the runtime sees the cancelled
