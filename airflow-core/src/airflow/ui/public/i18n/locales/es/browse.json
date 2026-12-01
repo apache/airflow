@@ -28,6 +28,7 @@
         "lastParsed": "Último Análisis",
         "parseDuration": "Duración del Análisis"
       },
+      "importErrorForbidden": "No tienes permiso para leer este error de importación.",
       "importErrorGone": "Este error de importación ya no está registrado. Probablemente se corrigió con un nuevo análisis.",
       "neverParsed": "Nunca",
       "parsedFile_many": "Archivos Analizados",

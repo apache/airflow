@@ -54,6 +54,8 @@
   },
   "history": "Historie",
   "importErrors": {
+    "bundle": "Bündel",
+    "copyStackTrace": "Aufruf-Stapel kopieren",
     "dagImportError_one": "Fehler beim Laden des Dags",
     "dagImportError_other": "Fehler beim Laden der Dags",
     "searchByFile": "Nach Datei suchen",

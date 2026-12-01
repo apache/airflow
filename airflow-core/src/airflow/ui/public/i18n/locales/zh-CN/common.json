@@ -197,6 +197,7 @@
     },
     "save": "保存"
   },
+  "moreTabs": "更多",
   "nav": {
     "admin": "管理",
     "assets": "资源",
@@ -260,6 +261,7 @@
     "asset_triggered": "资源触发",
     "backfill": "回填",
     "manual": "手动触发",
+    "operator_triggered": "操作器触发",
     "scheduled": "已调度"
   },
   "scroll": {
@@ -504,13 +506,13 @@
     },
     "trigger": "触发器",
     "triggerer": {
-      "assigned": "指派的触发器",
+      "assigned": "指派的触发器进程",
       "class": "触发器类别",
       "createdAt": "触发器创建时间",
       "id": "触发器 ID",
-      "job": "触发器作业",
-      "latestHeartbeat": "最新触发器心跳时间",
-      "title": "触发器信息"
+      "job": "触发器进程作业",
+      "latestHeartbeat": "最新触发器进程心跳时间",
+      "title": "触发器进程信息"
     },
     "unixname": "Unix 名称"
   },
