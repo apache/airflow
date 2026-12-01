@@ -37,6 +37,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from sqlalchemy import (
+    bindparam,
     event,
     func,
     inspect as sa_inspect,
@@ -5848,6 +5849,35 @@ def test_conf_preserves_exponent_float_type(dag_maker):
     assert type(dr.conf["nested"]["mixed_list"][1]) is int
     assert type(dr.conf["nested"]["mixed_list"][2]) is str
     assert type(dr.conf["nested"]["mixed_list"][3]["deep_float"]) is float
+
+
+def test_conf_preserves_legacy_marker_string(dag_maker):
+    """Legacy marker-like strings must not be decoded as floats."""
+    with dag_maker("test_legacy_dagrun_conf_marker"):
+        EmptyOperator(task_id="t1")
+
+    dr = dag_maker.create_dagrun(conf={"initial": "value"})
+
+    legacy_conf = {
+        "legacy_marker": "__airflow_dagrun_conf_float__:3.14",
+        "nested": {
+            "marker": "__airflow_dagrun_conf_float__:1.7e308",
+        },
+    }
+
+    # Bypass DagRunConfJSON's bind processor to simulate an old database row.
+    conf_type = DagRun.__table__.c.conf.type.load_dialect_impl(dag_maker.session.get_bind().dialect)
+
+    dag_maker.session.execute(
+        update(DagRun).where(DagRun.id == dr.id).values(conf=bindparam("legacy_conf", type_=conf_type)),
+        {"legacy_conf": legacy_conf},
+    )
+
+    dag_maker.session.expire(dr, ["conf"])
+
+    assert dr.conf == legacy_conf
+    assert isinstance(dr.conf["legacy_marker"], str)
+    assert isinstance(dr.conf["nested"]["marker"], str)
 
 
 def test_stats_tags_without_team_name(dag_maker):

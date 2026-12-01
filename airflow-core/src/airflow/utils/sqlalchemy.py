@@ -296,12 +296,13 @@ class UtcDateTime(TypeDecorator):
 
 
 class DagRunConfJSON(TypeDecorator):
-    """Preserve finite floating-point values that use exponent notation when stored in JSONB."""
+    """Preserve exponent-form floats in DagRun.conf using a versioned JSON envelope."""
 
     impl = Text
     cache_ok = True
     should_evaluate_none = True
 
+    _ENVELOPE_VERSION = "__airflow_dagrun_conf_v1__"
     _FLOAT_MARKER = "__airflow_dagrun_conf_float__:"
 
     def load_dialect_impl(self, dialect) -> TypeEngine:
@@ -310,7 +311,7 @@ class DagRunConfJSON(TypeDecorator):
         return dialect.type_descriptor(JSON)
 
     @classmethod
-    def _encode(cls, value):
+    def _encode_value(cls, value):
         if isinstance(value, float) and value == value and abs(value) != float("inf"):
             encoded = json.dumps(value)
             if "e" in encoded.lower():
@@ -321,37 +322,49 @@ class DagRunConfJSON(TypeDecorator):
             return f"{cls._FLOAT_MARKER}{value}"
 
         if isinstance(value, dict):
-            return {key: cls._encode(item) for key, item in value.items()}
+            return {key: cls._encode_value(item) for key, item in value.items()}
 
-        if isinstance(value, list):
-            return [cls._encode(item) for item in value]
-
-        if isinstance(value, tuple):
-            return [cls._encode(item) for item in value]
+        if isinstance(value, (list, tuple)):
+            return [cls._encode_value(item) for item in value]
 
         return value
 
     @classmethod
-    def _decode(cls, value):
-        if isinstance(value, str):
-            if value.startswith(cls._FLOAT_MARKER):
-                encoded = value[len(cls._FLOAT_MARKER) :]
+    def _decode_value(cls, value):
+        if isinstance(value, str) and value.startswith(cls._FLOAT_MARKER):
+            encoded = value[len(cls._FLOAT_MARKER) :]
 
-                if encoded.startswith(cls._FLOAT_MARKER):
-                    return value[len(cls._FLOAT_MARKER) :]
+            if encoded.startswith(cls._FLOAT_MARKER):
+                return encoded
 
-                try:
-                    return float(encoded)
-                except (TypeError, ValueError):
-                    return value
-
-            return value
+            try:
+                return float(encoded)
+            except (TypeError, ValueError):
+                return value
 
         if isinstance(value, dict):
-            return {key: cls._decode(item) for key, item in value.items()}
+            return {key: cls._decode_value(item) for key, item in value.items()}
 
         if isinstance(value, list):
-            return [cls._decode(item) for item in value]
+            return [cls._decode_value(item) for item in value]
+
+        return value
+
+    @classmethod
+    def _encode(cls, value):
+        if value is None:
+            return None
+
+        return [
+            cls._ENVELOPE_VERSION,
+            cls._encode_value(value),
+        ]
+
+    @classmethod
+    def _decode(cls, value):
+        # Legacy conf values are dictionaries, not versioned envelopes.
+        if isinstance(value, list) and len(value) == 2 and value[0] == cls._ENVELOPE_VERSION:
+            return cls._decode_value(value[1])
 
         return value
 
@@ -360,6 +373,8 @@ class DagRunConfJSON(TypeDecorator):
 
     def process_result_value(self, value, dialect):
         return self._decode(value)
+
+
 _MYSQL_DIALECT_NAMES = ("mysql", "mariadb")
 
 
