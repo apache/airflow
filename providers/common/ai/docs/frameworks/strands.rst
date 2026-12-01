@@ -200,10 +200,19 @@ model failed in its second cycle; ``cycle`` counts from 0:
     [2026-10-07 11:03:38] INFO - Resuming the Strands agent from its last checkpoint session_id=f711ace605c22a218c598a0f9e9a19a3d392fbcf6551055d8af473bdff33dd72 position=after_tools cycle=0
 
 ``invoke_durably`` returns at the agent's first stop that is not a pause: its final
-answer, or an interrupt or a cancellation, which it does not resume. It deletes the
-saved state then, so clearing the task later starts the agent over. If that delete
-fails, the task still succeeds and logs ``Could not delete the Strands agent's saved
-state``, and a later clear that keeps task state resumes from the last pause.
+answer or a cancellation, which it does not resume. It deletes the saved state then,
+so clearing the task later starts the agent over. If that delete fails, the task
+still succeeds and logs ``Could not delete the Strands agent's saved state``, and a
+later clear that keeps task state resumes from the last pause.
+
+An agent that stops at an interrupt, which a tool or hook raises with ``interrupt()``
+to wait for a response, fails the task with ``UnsupportedToolDeferralError`` naming
+its interrupts, without retrying: nothing in the task can answer it, and a retry would
+stop at the same place. The saved state is kept. After you change the tool or hook so
+it no longer interrupts, clearing the task with its task state kept resumes from the
+last pause, so the cycle after it runs again; a clear that discards the task state
+starts the agent over (see :ref:`durable-clear`). To answer interrupts, call the agent
+yourself and handle ``result.interrupts``.
 
 A retry runs some work again:
 
@@ -291,7 +300,8 @@ Pydantic AI work differently or do not apply:
 
 - Durable execution resumes from a cycle boundary rather than replaying each
   model call and tool call. See :ref:`howto/frameworks:strands-durable`.
-- There is no human review step like ``AgentOperator(enable_hitl_review=True)``.
+- There is no human review step like ``AgentOperator(enable_hitl_review=True)``,
+  and an interrupt fails the task (see :ref:`howto/frameworks:strands-durable`).
 
 .. _howto/frameworks:strands-install:
 
