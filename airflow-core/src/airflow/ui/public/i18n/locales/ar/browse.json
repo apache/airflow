@@ -82,6 +82,7 @@
     "columns": {
       "dag": "Dag",
       "key": "مفتاح",
+      "timestamp": "الختم الزمني",
       "value": "قيمة"
     },
     "delete": {
@@ -99,6 +100,12 @@
       "successTitle": "تم تحديث XCom",
       "title": "تعديل XCom"
     },
+    "entry_few": "إدخالات XCom",
+    "entry_many": "إدخالات XCom",
+    "entry_one": "إدخال XCom",
+    "entry_other": "إدخالات XCom",
+    "entry_two": "إدخالا XCom",
+    "entry_zero": "لا يوجد أي إدخال XCom",
     "key": "مفتاح",
     "title": "(XCom) إكس كوم",
     "value": "قيمة"

@@ -18,7 +18,7 @@
     "emptyState": "資源儲存區會儲存綁定於資源識別的值，並在所有 Dag 執行間共用。工作節點可透過 Task SDK 寫入資源儲存區。",
     "entry_one": "項目",
     "entry_other": "項目",
-    "lastUpdatedBy": "Last Updated By",
+    "lastUpdatedBy": "最後更新來源",
     "lastUpdatedByApi": "API",
     "lastUpdatedByWatcher": "監聽器",
     "title": "資源儲存區"

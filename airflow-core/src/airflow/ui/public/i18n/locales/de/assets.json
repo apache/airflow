@@ -55,6 +55,15 @@
   "group": "Gruppe",
   "lastAssetEvent": "Letztes Ereignis zu Datenset (Asset)",
   "name": "Name",
+  "partitions": {
+    "consumerRuns": "Abhängige Läufe",
+    "consumerRunsHelp": "Dag Läufe die ein Datenset Ereignis erhalten haben",
+    "lastProducerRun": "Letzter Lauf des produzierenden Dags ",
+    "status": {
+      "in_progress": "Laufend",
+      "materialized": "Materialisiert"
+    }
+  },
   "producingTasks": "Produzierende Tasks",
   "scheduledDags": "Geplante Dags",
   "scheduling": "Planend",
