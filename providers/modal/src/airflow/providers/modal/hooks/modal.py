@@ -168,8 +168,7 @@ class ModalHook(BaseHook):
                     "and OAuth client credentials (oauth_* in the extra). Modal accepts one or the "
                     "other: clear the one this connection should not use."
                 )
-            missing_oauth = [name for name, value in oauth.items() if not value]
-            if missing_oauth:
+            if missing_oauth := [name for name, value in oauth.items() if not value]:
                 raise ModalConnectionError(
                     f"Connection {self.modal_conn_id!r} sets some Modal OAuth fields but not all: "
                     f"{', '.join(missing_oauth)} missing from the extra. Set all three, or clear them all."
