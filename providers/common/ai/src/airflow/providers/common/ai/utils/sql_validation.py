@@ -785,6 +785,8 @@ def _count_keyword_extracts(sql: str | None, dialect: str | None) -> int:
         unit = tokens[index + 2]
         if not (
             token.text.casefold() == "extract"
+            # A quoted "extract" names a function, which may take its first argument as an expression.
+            and token.token_type != TokenType.IDENTIFIER
             and kinds[index + 1] == TokenType.L_PAREN
             and unit.token_type not in (TokenType.STRING, TokenType.IDENTIFIER)
             and unit.text.casefold() in _DATE_PARTS
