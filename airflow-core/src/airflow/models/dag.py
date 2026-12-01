@@ -84,7 +84,6 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from dateutil.relativedelta import relativedelta
-    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm.state import InstanceState
     from sqlalchemy.sql.elements import ColumnElement
@@ -97,6 +96,7 @@ if TYPE_CHECKING:
     )
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.utils.sqlalchemy import Select
 
     UKey: TypeAlias = SerializedAssetUniqueKey
     DagStateChangeCallback = Callable[[Context], None]
