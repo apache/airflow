@@ -34,10 +34,7 @@ kind: Pod
 metadata:
   name: placeholder-name
   labels:
-    {{- include "airflow.standardPodLabels" (dict "root" . "component" "worker") | nindent 4 }}
-    {{- if or .Values.labels .Values.workers.kubernetes.labels }}
-      {{- mustMerge .Values.workers.kubernetes.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardPodLabels" (dict "root" . "component" "worker" "labels" .Values.workers.kubernetes.labels) | nindent 4 }}
   annotations:
     {{- tpl (toYaml $podAnnotations) . | nindent 4 }}
     {{- if .Values.workers.kubernetes.kerberosSidecar.enabled }}

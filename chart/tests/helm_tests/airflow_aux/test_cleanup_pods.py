@@ -338,6 +338,9 @@ class TestCleanupPods:
             "app.kubernetes.io/name": "airflow",
             "app.kubernetes.io/part-of": "airflow",
             "app.kubernetes.io/version": chart_app_version,
+            "tier": "airflow",
+            "component": "airflow-cleanup-pods",
+            "release": "release-name",
             "project": "airflow",
         }
 

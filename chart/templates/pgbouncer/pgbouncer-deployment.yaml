@@ -37,9 +37,6 @@ metadata:
   name: {{ include "airflow.fullname" . }}-pgbouncer
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "pgbouncer") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- if .Values.pgbouncer.annotations }}
   annotations: {{- toYaml .Values.pgbouncer.annotations | nindent 4 }}
   {{- end }}
@@ -54,16 +51,13 @@ spec:
       maxUnavailable: 0
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: pgbouncer
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: pgbouncer
+      release: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        {{- include "airflow.standardPodLabels" (dict "root" . "component" "pgbouncer") | nindent 8 }}
-        {{- if or .Values.labels .Values.pgbouncer.labels }}
-          {{- mustMerge .Values.pgbouncer.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "pgbouncer" "labels" .Values.pgbouncer.labels) | nindent 8 }}
       annotations:
         checksum/pgbouncer-config-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-config-secret.yaml") . | sha256sum }}
         checksum/pgbouncer-certificates-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-certificates-secret.yaml") . | sha256sum }}

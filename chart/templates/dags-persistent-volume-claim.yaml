@@ -27,9 +27,6 @@ metadata:
   name: {{ template "airflow_dags_volume_claim" . }}
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "dags-pvc") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- with .Values.dags.persistence.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}

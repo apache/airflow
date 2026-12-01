@@ -27,9 +27,6 @@ metadata:
   name: {{ template "airflow_logs_volume_claim" . }}
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "logs-pvc") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- with .Values.logs.persistence.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}

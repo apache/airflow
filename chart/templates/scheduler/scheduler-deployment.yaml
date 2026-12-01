@@ -45,9 +45,6 @@ metadata:
   labels:
     executor: {{ .Values.executor | replace "," "-" | replace ":" "-" | replace ";" "-" | replace "=" "-" | trunc 63 | trimSuffix "-" | trimSuffix ":" | trimSuffix "_" | trimSuffix "." | quote }}
     {{- include "airflow.standardLabels" (dict "root" . "component" "scheduler") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- if .Values.scheduler.annotations }}
   annotations: {{- toYaml .Values.scheduler.annotations | nindent 4 }}
   {{- end }}
@@ -70,16 +67,13 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: scheduler
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: scheduler
+      release: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        {{- include "airflow.standardPodLabels" (dict "root" . "component" "scheduler") | nindent 8 }}
-        {{- if or .Values.labels .Values.scheduler.labels }}
-          {{- mustMerge .Values.scheduler.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "scheduler" "labels" .Values.scheduler.labels) | nindent 8 }}
       annotations:
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/result-backend-secret: {{ include (print $.Template.BasePath "/secrets/result-backend-connection-secret.yaml") . | sha256sum }}
@@ -116,7 +110,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/component: scheduler
+                  component: scheduler
               topologyKey: kubernetes.io/hostname
             weight: 100
         {{- end }}

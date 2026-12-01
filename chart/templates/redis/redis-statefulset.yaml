@@ -35,9 +35,6 @@ metadata:
   name: {{ include "airflow.fullname" . }}-redis
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "redis") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- if .Values.redis.annotations }}
   annotations: {{- toYaml .Values.redis.annotations | nindent 4 }}
   {{- end }}
@@ -48,16 +45,13 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: redis
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: redis
+      release: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        {{- include "airflow.standardPodLabels" (dict "root" . "component" "redis") | nindent 8 }}
-        {{- if or .Values.labels .Values.redis.labels }}
-          {{- mustMerge .Values.redis.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "redis" "labels" .Values.redis.labels) | nindent 8 }}
       {{- if or .Values.redis.safeToEvict .Values.redis.podAnnotations }}
       annotations:
         {{- if .Values.redis.podAnnotations }}

@@ -36,9 +36,6 @@ metadata:
   name: {{ include "airflow.fullname" . }}-api-server
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "api-server") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- if .Values.apiServer.annotations }}
   annotations: {{- toYaml .Values.apiServer.annotations | nindent 4 }}
   {{- end }}
@@ -67,16 +64,13 @@ spec:
     {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: api-server
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: api-server
+      release: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        {{- include "airflow.standardPodLabels" (dict "root" . "component" "api-server") | nindent 8 }}
-        {{- if or .Values.labels .Values.apiServer.labels }}
-          {{- mustMerge .Values.apiServer.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "api-server" "labels" .Values.apiServer.labels) | nindent 8 }}
       annotations:
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/pgbouncer-config-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-config-secret.yaml") . | sha256sum }}
@@ -117,7 +111,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/component: api-server
+                  component: api-server
               topologyKey: kubernetes.io/hostname
             weight: 100
         {{- end }}

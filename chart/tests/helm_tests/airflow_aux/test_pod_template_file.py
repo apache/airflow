@@ -1219,6 +1219,9 @@ class TestPodTemplateFile:
             "app.kubernetes.io/name": "airflow",
             "app.kubernetes.io/part-of": "airflow",
             "app.kubernetes.io/version": chart_app_version,
+            "release": "release-name",
+            "component": "worker",
+            "tier": "airflow",
             "label1": "value1",
             "label2": "value2",
         }

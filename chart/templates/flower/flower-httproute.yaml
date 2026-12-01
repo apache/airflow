@@ -36,10 +36,7 @@ kind: HTTPRoute
 metadata:
   name: {{ $fullname }}-flower-httproute
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "flower-httproute") | nindent 4 }}
-    {{- if or .Values.labels .Values.flower.labels .Values.flower.httpRoute.labels }}
-      {{- mustMerge .Values.flower.httpRoute.labels .Values.flower.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "flower-httproute" "labels" (mustMergeOverwrite (dict) .Values.flower.labels .Values.flower.httpRoute.labels)) | nindent 4 }}
   {{- with .Values.flower.httpRoute.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}

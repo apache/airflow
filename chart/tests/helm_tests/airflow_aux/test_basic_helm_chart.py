@@ -24,6 +24,7 @@ from unittest import mock
 
 import jmespath
 import pytest
+import yaml
 from chart_utils.helm_template_generator import render_chart
 
 OBJECTS_STD_NAMING = {
@@ -418,10 +419,114 @@ class TestBaseChartTest:
                 "app.kubernetes.io/name": "airflow",
                 "app.kubernetes.io/part-of": "airflow",
                 "app.kubernetes.io/version": chart_app_version,
+                "tier": "airflow",
+                "component": component,
+                "release": release_name,
                 "label1": "value1",
                 "label2": "value2",
             }
             assert dict_of_labels_in_job_templates.get(k8s_object_name) == expected_labels
+
+    @pytest.mark.parametrize("persistence", [True, False])
+    @pytest.mark.parametrize("executor", ["CeleryExecutor", "LocalExecutor"])
+    def test_recommended_pod_labels_preserve_workload_selectors(
+        self, persistence, executor, chart_app_version
+    ):
+        docs = render_chart(
+            values={
+                "postgresql": {"enabled": False},
+                "executor": executor,
+                "pgbouncer": {"enabled": True},
+                "flower": {"enabled": True},
+                "otelCollector": {"tracesEnabled": True, "metricsEnabled": True},
+                "workers": {"celery": {"persistence": {"enabled": persistence}}},
+                "triggerer": {"persistence": {"enabled": persistence}},
+            },
+        )
+        for doc in docs:
+            if doc["kind"] not in {"Deployment", "StatefulSet"}:
+                continue
+            labels = doc["spec"]["template"]["metadata"]["labels"]
+            component = labels["component"]
+            assert doc["spec"]["selector"]["matchLabels"] == {
+                "tier": "airflow",
+                "component": component,
+                "release": "release-name",
+            }
+            assert (
+                labels.items()
+                >= {
+                    "app.kubernetes.io/part-of": "airflow",
+                    "app.kubernetes.io/name": "airflow",
+                    "app.kubernetes.io/instance": "release-name",
+                    "app.kubernetes.io/version": chart_app_version,
+                    "app.kubernetes.io/component": component,
+                    "tier": "airflow",
+                    "component": component,
+                    "release": "release-name",
+                }.items()
+            )
+
+    def test_pgbouncer_policy_accepts_tasks_started_before_label_upgrade(self):
+        docs = render_chart(
+            values={"pgbouncer": {"enabled": True}, "networkPolicies": {"enabled": True}},
+            show_only=["templates/pgbouncer/pgbouncer-networkpolicy.yaml"],
+        )
+        assert docs[0]["metadata"]["labels"]["app.kubernetes.io/component"] == "airflow-pgbouncer-policy"
+        assert docs[0]["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"] == {
+            "tier": "airflow",
+            "release": "release-name",
+        }
+
+    def test_custom_labels_override_defaults_without_duplicate_keys(self, monkeypatch):
+        load_all = yaml.full_load_all
+
+        def check_mapping_keys(node):
+            if isinstance(node, yaml.MappingNode):
+                keys = [key.value for key, _ in node.value]
+                assert len(keys) == len(set(keys)), f"Duplicate YAML keys: {keys}"
+                for _, value in node.value:
+                    check_mapping_keys(value)
+            elif isinstance(node, yaml.SequenceNode):
+                for value in node.value:
+                    check_mapping_keys(value)
+
+        def load_without_duplicate_keys(stream):
+            for node in yaml.compose_all(stream):
+                check_mapping_keys(node)
+            return load_all(stream)
+
+        monkeypatch.setattr(
+            "chart_utils.helm_template_generator.yaml.full_load_all", load_without_duplicate_keys
+        )
+        docs = render_chart(
+            values={
+                "executor": "CeleryExecutor,KubernetesExecutor",
+                "labels": {"app.kubernetes.io/name": "global", "app.kubernetes.io/version": "global-version"},
+                "scheduler": {"labels": {"app.kubernetes.io/version": "scheduler-version"}},
+                "workers": {"kubernetes": {"labels": {"app.kubernetes.io/version": "task-version"}}},
+                "extraConfigMaps": {"extra-config": {"labels": {"app.kubernetes.io/name": "config"}}},
+                "extraSecrets": {"extra-secret": {"labels": {"app.kubernetes.io/name": "secret"}}},
+                "apiServer": {"hpa": {"enabled": True}, "labels": {"app.kubernetes.io/name": "api"}},
+            },
+        )
+        by_name = {doc["metadata"]["name"]: doc for doc in docs if doc["kind"] != "ServiceAccount"}
+        scheduler = next(
+            doc
+            for doc in docs
+            if doc["kind"] == "Deployment" and doc["metadata"]["name"].endswith("-scheduler")
+        )
+        assert scheduler["metadata"]["labels"]["app.kubernetes.io/version"] == "global-version"
+        assert (
+            scheduler["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/version"]
+            == "scheduler-version"
+        )
+        assert by_name["extra-config"]["metadata"]["labels"]["app.kubernetes.io/name"] == "config"
+        assert by_name["extra-secret"]["metadata"]["labels"]["app.kubernetes.io/name"] == "secret"
+        task = yaml.safe_load(by_name["release-name-config"]["data"]["pod_template_file.yaml"])
+        for node in yaml.compose_all(by_name["release-name-config"]["data"]["pod_template_file.yaml"]):
+            check_mapping_keys(node)
+        assert task["metadata"]["labels"]["app.kubernetes.io/version"] == "task-version"
 
     def test_annotations_on_airflow_pods_in_deployment(self):
         """

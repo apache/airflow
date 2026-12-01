@@ -349,6 +349,9 @@ class TestDatabaseCleanup:
             "app.kubernetes.io/name": "airflow",
             "app.kubernetes.io/part-of": "airflow",
             "app.kubernetes.io/version": chart_app_version,
+            "tier": "airflow",
+            "component": "database-cleanup",
+            "release": "release-name",
             "project": "airflow",
         }
 

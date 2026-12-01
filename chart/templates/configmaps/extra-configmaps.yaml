@@ -28,13 +28,7 @@ kind: ConfigMap
 metadata:
   name: {{ tpl $configMapName $Global | quote }}
   labels:
-    {{- include "airflow.standardLabels" (dict "root" $Global) | nindent 4 }}
-    {{- with $Global.Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
-    {{- if $configMapContent.labels }}
-      {{- toYaml $configMapContent.labels | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" $Global "labels" $configMapContent.labels) | nindent 4 }}
   {{- $annotations := dict }}
   {{- if or $configMapContent.useHelmHooks (not (hasKey $configMapContent "useHelmHooks")) }}
     {{- $_ := set $annotations "helm.sh/hook" "pre-install,pre-upgrade" }}

@@ -628,7 +628,7 @@ class TestAirflowCommon:
         )
         assert docs
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             names = jmespath.search("spec.template.spec.containers[0].env[*].name", doc)
             assert "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" in names, f"{component} lost its DB connection"
 

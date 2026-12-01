@@ -36,16 +36,13 @@ kind: Service
 metadata:
   name: {{ include "airflow.fullname" . }}-worker{{ if ne .Values.workers.celery.name "default" }}-{{ .Values.workers.celery.name }}{{ end }}
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "worker") | nindent 4 }}
-    {{- if or .Values.labels .Values.workers.celery.labels }}
-      {{- mustMerge .Values.workers.celery.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "worker" "labels" .Values.workers.celery.labels) | nindent 4 }}
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/part-of: airflow
-    app.kubernetes.io/component: worker
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    tier: airflow
+    component: worker
+    release: {{ .Release.Name }}
     worker-set: {{ .Values.workers.celery.name }}
   ports:
     - name: worker-logs

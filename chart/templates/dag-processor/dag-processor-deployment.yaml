@@ -38,9 +38,6 @@ metadata:
   name: {{ include "airflow.fullname" . }}-dag-processor
   labels:
     {{- include "airflow.standardLabels" (dict "root" . "component" "dag-processor") | nindent 4 }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- if .Values.dagProcessor.annotations }}
   annotations: {{- toYaml .Values.dagProcessor.annotations | nindent 4 }}
   {{- end }}
@@ -51,19 +48,16 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: dag-processor
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: dag-processor
+      release: {{ .Release.Name }}
   {{- if .Values.dagProcessor.strategy }}
   strategy: {{- toYaml .Values.dagProcessor.strategy | nindent 4 }}
   {{- end }}
   template:
     metadata:
       labels:
-        {{- include "airflow.standardPodLabels" (dict "root" . "component" "dag-processor") | nindent 8 }}
-        {{- if or .Values.labels .Values.dagProcessor.labels }}
-          {{- mustMerge .Values.dagProcessor.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "dag-processor" "labels" .Values.dagProcessor.labels) | nindent 8 }}
       annotations:
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/pgbouncer-config-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-config-secret.yaml") . | sha256sum }}
@@ -93,7 +87,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/component: dag-processor
+                  component: dag-processor
               topologyKey: kubernetes.io/hostname
             weight: 100
       {{- end }}

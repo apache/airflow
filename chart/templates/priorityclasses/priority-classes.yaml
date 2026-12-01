@@ -29,9 +29,6 @@ metadata:
   name: {{ $Global.Release.Name }}-{{ $e.name }}
   labels:
     {{- include "airflow.standardLabels" (dict "root" $Global) | nindent 4 }}
-    {{- with $Global.Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
   {{- with $e.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}

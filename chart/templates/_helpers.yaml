@@ -60,22 +60,26 @@ Kubernetes recommended labels for chart resources.
   {{- with .component }}
     {{- $_ := set $labels "app.kubernetes.io/component" (include "airflow.labelValue" .) -}}
   {{- end }}
-  {{- toYaml $labels -}}
+  {{- mustMergeOverwrite $labels $root.Values.labels (.labels | default dict) | toYaml -}}
 {{- end }}
 
 {{/*
-Kubernetes recommended labels for chart-managed pods.
+Keep the legacy selector labels on pods so immutable workload selectors and
+policies for running tasks continue to match during upgrades.
 */}}
 {{- define "airflow.standardPodLabels" -}}
   {{- $root := .root -}}
   {{- $labels := dict
+    "tier" "airflow"
+    "component" .component
+    "release" $root.Release.Name
     "app.kubernetes.io/component" (include "airflow.labelValue" (required "component is required for standard pod labels" .component))
     "app.kubernetes.io/instance" (include "airflow.labelValue" $root.Release.Name)
     "app.kubernetes.io/name" (include "airflow.labelValue" $root.Chart.Name)
     "app.kubernetes.io/part-of" "airflow"
     "app.kubernetes.io/version" (include "airflow.labelValue" $root.Chart.AppVersion)
   -}}
-  {{- toYaml $labels -}}
+  {{- mustMergeOverwrite $labels $root.Values.labels (.labels | default dict) | toYaml -}}
 {{- end }}
 
 {{- define "airflow.serviceAccountName" -}}

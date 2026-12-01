@@ -26,15 +26,12 @@ kind: PodDisruptionBudget
 metadata:
   name: {{ include "airflow.fullname" . }}-api-server-pdb
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "api-server") | nindent 4 }}
-    {{- if or .Values.labels .Values.apiServer.labels }}
-      {{- mustMerge .Values.apiServer.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "api-server" "labels" .Values.apiServer.labels) | nindent 4 }}
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: api-server
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: api-server
+      release: {{ .Release.Name }}
   {{- toYaml .Values.apiServer.podDisruptionBudget.config | nindent 2 }}
 {{- end }}

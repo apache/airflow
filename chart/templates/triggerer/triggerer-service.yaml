@@ -26,16 +26,13 @@ kind: Service
 metadata:
   name: {{ include "airflow.fullname" . }}-triggerer
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "triggerer") | nindent 4 }}
-    {{- if or .Values.labels .Values.triggerer.labels }}
-      {{- mustMerge .Values.triggerer.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "triggerer" "labels" .Values.triggerer.labels) | nindent 4 }}
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/part-of: airflow
-    app.kubernetes.io/component: triggerer
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    tier: airflow
+    component: triggerer
+    release: {{ .Release.Name }}
   ports:
     - name: triggerer-logs
       protocol: TCP

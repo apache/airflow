@@ -28,24 +28,21 @@ kind: NetworkPolicy
 metadata:
   name: {{ include "airflow.fullname" . }}-pgbouncer-policy
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "airflow-pgbouncer-policy") | nindent 4 }}
-    {{- if or .Values.labels .Values.pgbouncer.labels }}
-      {{- mustMerge .Values.pgbouncer.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "airflow-pgbouncer-policy" "labels" .Values.pgbouncer.labels) | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/part-of: airflow
-      app.kubernetes.io/component: pgbouncer
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      tier: airflow
+      component: pgbouncer
+      release: {{ .Release.Name }}
   policyTypes:
   - Ingress
   ingress:
   - from:
     - podSelector:
         matchLabels:
-          app.kubernetes.io/part-of: airflow
-          app.kubernetes.io/instance: {{ .Release.Name }}
+          tier: airflow
+          release: {{ .Release.Name }}
     {{- if or $workersKedaEnabled $triggererKedaEnabled }}
       {{- if and $workersKedaEnabled .Values.workers.celery.keda.namespaceLabels }}
     - namespaceSelector:

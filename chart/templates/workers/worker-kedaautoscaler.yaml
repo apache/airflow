@@ -36,11 +36,8 @@ kind: ScaledObject
 metadata:
   name: {{ include "airflow.fullname" . }}-worker{{ if ne .Values.workers.celery.name "default" }}-{{ .Values.workers.celery.name }}{{ end }}
   labels:
-    {{- include "airflow.standardLabels" (dict "root" . "component" "worker-horizontalpodautoscaler") | nindent 4 }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "worker-horizontalpodautoscaler" "labels" .Values.workers.celery.labels) | nindent 4 }}
     deploymentName: {{ .Release.Name }}-worker{{ if ne .Values.workers.celery.name "default" }}-{{ .Values.workers.celery.name }}{{ end }}
-    {{- if or .Values.labels .Values.workers.celery.labels }}
-      {{- mustMerge .Values.workers.celery.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
 spec:
   scaleTargetRef:
     kind: {{ ternary "StatefulSet" "Deployment" .Values.workers.celery.persistence.enabled }}
