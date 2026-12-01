@@ -569,6 +569,39 @@ class TestBedrockCreateProvisionedModelThroughputOperator:
 class TestBedrockCreateKnowledgeBaseOperator:
     KNOWLEDGE_BASE_ID = "knowledge_base_id"
 
+    def test_managed_knowledge_base_no_embedding_or_storage(self, mock_conn):
+        """Managed KBs (e.g. KENDRA) should work without embedding_model_arn or storage_config."""
+        op = BedrockCreateKnowledgeBaseOperator(
+            task_id="test_managed_kb",
+            name="my-managed-kb",
+            role_arn="arn:aws:iam::123456789012:role/TestRole",
+            knowledge_base_config={
+                "type": "KENDRA",
+                "kendraKnowledgeBaseConfiguration": {"kendraIndex": "my-index"},
+            },
+            wait_for_indexing=False,
+            wait_for_completion=False,
+        )
+        mock_conn.return_value.create_knowledge_base.return_value = {
+            "knowledgeBase": {"knowledgeBaseId": "kb-managed-123"}
+        }
+        result = op.execute({})
+        assert result == "kb-managed-123"
+        call_kwargs = mock_conn.return_value.create_knowledge_base.call_args[1]
+        assert "storageConfiguration" not in call_kwargs
+        assert call_kwargs["knowledgeBaseConfiguration"]["type"] == "KENDRA"
+
+def test_raises_if_neither_config_nor_arn(self, mock_conn):
+    """Should raise ValueError if neither knowledge_base_config nor embedding_model_arn is given."""
+    op = BedrockCreateKnowledgeBaseOperator(
+        task_id="test_bad_kb",
+        name="bad-kb",
+        role_arn="arn:aws:iam::123456789012:role/TestRole",
+        wait_for_completion=False,
+    )
+    with pytest.raises(ValueError, match="Either 'knowledge_base_config' or 'embedding_model_arn'"):
+        op.execute({})
+
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
         with mock.patch.object(BedrockAgentHook, "conn") as _conn:

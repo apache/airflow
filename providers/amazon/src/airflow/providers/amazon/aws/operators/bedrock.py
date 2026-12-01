@@ -726,6 +726,7 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
         "embedding_model_arn",
         "role_arn",
         "storage_config",
+        "knowledge_base_config",
         "wait_for_indexing",
         "indexing_error_retry_delay",
         "indexing_error_max_attempts",
@@ -734,10 +735,11 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
 
     def __init__(
         self,
-        name: str,
-        embedding_model_arn: str,
+         name: str,
         role_arn: str,
-        storage_config: dict[str, Any],
+        embedding_model_arn: str | None = None,
+        storage_config: dict[str, Any] | None = None,
+        knowledge_base_config: dict[str, Any] | None = None,
         create_knowledge_base_kwargs: dict[str, Any] | None = None,
         wait_for_indexing: bool = True,
         indexing_error_retry_delay: int = 5,  # seconds
@@ -752,6 +754,7 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
         self.name = name
         self.role_arn = role_arn
         self.storage_config = storage_config
+        self.knowledge_base_config = knowledge_base_config
         self.create_knowledge_base_kwargs = create_knowledge_base_kwargs or {}
         self.embedding_model_arn = embedding_model_arn
         self.wait_for_indexing = wait_for_indexing
@@ -772,11 +775,20 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
         self.log.info("Bedrock knowledge base creation job `%s` complete.", self.name)
         return validated_event["knowledge_base_id"]
 
+    
     def execute(self, context: Context) -> str:
-        knowledge_base_config = {
-            "type": "VECTOR",
-            "vectorKnowledgeBaseConfiguration": {"embeddingModelArn": self.embedding_model_arn},
-        }
+        if self.knowledge_base_config is not None:
+            knowledge_base_config = self.knowledge_base_config
+        elif self.embedding_model_arn is not None:
+            knowledge_base_config = {
+                "type": "VECTOR",
+                "vectorKnowledgeBaseConfiguration": {"embeddingModelArn": self.embedding_model_arn},
+            }
+        else:
+            raise ValueError(
+                "Either 'knowledge_base_config' or 'embedding_model_arn' must be provided."
+            )
+        is_vector_kb = knowledge_base_config.get("type") == "VECTOR"
 
         def _create_kb():
             # This API call will return the following if the index has not completed, but there is no apparent
@@ -785,11 +797,12 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
             #       when calling the CreateKnowledgeBase operation: The knowledge base storage configuration
             #       provided is invalid... no such index [bedrock-sample-rag-index-abc108]
             try:
+                
                 return self.hook.conn.create_knowledge_base(
                     name=self.name,
                     roleArn=self.role_arn,
                     knowledgeBaseConfiguration=knowledge_base_config,
-                    storageConfiguration=self.storage_config,
+                    **({"storageConfiguration": self.storage_config} if self.storage_config is not None else {}),
                     **self.create_knowledge_base_kwargs,
                 )["knowledgeBase"]["knowledgeBaseId"]
             except ClientError as error:
@@ -808,6 +821,7 @@ class BedrockCreateKnowledgeBaseOperator(AwsBaseOperator[BedrockAgentHook]):
                         is_known_retryable_message,
                         self.wait_for_indexing,
                         self.indexing_error_max_attempts > 0,
+                        is_vector_kb,
                     ]
                 ):
                     self.indexing_error_max_attempts -= 1
