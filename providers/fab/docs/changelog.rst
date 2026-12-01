@@ -37,15 +37,15 @@ Changelog
 Features
 ~~~~~~~~
 
-* ``Enhance API JWT invalidation for FAB auth manager (#77138)``
-* ``Keep FAB user lookup off the API server event loop (#76748)``
+* ``Invalidate a user's existing API tokens and web sessions when their password changes, using a new 'token_generation' column on the user table (#77138)``
+* ``Add 'deserialize_user_async' to 'FabAuthManager' so JWT user lookup no longer blocks the API server event loop (#76748)``
 
 Bug Fixes
 ~~~~~~~~~
 
 * ``End the FAB auth manager session on logout (#77619)``
 * ``Reject empty-like passwords in FAB auth manager (#77660)``
-* ``Apply FAB session settings to the Airflow 2 plugins app (#77620)``
+* ``Apply the FAB session settings to the Airflow 2 plugins web app when plugins are enabled (#77620)``
 * ``Keep FAB public user lookup off the API server event loop (#77599)``
 * ``Fix FAB public access in the API server without a Flask app context (#77538)``
 * ``Evict FAB cached users when they are deactivated or deleted (#77559)``
@@ -55,17 +55,17 @@ Bug Fixes
 Misc
 ~~~~
 
-* ``Check existing Dag permissions with one query in FAB sync_perm_for_dag (#77673)``
-* ``Bump @babel/core to 8.1.3 (#77601)``
+* ``Check existing Dag permissions with one query instead of one per permission when syncing Dag permissions (#77673)``
+* ``Bump @babel/core to 8.1.3 in the FAB web UI (#77601)``
 * ``Bump stylelint to 18.1.0, webpack to 5.113.0 (#77555)``
-* ``Override iconv-lite to 0.7 in UI pnpm dependencies (#77470)``
-* ``Bump eslint to 10.15.0 (#77251)``
+* ``Override 'iconv-lite' to 0.7.3 in the FAB UI JavaScript dependencies (#77470)``
+* ``Bump eslint to 10.15.0 in the FAB web UI (#77251)``
 
 Doc-only
 ~~~~~~~~
 
 * ``Require task instance read on the HITL detail read routes (#77794)``
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

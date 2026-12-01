@@ -47,8 +47,8 @@ Doc-only
 
 * ``Add docstrings for missing methods for hf provider. (#77536)``
 * ``Add a note about the example Dags dashboard to the Hugging Face docs (#77319)``
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
-* ``Update provider docs for task state discard on clear (#76968)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task deletes the stored publication state by default and when 'keep_task_state' keeps it (#76968)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

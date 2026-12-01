@@ -58,7 +58,7 @@ Changelog
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
-* ``Upgrade kubernetes client to version 37 (#77168)``
+* ``Require the 'kubernetes' client library 37 or later (below 38) and update provider code for its stricter models (#77168)``
 
 Features
 ~~~~~~~~
@@ -68,12 +68,12 @@ Features
 Misc
 ~~~~
 
-* ``Remove useless check on Kubernetes pod XCom read output (#77296)``
+* ``Remove an unreachable empty-output check when reading the XCom result from a pod (#77296)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

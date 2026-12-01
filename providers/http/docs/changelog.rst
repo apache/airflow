@@ -43,12 +43,12 @@ Changelog
 Misc
 ~~~~
 
-* ``Avoid deprecated imports in Python and HTTP sensors (#77178)``
+* ``Import 'determine_kwargs' from the common compat package in 'HttpOperator' and 'HttpSensor' to avoid a deprecated import (#77178)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 * ``Add example of event-triggering off of an RSS feed (#77122)``
 
 .. Below changes are excluded from the changelog. Move them to

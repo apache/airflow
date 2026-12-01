@@ -40,19 +40,19 @@ Changelog
 Features
 ~~~~~~~~
 
-* ``Decouple GCS ObjectStorageProvider from common-sql into google provider (#77621)``
+* ``Add 'GCSObjectStorageProvider' to the google provider, with a 'datafusion' extra, so common-sql can load it for GCS (#77621)``
 
 Misc
 ~~~~
 
-* ``Upgrade kubernetes client to version 37 (#77168)``
-* ``Remove unused Google provider dependencies (#77288)``
+* ``Add type casts and annotations to Google Kubernetes Engine hooks and operators for the Kubernetes client 37 type hints (#77168)``
+* ``Remove the unused 'google-cloud-automl', 'google-cloud-datacatalog' and 'grpcio-gcp' dependencies from the Google provider (#77288)``
 
 Doc-only
 ~~~~~~~~
 
 * ``Fix dead Google Cloud client library links in Google provider docs (#77390)``
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

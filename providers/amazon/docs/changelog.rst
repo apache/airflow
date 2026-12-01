@@ -46,8 +46,8 @@ Changelog
 Features
 ~~~~~~~~
 
-* ``Support managed query results in AthenaSQLHook (#77563)``
-* ``Decouple S3 ObjectStorageProvider from common-sql into amazon provider (#64941)``
+* ``Support Athena workgroups with managed query results in 'AthenaSQLHook' and require PyAthena 3.28.0 or later (#77563)``
+* ``Add an S3 object storage provider for the DataFusion-based 'AnalyticsOperator' to the Amazon provider, installed with the 'datafusion' extra (#64941)``
 * ``Fix Bedrock guardrail operators returning before guardrail is ready (#76646)``
 * ``Support durable execution for AWS BatchOperator (#77158)``
 
@@ -57,25 +57,25 @@ Bug Fixes
 * ``Fix AthenaSQLHook when no AWS connection ID is supplied (#76397)``
 * ``Respect base_url scheme and port in AwsAuthManager SAML request (#77368)``
 * ``Retry EKS Fargate profile creation while the cluster has an update in progress (#77505)``
+* ``Make the EKS executor handle expired tokens correctly with kubernetes client 37 (#77168)``
 * ``Fix async S3Hook bucket resolution from service config (#76857)``
-* ``Stop deferred EksPodOperator tasks failing when they start together (#77163, #77419)``
+* ``Fix 'EksPodOperator' authentication failing for deferred tasks that start together and for connections that set endpoint_url (#77163, #77419)``
 * ``Retry Bedrock guardrail changes while the guardrail is in transition (#77225)``
-* ``Fix some deferrable AWS sensors passing before the resource is ready (#76848)``
+* ``Fail deferrable Bedrock, Comprehend, Kinesis Analytics and OpenSearch Serverless sensors when the trigger reports an error, instead of passing early (#76848)``
 * ``Honor next_url in AwsAuthManager.get_url_login() (#77280) (#77282)``
 
 Misc
 ~~~~
 
-* ``Add a shared deprecation helper to the Amazon provider (#77574)``
-* ``Upgrade kubernetes client to version 37 (#77168)``
+* ``Add the 'warn_deprecated' helper and the 'RemovedFeatureError' exception for deprecating features in the Amazon provider (#77574)``
 
 Doc-only
 ~~~~~~~~
 
 * ``Document S3-compatible remote logging in the Amazon provider (#69190)``
 * ``Add a deprecation policy page to the Amazon provider docs (#77457)``
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
-* ``Update provider docs for task state discard on clear (#76968)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document what clearing a task does to the stored Glue run id and Redshift Data statement id, and how to keep it (#76968)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

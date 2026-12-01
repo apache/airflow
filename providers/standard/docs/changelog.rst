@@ -46,12 +46,12 @@ Bug Fixes
 Misc
 ~~~~
 
-* ``Avoid deprecated imports in Python and HTTP sensors (#77178)``
+* ``Import 'determine_kwargs' from the common compat package in 'PythonSensor' to avoid a deprecated import (#77178)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

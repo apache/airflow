@@ -55,21 +55,17 @@ Breaking changes
 ~~~~~~~~~~~~~~~~
 
 * ``Remove Assistants and Threads methods from the OpenAI hook (#77570)``
+* ``Change the default model of 'OpenAIHook' and 'OpenAIResponseOperator' from 'gpt-4o-mini' to 'gpt-6-luna' (#77266)``
 
 Features
 ~~~~~~~~
 
 * ``Let 'OpenAIHook' build an 'AsyncOpenAI' client from sync code (#77139)``
 
-Misc
-~~~~
-
-* ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
-
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 * ``Note the unparseable-output case in OpenAIResponseOperator XCom docs (#74519)``
 
 .. Below changes are excluded from the changelog. Move them to

@@ -160,10 +160,10 @@ Changelog
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
-* ``Turn on durable execution by default for agent tasks that can retry (#76917)``
-* ``Resolve HITL review XComs through the configured XCom backend (#77198)``
-* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai (#76975)``
-* ``Move '@task.llm_batch' onto pydantic-ai's batch API and add Gemini (#76974)``
+* ``Turn on durable execution by default for 'AgentOperator' and '@task.agent' tasks that can retry (#76917)``
+* ``Read human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
+* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
+* ``Run '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
 
 Features
 ~~~~~~~~
@@ -177,25 +177,25 @@ Bug Fixes
 
 * ``Prevent duplicate durable agent calls after storage read failures (#76381)``
 * ``Fix a second 'run_durably_sync' call in a task failing with "Event loop is closed" (#77384)``
-* ``Keep durable replay across edits to a fallback chain (#76801)``
+* ``Keep durable replay of recorded model steps valid when the fallback model chain is edited (#76801)``
 
 Misc
 ~~~~
 
-* ``Return structured column metadata from 'DataFusionEngine.get_schema()' (#73466)``
-* ``Share error-detail and stream-close helpers across common.ai adapters (#77681)``
+* ``Build DataFusion table schema text in 'LLMSQLQueryOperator', 'LLMSchemaCompareOperator' and 'DataFusionToolset' from structured column metadata, and require the next common.sql release (#73466)``
+* ``Share the error-detail truncation and stream-closing helpers between the Claude Agent SDK and Codex tool adapters (#77681)``
 * ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Rewrite the Common AI 'OpenSandbox' backend page as a setup and usage guide (#77832)``
-* ``Keep the supported services Toolsets table to the links provider metadata lists (#77893)``
+* ``Rewrite the 'OpenSandbox' backend page as a setup and usage guide and add an OpenSandbox example Dag (#77832)``
+* ``Remove the links to sandbox backend pages from the SandboxToolset row of the supported services table (#77893)``
 * ``Give Common AI sandboxes their own docs section and a shorter overview (#77828)``
 * ``Add Databricks Model Serving as a common.ai model provider (#76797)``
-* ``Build OpenAI Agents SDK example clients with 'OpenAIHook' (#77071)``
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
-* ``Update provider docs for task state discard on clear (#76968)``
+* ``Show how to build OpenAI Agents SDK example clients with 'OpenAIHook' (#77071)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Update durable execution and agent framework docs to say clearing a task deletes its task state by default, and when to keep it (#76968)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

@@ -33,20 +33,20 @@ Changelog
 Features
 ~~~~~~~~
 
-* ``Add DuckDB support to the Microsoft Azure provider (#75819)``
+* ``Add 'AzureDuckDBHook' and a 'duckdb_azure' connection type to query Azure Blob Storage, Data Lake Storage Gen2 and OneLake with DuckDB, via a new 'duckdb' extra (#75819)``
 
 Bug Fixes
 ~~~~~~~~~
 
-* ``Fix ObjectStoragePath on Azure for wasb and full-URL connections (#77376)``
+* ``Fix ObjectStoragePath on Azure for wasb and full-URL connections by deriving the account name and host from the connection host instead of an ignored 'account_url' (#77376)``
 * ``Fail closed in WASB log handler when existing-log read fails (#74996)``
-* ``Fix ADLS ObjectStoragePath connection parsing (#68344)``
+* ``Fix ADLS connections to treat a bare host as the storage account name when opening 'abfs' paths (#68344)``
 * ``Fix unclosed sessions on concurrent first use of the MS Graph hook (#77202)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

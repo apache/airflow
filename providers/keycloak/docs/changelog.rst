@@ -40,7 +40,7 @@ Changelog
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
-* ``Extend KeycloakJWTMiddleware from JWTRefreshMiddleware (#70707)``
+* ``Replace the 'access_token' and 'refresh_token' parameters of 'KeycloakAuthManager.get_user_from_token' with 'should_return_user', and base 'KeycloakJWTMiddleware' on core 'JWTRefreshMiddleware' (#70707)``
 
 Features
 ~~~~~~~~
@@ -54,12 +54,12 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
-* ``Skip building an unused token on Keycloak authorization checks (#77746)``
+* ``Request only an access decision in Keycloak authorization checks in 'KeycloakAuthManager' (#77746)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

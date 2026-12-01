@@ -34,13 +34,13 @@ Changelog
 Misc
 ~~~~
 
-* ``Upgrade kubernetes client to version 37 (#77168)``
+* ``Add type casts to Kubernetes pod status handling in 'SparkSubmitHook' and the Spark submit operator (#77168)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
-* ``Update provider docs for task state discard on clear (#76968)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task from the UI or REST API deletes the stored driver ID by default and how to keep it (#76968)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

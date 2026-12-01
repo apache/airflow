@@ -39,26 +39,26 @@ Changelog
 Features
 ~~~~~~~~
 
-* ``Add durable execution to SnowparkContainerJobOperator (#76106)``
+* ``Add durable execution to 'SnowparkContainerJobOperator' with new 'durable' and 'cancel_on_kill' parameters, so a retry reconnects to the existing job (#76106)``
 * ``Expose the Snowflake authenticator as a connection form field (#77565)``
 * ``Add JSON template renderers to Snowflake Cortex Agent operators (#77422)``
 
 Bug Fixes
 ~~~~~~~~~
 
-* ``Fix unexpected query status handling in Snowflake SQL API operator (#77355)``
+* ``Raise an error in 'SnowflakeSqlApiOperator' and 'SnowflakeSqlApiTrigger' when Snowflake returns no query IDs or an unexpected query status (#77355)``
 * ``Handle malformed Snowpark container job submission responses (#77275)``
 
 Misc
 ~~~~
 
-* ``Allow SQLAlchemy 2.1 in Snowflake provider on Python 3.14+ (#76705)``
+* ``Allow SQLAlchemy 2.1 on Python 3.14 and later by requiring 'snowflake-connector-python' 5.1.0 and 'snowflake-sqlalchemy' 2.1.0 there (#76705)``
 
 Doc-only
 ~~~~~~~~
 
-* ``Normalize the RST license header shape and enforce it in prek (#75838)``
-* ``Update provider docs for task state discard on clear (#76968)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document what clearing a task does to the stored Snowflake statement handles, and how to keep them (#76968)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
