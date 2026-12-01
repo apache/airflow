@@ -37,9 +37,10 @@ Changelog
     ``airflow.providers.common.sql.datafusion.object_storage_provider`` still works but emits
     ``AirflowProviderDeprecationWarning``.
 
-.. warning::
-  ``DataFusionEngine.get_schema()`` now returns ``list[dict[str, str]]`` — one dict per column with ``name`` and ``type`` keys — instead of a pre-formatted string.
-  Callers that embedded the return value directly in text must format it themselves, for example ``", ".join(f"{c['name']} {c['type']}" for c in columns)``.
+.. note::
+  ``DataFusionEngine.get_schema()`` is deprecated. Use the new ``DataFusionEngine.get_table_schema()``, which
+  returns ``list[dict[str, str]]`` (one dict per column with ``name`` and ``type`` keys, the same shape as
+  ``DbApiHook.get_table_schema()``) instead of the pre-formatted Arrow schema string.
 
 3.1.0
 .....

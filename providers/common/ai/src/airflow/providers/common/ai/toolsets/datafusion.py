@@ -247,7 +247,7 @@ class DataFusionToolset(ToolPrefixMixin, AirflowToolset):
         # that would not be captured there.
         if not engine.session_context.table_exist(table_name):
             return dumps_masked({"error": f"Table {table_name!r} is not available"})
-        columns = engine.get_schema(table_name)
+        columns = engine.get_table_schema(table_name)
         return build_schema_result(
             columns,
             max_columns=self._max_columns,

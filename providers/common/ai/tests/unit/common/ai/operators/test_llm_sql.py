@@ -559,7 +559,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             {"name": "name", "type": "string"},
             {"name": "amount", "type": "float64"},
         ]
-        mock_engine.get_schema.return_value = mock_schema
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -576,7 +576,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         result = op._introspect_object_storage_schema(ds_config)
 
         mock_engine.register_datasource.assert_called_once_with(ds_config)
-        mock_engine.get_schema.assert_called_once_with("sales")
+        mock_engine.get_table_schema.assert_called_once_with("sales")
         assert result == mock_schema
 
     @patch(
@@ -587,7 +587,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         """_introspect_schemas includes both db table and object storage schema."""
         mock_engine = mock_engine_cls.return_value
         mock_schema = [{"name": "col_a", "type": "int64"}, {"name": "col_b", "type": "string"}]
-        mock_engine.get_schema.return_value = mock_schema
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -625,7 +625,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         """_introspect_schemas works when only datasource_config is provided (no db tables)."""
         mock_engine = mock_engine_cls.return_value
         mock_schema = [{"name": "ts", "type": "TIMESTAMP"}, {"name": "value", "type": "DOUBLE"}]
-        mock_engine.get_schema.return_value = mock_schema
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -678,7 +678,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         """Full execute flow with both db tables and object storage datasource."""
         mock_engine = mock_engine_cls.return_value
         mock_schema = [{"name": "event", "type": "TEXT"}, {"name": "ts", "type": "TIMESTAMP"}]
-        mock_engine.get_schema.return_value = mock_schema
+        mock_engine.get_table_schema.return_value = mock_schema
 
         mock_agent = _make_mock_agent(
             "SELECT u.id, e.event FROM users u JOIN events e ON u.id = e.user_id", make_mock_run_result

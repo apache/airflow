@@ -288,10 +288,15 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _introspect_schema_from_datafusion(self, ds_config: DataSourceConfig) -> str:
         self._df_engine.register_datasource(ds_config)
-        columns = self._df_engine.get_schema(ds_config.table_name)
+        columns = self._df_engine.get_table_schema(ds_config.table_name)
         col_info = format_columns_for_prompt(columns)
 
-        return f"Source: {ds_config.conn_id} \nFormat: ({ds_config.format})\nTable: {ds_config.table_name}\nColumns: {col_info}"
+        return (
+            f"Source: {ds_config.conn_id} \n"
+            f"Format: ({ds_config.format})\n"
+            f"Table: {ds_config.table_name}\n"
+            f"Columns: {col_info}"
+        )
 
     def _build_schema_context(self) -> str:
         """Collect schemas from all configured sources each clearly."""

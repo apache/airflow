@@ -267,7 +267,7 @@ class LLMSQLQueryOperator(LLMOperator):
 
         engine = DataFusionEngine()
         engine.register_datasource(ds_config)
-        return engine.get_schema(ds_config.table_name)
+        return engine.get_table_schema(ds_config.table_name)
 
     def _build_system_prompt(self, schema_info: str) -> str:
         """Construct the system prompt for the LLM."""
