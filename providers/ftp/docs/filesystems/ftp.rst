@@ -21,8 +21,8 @@ FTP Filesystem
 Use ``ObjectStoragePath`` with FTP servers through the FTP implementation that ships with
 `fsspec <https://filesystem-spec.readthedocs.io/>`__. No extra package is needed.
 
-URL format: ``ftp://connection_id@/path/to/file``. The host and port come from the connection, and
-a host in the URL is not used.
+URL format: ``ftp://connection_id@/path/to/file``. A connection id is required. The host and port
+come from the connection, and a host in the URL is not used.
 
 Configuration
 -------------
@@ -36,7 +36,8 @@ extras are supported:
 See :doc:`/connections/ftp` for details.
 
 FTPS is not supported. A copy between two paths of the same connection is not supported either,
-since FTP has no server-side copy. A move within the connection works, as it is a rename.
+since FTP has no server-side copy. A move within the connection works, as it is a rename. Writing
+a file creates its missing folders.
 
 Folder listings, file sizes included, are cached for 10 seconds. A file that another client creates,
 changes or deletes in that time can take that long to show up, and reading a file it rewrote can

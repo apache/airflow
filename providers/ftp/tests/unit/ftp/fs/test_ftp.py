@@ -22,7 +22,8 @@ from unittest import mock
 import pytest
 from fsspec.implementations.ftp import FTPFileSystem
 
-from airflow.providers.ftp.fs.ftp import _LongLivedFTPFileSystem, get_fs, schemes
+from airflow.providers.common.compat.sdk import ObjectStoragePath
+from airflow.providers.ftp.fs.ftp import _LongLivedFTPFileSystem, get_fs
 
 TEST_CONN_ID = "ftp_fs_test_conn"
 FS_CLASS = "airflow.providers.ftp.fs.ftp._LongLivedFTPFileSystem"
@@ -48,8 +49,12 @@ def mock_connect():
 
 
 class TestFtpFilesystem:
-    def test_schemes(self):
-        assert schemes == ["ftp"]
+    def test_object_storage_path_uses_this_filesystem(self, mock_connect, ftp_connection):
+        ftp_connection("ftp://testuser:testpass@testhost")
+
+        path = ObjectStoragePath(f"ftp://{TEST_CONN_ID}@/data/file.csv")
+
+        assert isinstance(path.fs, _LongLivedFTPFileSystem)
 
     @mock.patch(FS_CLASS, autospec=True)
     def test_get_fs_with_connection(self, mock_ftp_fs, ftp_connection):
@@ -236,3 +241,34 @@ class TestFtpFilesystem:
         fs = get_fs(conn_id=TEST_CONN_ID, storage_options=storage_options)
 
         assert fs.dircache.listings_expiry_time == expiry
+
+    @pytest.mark.parametrize("mode", ["wb", "ab", "xb"])
+    @mock.patch.object(FTPFileSystem, "makedirs", autospec=True)
+    @mock.patch.object(FTPFileSystem, "_open", autospec=True)
+    def test_open_for_writing_creates_missing_folders(
+        self, _mock_parent_open, mock_makedirs, mock_connect, mode
+    ):
+        fs = _LongLivedFTPFileSystem(host="testhost")
+
+        fs._open("/data/dir/a.csv", mode)
+
+        mock_makedirs.assert_called_once_with(fs, "/data/dir", exist_ok=True)
+
+    @pytest.mark.parametrize(
+        ("path", "mode", "auto_mkdir"),
+        [
+            pytest.param("/data/dir/a.csv", "rb", True, id="read"),
+            pytest.param("/a.csv", "wb", True, id="file-at-root"),
+            pytest.param("/data/dir/a.csv", "wb", False, id="auto-mkdir-off"),
+        ],
+    )
+    @mock.patch.object(FTPFileSystem, "makedirs", autospec=True)
+    @mock.patch.object(FTPFileSystem, "_open", autospec=True)
+    def test_open_leaves_folders_alone(
+        self, _mock_parent_open, mock_makedirs, mock_connect, path, mode, auto_mkdir
+    ):
+        fs = _LongLivedFTPFileSystem(host="testhost", auto_mkdir=auto_mkdir)
+
+        fs._open(path, mode)
+
+        mock_makedirs.assert_not_called()
