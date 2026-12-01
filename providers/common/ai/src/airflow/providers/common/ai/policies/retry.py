@@ -236,7 +236,10 @@ _REDACTION_PARAMS_DOC = """
     :param redact_exception: Whether to redact the exception's string
         representation before it is added to the classification prompt.
         Defaults to ``True``. Set to ``False`` to send the raw exception
-        text as-is. Passing ``redact_exception=False`` together with
+        text as-is. The same switch covers the ``extra_context`` text: with
+        ``False`` that text is also sent as the callable returned it, and a
+        log tail is more likely to hold secrets than an exception message is.
+        Passing ``redact_exception=False`` together with
         an explicit ``redactor`` raises ``ValueError`` at construction time,
         since the two settings would otherwise conflict silently.
     :param max_exception_length: Maximum number of characters of the
@@ -262,8 +265,10 @@ _REDACTION_PARAMS_DOC = """
         the outcome of earlier attempts. The text goes through ``redactor`` and is
         cut to its tail at ``max_extra_context_length`` characters, then is added
         to the prompt inside a delimited block the model is told to treat as data.
-        A callable that raises is logged and the prompt is built without the block,
-        so it cannot stop a retry decision. Defaults to ``None``: nothing is added.
+        A callable that raises, or returns something other than a string or
+        ``None``, is logged and the prompt is built without the block, so it
+        cannot stop a retry decision. With ``redact_exception=False`` the text
+        is not redacted either. Defaults to ``None``: nothing is added.
     :param max_extra_context_length: Maximum number of characters of the (already
         redacted) ``extra_context`` text included in the prompt. A longer text is
         cut to its tail, with a leading ``"(truncated) ..."`` marker. Must be a
@@ -370,7 +375,15 @@ class _ModelRetryPolicy(RetryPolicy):
         except Exception:
             log.exception("extra_context failed, classifying without it")
             return None
-        if not text or not text.strip():
+        if text is None:
+            return None
+        if not isinstance(text, str):
+            log.warning(
+                "extra_context returned %s instead of str or None, classifying without it",
+                type(text).__name__,
+            )
+            return None
+        if not text.strip():
             return None
         text = self._limit(text, keep_tail=True, limit=self.max_extra_context_length)
         # A random tag: text that echoes a fixed closing tag could otherwise end the block early.

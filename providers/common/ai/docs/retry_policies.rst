@@ -602,8 +602,9 @@ Both policies share every parameter below except ``categories``,
      - True
      - Whether to redact the exception text before it is
        added to the classification prompt. Set to ``False`` to disable
-       redaction entirely. Raises ``ValueError`` at construction time if
-       combined with an explicit ``redactor``.
+       redaction entirely, including for the ``extra_context`` text. Raises
+       ``ValueError`` at construction time if combined with an explicit
+       ``redactor``.
    * - ``max_exception_length``
      - 4096
      - Maximum number of characters of the (already redacted) exception
@@ -711,7 +712,11 @@ time it classifies a failure and adds what it returns to the prompt.
 
     def pipeline_output_tail(context) -> str | None:
         path = Path("/var/log/pipeline/last_run.log")
-        return path.read_text(errors="replace")[-8000:] if path.exists() else None
+        if not path.exists():
+            return None
+        with path.open("rb") as file:
+            file.seek(max(path.stat().st_size - 8000, 0))
+            return file.read().decode(errors="replace")
 
 
     policy = ClassifierRetryPolicy(
@@ -725,9 +730,9 @@ exception is all it is given, so where the text comes from is the callable's
 choice: a file the task wrote, the task's own log, a call to the API of the system
 the task launched. The callable runs in the worker before the model is called, and
 the policy's ``timeout`` covers only the model call, so a callable that waits on a
-network service needs a timeout of its own. A callable that raises, or returns ``None`` or only whitespace,
-leaves the prompt as it would be without ``extra_context``; it cannot stop a retry
-decision.
+network service needs a timeout of its own. A callable that raises, returns
+something other than a string, or returns ``None`` or only whitespace, leaves the
+prompt as it would be without ``extra_context``. It cannot stop a retry decision.
 
 The returned text goes through ``redactor`` and is cut to its tail at
 ``max_extra_context_length`` characters, so the end of the output, usually the part
@@ -743,6 +748,10 @@ Task output holds secrets and personal data more often than an exception message
 does. The default ``redactor`` masks only values registered with ``mask_secret()``;
 read `Custom redactors`_ before turning this on, and treat the text as sent to your
 model provider.
+
+``redact_exception=False`` switches off redaction for the ``extra_context`` text as
+well, because both go through the same ``redactor``. Turn it off only when you have
+checked the text the callable returns, not only your exception messages.
 
 How much that covers depends on where the text comes from. Airflow masks registered
 secrets, and the values of sensitive-looking keys such as ``password``, when it writes
