@@ -60,7 +60,20 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-compat>=1.19.0",
-    "pyiceberg>=0.8.0",
+    "pyiceberg>=0.11.0",
+    "pyarrow>=16.1.0; python_version < '3.13'",
+    "pyarrow>=18.0.0; python_version >= '3.13' and python_version < '3.14'",
+    "pyarrow>=22.0.0; python_version >= '3.14'",
+]
+
+# The optional dependencies should be modified in place in the generated file
+# Any change in the dependencies is preserved when the file is regenerated
+[project.optional-dependencies]
+"amazon" = [
+    "apache-airflow-providers-amazon"
+]
+"openlineage" = [
+    "apache-airflow-providers-openlineage"
 ]
 
 [dependency-groups]
@@ -68,9 +81,11 @@ dev = [
     "apache-airflow",
     "apache-airflow-task-sdk",
     "apache-airflow-devel-common",
+    "apache-airflow-providers-amazon",
     "apache-airflow-providers-common-compat",
+    "apache-airflow-providers-openlineage",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
-    "pyiceberg>=0.8.0",
+    "pyiceberg[sql-sqlite]>=0.11.0",
 ]
 
 # To build docs:
