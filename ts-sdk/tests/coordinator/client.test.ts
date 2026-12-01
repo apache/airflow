@@ -41,7 +41,6 @@ const FAKE_CTX: TaskContext = {
   runId: "r",
   tryNumber: 1,
   mapIndex: -1,
-  conf: {},
   dagRun: {
     dagId: "d",
     runId: "r",

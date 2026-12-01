@@ -19,10 +19,12 @@
 
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
+import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
 import type {
   ArgNameMap,
   ConnectionResult,
   DagRun,
+  DagRunType,
   DagSpec,
   GetXComOpts,
   JsonValue,
@@ -459,7 +461,6 @@ describe("public API", () => {
       readonly runId: string;
       readonly tryNumber: number;
       readonly mapIndex: number;
-      readonly conf: Readonly<Record<string, JsonValue>>;
       readonly dagRun: DagRun;
       readonly signal: AbortSignal;
     }>();
@@ -470,15 +471,18 @@ describe("public API", () => {
       readonly dataIntervalStart: Date | null;
       readonly dataIntervalEnd: Date | null;
       readonly runAfter: Date;
-      readonly runType:
-        | "backfill"
-        | "scheduled"
-        | "manual"
-        | "operator_triggered"
-        | "asset_triggered"
-        | "asset_materialization";
+      readonly runType: DagRunType;
       readonly conf: Readonly<Record<string, JsonValue>>;
     }>();
+    expectTypeOf<DagRunType>().toEqualTypeOf<
+      | "backfill"
+      | "scheduled"
+      | "manual"
+      | "operator_triggered"
+      | "asset_triggered"
+      | "asset_materialization"
+    >();
+    expectTypeOf<DagRunType>().toEqualTypeOf<SupervisorDagRunType>();
     expectTypeOf<GetXComOpts>().toEqualTypeOf<{
       key?: string;
       dagId?: string | null;
