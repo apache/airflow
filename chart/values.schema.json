@@ -1682,7 +1682,7 @@
                             "x-docsSection": "Kubernetes"
                         },
                         "image": {
-                            "description": "Image for the Airflow Celery worker container. Unset fields fall back to ``images.airflow`` and then to the ``defaultAirflow*`` values, except the digest: neither ``images.airflow.digest`` nor ``defaultAirflowDigest`` is used once ``repository``, ``tag`` or ``digest`` is set here. The other containers in the worker pod keep their usual images.",
+                            "description": "Image for the Airflow Celery worker container. Unset fields fall back to ``images.airflow`` and then to the ``defaultAirflow*`` values, except the digest. The other containers in the worker pod keep their usual images.",
                             "$ref": "#/definitions/celeryWorkerImage"
                         },
                         "command": {
@@ -1812,13 +1812,7 @@
                             "default": [],
                             "items": {
                                 "type": "object",
-                                "additionalProperties": {},
-                                "properties": {
-                                    "image": {
-                                        "description": "Image for the Airflow Celery worker container of this set. Replaces ``workers.celery.image`` as a whole.",
-                                        "$ref": "#/definitions/celeryWorkerImage"
-                                    }
-                                }
+                                "additionalProperties": {}
                             }
                         },
                         "securityContexts": {
