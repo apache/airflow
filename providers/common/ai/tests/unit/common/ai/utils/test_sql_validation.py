@@ -1856,6 +1856,8 @@ class TestFindColumnViolations:
             ("SELECT extract(day, created_at) FROM customers", "postgres", _DATE_FUNCTION_REFUSAL),
             ("SELECT extract(day, created_at) FROM customers", None, _DATE_FUNCTION_REFUSAL),
             ('SELECT EXTRACT("day" FROM created_at) FROM customers', "postgres", _DATE_FUNCTION_REFUSAL),
+            ('SELECT "extract"(day FROM created_at) FROM customers', "postgres", _DATE_FUNCTION_REFUSAL),
+            ('SELECT "extract"(day FROM created_at) FROM customers', "duckdb", _DATE_FUNCTION_REFUSAL),
             (
                 "SELECT EXTRACT(year FROM created_at), date_part(day, created_at) FROM customers",
                 "postgres",
@@ -1900,6 +1902,8 @@ class TestFindColumnViolations:
             "postgres_extract_comma_form",
             "unknown_dialect_extract_comma_form",
             "postgres_extract_quoted_unit",
+            "postgres_extract_quoted_function_name",
+            "duckdb_extract_quoted_function_name",
             "postgres_extract_beside_date_part",
             "duckdb_string_unit",
             "postgres_string_unit",
