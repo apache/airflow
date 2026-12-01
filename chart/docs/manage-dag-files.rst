@@ -272,7 +272,8 @@ bundles once in ``dagProcessor.dagBundleConfigList`` and select the bundles a se
 ``bundleNames``. Each set inherits the ``dagProcessor`` settings and can override them, and
 creates its own Deployment (and PodDisruptionBudget when enabled) named
 ``<release>-dag-processor-<set name>``. Set names must be unique, valid DNS-1123 labels and cannot be
-``default``; the chart fails to render otherwise.
+``default``; the chart fails to render otherwise. A set cannot override ``dagBundleConfigList`` or
+``enabled``; to stop deploying a set, remove it from ``dagProcessor.sets``.
 
 .. note::
 
@@ -309,9 +310,11 @@ as they are, so pass the flags yourself; the chart fails to render when ``bundle
 ``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each bundle.
 
 A set's values are merged over ``dagProcessor`` the same way as for ``workers.celery.sets``: most nested
-settings are merged, while lists and settings such as ``resources``, ``affinity`` or ``nodeSelector`` are
-replaced as a whole. ``strategy`` is also replaced as a whole, so a set can use ``strategy: {type: Recreate}``
-without inheriting ``rollingUpdate``.
+settings are merged, while settings such as ``resources``, ``affinity`` or ``nodeSelector`` are replaced as a
+whole. ``strategy`` is also replaced as a whole, so a set can use ``strategy: {type: Recreate}`` without
+inheriting ``rollingUpdate``. A non-empty list, such as ``args``, ``env``, ``tolerations`` or
+``extraVolumes``, replaces the inherited list, but an empty list keeps it, so a set cannot clear a list with
+``[]``. To run a set with its own ``command`` and without the inherited ``args``, set ``args: ~`` on it.
 
 A bundle can be parsed by more than one Dag processor Deployment, for example while you move it from one set to
 another, or when the default Dag processor runs next to sets. It is then parsed by each of them, and
@@ -325,6 +328,13 @@ Deployment.
 
 A PodDisruptionBudget selects the Pods of a single Deployment. When the default Dag processor runs next to
 sets, its PodDisruptionBudget selects only its own Pods, so a set without a PodDisruptionBudget has none.
+
+The selector of the default Dag processor Deployment, however, also matches the Pods of the sets, and it
+cannot be narrowed because a Deployment's selector cannot be changed on upgrade. With
+``dagProcessor.enableDefault: true`` next to sets, tools that find Pods through the default Deployment,
+such as ``kubectl logs deployment/<release>-dag-processor`` or a HorizontalPodAutoscaler, can pick or count
+Pods of the sets. When you use sets, prefer ``dagProcessor.enableDefault: false`` and a set for every group
+of bundles.
 
 Removing a Dag bundle
 ^^^^^^^^^^^^^^^^^^^^^

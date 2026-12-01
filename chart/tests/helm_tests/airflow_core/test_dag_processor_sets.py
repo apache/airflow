@@ -229,6 +229,7 @@ class TestDagProcessorSets:
                 {"sets": [{"name": "one", "dagBundleConfigList": BUNDLES}]},
                 "cannot define `dagBundleConfigList`",
             ),
+            ({"sets": [{"name": "one", "enabled": False}]}, "cannot define `enabled`"),
             ({"sets": [{"name": "one"}, {"name": "one"}]}, 'the name "one" more than once'),
             ({"sets": [{"name": "default"}]}, "cannot be named `default`"),
             ({"enableDefault": False, "sets": [{"name": "default"}]}, "cannot be named `default`"),
@@ -367,19 +368,82 @@ class TestDagProcessorSets:
 
         assert jmespath.search("[*].metadata.name", docs) == expected
 
-    def test_conflicting_service_account_config_fails(self):
-        sets = [
-            {"name": "one", "serviceAccount": {"name": "shared", "annotations": {"owner": "one"}}},
-            {"name": "two", "serviceAccount": {"name": "shared", "annotations": {"owner": "two"}}},
-        ]
-
+    @pytest.mark.parametrize(
+        ("annotations", "sets"),
+        [
+            (
+                {},
+                [
+                    {"name": "one", "serviceAccount": {"name": "shared", "annotations": {"owner": "one"}}},
+                    {"name": "two", "serviceAccount": {"name": "shared", "annotations": {"owner": "two"}}},
+                ],
+            ),
+            (
+                {"owner": "{{ .Values.dagProcessor.name }}"},
+                [
+                    {"name": "one", "serviceAccount": {"name": "shared"}},
+                    {"name": "two", "serviceAccount": {"name": "shared"}},
+                ],
+            ),
+        ],
+    )
+    def test_conflicting_service_account_config_fails(self, annotations, sets):
         with pytest.raises(CalledProcessError) as ex_ctx:
             render_chart(
-                values={"dagProcessor": {"enableDefault": False, "sets": sets}},
+                values={
+                    "dagProcessor": {
+                        "enableDefault": False,
+                        "serviceAccount": {"annotations": annotations},
+                        "sets": sets,
+                    }
+                },
                 show_only=[SERVICE_ACCOUNT],
             )
 
         assert "conflicting" in ex_ctx.value.stderr.decode()
+
+    def test_set_service_account_annotations_are_templated_with_set_values(self):
+        docs = render_chart(
+            name="test",
+            values={
+                "dagProcessor": {
+                    "enableDefault": True,
+                    "serviceAccount": {
+                        "name": "parent",
+                        "annotations": {"role": "{{ .Values.dagProcessor.serviceAccount.name }}"},
+                    },
+                    "sets": [{"name": "one", "serviceAccount": {"name": "team-a"}}],
+                }
+            },
+            show_only=[SERVICE_ACCOUNT],
+        )
+
+        assert {doc["metadata"]["name"]: doc["metadata"]["annotations"]["role"] for doc in docs} == {
+            "parent": "parent",
+            "team-a": "team-a",
+        }
+
+    def test_set_container_env_is_templated_with_set_values(self):
+        env = [{"name": "SET", "value": "{{ .Values.dagProcessor.name }}"}]
+        docs = render_chart(
+            name="test",
+            values={
+                "dagProcessor": {
+                    "enableDefault": True,
+                    "waitForMigrations": {"env": env},
+                    "logGroomerSidecar": {"env": env},
+                    "sets": [{"name": "one"}],
+                }
+            },
+            show_only=[DEPLOYMENT],
+        )
+
+        for doc, expected in zip(docs, ["default", "one"], strict=True):
+            pod = doc["spec"]["template"]["spec"]
+            init_env = jmespath.search("initContainers[?name=='wait-for-airflow-migrations'] | [0].env", pod)
+            sidecar_env = jmespath.search("containers[?name=='dag-processor-log-groomer'] | [0].env", pod)
+            assert {"name": "SET", "value": expected} in init_env
+            assert {"name": "SET", "value": expected} in sidecar_env
 
     def test_custom_command_and_args_are_passed_through(self):
         docs = render_chart(
@@ -476,8 +540,8 @@ class TestDagProcessorSets:
         assert container["command"] == command
         assert container.get("args") == args
 
-    def test_bundle_names_are_shell_quoted(self):
-        name = 'it\'s $(b) "x"'
+    @pytest.mark.parametrize("name", ['it\'s $(b) "x"', "a: b", "a #b"])
+    def test_bundle_names_are_shell_quoted(self, name):
         docs = render_chart(
             values={
                 "dagProcessor": {

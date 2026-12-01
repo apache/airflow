@@ -1266,6 +1266,9 @@ Usage:
     {{- if hasKey . "dagBundleConfigList" -}}
       {{- fail "`dagProcessor.sets` items cannot define `dagBundleConfigList`; define all bundles in `dagProcessor.dagBundleConfigList` and select them per set with `bundleNames`" -}}
     {{- end -}}
+    {{- if hasKey . "enabled" -}}
+      {{- fail "`dagProcessor.sets` items cannot define `enabled`; remove the set from `dagProcessor.sets` to stop deploying it" -}}
+    {{- end -}}
   {{- end -}}
   {{- $enableDefault := .Values.dagProcessor.enableDefault -}}
   {{- if kindIs "invalid" $enableDefault -}}

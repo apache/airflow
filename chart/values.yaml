@@ -2178,8 +2178,10 @@ dagProcessor:
   bundleNames: []
 
   # List of Dag processor sets. Each item requires a `name` and can overwrite values from the parent
-  # `dagProcessor` section. Bundles are always defined once in the parent `dagBundleConfigList`
-  # and selected per set with `bundleNames`. See the `enableDefault` note above.
+  # `dagProcessor` section, except `dagBundleConfigList` and `enabled`. Bundles are always defined
+  # once in the parent `dagBundleConfigList` and selected per set with `bundleNames`. An empty list
+  # in a set (for example `args: []`) keeps the parent list; use `args: ~` to drop the parent `args`.
+  # See the `enableDefault` note above.
   sets: []
   # dagBundleConfigList:
   #   - name: bundle1

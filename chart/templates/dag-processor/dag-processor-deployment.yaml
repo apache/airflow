@@ -38,12 +38,17 @@
 {{- $containerLifecycleHooks := or .Values.dagProcessor.containerLifecycleHooks .Values.containerLifecycleHooks }}
 {{- $containerLifecycleHooksLogGroomerSidecar := or .Values.dagProcessor.logGroomerSidecar.containerLifecycleHooks .Values.containerLifecycleHooks }}
 {{- $args := .Values.dagProcessor.args }}
+{{- /* Each item is templated before `toYaml`, so YAML quotes what `dagProcessor.bundleNameArgs` inserts */}}
+{{- $renderedArgs := list }}
+{{- range $args | default list }}
+  {{- $renderedArgs = append $renderedArgs (tpl (toString .) $globals) }}
+{{- end }}
 {{- with .Values.dagProcessor.bundleNames }}
   {{- $argv := list }}
-  {{- range concat ($globals.Values.dagProcessor.command | default list) ($args | default list) }}
+  {{- range $globals.Values.dagProcessor.command | default list }}
     {{- $argv = append $argv (tpl (toString .) $globals) }}
   {{- end }}
-  {{- $renderedArgv := join " " $argv }}
+  {{- $renderedArgv := join " " (concat $argv $renderedArgs) }}
   {{- range . }}
     {{- $shellQuoted := printf "'%s'" (replace "'" "'\\''" .) }}
     {{- $value := printf "(%s|'%s'|\"%s\"|%s)" (regexQuoteMeta .) (regexQuoteMeta .) (regexQuoteMeta .) (regexQuoteMeta $shellQuoted) }}
@@ -169,7 +174,7 @@ spec:
             {{- include "standard_airflow_environment" . | indent 10 }}
             {{- include "metadata_db_environment" . | indent 10 }}
             {{- if .Values.dagProcessor.waitForMigrations.env }}
-              {{- tpl (toYaml .Values.dagProcessor.waitForMigrations.env) $ | nindent 12 }}
+              {{- tpl (toYaml .Values.dagProcessor.waitForMigrations.env) . | nindent 12 }}
             {{- end }}
         {{- end }}
         {{- if and .Values.dags.gitSync.enabled (not .Values.dags.persistence.enabled) }}
@@ -192,7 +197,7 @@ spec:
           command: {{ tpl (toYaml .Values.dagProcessor.command) . | nindent 12 }}
           {{- end }}
           {{- if $args }}
-          args: {{ tpl (toYaml $args) . | nindent 12 }}
+          args: {{ toYaml $renderedArgs | nindent 12 }}
           {{- end }}
           resources: {{- toYaml .Values.dagProcessor.resources | nindent 12 }}
           volumeMounts:
@@ -273,7 +278,7 @@ spec:
             - name: AIRFLOW_HOME
               value: "{{ .Values.airflowHome }}"
           {{- if .Values.dagProcessor.logGroomerSidecar.env }}
-              {{- tpl (toYaml .Values.dagProcessor.logGroomerSidecar.env) $ | nindent 12 }}
+              {{- tpl (toYaml .Values.dagProcessor.logGroomerSidecar.env) . | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: logs

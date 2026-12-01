@@ -4536,7 +4536,7 @@
                     }
                 },
                 "sets": {
-                    "description": "List of Dag processor sets. Each item requires a `name` and can overwrite values from the parent `dagProcessor` section, except `dagBundleConfigList`.",
+                    "description": "List of Dag processor sets. Each item requires a `name` and can overwrite values from the parent `dagProcessor` section, except `dagBundleConfigList` and `enabled`. An empty list in a set keeps the parent list.",
                     "type": "array",
                     "default": [],
                     "items": {
