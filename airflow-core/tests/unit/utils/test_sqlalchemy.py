@@ -36,7 +36,7 @@ from airflow.sdk.timezone import utcnow
 from airflow.serialization.enums import DagAttributeTypes, Encoding
 from airflow.serialization.serialized_objects import BaseSerialization
 from airflow.settings import Session
-from airflow.utils.session import COMMIT_GUARD_INFO_KEY
+from airflow.utils.session import COMMIT_GUARD_INFO_KEY, create_session
 from airflow.utils.sqlalchemy import (
     CompactUUID,
     ExecutorConfigType,
@@ -254,16 +254,17 @@ class TestSqlAlchemyUtils:
         cluster policy in the scheduler loop, must not roll back or close the guarded session."""
         pool = Pool(pool="guarded_pool", slots=1, include_deferred=False)
         try:
-            with prohibit_commit(self.session) as guard:
-                self.session.add(pool)
-                self.session.flush()
+            with create_session() as session, prohibit_commit(session) as guard:
+                session.add(pool)
+                session.flush()
 
                 assert Pool.get_pool("guarded_pool").slots == 1
-                assert pool in self.session
+                assert pool in session
                 assert pool.slots == 1
                 guard.commit()
 
-            assert COMMIT_GUARD_INFO_KEY not in self.session.info
+                assert COMMIT_GUARD_INFO_KEY in session.info
+            assert COMMIT_GUARD_INFO_KEY not in session.info
         finally:
             clear_db_pools()
 
