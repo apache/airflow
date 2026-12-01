@@ -6,6 +6,8 @@
 # "License"); you may not use this file except in compliance
 # with the License.  You may obtain a copy of the License at
 #
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -26,7 +28,7 @@ from airflow.utils.db import downgrade, upgradedb
 
 pytestmark = pytest.mark.db_test
 
-_migration = import_module("airflow.migrations.versions.0157_3_5_0_add_finished_at_to_trigger")
+_migration = import_module("airflow.migrations.versions.0159_3_5_0_add_finished_at_to_trigger")
 REVISION = _migration.revision
 PREVIOUS_REVISION = _migration.down_revision
 
