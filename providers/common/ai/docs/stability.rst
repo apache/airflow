@@ -46,11 +46,13 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
    * - ``@task.llm`` and :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`
      - Sends the prompt to the model from ``llm_conn_id`` and returns the output as the
        task's return value: a string by default, or an instance of ``output_type``,
-       dumped to a dict when ``serialize_output=True``. Before Airflow 3.3 an instance is
-       always dumped to a dict. ``decision_policy`` is experimental; see below.
+       dumped to a dict when ``serialize_output=True``. Some models arrive as dicts without it;
+       see :ref:`When a model arrives as a dict <structured-output-dict-shape>`.
+       ``decision_policy`` is experimental; see below.
    * - ``@task.agent`` and :class:`~airflow.providers.common.ai.operators.agent.AgentOperator`
      - Runs an agent with the model from ``llm_conn_id`` and the given toolsets, and
-       returns its output under the same rules as ``@task.llm``. Code mode is
+       returns its output as the task's return value. Some models arrive as dicts; see
+       :ref:`When a model arrives as a dict <structured-output-dict-shape>`. Code mode is
        experimental; see below.
    * - Per-tool approval on ``AgentOperator`` (:doc:`tool_approval`)
      - On Airflow 3.3 and later, a call to a tool marked with Pydantic AI's approval API
@@ -60,7 +62,7 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        on without it. ``tool_approval_timeout``, ``on_tool_approval_timeout`` (``"fail"``
        by default, or ``"deny"``) and ``tool_approval_assigned_users`` keep their meaning.
        On Airflow 3.4 and later, every later step that calls a marked tool pauses again;
-       on Airflow 3.3 a task instance can ask once per Dag run. With ``durable=True``,
+       on Airflow 3.3 a task instance can ask once per Dag run. With
        ``enable_hitl_review=True`` or a ``SandboxToolset`` that provisions its own sandbox,
        and on Airflow versions before 3.3, a call to such a tool fails the task; under a
        ``CodeMode`` capability, a call from ``run_code`` does not run and is reported back
@@ -69,19 +71,24 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
      - Seeds the run with the given conversation, as a list of messages or its JSON form,
        and publishes the finished conversation under the ``message_history`` XCom key so a
        later run can continue it. Cannot be combined with ``enable_hitl_review``.
-   * - ``durable=True`` on ``AgentOperator`` and ``@task.agent``, and
+   * - ``emit_message_history`` on ``AgentOperator``
+     - Publishes the finished conversation under the ``message_history`` XCom key without
+       seeding the run. Defaults to ``True`` when ``message_history`` is set, and ``False``
+       stops a seeded run from publishing it. Cannot be combined with ``enable_hitl_review``.
+   * - ``durable`` on ``AgentOperator`` and ``@task.agent``, and
        :class:`~airflow.providers.common.ai.durable.AirflowDurability`
        (:doc:`durable_execution`)
-     - On a retry the agent runs from the start, and each model request and tool call an
-       earlier attempt recorded is replayed from the journal kept for the task instance,
-       without calling the model or running the tool again, as long as it matches the step
-       recorded at the same point; from the first step that differs, every step runs live.
-       The journal is kept in the task state store on Airflow 3.3 and later, and under
-       ``[common.ai] durable_cache_path`` before. With ``durable=True``, replayed steps
-       count nothing against ``usage_limits`` or in the ``usage`` XCom, the agent's
-       ``run_id`` stays the first attempt's, and the journal is deleted when the task
-       succeeds. In a plain ``@task``, ``AirflowDurability`` deletes a run's steps when
-       that run succeeds.
+     - On by default in ``AgentOperator`` and ``@task.agent`` for a task that can retry on
+       Airflow 3.3 and later. On a retry the agent runs from the start, and each model
+       request and tool call an earlier attempt recorded is replayed from the journal kept
+       for the task instance, without calling the model or running the tool again, as long
+       as it matches the step recorded at the same point; from the first step that
+       differs, every step runs live. The journal is kept in the task state store on
+       Airflow 3.3 and later, and under ``[common.ai] durable_cache_path`` before. In
+       ``AgentOperator`` and ``@task.agent``, replayed steps count nothing against
+       ``usage_limits`` or in the ``usage`` XCom, the agent's ``run_id`` stays the first
+       attempt's, and the journal is deleted when the task succeeds. In a plain ``@task``,
+       ``AirflowDurability`` deletes a run's steps when that run succeeds.
    * - ``@task.llm_branch`` and
        :class:`~airflow.providers.common.ai.operators.llm_branch.LLMBranchOperator`
      - The model picks among the task's direct downstream tasks, one by default or several
@@ -94,11 +101,13 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
      - Generates SQL from the prompt and returns it without running it. With
        ``validate_sql=True``, the default, the task fails unless the output is a single
        statement that parses for ``dialect`` and is one of ``allowed_sql_types``
-       (``SELECT``, ``UNION``, ``INTERSECT`` and ``EXCEPT`` by default); with the default
-       types, a write nested inside the statement fails it too. A reviewer's edit under
+       (``SELECT``, ``UNION``, ``INTERSECT`` and ``EXCEPT`` by default); unless
+       ``allowed_sql_types`` admits a write, a write nested inside the statement fails it
+       too. A reviewer's edit under
        ``allow_modifications=True`` is checked the same way. ``db_conn_id`` with
        ``table_names``, ``schema_context`` or ``datasource_config`` give the model the
-       schema.
+       schema. ``datasource_config`` reads object storage through the DataFusion engine of
+       ``common.sql``, which pins ``datafusion`` below 52.
    * - ``@task.llm_file_analysis`` and
        :class:`~airflow.providers.common.ai.operators.llm_file_analysis.LLMFileAnalysisOperator`
      - Reads the file at ``file_path``, or up to ``max_files`` files under a prefix,
@@ -116,6 +125,8 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        ``severity`` of ``critical``, ``warning`` or ``info``. ``context_strategy="basic"``
        sends columns only; ``"full"``, the default, adds keys and indexes for database
        sources.
+       ``data_sources`` reads object storage through the DataFusion engine of
+       ``common.sql``, which pins ``datafusion`` below 52.
    * - ``@task.llm_batch`` and
        :class:`~airflow.providers.common.ai.operators.llm_batch.LLMBatchOperator`
      - Submits ``requests`` to the batch API that the ``model_id`` prefix selects, writes
@@ -134,7 +145,8 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        :doc:`connections/pydantic_ai_azure` keep their meaning, so an existing connection
        keeps producing the same model.
    * - :class:`~airflow.providers.common.ai.toolsets.sql.SQLToolset`
-     - Exposes ``list_tables``, ``get_schema``, ``query`` and ``check_query``. Read-only
+     - Exposes ``list_tables``, ``get_schema``, ``query`` and ``check_query``, each named
+       ``<tool_prefix>_<name>`` when ``tool_prefix`` is set. Read-only
        unless ``allow_writes=True``. When ``allowed_tables`` is set, other tables are
        refused. ``query`` returns at most ``max_rows`` rows, and keeps the rows and column
        names within ``max_result_bytes`` bytes. When ``query`` fails or refuses a
@@ -181,7 +193,7 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        :data:`~airflow.providers.common.ai.policies.retry.DEFAULT_CATEGORIES`, whose seven
        names and their retry or fail split stay the same. When the model call fails, or
        ``min_confidence`` is set and the answer is under it or carries no confidence, the
-       policy uses the RETRY or FAIL of ``fallback_policy``, then ``fallback_rules``, then
+       policy uses the decision of ``fallback_policy``, then ``fallback_rules``, then
        the task's own retry settings. ``ErrorCategory.min_confidence`` overrides the
        policy's ``min_confidence`` for that one category. ``min_confidence`` only has an
        effect when the model reports a confidence, and that comes from the ``typesafe``
@@ -190,9 +202,9 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
    * - Output review: ``require_approval``, ``enable_hitl_review`` and the review plugin
      - With ``require_approval=True``, the task defers after generating output and returns
        it only once a person approves it on the Required Actions page. A rejection, or a
-       timeout under the default ``on_approval_timeout="fail"``, fails the task, except on
-       ``@task.llm_branch``, where it skips the downstream tasks unless
-       ``fail_on_reject=True``.
+       timeout under the default ``on_approval_timeout="fail"``, fails the task. With
+       ``fail_on_reject=False``, the default on ``@task.llm_branch``, a rejection skips the
+       downstream tasks instead.
 
 Experimental features
 ---------------------
@@ -223,11 +235,13 @@ Everything this provider ships that is not in the table above is experimental.
      - Thin integrations of ``pydantic-ai-harness`` and ``pydantic-ai-shields``, which are
        before their 1.0 releases.
    * - The Agent Skills toolset (:doc:`toolsets/skills`)
-     - It may move from ``pydantic-ai-skills`` to the on-demand loading Pydantic AI now has
-       itself (`pydantic/pydantic-ai#5230 <https://github.com/pydantic/pydantic-ai/pull/5230>`__).
+     - It is built on ``pydantic-ai-skills``, a community package. Whether it moves to
+       ``pydantic-ai-harness``'s ``Skills`` once that loads skill resources and scripts is
+       still open.
    * - :class:`~airflow.providers.common.ai.toolsets.sandbox.SandboxToolset` and its
        backends (:doc:`sandbox/index`)
-     - ``durable=True`` cannot be used with it yet, the ``sbx`` backend leaves its sandbox
+     - Durable execution cannot be used with it yet (``durable=True`` raises, and the
+       default turns it off for that task), the ``sbx`` backend leaves its sandbox
        behind when the worker is killed, and the backend contract is still gaining
        capabilities, such as attaching to a sandbox another task owns.
    * - LangChain and LlamaIndex hooks and the LangChain tool bridge
@@ -249,10 +263,10 @@ Everything this provider ships that is not in the table above is experimental.
        ``capture_content``; :doc:`observability`)
      - Span names and attributes come from Pydantic AI's instrumentation and the
        OpenTelemetry GenAI conventions, which are still in development.
-   * - :class:`~airflow.providers.common.ai.toolsets.logging.LoggingToolset` used directly
+   * - :class:`~airflow.providers.common.ai.toolsets.logging.ToolLoggingCapability`
        (:doc:`toolsets/logging`)
-     - The wrapper ``AgentOperator`` applies for ``enable_tool_logging``; its constructor
-       may change.
+     - The capability ``AgentOperator`` applies for ``enable_tool_logging``; its constructor
+       and behaviour may change.
    * - The Strands plugin, the ADK toolset and Strands checkpoint resume
        (:doc:`frameworks/index`)
      - Written against Strands 1.56 and ADK 2.9.1, which change often. Strands marks its
@@ -260,6 +274,17 @@ Everything this provider ships that is not in the table above is experimental.
    * - The Anthropic tool runner adapter (:doc:`frameworks/anthropic`)
      - Built on ``tool_runner``, a beta helper of the Anthropic SDK that can change between
        SDK releases.
+   * - The OpenAI Agents SDK adapter, trace processor and ``run_durably``
+       (:doc:`frameworks/openai_agents`)
+     - Written against OpenAI Agents SDK 0.20 and 0.23. The SDK is pre-1.0 and changes
+       its tool and runner APIs between minor releases.
+   * - The Claude Agent SDK adapter (:doc:`frameworks/claude_agent_sdk`)
+     - New; the SDK is pre-1.0, and its in-process MCP server turns a handler's exception
+       into an error result the adapter has to work around.
+   * - The OpenAI Codex SDK adapter (:doc:`frameworks/openai_codex`)
+     - New and not yet run against a model; the SDK is pre-1.0 (0.163.0), many fields of the
+       ``codex app-server`` protocol it wraps are marked unstable, and no user-level setting
+       that removes its file-editing tool was found, so the adapter relies on a read-only sandbox.
    * - The ``common_ai.tool_calls`` metric and
        :func:`~airflow.providers.common.ai.tools.tracing.agent_framework_tracing`
        (:doc:`observability`)

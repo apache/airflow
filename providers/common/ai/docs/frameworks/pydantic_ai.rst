@@ -60,6 +60,12 @@ supplied the tool. To get that masking on an agent you build with ``Agent(...)``
 
     agent = Agent(model, toolsets=[my_toolset], capabilities=[MaskingCapability()])
 
+Pydantic AI 2.43 and later print a first-run banner to stderr when Airflow was started from
+a coding agent such as Claude Code, Cursor or Codex, and a task's stderr lands in its log
+as ``ERROR`` lines. Importing ``PydanticAIHook``, as the example above does, turns the
+banner off for the task process; for an agent run without the hook, set
+``PYDANTIC_AI_NO_BANNER=1`` in the worker environment.
+
 What you get, and what you do not
 ---------------------------------
 
@@ -74,7 +80,8 @@ toolset is the exception: its results are masked only in an agent built with
 ``AgentOperator`` adds things on top of the agent that a task running your own agent
 does not get:
 
-- Durable replay of model and tool steps across task retries (``durable=True``).
+- Durable replay of model and tool steps across task retries, on by default for a task that
+  can retry on Airflow 3.3 and later (:doc:`../durable_execution`).
 - Human review of the output (``enable_hitl_review``), and a pause for a person to
   approve marked tool calls before they run (:doc:`../tool_approval`).
 - Rendering of templated connection IDs in toolsets, such as ``SQLToolset("{{ ... }}")``.
