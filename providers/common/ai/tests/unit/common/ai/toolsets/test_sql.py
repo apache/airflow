@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 import sqlite3
@@ -2454,6 +2455,46 @@ class TestSQLToolsetAllowedColumns:
 
         assert ts._hook.get_table_columns_with_comments.call_args_list == [call("customers", schema=None)]
         ts._hook.inspector.get_table_names.assert_called_once()
+
+    def test_copy_does_not_share_the_column_cache(self):
+        ts = _make_column_toolset()
+        rendered = copy.copy(ts)
+
+        _run_query(rendered, "SELECT id FROM customers")
+
+        assert rendered._table_column_names
+        assert ts._table_column_names == {}
+
+    def test_copy_with_another_connection_reads_its_own_columns(self):
+        ts = _make_column_toolset()
+        _run_query(ts, "SELECT id FROM customers")
+        rendered = copy.copy(ts)
+        rendered._db_conn_id = "pg_other"
+
+        _run_query(rendered, "SELECT id FROM customers")
+
+        assert ts._hook.get_table_columns_with_comments.call_args_list == [
+            call("customers", schema=None),
+            call("customers", schema=None),
+        ]
+
+    def test_view_in_allowed_tables_is_narrowed(self):
+        columns = [
+            {"name": "id", "type": "INTEGER"},
+            {"name": "label", "type": "VARCHAR"},
+            {"name": "secret", "type": "VARCHAR"},
+        ]
+        ts = _make_column_toolset(allowed_tables=["v_cust"], allowed_columns={"v_cust": ["id", "label"]})
+        ts._hook.inspector.get_table_names.return_value = ["customers", "orders"]
+        ts._hook.inspector.get_view_names.return_value = ["v_cust"]
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "v_cust"}))
+        _run_query(ts, "SELECT label FROM v_cust")
+
+        assert [c["name"] for c in data["columns"]] == ["id", "label"]
+        with pytest.raises(ModelRetry, match="v_cust.secret"):
+            _run_query(ts, "SELECT secret FROM v_cust")
 
     def test_introspection_connection_lost_raises(self):
         ts = _make_column_toolset()
