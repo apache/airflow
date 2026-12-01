@@ -171,9 +171,10 @@ class Trigger(Base):
     finished_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     # What the trigger is used by, written once by whoever creates it: ``dag_id`` is its Dag and
-    # ``used_by_ref`` the task instance or callback within it, ``{"ti_id": ...}`` or ``{"callback_id": ...}``.
-    # Both stay empty for asset watchers, which are the asset_watcher rows, shared and changing as Dags are
-    # parsed.
+    # ``used_by_ref`` the task instance, callback or asset within it, ``{"ti_id": ...}``,
+    # ``{"callback_id": ...}`` or ``{"kind": "asset_watcher", "asset_id": ..., "watcher_name": ...}``.
+    # A watcher's row is shared and changes as Dags are parsed, so the recorded asset is the one that
+    # first created it; it is kept after the watcher goes so a finished trigger stays readable.
     dag_id: Mapped[str | None] = mapped_column(StringID(), nullable=True)
     used_by_ref: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
@@ -402,8 +403,9 @@ class Trigger(Base):
         """
         now = timezone.utcnow()
         retention = cls._failed_trigger_retention()
-        # A failed trigger's owner has let go by the time it is unreferenced, and watcher triggers
-        # carry no used_by_ref at all; record a marker so the API can still show the row as a watcher.
+        # A failed trigger's owner has let go by the time it is unreferenced, so keep the reference it
+        # recorded. Watcher triggers record their asset when it is added; old rows may only carry this
+        # marker, which still tells the API what kind of trigger it was.
         unfinished_failed = and_(cls.last_failed_at.is_not(None), cls.finished_at.is_(None))
         if batch_size is not None:
             finish_ids = select(cls.id).where(*unreferenced, unfinished_failed).order_by(cls.id)
@@ -791,14 +793,6 @@ class Trigger(Base):
         :param team_name: The team to filter triggers for (None = global triggerer).
         """
         from airflow.models.callback import Callback  # to avoid circular import: Callback -> Trigger
-
-        # A finished trigger that regained a reference is live again; let it be assigned and run.
-        session.execute(
-            update(cls)
-            .where(cls.finished_at.is_not(None), cls.still_used_expression())
-            .values(finished_at=None)
-            .execution_options(synchronize_session=False)
-        )
 
         result: list[Row[Any]] = []
 

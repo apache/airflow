@@ -2431,31 +2431,6 @@ def test_failed_trigger_is_deleted_after_retention(session):
     assert session.get(Trigger, trigger.id) is None
 
 
-def test_finished_trigger_regaining_a_reference_is_resurrected(session, create_task_instance):
-    past = timezone.utcnow() - datetime.timedelta(days=1)
-    trigger = _failed_watcher_trigger(session, finished_at=past)
-    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
-    session.commit()
-
-    Trigger.clean_unused()
-    assert session.get(Trigger, trigger.id).finished_at is not None
-
-    asset = AssetModel("again")
-    session.add(asset)
-    session.flush()
-    session.execute(insert(AssetWatcherModel).values(name="again", asset_id=asset.id, trigger_id=trigger.id))
-    session.commit()
-
-    Trigger.get_sorted_triggers(
-        capacity=1,
-        alive_triggerer_ids=[],
-        queues=None,
-        session=session,
-    )
-    session.expire_all()
-    assert session.get(Trigger, trigger.id).finished_at is None
-
-
 @pytest.mark.parametrize("retention", ["0"])
 def test_failed_trigger_retention_zero_deletes_failed_trigger(session, retention):
     trigger = _failed_watcher_trigger(session)

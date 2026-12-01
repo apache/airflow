@@ -1483,6 +1483,14 @@ class AssetModelOperation(NamedTuple):
             for watcher in asset_model.watchers:
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
                 trigger_hash_from_asset_model.add(trigger_hash)
+                # Record what a watcher's trigger is used by while the watcher still exists; the trigger
+                # outlives it when it failed, and the API needs the asset to keep showing it.
+                if watcher.trigger.used_by_ref is None:
+                    watcher.trigger.used_by_ref = {
+                        "kind": "asset_watcher",
+                        "asset_id": asset_model.id,
+                        "watcher_name": watcher.name,
+                    }
                 # Names are otherwise only written when a reference is created, so a watcher renamed
                 # in the Dag file (or a wrong name stored by an older version) would never be corrected.
                 watcher_name = watcher_names[name_uri].get(trigger_hash)
@@ -1561,6 +1569,14 @@ class AssetModelOperation(NamedTuple):
                     orm_trigger = orm_triggers.get(trigger_hash)
                     if orm_trigger and watcher_name is not None:
                         asset_model.add_trigger(orm_trigger, watcher_name)
+                        # The trigger was finished when nothing used it; this reference brings it back.
+                        orm_trigger.finished_at = None
+                        if orm_trigger.used_by_ref is None:
+                            orm_trigger.used_by_ref = {
+                                "kind": "asset_watcher",
+                                "asset_id": asset_model.id,
+                                "watcher_name": watcher_name,
+                            }
 
         if refs_to_remove:
             # Remove old references
