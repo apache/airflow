@@ -178,6 +178,7 @@ def test_generate_schemas_requests_every_version(monkeypatch, tmp_path):
     assert snapshots.generate_schemas(tmp_path) == {"2026-12-01": {"openapi": "3.1.0", "paths": {}}}
     assert "--all" in captured["cmd"]
     assert "--frozen" in captured["cmd"]
+    assert "--no-dev" in captured["cmd"]
     assert captured["cwd"] == tmp_path
 
 

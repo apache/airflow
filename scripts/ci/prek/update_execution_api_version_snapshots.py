@@ -120,6 +120,9 @@ def describe_schema_diff(before: dict, after: dict) -> str:
 
 def generate_schemas(cwd: Path) -> dict[str, dict]:
     """Run the schema generator and return every version's document."""
+    # The dev group installs apache-airflow-core[all], which builds gssapi
+    # from requests-kerberos. Static check runners have no krb5 headers.
+    # Generating the schema only needs the runtime dependencies.
     result = subprocess.run(
         [
             "uv",
@@ -127,6 +130,7 @@ def generate_schemas(cwd: Path) -> dict[str, dict]:
             "-p",
             "3.12",
             "--frozen",
+            "--no-dev",
             "--no-progress",
             "--project",
             "airflow-core",
