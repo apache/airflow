@@ -31,7 +31,7 @@ import requests
 from fastapi import FastAPI
 from jwt import InvalidTokenError
 from keycloak import KeycloakOpenID
-from keycloak.exceptions import KeycloakPostError
+from keycloak.exceptions import KeycloakError, KeycloakPostError
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
@@ -58,10 +58,11 @@ except ImportError:
     # Airflow versions without CLI login discovery never call ``get_cli_login_methods``.
     CliLoginMethods = None  # type: ignore[assignment,misc]
 from airflow.cli.cli_config import CLICommand
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.cache import single_flight
 from airflow.providers.keycloak.auth_manager.constants import (
     CONF_CLI_AUTHORIZATION_CODE_ENABLED_KEY,
+    CONF_CLI_DEVICE_CODE_ENABLED_KEY,
     CONF_CLIENT_ID_KEY,
     CONF_CLIENT_SECRET_KEY,
     CONF_REALM_KEY,
@@ -70,6 +71,12 @@ from airflow.providers.keycloak.auth_manager.constants import (
     CONF_SECTION_NAME,
     CONF_SERVER_URL_KEY,
     CONF_TEAM_LEVEL_AUTHORIZATION_KEY,
+    DEVICE_CODE_GRANT_TYPE,
+)
+from airflow.providers.keycloak.auth_manager.exceptions import (
+    KeycloakAuthorizationRequestError,
+    KeycloakUnexpectedResponseError,
+    is_keycloak_outage,
 )
 from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.providers.keycloak.auth_manager.user import KeycloakAuthManagerUser
@@ -120,6 +127,10 @@ TEAM_SCOPED_RESOURCES = frozenset(
 
 def is_cli_authorization_code_enabled() -> bool:
     return conf.getboolean(CONF_SECTION_NAME, CONF_CLI_AUTHORIZATION_CODE_ENABLED_KEY, fallback=False)
+
+
+def is_cli_device_code_enabled() -> bool:
+    return conf.getboolean(CONF_SECTION_NAME, CONF_CLI_DEVICE_CODE_ENABLED_KEY, fallback=False)
 
 
 class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
@@ -242,16 +253,17 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
     def get_cli_login_methods(self) -> CliLoginMethods:
         token_endpoint = f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli"
-        if not is_cli_authorization_code_enabled():
-            return CliLoginMethods(
-                grant_types_supported=["password", "refresh_token"], token_endpoint=token_endpoint
-            )
-        return CliLoginMethods(
-            grant_types_supported=["password", "refresh_token", "authorization_code"],
-            code_challenge_methods_supported=["S256"],
-            authorization_endpoint=f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli",
-            token_endpoint=token_endpoint,
+        methods = CliLoginMethods(
+            grant_types_supported=["password", "refresh_token"], token_endpoint=token_endpoint
         )
+        if is_cli_authorization_code_enabled():
+            methods.grant_types_supported.append("authorization_code")
+            methods.code_challenge_methods_supported = ["S256"]
+            methods.authorization_endpoint = f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli"
+        if is_cli_device_code_enabled():
+            methods.grant_types_supported.append(DEVICE_CODE_GRANT_TYPE)
+            methods.device_authorization_endpoint = f"{token_endpoint}/device"
+        return methods
 
     def refresh_user(self, *, user: KeycloakAuthManagerUser | None) -> KeycloakAuthManagerUser | None:
         # According to RFC6749 section 4.4.3, a refresh token should not be included when using
@@ -488,12 +500,20 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         return get_keycloak_cli_commands()
 
     @staticmethod
-    def get_keycloak_client(client_id: str | None = None, client_secret: str | None = None) -> KeycloakOpenID:
+    def get_keycloak_client(
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        *,
+        timeout: int | None = None,
+        max_retries: int | None = None,
+    ) -> KeycloakOpenID:
         """
         Get a KeycloakOpenID client instance.
 
         :param client_id: Optional client ID to override config. If provided, client_secret must also be provided.
         :param client_secret: Optional client secret to override config. If provided, client_id must also be provided.
+        :param timeout: Optional request timeout in seconds. Defaults to the python-keycloak default.
+        :param max_retries: Optional number of retries per request. Defaults to the python-keycloak default.
         """
         if (client_id is None) != (client_secret is None):
             raise ValueError(
@@ -506,13 +526,34 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
         realm = conf.get(CONF_SECTION_NAME, CONF_REALM_KEY)
         server_url = conf.get(CONF_SECTION_NAME, CONF_SERVER_URL_KEY)
+        connection_kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            connection_kwargs["timeout"] = timeout
+        if max_retries is not None:
+            connection_kwargs["max_retries"] = max_retries
 
         return KeycloakOpenID(
             server_url=server_url,
             client_id=client_id,
             client_secret_key=client_secret,
             realm_name=realm,
+            **connection_kwargs,
         )
+
+    @staticmethod
+    def _end_keycloak_session(refresh_token: str) -> None:
+        # python-keycloak retries POST by default, which would multiply the timeout.
+        client = KeycloakAuthManager.get_keycloak_client(timeout=5, max_retries=0)
+        try:
+            client.logout(refresh_token)
+        except KeycloakError as e:
+            # A 400 invalid_grant is the normal answer when the Keycloak session already expired.
+            log.log(
+                logging.WARNING if is_keycloak_outage(e) else logging.DEBUG,
+                "Could not end the Keycloak session on logout (%s, response code %s)",
+                type(e).__name__,
+                e.response_code,
+            )
 
     def _is_authorized(
         self,
@@ -577,10 +618,10 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
                     "Keycloak authorization resource is missing; denying access. Response: %s", resp.text
                 )
                 return False
-            raise AirflowException(
+            raise KeycloakAuthorizationRequestError(
                 f"Request not recognized by Keycloak. {error.get('error')}. {error.get('error_description')}"
             )
-        raise AirflowException(f"Unexpected error: {resp.status_code} - {resp.text}")
+        raise KeycloakUnexpectedResponseError(f"Unexpected error: {resp.status_code} - {resp.text}")
 
     def filter_authorized_dag_ids(
         self,
@@ -818,10 +859,10 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             if error.get("error") == "invalid_grant":
                 log.debug("Received invalid_grant from Keycloak: %s", resp.text)
                 return set()
-            raise AirflowException(
+            raise KeycloakAuthorizationRequestError(
                 f"Request not recognized by Keycloak. {error.get('error')}. {error.get('error_description')}"
             )
-        raise AirflowException(f"Unexpected error: {resp.status_code} - {resp.text}")
+        raise KeycloakUnexpectedResponseError(f"Unexpected error: {resp.status_code} - {resp.text}")
 
     def _get_teams(self) -> set[str]:
         realm = conf.get(CONF_SECTION_NAME, CONF_REALM_KEY)
@@ -899,6 +940,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             "grant_type": "urn:ietf:params:oauth:grant-type:uma-ticket",
             "audience": client_id,
             "permission": permission,
+            "response_mode": "decision",
         }
         if attributes:
             # Per UMA spec, push claims using claim_token parameter with base64-encoded JSON
