@@ -697,6 +697,56 @@ def _find_violations(sql: str, *, dialect: str | None = "postgres", schema: str 
     return find_column_violations(parse_sql(sql, dialect=dialect)[0], sql=sql, **{**kwargs, **overrides})
 
 
+# ``created_at`` and ``score`` are allowed columns of customers, for the date functions.
+_DATE_COLUMN_POLICY = {(None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS | {"created_at", "score"}}
+_DATE_TABLE_COLUMNS = {
+    **{(None, None, table): columns for table, columns in _COLUMNS.items()},
+    (None, None, "customers"): [*_COLUMNS["customers"], "created_at", "score"],
+}
+_WITH_DATE_COLUMNS = {"column_policy": _DATE_COLUMN_POLICY, "table_columns": _DATE_TABLE_COLUMNS}
+
+# A call that takes a string where a date part may go, but that sqlglot gives no date part. Each
+# must not vouch for a bare ``day`` elsewhere in the query.
+_DATE_PART_DECOYS = [
+    "datediff('2024-01-01', created_at)",
+    "date_diff('2024-01-01', created_at)",
+    "date_add('2024-01-01', 1)",
+    "date_sub('2024-01-01', 1)",
+    "date_add('2024-01-01', INTERVAL 1 DAY)",
+    "dateadd('2024-01-01', 1)",
+    "datediff('day', created_at, created_at)",
+    "trunc(score, '2')",
+    "trunc('1.5', 'x')",
+    "trunc(1.5, '1')",
+    "date_part('day', created_at)",
+    "datepart('day', created_at)",
+    "timestampdiff('day', created_at, created_at)",
+    "timestampadd('day', 1, created_at)",
+    "datetrunc('day', created_at)",
+    "date_sub('day', 1, created_at)",
+    "datesub('2024-01-01', 1)",
+    "date_add('day', 1, created_at)",
+]
+_DECOY_DIALECTS = [
+    *("duckdb", "postgres", "spark", "databricks", "trino", "redshift", None, "oracle"),
+    *("presto", "hive", "sqlite", "clickhouse", "starrocks", "doris", "athena"),
+]
+
+
+def _is_accepted_alone(decoy: str, dialect: str | None) -> bool:
+    """Report whether the decoy alone passes the check, so pairing it tests the date-part rule."""
+    try:
+        found = _find_violations(
+            f"SELECT {decoy} FROM customers",
+            dialect=dialect,
+            column_policy=_DATE_COLUMN_POLICY,
+            table_columns=_DATE_TABLE_COLUMNS,
+        )
+    except SQLSafetyError:
+        return False
+    return found == ([], [], [], [])
+
+
 class TestFindColumnViolations:
     @pytest.mark.parametrize(
         ("sql", "bucket", "entry"),
@@ -1491,15 +1541,6 @@ class TestFindColumnViolations:
     def test_only_names_written_in_the_sql_are_output_columns(self, sql, dialect, denied):
         assert _find_violations(sql, dialect=dialect) == (denied, [], [], [])
 
-    # ``created_at`` is an allowed column of customers, for the date functions below.
-    _WITH_CREATED_AT = {
-        "column_policy": {(None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS | {"created_at"}},
-        "table_columns": {
-            **{(None, None, table): columns for table, columns in _COLUMNS.items()},
-            (None, None, "customers"): [*_COLUMNS["customers"], "created_at"],
-        },
-    }
-
     @pytest.mark.parametrize(
         ("sql", "dialect", "label"),
         [
@@ -1569,6 +1610,48 @@ class TestFindColumnViolations:
                 "spark",
                 "a date part that is not written as a string literal",
             ),
+            (
+                "SELECT id, trunc(score, '1') AS t, date_trunc(day, created_at) FROM customers",
+                "duckdb",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT id, date_trunc(day, created_at), date_add('2024-01-01', INTERVAL 1 DAY) FROM customers",
+                "duckdb",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT datediff('2024-01-01', created_at), date_trunc(day, created_at) FROM customers",
+                "postgres",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT trunc(score, '1'), date_trunc(day, created_at) FROM customers",
+                "trino",
+                "a date part that is not written as a string literal",
+            ),
+            (
+                "SELECT trunc(score, '1'), date_trunc(day, created_at) FROM customers",
+                None,
+                "a date part that is not written as a string literal",
+            ),
+            (
+                'SELECT date_trunc("day", created_at) FROM customers',
+                "duckdb",
+                "a date part that is not written as a string literal",
+            ),
+            # A date function not on the list, so no call of its own can vouch for its date part.
+            (
+                "SELECT timestamp_trunc(created_at, day) FROM customers",
+                "duckdb",
+                "a date part that is not written as a string literal",
+            ),
+            # sqlglot takes the date part from the bare day, not from the string before it.
+            (
+                "SELECT date_trunc('2024-01-01', day) FROM customers",
+                "doris",
+                "a date part that is not written as a string literal",
+            ),
         ],
         ids=[
             "duckdb_date_trunc",
@@ -1584,10 +1667,18 @@ class TestFindColumnViolations:
             "postgres_unquoted_unit",
             "unknown_dialect_unquoted_unit",
             "spark_trunc_unquoted_unit",
+            "duckdb_trunc_decoy",
+            "duckdb_date_add_decoy",
+            "postgres_datediff_decoy",
+            "trino_trunc_decoy",
+            "unknown_dialect_trunc_decoy",
+            "duckdb_quoted_unit",
+            "duckdb_unlisted_function",
+            "doris_string_is_not_the_date_part",
         ],
     )
     def test_rejects_a_date_part_the_database_may_read_as_a_column(self, sql, dialect, label):
-        assert _find_violations(sql, dialect=dialect, **self._WITH_CREATED_AT) == ([], [], [label], [])
+        assert _find_violations(sql, dialect=dialect, **_WITH_DATE_COLUMNS) == ([], [], [label], [])
 
     @pytest.mark.parametrize(
         ("sql", "dialect"),
@@ -1617,7 +1708,7 @@ class TestFindColumnViolations:
         ],
     )
     def test_accepts_a_date_part_written_as_a_string_or_keyword(self, sql, dialect):
-        assert _find_violations(sql, dialect=dialect, **self._WITH_CREATED_AT) == ([], [], [], [])
+        assert _find_violations(sql, dialect=dialect, **_WITH_DATE_COLUMNS) == ([], [], [], [])
 
     def test_a_date_part_is_refused_without_the_sql_text_where_it_could_be_a_column(self):
         sql = "SELECT date_trunc('day', created_at) FROM customers"
@@ -1625,10 +1716,24 @@ class TestFindColumnViolations:
             parse_sql(sql, dialect="duckdb")[0],
             default_schema=None,
             dialect="duckdb",
-            **self._WITH_CREATED_AT,
+            **_WITH_DATE_COLUMNS,
         )
 
         assert found == ([], [], ["a date part that is not written as a string literal"], [])
+
+    @pytest.mark.parametrize(
+        ("decoy", "dialect"),
+        [
+            pytest.param(decoy, dialect, id=f"{dialect}-{decoy}")
+            for dialect in _DECOY_DIALECTS
+            for decoy in _DATE_PART_DECOYS
+            if _is_accepted_alone(decoy, dialect)
+        ],
+    )
+    def test_a_string_in_another_call_does_not_vouch_for_a_bare_date_part(self, decoy, dialect):
+        sql = f"SELECT {decoy}, date_trunc(day, created_at) FROM customers"
+
+        assert _find_violations(sql, dialect=dialect, **_WITH_DATE_COLUMNS) != ([], [], [], [])
 
     def test_a_query_cannot_qualify_a_name_with_its_own_alias(self):
         """``l`` names no source inside ``l``, so ``l.n`` is read as field ``n`` of a column ``l``."""
