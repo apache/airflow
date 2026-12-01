@@ -27,7 +27,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2Pas
 from itsdangerous import BadSignature, URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import and_, exists, false, or_, select
 from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -83,6 +83,7 @@ from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.models.trigger import Trigger
 from airflow.models.xcom import XComModel
+from airflow.utils.session import create_session_async
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import Select
@@ -199,6 +200,11 @@ def collect_request_tokens(
 GetUserDep = Annotated[BaseUser, Depends(get_user)]
 
 
+def _get_dag_id_from_request(request: Request) -> str | None:
+    dag_id = request.path_params.get("dag_id") or request.query_params.get("dag_id")
+    return dag_id if dag_id != "~" else None
+
+
 def requires_access_dag(
     method: ResourceMethod,
     access_entity: DagAccessEntity | None = None,
@@ -212,8 +218,7 @@ def requires_access_dag(
         # Prevent from using a nonlocal statement causing test failures.
         dag_id = param_dag_id
         if dag_id is None:
-            dag_id = request.path_params.get("dag_id") or request.query_params.get("dag_id")
-            dag_id = dag_id if dag_id != "~" else None
+            dag_id = _get_dag_id_from_request(request)
 
         team_name = DagModel.get_team_name(dag_id) if dag_id else None
 
@@ -549,14 +554,16 @@ _BACKFILL_ID_ADAPTER: TypeAdapter[NonNegativeInt] = TypeAdapter(NonNegativeInt)
 BACKFILL_NOT_FOUND = "Backfill not found"
 
 
-def _authorize_backfill_in_path(method: ResourceMethod, dag_id: str | None, user: BaseUser) -> None:
+def _authorize_backfill_in_path(
+    method: ResourceMethod, dag_id: str | None, team_name: str | None, user: BaseUser
+) -> None:
     """Authorize a backfill named by the request path against that backfill's Dag alone."""
     # ``dag_id`` is None when the id matched no row. Answering 404 there while a backfill on a Dag
     # the caller may not read answers 403 would tell them which backfill ids exist across Dags.
     if dag_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, BACKFILL_NOT_FOUND)
 
-    details = DagDetails(id=dag_id, team_name=DagModel.get_team_name(dag_id))
+    details = DagDetails(id=dag_id, team_name=team_name)
     auth_manager = get_auth_manager()
     if auth_manager.is_authorized_dag(
         method=method, access_entity=DagAccessEntity.RUN, details=details, user=user
@@ -573,13 +580,14 @@ def _authorize_backfill_in_path(method: ResourceMethod, dag_id: str | None, user
 
 def requires_access_backfill(
     method: ResourceMethod,
-) -> Callable[[Request, BaseUser, Session], Coroutine[Any, Any, None]]:
-    """Wrap ``requires_access_dag`` and extract the dag_id from the backfill_id."""
+) -> Callable[[Request, BaseUser], Coroutine[Any, Any, None]]:
+    """Authorize against the backfill's Dag, or the Dag the request names when there is no backfill_id."""
 
+    # Lookups use their own short session: a request-scoped one would hold its connection, idle,
+    # until the sync handler returns.
     async def inner(
         request: Request,
         user: GetUserDep,
-        session: SessionDep,
     ) -> None:
         backfill_id_raw = request.path_params.get("backfill_id")
         try:
@@ -596,30 +604,45 @@ def requires_access_backfill(
         if backfill_id is not None:
             # The path names the backfill, so its row is the only authorization subject: what the
             # caller supplies alongside must not decide a decision the path already scoped.
-            dag_id = session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
-            _authorize_backfill_in_path(method, dag_id, user)
+            async with create_session_async() as session:
+                dag_id = await session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
+                team_name = await DagModel.get_team_name_async(dag_id, session=session) if dag_id else None
+            _authorize_backfill_in_path(method, dag_id, team_name, user)
             return
 
         # Left: the routes naming their Dag in the body (create, dry run) or in the query string
-        # (list, read by ``requires_access_dag``), and ids the handler's own parser will reject.
+        # (list), and ids the handler's own parser will reject.
         dag_id = None
-        # An unreadable body names no Dag, the same state as no body, so it falls through to the
-        # authorization below. Broad because ``json.loads`` also raises UnicodeDecodeError, bare
-        # ValueError and RecursionError, none of them JSONDecodeError.
-        with suppress(Exception):
-            body = await request.json()
-            if isinstance(body, dict):
-                dag_id = body.get("dag_id")
+        # Only the POST routes take a body. A GET handler reads its Dag from the query string, so a
+        # body sent along must not decide the authorization.
+        if method == "POST":
+            # An unreadable body names no Dag, the same state as no body, so it falls through to
+            # the authorization below. Broad because ``json.loads`` also raises UnicodeDecodeError,
+            # bare ValueError and RecursionError, none of them JSONDecodeError.
+            with suppress(Exception):
+                body = await request.json()
+                if isinstance(body, dict):
+                    dag_id = body.get("dag_id")
         if dag_id is not None and not isinstance(dag_id, str):
             # Fail closed: reject non-string dag_id before authz decision.
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="'dag_id' must be a string",
             )
+        if dag_id is None:
+            dag_id = _get_dag_id_from_request(request)
 
-        requires_access_dag(method, DagAccessEntity.RUN, dag_id)(
-            request,
-            user,
+        team_name = None
+        if dag_id:
+            async with create_session_async() as session:
+                team_name = await DagModel.get_team_name_async(dag_id, session=session)
+        _requires_access(
+            is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
+                method=method,
+                access_entity=DagAccessEntity.RUN,
+                details=DagDetails(id=dag_id, team_name=team_name),
+                user=user,
+            )
         )
 
     return inner
@@ -706,7 +729,7 @@ def requires_access_pool(method: ResourceMethod) -> Callable[[Request, BaseUser]
         user: GetUserDep,
     ) -> None:
         pool_name = request.path_params.get("pool_name")
-        for team_name in await _collect_teams_to_check(method, request, pool_name, Pool.get_team_name):
+        for team_name in await _collect_teams_to_check(method, request, "pool_name"):
 
             def _callback(tn: str | None = team_name) -> bool:
                 return get_auth_manager().is_authorized_pool(
@@ -812,9 +835,7 @@ def requires_access_connection(
         user: GetUserDep,
     ) -> None:
         connection_id = request.path_params.get("connection_id")
-        for team_name in await _collect_teams_to_check(
-            method, request, connection_id, Connection.get_team_name
-        ):
+        for team_name in await _collect_teams_to_check(method, request, "connection_id"):
 
             def _callback(tn: str | None = team_name) -> bool:
                 return get_auth_manager().is_authorized_connection(
@@ -967,7 +988,7 @@ def requires_access_variable(
         user: GetUserDep,
     ) -> None:
         variable_key: str | None = request.path_params.get("variable_key")
-        for team_name in await _collect_teams_to_check(method, request, variable_key, Variable.get_team_name):
+        for team_name in await _collect_teams_to_check(method, request, "variable_key"):
 
             def _callback(tn: str | None = team_name) -> bool:
                 return get_auth_manager().is_authorized_variable(
@@ -1412,49 +1433,65 @@ def requires_authenticated() -> Callable:
     return inner
 
 
+TeamScopedResourceParam = Literal["pool_name", "variable_key", "connection_id"]
+
+# Request parameter identifying a team-scoped resource, and the columns to read its team from.
+TEAM_SCOPED_RESOURCES = {
+    "pool_name": (Pool.team_name, Pool.pool),
+    "variable_key": (Variable.team_name, Variable.key),
+    "connection_id": (Connection.team_name, Connection.conn_id),
+}
+
+
 async def _collect_teams_to_check(
     method: ResourceMethod,
     request: Request,
-    resource_id: str | None,
-    get_existing_team: Callable[[str], str | None],
+    resource_param: TeamScopedResourceParam,
 ) -> set[str | None]:
     """Collect validated team names from existing resource (DB) and/or request body."""
     if not conf.getboolean("core", "multi_team"):
         return {None}
     teams: set[str | None] = set()
-    if method != "POST":
-        teams.add(get_existing_team(resource_id) if resource_id else None)
-    if method in ("POST", "PUT"):
-        body: Any = None
-        # ``POST /connections/defaults`` declares no body model, so FastAPI parses nothing for it
-        # and the read below is its only parse: a bodyless request there names no team and must
-        # still be served. Every other route arriving here declares a body, which FastAPI has
-        # already parsed and cached by the time this dependency runs.
-        if await request.body():
-            try:
-                body = await request.json()
-            except Exception as e:
-                # Broad because ``json.loads`` also raises UnicodeDecodeError, a bare ValueError
-                # (a number over ``int_max_str_digits``) and RecursionError, none of them
-                # JSONDecodeError. Fail closed: a body that cannot be read may carry a
-                # ``team_name``, so reject it rather than treat it as naming no team.
+    async with create_session_async() as session:
+        if method != "POST":
+            resource_id = request.path_params.get(resource_param)
+            team_column, resource_column = TEAM_SCOPED_RESOURCES[resource_param]
+            teams.add(
+                await session.scalar(select(team_column).where(resource_column == resource_id))
+                if resource_id
+                else None
+            )
+        if method in ("POST", "PUT"):
+            body: Any = None
+            # ``POST /connections/defaults`` declares no body model, so FastAPI parses nothing for it
+            # and the read below is its only parse: a bodyless request there names no team and must
+            # still be served. Every other route arriving here declares a body, which FastAPI has
+            # already parsed and cached by the time this dependency runs.
+            if await request.body():
+                try:
+                    body = await request.json()
+                except Exception as e:
+                    # Broad because ``json.loads`` also raises UnicodeDecodeError, a bare ValueError
+                    # (a number over ``int_max_str_digits``) and RecursionError, none of them
+                    # JSONDecodeError. Fail closed: a body that cannot be read may carry a
+                    # ``team_name``, so reject it rather than treat it as naming no team.
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Request body is not valid JSON",
+                    ) from e
+            raw = body.get("team_name") if isinstance(body, dict) else None
+            if raw is not None and not isinstance(raw, str):
+                # Fail closed: reject non-string team_name before authz / DB lookup.
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Request body is not valid JSON",
-                ) from e
-        raw = body.get("team_name") if isinstance(body, dict) else None
-        if raw is not None and not isinstance(raw, str):
-            # Fail closed: reject non-string team_name before authz / DB lookup.
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="'team_name' must be a string",
-            )
-        if raw and not Team.get_name_if_exists(raw):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Team {raw!r} does not exist",
-            )
-        teams.add(raw)
+                    detail="'team_name' must be a string",
+                )
+            if raw and not await session.scalar(select(exists().where(Team.name == raw))):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Team {raw!r} does not exist",
+                )
+            teams.add(raw)
     return teams
 
 
@@ -1490,9 +1527,17 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
     # this leads to an inconsistency where python returns a target url with /// as a valid url
     # The same thing also happens with \ where under WHATWG \ are translated to /, including
     # after a scheme, so "https:\\host" is an authority for a browser but a path for urllib.
+    # Callers redirect to the URL as given, which is sent with "\\" quoted and which a browser does
+    # not unquote: in "https://host%5C@other" the authority is "other", so it is checked too.
+    given_url = target_url.strip()
     target_url = unquote(target_url).strip().replace("\\", "/")
-    if target_url.startswith("//"):
-        return False
+    for url in (given_url, target_url):
+        # A browser skips every slash after "http:" or "https:", so "http:///other" names "other",
+        # while urllib reads no authority and urljoin resolves it onto the base.
+        parsed_url = urlparse(url)
+        if url.startswith("//") or (parsed_url.scheme and not parsed_url.netloc):
+            return False
+    given_netloc = urlparse(given_url).netloc
     for base_url, parsed_base in parsed_bases:
         parsed_target = urlparse(urljoin(base_url, target_url))  # Resolves relative URLs
 
@@ -1508,7 +1553,11 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
             if norm_target != norm_base and not norm_target.startswith(norm_base_with_slash):
                 continue
 
-        if parsed_target.scheme in {"http", "https"} and parsed_target.netloc == parsed_base.netloc:
+        if (
+            parsed_target.scheme in {"http", "https"}
+            and parsed_target.netloc == parsed_base.netloc
+            and given_netloc in ("", parsed_base.netloc)
+        ):
             return True
     return False
 
