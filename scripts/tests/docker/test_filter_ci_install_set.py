@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -224,4 +225,27 @@ def test_main_writes_kept_packages_and_editables(workspace: Path, tmp_path: Path
         workspace.resolve(),
         (workspace / "airflow-core").resolve(),
         (workspace / "providers" / "kept").resolve(),
+    }
+
+
+def test_main_preserves_build_settings_for_the_hash_checked_install(workspace: Path, tmp_path: Path):
+    manifest = workspace / "pyproject.toml"
+    with manifest.open("a", encoding="utf-8") as f:
+        f.write(
+            '\n[tool.uv]\nexclude-newer = "2 days"\n'
+            'constraint-dependencies = ["example>=1"]\n'
+            'no-build-isolation-package = ["sphinx-redoc"]\n'
+            '[tool.uv.exclude-newer-package]\nbackend = "1 day"\nshared = false\n'
+            '[tool.uv.pip]\nexclude-newer = "4 days"\n'
+            '[tool.uv.pip.exclude-newer-package]\nbackend = "3 days"\npip = false\n'
+        )
+    config = tmp_path / "uv.toml"
+
+    assert filter_ci_install_set.main(["--root", str(workspace), "--uv-pip-config", str(config)]) == 0
+    assert tomllib.loads(config.read_text(encoding="utf-8")) == {
+        "pip": {
+            "exclude-newer": "4 days",
+            "exclude-newer-package": {"backend": "3 days", "shared": False, "pip": False},
+            "no-build-isolation-package": ["sphinx-redoc"],
+        }
     }

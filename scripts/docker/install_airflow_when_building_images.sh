@@ -71,7 +71,8 @@ function prepare_filtered_install_set() {
     local -a kept_packages=()
     local -a package_args=()
     python3 "$( dirname "${BASH_SOURCE[0]}" )/filter_ci_install_set.py" --root "${PWD}" \
-        --packages "${work_dir}/packages.txt" --editables "${work_dir}/editables.txt"
+        --packages "${work_dir}/packages.txt" --editables "${work_dir}/editables.txt" \
+        --uv-pip-config "${work_dir}/uv.toml"
     mapfile -t kept_packages < "${work_dir}/packages.txt"
     for kept_package in "${kept_packages[@]}"; do
         package_args+=(--package "${kept_package}")
@@ -90,13 +91,6 @@ function install_workspace_without_excluded_providers() (
     local work_dir
     local python_bin
     local lock_status=0
-    # uv sync --frozen checks every download against the lock's sha256; uv pip install checks only the
-    # hashes the export carries, and only under --require-hashes.
-    # --no-config rides with --require-hashes: the install runs from the workspace root, and uv would
-    # otherwise apply the root's constraint-dependencies, which --require-hashes rejects for not being
-    # pinned with "==". It drops the rest of [tool.uv] too; of that, exclude-newer cannot matter for an
-    # exact set installed with --no-deps, and no-build-isolation-package is passed back explicitly.
-    local -a hash_args=(--require-hashes --no-config --no-build-isolation-package sphinx-redoc)
     local -a member_dirs=()
     local -a editable_args=()
     local member_dir
@@ -143,8 +137,10 @@ function install_workspace_without_excluded_providers() (
     prepare_filtered_install_set
     # --exact removes what an earlier cached layer installed and the set no longer contains; plain
     # `uv pip install` would leave an excluded provider's dependencies behind in an incremental build.
+    # The dedicated uv.toml keeps the cooldown for isolated source builds and the build isolation
+    # exceptions. Workspace constraints can contain unpinned requirements that --require-hashes rejects.
     uv pip install --python "${python_bin}" --exact --no-deps --no-python-downloads --no-managed-python \
-        "${hash_args[@]}" --no-binary lxml --no-binary xmlsec \
+        --require-hashes --config-file "${work_dir}/uv.toml" --no-binary lxml --no-binary xmlsec \
         --requirement "${work_dir}/requirements.txt"
     mapfile -t member_dirs < "${work_dir}/editables.txt"
     for member_dir in "${member_dirs[@]}"; do

@@ -41,6 +41,11 @@ PROVIDERS_DEPENDENCIES = {
             id="patch-exclusion",
         ),
         pytest.param(
+            "3.10.1rc1",
+            ["langchain>=1.0.0", "mysql-dep>=2.0", "legacy-dep"],
+            id="prerelease-matches-patch-exclusion",
+        ),
+        pytest.param(
             "3.10.2",
             ["langchain>=1.0.0", "example-dep>=1.0", "mysql-dep>=2.0", "legacy-dep"],
             id="adjacent-patch-kept",

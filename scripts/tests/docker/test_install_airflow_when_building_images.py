@@ -298,8 +298,9 @@ def test_filtered_install_exports_only_the_kept_members(
 
     pins_install, editable_install = commands[2], commands[3]
     assert pins_install[-2:] == ["--requirement", export[export.index("--output-file") + 1]]
-    assert "--no-config" in pins_install
-    assert pins_install[pins_install.index("--no-build-isolation-package") + 1] == "sphinx-redoc"
+    assert (
+        pins_install[pins_install.index("--config-file") + 1] == helper[helper.index("--uv-pip-config") + 1]
+    )
     assert editable_install[-4:] == [
         "--editable",
         str(tmp_path / "kept"),

@@ -1676,7 +1676,8 @@ function prepare_filtered_install_set() {
     local -a kept_packages=()
     local -a package_args=()
     python3 "$( dirname "${BASH_SOURCE[0]}" )/filter_ci_install_set.py" --root "${PWD}" \
-        --packages "${work_dir}/packages.txt" --editables "${work_dir}/editables.txt"
+        --packages "${work_dir}/packages.txt" --editables "${work_dir}/editables.txt" \
+        --uv-pip-config "${work_dir}/uv.toml"
     mapfile -t kept_packages < "${work_dir}/packages.txt"
     for kept_package in "${kept_packages[@]}"; do
         package_args+=(--package "${kept_package}")
@@ -1691,13 +1692,6 @@ function install_workspace_without_excluded_providers() (
     local work_dir
     local python_bin
     local lock_status=0
-    # uv sync --frozen checks every download against the lock's sha256; uv pip install checks only the
-    # hashes the export carries, and only under --require-hashes.
-    # --no-config rides with --require-hashes: the install runs from the workspace root, and uv would
-    # otherwise apply the root's constraint-dependencies, which --require-hashes rejects for not being
-    # pinned with "==". It drops the rest of [tool.uv] too; of that, exclude-newer cannot matter for an
-    # exact set installed with --no-deps, and no-build-isolation-package is passed back explicitly.
-    local -a hash_args=(--require-hashes --no-config --no-build-isolation-package sphinx-redoc)
     local -a member_dirs=()
     local -a editable_args=()
     local member_dir
@@ -1744,8 +1738,10 @@ function install_workspace_without_excluded_providers() (
     prepare_filtered_install_set
     # --exact removes what an earlier cached layer installed and the set no longer contains; plain
     # `uv pip install` would leave an excluded provider's dependencies behind in an incremental build.
+    # The dedicated uv.toml keeps the cooldown for isolated source builds and the build isolation
+    # exceptions. Workspace constraints can contain unpinned requirements that --require-hashes rejects.
     uv pip install --python "${python_bin}" --exact --no-deps --no-python-downloads --no-managed-python \
-        "${hash_args[@]}" --no-binary lxml --no-binary xmlsec \
+        --require-hashes --config-file "${work_dir}/uv.toml" --no-binary lxml --no-binary xmlsec \
         --requirement "${work_dir}/requirements.txt"
     mapfile -t member_dirs < "${work_dir}/editables.txt"
     for member_dir in "${member_dirs[@]}"; do
@@ -1966,6 +1962,7 @@ evaluated, so a core distribution can never drop out of the install set by accid
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tomllib
@@ -1997,6 +1994,25 @@ def load_manifest(directory: Path) -> dict:
         return tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"Cannot parse {path}: {error}") from None
+
+
+def write_uv_pip_config(root: Path, path: Path) -> None:
+    """Keep the workspace's build settings for the hash-checked pip install."""
+    uv_settings = load_manifest(root).get("tool", {}).get("uv", {})
+    pip_settings = uv_settings.get("pip", {})
+    lines = ["[pip]"]
+    for key in ("exclude-newer", "no-build-isolation-package"):
+        value = pip_settings.get(key, uv_settings.get(key))
+        if value is not None:
+            lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
+    overrides = uv_settings.get("exclude-newer-package", {}) | pip_settings.get("exclude-newer-package", {})
+    if overrides:
+        lines.append("[pip.exclude-newer-package]")
+        lines.extend(
+            f"{json.dumps(name)} = {json.dumps(cutoff, ensure_ascii=False)}"
+            for name, cutoff in overrides.items()
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def parse_release(text: str) -> tuple[int, ...]:
@@ -2062,6 +2078,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--packages", type=Path, help="Where to write the kept distribution names")
     parser.add_argument("--editables", type=Path, help="Where to write the kept member directories")
     parser.add_argument(
+        "--uv-pip-config", type=Path, help="Where to write the filtered pip install's uv.toml"
+    )
+    parser.add_argument(
         "--probe",
         action="store_true",
         help=f"Exit {EXIT_HAS_EXCLUDED_MEMBERS} when some member is excluded, "
@@ -2085,6 +2104,8 @@ def main(argv: list[str] | None = None) -> int:
             "".join(f"{path}\n" for path in sorted(str(path) for path in kept.values())),
             encoding="utf-8",
         )
+    if args.uv_pip_config:
+        write_uv_pip_config(root, args.uv_pip_config)
     return 0
 
 

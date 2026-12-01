@@ -28,6 +28,7 @@ evaluated, so a core distribution can never drop out of the install set by accid
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tomllib
@@ -62,6 +63,25 @@ def load_manifest(directory: Path) -> dict:
         return tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"Cannot parse {path}: {error}") from None
+
+
+def write_uv_pip_config(root: Path, path: Path) -> None:
+    """Keep the workspace's build settings for the hash-checked pip install."""
+    uv_settings = load_manifest(root).get("tool", {}).get("uv", {})
+    pip_settings = uv_settings.get("pip", {})
+    lines = ["[pip]"]
+    for key in ("exclude-newer", "no-build-isolation-package"):
+        value = pip_settings.get(key, uv_settings.get(key))
+        if value is not None:
+            lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
+    overrides = uv_settings.get("exclude-newer-package", {}) | pip_settings.get("exclude-newer-package", {})
+    if overrides:
+        lines.append("[pip.exclude-newer-package]")
+        lines.extend(
+            f"{json.dumps(name)} = {json.dumps(cutoff, ensure_ascii=False)}"
+            for name, cutoff in overrides.items()
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def parse_release(text: str) -> tuple[int, ...]:
@@ -127,6 +147,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--packages", type=Path, help="Where to write the kept distribution names")
     parser.add_argument("--editables", type=Path, help="Where to write the kept member directories")
     parser.add_argument(
+        "--uv-pip-config", type=Path, help="Where to write the filtered pip install's uv.toml"
+    )
+    parser.add_argument(
         "--probe",
         action="store_true",
         help=f"Exit {EXIT_HAS_EXCLUDED_MEMBERS} when some member is excluded, "
@@ -150,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
             "".join(f"{path}\n" for path in sorted(str(path) for path in kept.values())),
             encoding="utf-8",
         )
+    if args.uv_pip_config:
+        write_uv_pip_config(root, args.uv_pip_config)
     return 0
 
 

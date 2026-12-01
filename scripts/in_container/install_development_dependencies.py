@@ -35,11 +35,12 @@ from typing import Any
 
 from in_container_utils import AIRFLOW_ROOT_PATH, click, console, run_command
 from packaging.requirements import Requirement
+from packaging.version import Version
 
 
 def is_python_version_excluded(excluded_python_versions: list[str], python_version: str) -> bool:
     """Match ``X.Y`` entries against the minor and ``X.Y.Z`` entries against the exact patch release."""
-    current = python_version.split(".")
+    current = Version(python_version).base_version.split(".")
     return any(current[: len(parts)] == parts for parts in (v.split(".") for v in excluded_python_versions))
 
 
