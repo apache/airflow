@@ -6703,6 +6703,20 @@ class TestTriggerFailureBackoff:
             retry_in=5.0,
         )
 
+    def test_task_trigger_failure_does_not_log_a_backoff(self, supervisored, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        mocker.patch.object(
+            TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
+        )
+        log = mocker.MagicMock()
+        supervisored.trigger_kinds[1] = "task"
+
+        with conf_vars(self.BACKOFF):
+            self._fail(supervisored, 1, log=log)
+            supervisored.handle_failed_triggers()
+
+        log.info.assert_not_called()
+
     def test_triggers_that_fail_together_back_off_together(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         build = mocker.patch.object(

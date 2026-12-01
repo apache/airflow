@@ -890,12 +890,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 for trigger_id, _ in msg.failures:
                     consecutive = self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
-                    log.info(
-                        "Trigger failed, re-creating it once its backoff has passed",
-                        trigger_id=trigger_id,
-                        consecutive_failures=consecutive,
-                        retry_in=self.failure_tracker.retry_in(trigger_id, now),
-                    )
+                    if self.trigger_kinds.get(trigger_id) != TriggerKind.TASK.value:
+                        log.info(
+                            "Trigger failed, re-creating it once its backoff has passed",
+                            trigger_id=trigger_id,
+                            consecutive_failures=consecutive,
+                            retry_in=self.failure_tracker.retry_in(trigger_id, now),
+                        )
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
