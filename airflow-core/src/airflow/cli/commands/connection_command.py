@@ -263,7 +263,7 @@ def connections_export(args):
     if args.format or args.file_format:
         provided_file_format = f".{(args.format or args.file_format).lower()}"
 
-    with open(args.file, "w", encoding="UTF-8") as f:
+    with (args.file if hasattr(args.file, "write") else open(args.file, "w", encoding="UTF-8")) as f:
         if is_stdout(f):
             filetype = provided_file_format or default_format
         elif provided_file_format:
