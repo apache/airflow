@@ -24,10 +24,18 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { DagRunType } from "../generated/supervisor.js";
 import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
+
+/** How a Dag run was created, as `DagRun.runType` names it. */
+export type DagRunType =
+  | "backfill"
+  | "scheduled"
+  | "manual"
+  | "operator_triggered"
+  | "asset_triggered"
+  | "asset_materialization";
 
 /** The Dag run that the current task instance belongs to. */
 export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
@@ -61,8 +69,6 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly tryNumber: number;
   /** -1 for non-mapped tasks, 0..N-1 for mapped instances. */
   readonly mapIndex: number;
-  /** `conf` of the Dag run, or `{}` when the run has none. */
-  readonly conf: TConf;
   /** The Dag run that this task instance belongs to. */
   readonly dagRun: DagRun<TConf>;
   /**
@@ -130,16 +136,16 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
  * }
  * ```
  *
- * The generic `TConf` lets callers narrow `conf` when the shape is known:
+ * The generic `TConf` lets callers narrow `dagRun.conf` when the shape is known:
  *
  * ```ts
- * const { conf } = getContext<{ date: string }>();
+ * const { conf } = getContext<{ date: string }>().dagRun;
  * // conf is { date: string }
  * ```
  *
  * @throws when called outside a task handler.
  */
-export function getContext<TConf = TaskContext["conf"]>(): TaskContext<TConf> {
+export function getContext<TConf = DagRun["conf"]>(): TaskContext<TConf> {
   return getTaskScope("getContext").ctx as TaskContext<TConf>;
 }
 
