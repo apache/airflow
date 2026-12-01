@@ -730,7 +730,7 @@ Monitoring pending partitioned Dag runs
 
 When required asset inputs are incomplete, Airflow tracks a pending partitioned Dag
 run before creating the Dag run itself. To warn when this wait exceeds your expectations,
-set :ref:`[scheduler] pending_partitioned_dag_run_timeout <config:scheduler__pending_partitioned_dag_run_timeout>`.
+set ``pending_partitioned_dag_run_timeout`` in the ``[scheduler]`` section.
 The value is a JSON object mapping exact consumer Dag IDs to positive, finite numbers
 of seconds. Keys identify the consuming Dags, not asset names or URIs. The default,
 ``{}``, disables monitoring. For example, in ``airflow.cfg``:
