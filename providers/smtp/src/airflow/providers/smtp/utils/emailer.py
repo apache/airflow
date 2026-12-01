@@ -36,6 +36,8 @@ from airflow.providers.common.compat.sdk import AirflowException, BaseHook, conf
 
 log = logging.getLogger(__name__)
 
+_LEGACY_DEFAULT_EMAIL_BACKEND = "airflow.utils.email.send_email_smtp"
+
 
 def send_email(
     to: list[str] | Iterable[str],
@@ -70,7 +72,11 @@ def send_email(
         No validations are run on these values, and they should be able to be encoded.
     :param kwargs: Additional keyword arguments to pass to the backend.
     """
-    backend = conf.getimport("email", "EMAIL_BACKEND")
+    backend_path = conf.get("email", "EMAIL_BACKEND", fallback=None)
+    if backend_path == _LEGACY_DEFAULT_EMAIL_BACKEND:
+        backend = send_email_smtp
+    else:
+        backend = conf.getimport("email", "EMAIL_BACKEND")
     backend_conn_id = conn_id or conf.get("email", "EMAIL_CONN_ID")
     from_email = conf.get("email", "from_email", fallback=None)
 

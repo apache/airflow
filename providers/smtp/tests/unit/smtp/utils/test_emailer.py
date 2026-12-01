@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import warnings
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -85,6 +86,38 @@ class TestEmailer:
         res = emailer.send_email("to", "subject", "content")
         mock_send_email.assert_called_once_with("to", "subject", "content")
         assert mock_send_email.return_value == res
+
+    @mock.patch("airflow.providers.smtp.utils.emailer.send_email_smtp")
+    def test_default_legacy_backend_avoids_deprecated_import(self, mock_send_email_smtp):
+        with (
+            warnings.catch_warnings(record=True) as caught,
+            mock.patch.object(emailer.conf, "getimport", wraps=emailer.conf.getimport) as mock_getimport,
+            conf_vars(
+                {
+                    ("email", "email_backend"): "airflow.utils.email.send_email_smtp",
+                    ("email", "email_conn_id"): "smtp_default",
+                }
+            ),
+        ):
+            warnings.simplefilter("always")
+            emailer.send_email("to", "subject", "content")
+
+        mock_getimport.assert_not_called()
+        assert not [w for w in caught if "airflow.utils.email" in str(w.message)]
+        mock_send_email_smtp.assert_called_once_with(
+            "to",
+            "subject",
+            "content",
+            files=None,
+            dryrun=False,
+            cc=None,
+            bcc=None,
+            mime_charset="utf-8",
+            mime_subtype="mixed",
+            conn_id="smtp_default",
+            from_email=None,
+            custom_headers=None,
+        )
 
     @mock.patch("airflow.providers.smtp.utils.emailer.send_email_smtp")
     def test_custom_backend(self, mock_send_email):
