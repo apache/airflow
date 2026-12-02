@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import gc
@@ -26,7 +27,6 @@ import math
 import os
 import selectors
 import signal
-import sys
 import threading
 import time
 from collections import Counter, deque
@@ -293,8 +293,9 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner.stop = True
         else:
             if self.trigger_runner:
-                self.trigger_runner.kill(signal.SIGKILL)
-            sys.exit(os.EX_SOFTWARE)
+                with contextlib.suppress(Exception):
+                    self.trigger_runner.send_signal(signal.SIGKILL)
+            os._exit(os.EX_SOFTWARE)
 
     def _execute(self) -> int | None:
         # Mark as server context for secrets backend detection when handling GetConnection

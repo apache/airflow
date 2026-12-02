@@ -8055,3 +8055,18 @@ def test_manager_exit_gracefully_does_not_log_in_signal_handler():
     mock_terminate.assert_called_once()
     mock_end.assert_called_once()
     mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)
+
+    # Second signal: SIGKILLs child processors directly and hard-exits via os._exit(os.EX_SOFTWARE).
+    dummy_proc = mock.MagicMock(pid=424242)
+    manager._processors[mock.MagicMock()] = dummy_proc
+    with (
+        mock.patch("os.kill") as mock_os_kill,
+        mock.patch("os._exit", side_effect=SystemExit(os.EX_SOFTWARE)) as mock_os_exit,
+        write_logger._lock,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        manager._exit_gracefully(signal.SIGTERM, None)
+
+    assert exc_info.value.code == os.EX_SOFTWARE
+    mock_os_kill.assert_called_once_with(424242, signal.SIGKILL)
+    mock_os_exit.assert_called_once_with(os.EX_SOFTWARE)

@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import gc
 import logging
@@ -26,7 +27,6 @@ import os
 import random
 import selectors
 import signal
-import sys
 import time
 from collections import Counter, OrderedDict, defaultdict, deque
 from contextlib import AbstractContextManager, nullcontext
@@ -435,7 +435,10 @@ class DagFileProcessorManager(LoggingMixin):
         if self._exit_signal is None:
             self._exit_signal = signum
         else:
-            sys.exit(os.EX_SOFTWARE)
+            for processor in list(self._processors.values()):
+                with contextlib.suppress(OSError):
+                    os.kill(processor.pid, signal.SIGKILL)
+            os._exit(os.EX_SOFTWARE)
 
     def _shutdown_on_signal(self) -> None:
         """Log and clean up DAG file processors after receiving an exit signal."""

@@ -1306,6 +1306,13 @@ class WatchedSubprocess:
         else:
             self._process.send_signal(sig)
 
+    def send_signal(self, sig: signal.Signals) -> None:
+        """Deliver ``sig`` without draining sockets or logging; safe to call from a signal handler."""
+        if self._exit_code is not None:
+            return
+        with suppress(self._process.ProcessNotFound):
+            self._signal_subprocess(sig)
+
     def cleanup_sockets_after_kill(self) -> None:
         """Drain log-bearing sockets, then close every remaining socket after a forced kill."""
         for sock, socket_type in list(self._open_sockets.items()):

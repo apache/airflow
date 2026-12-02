@@ -939,7 +939,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if self._exit_signal is None:
             self._exit_signal = signum
         else:
-            sys.exit(os.EX_SOFTWARE)
+            os._exit(os.EX_SOFTWARE)
 
     def _log_and_cleanup_exit_signal(self) -> None:
         """Perform non-reentrant cleanup and logging once outside the signal frame."""

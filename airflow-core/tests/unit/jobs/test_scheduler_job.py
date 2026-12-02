@@ -19783,3 +19783,14 @@ class TestSchedulerObservabilityMetrics:
 
         mock_schedule.assert_not_called()
         mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)
+
+        # Second signal: hard-exits immediately via os._exit(os.EX_SOFTWARE) without acquiring WriteLogger._lock.
+        with (
+            mock.patch("os._exit", side_effect=SystemExit(os.EX_SOFTWARE)) as mock_os_exit,
+            write_logger._lock,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            self.job_runner._exit_gracefully(signal.SIGTERM, None)
+
+        assert exc_info.value.code == os.EX_SOFTWARE
+        mock_os_exit.assert_called_once_with(os.EX_SOFTWARE)

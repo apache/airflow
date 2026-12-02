@@ -6644,12 +6644,34 @@ class TestEncryptPlaintextTriggerKwargs:
         assert refreshed.encrypted_kwargs == original_encrypted
 
 
-def test_triggerer_exit_gracefully_does_not_log_in_signal_handler():
-    """Signal handler must not log while structlog's WriteLogger lock may be held."""
+def test_triggerer_exit_gracefully_does_not_log_in_signal_handler(monkeypatch):
+    """Signal handler must not log or drain sockets while structlog's WriteLogger lock may be held."""
+    from airflow.jobs.triggerer_job_runner import TriggerRunnerSupervisor
+
+    class _DummyProcess:
+        ProcessNotFound = ProcessLookupError
+
+        def __init__(self, pid: int):
+            self.pid = pid
+            self.sent_signals: list[signal.Signals] = []
+
+        def send_signal(self, sig: signal.Signals) -> None:
+            self.sent_signals.append(sig)
+
+    dummy_proc = _DummyProcess(pid=999999)
+    subprocess_wrapper = TriggerRunnerSupervisor(
+        id="test-trigger-runner",
+        pid=dummy_proc.pid,
+        stdin=MagicMock(),
+        process=dummy_proc,  # type: ignore[arg-type]
+        process_log=MagicMock(),
+        capacity=10,
+        new_process_group=False,
+    )
+    subprocess_wrapper.stop = False
 
     runner = TriggererJobRunner(job=Job())
-    runner.trigger_runner = MagicMock()
-    runner.trigger_runner.stop = False
+    runner.trigger_runner = subprocess_wrapper
     write_logger = structlog.WriteLogger(file=MagicMock())
     runner._log = structlog.wrap_logger(write_logger)
 
@@ -6658,11 +6680,13 @@ def test_triggerer_exit_gracefully_does_not_log_in_signal_handler():
         runner._exit_gracefully(signal.SIGTERM, None)
 
     assert runner._exit_signal == signal.SIGTERM
-    assert runner.trigger_runner.stop is True
+    assert subprocess_wrapper.stop is True
 
-    # Second signal: force-kills and exits without acquiring WriteLogger._lock.
+    # Second signal: exercises real WatchedSubprocess.send_signal(SIGKILL) and hard-exits via os._exit.
+    monkeypatch.setattr(os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+
     with write_logger._lock, pytest.raises(SystemExit) as exc_info:
         runner._exit_gracefully(signal.SIGTERM, None)
 
     assert exc_info.value.code == os.EX_SOFTWARE
-    runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
+    assert dummy_proc.sent_signals == [signal.SIGKILL]
