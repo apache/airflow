@@ -355,7 +355,7 @@ class Trigger(Base):
 
         Triggers have a one-to-many relationship to task instances, so we need to clean those up first.
         Afterward we can drop unreferenced triggers; later triggerer loops drain any remaining batches.
-        Triggers that recorded failures are kept in ``finished`` status (never run again) for
+        Triggers that are still failing are kept in ``finished`` status (never run again) for
         ``[triggerer] failed_trigger_retention`` seconds before they are deleted; the API keeps listing them.
 
         Database errors are not retried; to retry, run the call again in a new transaction.
@@ -394,27 +394,29 @@ class Trigger(Base):
         batch_size: int | None = None,
     ) -> None:
         """
-        Keep failed unreferenced triggers for the retention window, delete the rest.
+        Keep failing unreferenced triggers for the retention window, delete the rest.
 
-        A trigger that recorded failures is finished on becoming unreferenced: it is released from
+        A trigger that is still failing is finished on becoming unreferenced: it is released from
         its triggerer and never run again, and deleted once it has been finished for
-        ``[triggerer] failed_trigger_retention`` seconds. Triggers that never failed are deleted
-        right away, so the table does not grow with every deferred task.
+        ``[triggerer] failed_trigger_retention`` seconds. Triggers that are not failing are deleted
+        right away, so the table does not grow with every deferred task; one that failed and then
+        recovered is not failing.
         """
         now = timezone.utcnow()
         retention = cls._failed_trigger_retention()
-        # A failed trigger's owner has let go by the time it is unreferenced, so keep the reference it
+        # A failing trigger's owner has let go by the time it is unreferenced, so keep the reference it
         # recorded. Watcher triggers record their asset when it is added; old rows may only carry this
-        # marker, which still tells the API what kind of trigger it was.
-        unfinished_failed = and_(cls.last_failed_at.is_not(None), cls.finished_at.is_(None))
+        # marker, which still tells the API what kind of trigger it was. Recovery clears the count but
+        # leaves ``last_failed_at``, so only the count says whether it was failing when released.
+        unfinished_failing = and_(cls.consecutive_failures > 0, cls.finished_at.is_(None))
         if batch_size is not None:
-            finish_ids = select(cls.id).where(*unreferenced, unfinished_failed).order_by(cls.id)
+            finish_ids = select(cls.id).where(*unreferenced, unfinished_failing).order_by(cls.id)
             finish_ids = with_row_locks(
                 finish_ids.limit(batch_size), session, of=cls, skip_locked=True, key_share=False
             )
             finished = list(session.scalars(finish_ids))
         else:
-            finished = list(session.scalars(select(cls.id).where(*unreferenced, unfinished_failed)))
+            finished = list(session.scalars(select(cls.id).where(*unreferenced, unfinished_failing)))
         if finished:
             session.execute(
                 update(cls)
@@ -430,7 +432,8 @@ class Trigger(Base):
             )
         cutoff = now - datetime.timedelta(seconds=retention)
         deletable = or_(
-            cls.last_failed_at.is_(None),
+            cls.consecutive_failures.is_(None),
+            cls.consecutive_failures <= 0,
             and_(cls.finished_at.is_not(None), cls.finished_at <= cutoff),
         )
         if batch_size is None:
