@@ -1276,6 +1276,7 @@ class _ColumnReadFinder:
             if (
                 name in reported
                 and written is not None
+                and not written.qualified
                 and not written.in_projection
                 and scope is not None
                 and isinstance(scope.expression, exp.Select)
