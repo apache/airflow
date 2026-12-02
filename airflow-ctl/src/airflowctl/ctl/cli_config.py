@@ -621,7 +621,7 @@ class CommandFactory:
         self.file_path = inspect.getfile(BaseOperations) if file_path is None else file_path
         # Excluded Lists are in Class Level for further usage and avoid searching them
         # Exclude parameters that are not needed for CLI from datamodels
-        self.excluded_parameters = ["schema_"]
+        self.excluded_parameters: list[str] = []
         self.auth_environment_command_list = [
             "list",
             "get",
@@ -858,7 +858,9 @@ class CommandFactory:
         for field, field_type in parameter_type_map.model_fields.items():
             if field in self.excluded_parameters:
                 continue
-            self.datamodels_extended_map[parameter_type].append(field)
+            # Use the API name, so ``schema_`` becomes ``--schema`` and is sent as ``schema``.
+            name = field_type.alias or field
+            self.datamodels_extended_map[parameter_type].append(name)
             if type(field_type.annotation) is type:
                 annotation = field_type.annotation
             else:
@@ -869,10 +871,10 @@ class CommandFactory:
 
             commands.append(
                 self._create_arg(
-                    arg_flags=(f"--{self._sanitize_arg_parameter_key(field)}",),
+                    arg_flags=(f"--{self._sanitize_arg_parameter_key(name)}",),
                     arg_type=self._python_type_from_string(annotation),
                     arg_action=argparse.BooleanOptionalAction if annotation is bool else None,  # type: ignore
-                    arg_help=f"{field} for {parameter_key} operation",
+                    arg_help=f"{name} for {parameter_key} operation",
                     arg_default=(
                         self._get_bool_arg_default(field_type.default) if annotation is bool else None
                     ),
