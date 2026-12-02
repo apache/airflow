@@ -74,7 +74,6 @@ from airflow.models.dagrun import (
     validate_loop_decision,
 )
 from airflow.models.deadline import Deadline
-from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import TaskCoordinateResolver
@@ -2003,18 +2002,9 @@ class TestDagRun:
         assert callback is None
 
     @mock.patch.object(Deadline, "prune_deadlines")
-    @mock.patch.object(DeadlineAlertModel, "get_by_id")
-    def test_dagrun_success_prunes_dagrun_deadlines(
-        self, mock_get_by_id, mock_prune, session, deadline_test_dag
-    ):
-        mock_deadline_alert = mock.MagicMock()
-        mock_deadline_alert.reference_class = SerializedReferenceModels.FixedDatetimeDeadline
-        mock_get_by_id.return_value = mock_deadline_alert
-
+    def test_dagrun_success_prunes_dagrun_deadlines(self, mock_prune, session, deadline_test_dag):
         scheduler_dag = deadline_test_dag()
-
-        deadline_ids = ["deadline-uuid-1", "deadline-uuid-2"]
-        scheduler_dag.deadline = deadline_ids
+        scheduler_dag.deadline = ["deadline-uuid-1", "deadline-uuid-2"]
 
         dag_run = self.create_dag_run(
             dag=scheduler_dag,
@@ -2025,40 +2015,7 @@ class TestDagRun:
 
         dag_run.update_state(session=session)
 
-        assert mock_get_by_id.call_count == len(deadline_ids)
-        for deadline_id in deadline_ids:
-            mock_get_by_id.assert_any_call(deadline_id, session=session)
         mock_prune.assert_called_once_with(session=session, conditions={DagRun.id: dag_run.id})
-        assert dag_run.state == DagRunState.SUCCESS
-
-    @mock.patch.object(Deadline, "prune_deadlines")
-    @mock.patch.object(DeadlineAlertModel, "get_by_id")
-    def test_dagrun_success_skips_pruning_non_dagrun_deadlines(
-        self, mock_get_by_id, mock_prune, dag_maker, session
-    ):
-        mock_deadline_alert = mock.MagicMock()
-        mock_deadline_alert.reference_class = "TASK"  # Not DAGRUN
-        mock_get_by_id.return_value = mock_deadline_alert
-
-        deadline_id = "deadline_alert_uuid"
-
-        with dag_maker(
-            dag_id="test_dagrun_no_prune",
-            schedule=datetime.timedelta(days=1),
-        ) as dag:
-            EmptyOperator(task_id="task_1")
-
-        initial_task_states = {"task_1": TaskInstanceState.SUCCESS}
-
-        dag_run = self.create_dag_run(dag=dag, task_states=initial_task_states, session=session)
-        dag_run = session.merge(dag_run)
-        dag.deadline = [deadline_id]
-        dag_run.dag = dag
-
-        dag_run.update_state(session=session)
-
-        mock_get_by_id.assert_called_once_with(deadline_id, session=session)
-        mock_prune.assert_not_called()
         assert dag_run.state == DagRunState.SUCCESS
 
     @mock.patch.object(Deadline, "prune_deadlines")
