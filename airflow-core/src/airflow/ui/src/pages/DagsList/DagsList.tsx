@@ -37,7 +37,6 @@ import {
   pausedStateFromSearchParams,
   pausedStateToQuery,
 } from "src/components/FilterBar/filters/pausedStateParams";
-import { MatchAnywhereHint } from "src/components/MatchAnywhereHint";
 import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsContext";
 import { SearchBar } from "src/components/SearchBar";
 
@@ -407,13 +406,9 @@ export const DagsList = () => {
                   initialState={tableURLState}
                   isLoading={isLoading}
                   modelName="common:dag"
-                  noRowsMessage={
-                    <MatchAnywhereHint advancedSearch={advancedSearch} search={dagDisplayNamePattern}>
-                      {translate("noItemsFound", { modelName: translate("dag", { count: 0 }) })}
-                    </MatchAnywhereHint>
-                  }
                   onDisplayToggleChange={handleDisplayToggleChange}
                   onStateChange={setTableURLState}
+                  prefixSearch={dagDisplayNamePattern !== "" && !advancedSearch.enabled}
                   presentationActions={
                     display === "card" ? (
                       <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />

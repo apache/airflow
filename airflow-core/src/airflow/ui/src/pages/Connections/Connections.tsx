@@ -40,7 +40,6 @@ import {
 } from "src/components/DataTable/useRowSelection";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
-import { MatchAnywhereHint } from "src/components/MatchAnywhereHint";
 import { SearchBar } from "src/components/SearchBar";
 import { TeamName } from "src/components/TeamName";
 
@@ -217,12 +216,9 @@ export const Connections = () => {
         initialState={tableURLState}
         isLoading={isLoading}
         modelName="admin:connections.connection"
-        noRowsMessage={
-          <MatchAnywhereHint advancedSearch={advancedSearch} search={connectionIdPattern ?? ""}>
-            <NothingFoundInfo />
-          </MatchAnywhereHint>
-        }
+        noRowsMessage={<NothingFoundInfo />}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(connectionIdPattern) && !advancedSearch.enabled}
         primaryActions={<AddConnectionButton />}
         total={data?.total_entries ?? 0}
       />

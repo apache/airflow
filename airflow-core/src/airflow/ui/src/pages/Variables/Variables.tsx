@@ -41,7 +41,6 @@ import {
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { ExpandCollapseButtons } from "src/components/ExpandCollapseButtons";
-import { MatchAnywhereHint } from "src/components/MatchAnywhereHint";
 import { SearchBar } from "src/components/SearchBar";
 import { TeamName } from "src/components/TeamName";
 
@@ -226,12 +225,9 @@ export const Variables = () => {
         initialState={tableURLState}
         isLoading={isLoading}
         modelName="admin:variables.variable"
-        noRowsMessage={
-          <MatchAnywhereHint advancedSearch={advancedSearch} search={variableKeyPattern ?? ""}>
-            {translate("variables.noRowsMessage")}
-          </MatchAnywhereHint>
-        }
+        noRowsMessage={translate("variables.noRowsMessage")}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(variableKeyPattern) && !advancedSearch.enabled}
         presentationActions={
           variables.length > 0 ? (
             <ExpandCollapseButtons

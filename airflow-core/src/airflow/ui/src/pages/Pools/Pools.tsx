@@ -32,7 +32,6 @@ import { DataTable } from "src/components/DataTable";
 import type { CardDef } from "src/components/DataTable/types";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
-import { MatchAnywhereHint } from "src/components/MatchAnywhereHint";
 import { SearchBar } from "src/components/SearchBar";
 
 import type { SearchParamsKeysType } from "src/constants/searchParams";
@@ -121,12 +120,9 @@ export const Pools = () => {
         initialState={tableURLState}
         isLoading={isLoading}
         modelName="admin:pools.pool"
-        noRowsMessage={
-          <MatchAnywhereHint advancedSearch={advancedSearch} search={poolNamePattern ?? ""}>
-            {translate("pools.noPoolsFound")}
-          </MatchAnywhereHint>
-        }
+        noRowsMessage={translate("pools.noPoolsFound")}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(poolNamePattern) && !advancedSearch.enabled}
         presentationActions={
           <Select.Root
             borderWidth={0}

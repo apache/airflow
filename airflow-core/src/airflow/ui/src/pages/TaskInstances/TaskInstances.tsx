@@ -54,7 +54,7 @@ import {
   usePersistentSearchParamKeys,
 } from "src/constants/persistentSearchParams";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useConfig } from "src/queries/useConfig";
 import { useLoopGroupIds } from "src/queries/useIsLoopGroup";
@@ -524,6 +524,10 @@ export const TaskInstances = () => {
           modelName="common:taskInstance"
           nextCursor={nextCursor}
           onStateChange={setTableURLState}
+          prefixSearch={
+            [dagIdPatternArg, runIdPatternArg, taskDisplayNameArg, operatorNameArg].some(isPrefixSearch) ||
+            [poolNameArg, queueNameArg, renderedMapIndexArg].some(isPrefixSearch)
+          }
           previousCursor={previousCursor}
           total={data?.total_entries ?? 0}
           totalEntriesLimit={data?.total_entries_limit ?? undefined}
