@@ -311,9 +311,6 @@
                 "$ref": "#/$defs/ExpandRef"
               },
               {
-                "$ref": "#/$defs/ExpandPlaceholder"
-              },
-              {
                 "$ref": "#/$defs/Literal"
               }
             ]

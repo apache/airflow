@@ -829,17 +829,33 @@ Value = Annotated[
 """A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
 
 
-def _argument_discriminator(v: Any) -> str:
-    """Route an argument's whole value; it may also be a mapping marker."""
-    key = _get_marker_key(v)
-    if key == EXPAND_KEY or isinstance(v, ExpandRef):
+def _operator_argument_discriminator(v: Any) -> str:
+    """Route an operator argument's whole value; it may also be ``$expand``."""
+    if _get_marker_key(v) == EXPAND_KEY or isinstance(v, ExpandRef):
         return "expand"
-    if key == KEYWORD_KEY or isinstance(v, ExpandPlaceholder):
-        return "keyword"
     return _value_discriminator(v)
 
 
-ArgumentValue = Annotated[
+def _handler_argument_discriminator(v: Any) -> str:
+    """Route a handler argument's whole value; it may also be ``$expand`` or ``{$: expand}``."""
+    if _get_marker_key(v) == KEYWORD_KEY or isinstance(v, ExpandPlaceholder):
+        return "keyword"
+    return _operator_argument_discriminator(v)
+
+
+OperatorArgumentValue = Annotated[
+    Annotated[XComRef, Tag("xcom")]
+    | Annotated[TemplateRef, Tag("template")]
+    | Annotated[FileRef, Tag("file")]
+    | Annotated[ConstRef, Tag("const")]
+    | Annotated[ExpandRef, Tag("expand")]
+    | Annotated[Literal, Tag("literal")]
+    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    Discriminator(_operator_argument_discriminator),
+]
+"""An argument's whole value in ``with:``."""
+
+HandlerArgumentValue = Annotated[
     Annotated[XComRef, Tag("xcom")]
     | Annotated[TemplateRef, Tag("template")]
     | Annotated[FileRef, Tag("file")]
@@ -848,9 +864,9 @@ ArgumentValue = Annotated[
     | Annotated[ExpandPlaceholder, Tag("keyword")]
     | Annotated[Literal, Tag("literal")]
     | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
-    Discriminator(_argument_discriminator),
+    Discriminator(_handler_argument_discriminator),
 ]
-"""An argument's whole value in ``with:`` or ``run:``."""
+"""An argument's whole value in ``run:``."""
 
 TemplateRef.model_rebuild()
 FileRef.model_rebuild()
@@ -897,9 +913,11 @@ class Task(BaseModel):
     id_: str = Field(alias="id", min_length=1, title="Task ID")
     needs: list[str] = Field(default_factory=list)
     extends: list[str] = Field(default_factory=list, title="Template names")
-    with_: dict[str, ArgumentValue] = Field(default_factory=dict, alias="with", title="Operator arguments")
+    with_: dict[str, OperatorArgumentValue] = Field(
+        default_factory=dict, alias="with", title="Operator arguments"
+    )
     uses: str | None = Field(default=None, min_length=1, title="Operator class")
-    run: dict[str, ArgumentValue] | None = Field(default=None, title="Task handler arguments")
+    run: dict[str, HandlerArgumentValue] | None = Field(default=None, title="Task handler arguments")
     expand_kwargs: KwargsSource | None = Field(
         default=None,
         serialization_alias=EXPAND_KEY,
@@ -932,9 +950,6 @@ class Task(BaseModel):
 
     @model_validator(mode="after")
     def _check_mapping(self):
-        placeholders = [k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder)]
-        if placeholders:
-            raise ValueError(f"{{$: expand}} is only valid in a 'run:' task, not on {placeholders}")
         args = self.run if self.run is not None else self.with_
         if self.run is not None:
             placeholders = [k for k, v in self.run.items() if isinstance(v, ExpandPlaceholder)]
@@ -987,19 +1002,25 @@ class Task(BaseModel):
         }
 
         properties = schema["properties"]
-        arguments_schema = {
-            **properties["with"],
-            "properties": {EXPAND_KEY: properties.pop(EXPAND_KEY)["anyOf"][0]},  # Drop the null branch.
-            "propertyNames": {"anyOf": [{"const": EXPAND_KEY}, {"not": {"pattern": r"^\$"}}]},
+        # The $expand key sits beside the arguments of both with: and run:.
+        expand_kwargs = {EXPAND_KEY: properties.pop(EXPAND_KEY)["anyOf"][0]}  # Drop the null branch.
+        argument_names = {"anyOf": [{"const": EXPAND_KEY}, {"not": {"pattern": r"^\$"}}]}
+        properties["with"] = {
+            "additionalProperties": properties["with"]["additionalProperties"],
+            "properties": expand_kwargs,
+            "propertyNames": argument_names,
+            "title": properties["with"]["title"],
+            "type": "object",
         }
-        properties["with"] = {"title": properties["with"]["title"], **arguments_schema}
         properties["uses"] = {
             "title": properties["uses"]["title"],
             "type": ["string", "null"],
             "minLength": 1,
         }
         properties["run"] = {
-            **arguments_schema,
+            "additionalProperties": properties["run"]["anyOf"][0]["additionalProperties"],
+            "properties": expand_kwargs,
+            "propertyNames": argument_names,
             "title": properties["run"]["title"],
             "type": ["object", "null"],
         }
