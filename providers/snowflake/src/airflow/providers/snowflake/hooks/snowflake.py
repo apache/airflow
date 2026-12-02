@@ -77,6 +77,15 @@ def _try_to_boolean(value: Any):
     return value
 
 
+def _try_to_int(value: Any, field_name: str) -> int:
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            raise ValueError(f"`{field_name}` must be a whole number of seconds, got {value!r}.") from None
+    return value
+
+
 def _is_connector_5_or_later() -> bool:
     """
     Return True when the installed ``snowflake-connector-python`` is 5.0 or later.
@@ -591,6 +600,18 @@ class SnowflakeHook(DbApiHook):
         if logout_auto_detection is not None:
             conn_config[LOGOUT_AUTO_DETECTION_PARAM] = _try_to_boolean(logout_auto_detection)
 
+        login_timeout = extra_dict.get("login_timeout")
+        if login_timeout is not None:
+            conn_config["login_timeout"] = _try_to_int(login_timeout, "login_timeout")
+
+        network_timeout = extra_dict.get("network_timeout")
+        if network_timeout is not None:
+            conn_config["network_timeout"] = _try_to_int(network_timeout, "network_timeout")
+
+        socket_timeout = extra_dict.get("socket_timeout")
+        if socket_timeout is not None:
+            conn_config["socket_timeout"] = _try_to_int(socket_timeout, "socket_timeout")
+
     def _add_workload_identity_config(
         self,
         conn_config: dict[str, Any],
@@ -855,6 +876,9 @@ class SnowflakeHook(DbApiHook):
                     "json_result_force_utf8_decoding",
                     "ocsp_fail_open",
                     LOGOUT_AUTO_DETECTION_PARAM,
+                    "login_timeout",
+                    "network_timeout",
+                    "socket_timeout",
                     "proxy_host",
                     "proxy_port",
                     "proxy_user",
@@ -916,6 +940,15 @@ class SnowflakeHook(DbApiHook):
         if "ocsp_fail_open" in conn_params:
             engine_kwargs.setdefault("connect_args", {})
             engine_kwargs["connect_args"]["ocsp_fail_open"] = conn_params["ocsp_fail_open"]
+        if "login_timeout" in conn_params:
+            engine_kwargs.setdefault("connect_args", {})
+            engine_kwargs["connect_args"]["login_timeout"] = conn_params["login_timeout"]
+        if "network_timeout" in conn_params:
+            engine_kwargs.setdefault("connect_args", {})
+            engine_kwargs["connect_args"]["network_timeout"] = conn_params["network_timeout"]
+        if "socket_timeout" in conn_params:
+            engine_kwargs.setdefault("connect_args", {})
+            engine_kwargs["connect_args"]["socket_timeout"] = conn_params["socket_timeout"]
         if _is_connector_5_or_later():
             engine_kwargs.setdefault("connect_args", {})
             engine_kwargs["connect_args"].setdefault(
