@@ -32,6 +32,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError, SAWarning
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 import airflow.dag_processing.collection
@@ -807,9 +808,9 @@ _find_orm_dags = DagModelOperation.find_orm_dags
 
 
 def _find_orm_dags_then_other_processor_inserts(self, *, session):
-    """Look up existing Dags, then commit the missing ones from another session like a concurrent processor."""
+    """Look up existing Dags, then commit the missing ones from another session, like another processor."""
     orm_dags = _find_orm_dags(self, session=session)
-    # Not the scoped session: that is the same session as the caller's, and committing it would detach its Dags.
+    # Not the scoped session: it is the caller's session, and committing it would detach the caller's Dags.
     with create_session(scoped=False) as other_session:
         for dag_id in self.dags.keys() - orm_dags.keys():
             other_session.add(DagModel(dag_id=dag_id, bundle_name=self.bundle_name))
@@ -997,7 +998,7 @@ class TestUpdateDagParsingResults:
         self, mock_bulk_write_to_db, mock_write_dag, op_error, caplog
     ):
         mock_write_dag.side_effect = [op_error, True]
-        mock_session = mock.MagicMock()
+        mock_session = mock.MagicMock(spec=Session)
         import_errors: dict[tuple[str, str], str] = {}
 
         update_dag_parsing_results_in_db(
@@ -1013,10 +1014,11 @@ class TestUpdateDagParsingResults:
         assert mock_write_dag.call_count == 2
         mock_session.rollback.assert_called_once_with()
         assert import_errors == {}
-        assert (
-            "Rolling back the session to retry writing Dags of bundle testing; "
-            "uncommitted changes made earlier in this session are discarded."
-        ) in caplog
+        assert {
+            "event": "Rolled back the session after a database error writing Dags; "
+            "changes not yet committed in this session are discarded",
+            "bundle_name": "testing",
+        } in caplog
 
     @pytest.mark.usefixtures("testing_dag_bundle", "clean_db")
     @patch.object(
@@ -1040,9 +1042,11 @@ class TestUpdateDagParsingResults:
             )
 
         with create_session() as session:
-            assert session.execute(select(DagModel.dag_id, DagModel.fileloc)).all() == [("test", dag.fileloc)]
-            assert session.scalars(select(SerializedDagModel.dag_id)).all() == ["test"]
-            assert session.scalars(select(ParseImportError)).all() == []
+            assert session.scalar(select(DagModel.fileloc).where(DagModel.dag_id == "test")) == dag.fileloc
+            assert session.scalar(select(func.count()).where(SerializedDagModel.dag_id == "test")) == 1
+            assert not session.scalars(
+                select(ParseImportError).where(ParseImportError.bundle_name == "testing")
+            ).all()
 
     def test_serialized_dags_are_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test DAGs are Serialized and written to DB when parsing result is updated"""

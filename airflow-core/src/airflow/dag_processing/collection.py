@@ -858,15 +858,17 @@ def update_dag_parsing_results_in_db(
                             atomic=atomic,
                         )
                     )
-            except (DBAPIError, StaleDataError):
+            except (DBAPIError, StaleDataError) as error:
                 # Mirrors the run_with_db_retries retry predicate: after a failed flush the session
                 # rejects every statement until it is rolled back, so a retry without it cannot succeed.
                 if not atomic:
+                    # The database message only: the full error, with the statement and its parameters,
+                    # is in the retry's debug log, and is raised after the last attempt.
                     log.warning(
-                        "Rolling back the session to retry writing Dags of bundle %s; "
-                        "uncommitted changes made earlier in this session are discarded.",
-                        bundle_name,
-                        exc_info=True,
+                        "Rolled back the session after a database error writing Dags; "
+                        "changes not yet committed in this session are discarded",
+                        bundle_name=bundle_name,
+                        error=str(getattr(error, "orig", error)),
                     )
                     session.rollback()
                 raise
