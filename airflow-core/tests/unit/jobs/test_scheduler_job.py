@@ -17061,6 +17061,9 @@ def test_partition_wait_warning_after_dependency_edit_clears_when_real_run_is_cr
     ):
         EmptyOperator(task_id="consumer")
     session.commit()
+    # The new B reference is bulk-inserted, so B's AssetModel may still be cached here with the
+    # scheduled_dags it loaded before the edit. In production a new session handles the event.
+    session.expire_all()
 
     apdr = _produce_and_register_asset_event(
         dag_id="dependency-edit-producer-a",
