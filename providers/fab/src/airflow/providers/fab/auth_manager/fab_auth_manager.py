@@ -30,7 +30,7 @@ from weakref import WeakValueDictionary
 from cachetools import TTLCache
 from fastapi import FastAPI
 from fastapi.middleware.wsgi import WSGIMiddleware
-from flask import current_app, g
+from flask import current_app, g, has_app_context
 from flask_appbuilder.const import AUTH_DB, AUTH_LDAP
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -65,6 +65,7 @@ from airflow.providers.common.compat.security.access_view import (
 )
 from airflow.providers.fab.auth_manager.models import Role, User
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
+from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
 from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_PLUS
 from airflow.providers.fab.www.app import create_app
 from airflow.providers.fab.www.security import permissions
@@ -438,26 +439,24 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Return the role granted to anonymous users, or ``None`` if public access is disabled.
 
-        Reads ``[fab] auth_role_public`` from the Airflow config first so this works
-        during FastAPI startup, before any Flask application context exists. Falls back
-        to ``AUTH_ROLE_PUBLIC`` on the Flask app config when an app context is available,
-        which covers the legacy ``AUTH_ROLE_PUBLIC`` entry in ``webserver_config.py``.
+        Reads ``[fab] auth_role_public`` from the Airflow config first, then falls back to
+        ``AUTH_ROLE_PUBLIC`` on the Flask app config, which covers the legacy entry in
+        ``webserver_config.py``.
         """
         role_public = conf.get("fab", "auth_role_public", fallback="") or None
         if role_public:
             return role_public
         if self.appbuilder is None:
             return None
-        try:
-            return self.appbuilder.app.config.get("AUTH_ROLE_PUBLIC", None)
-        except RuntimeError:
-            # ``appbuilder.app`` is a werkzeug ``LocalProxy``; accessing it outside a
-            # Flask application context raises ``RuntimeError``. This happens during
-            # FastAPI startup when ``get_fastapi_middlewares`` is invoked.
-            return None
+        # The API server runs FastAPI requests and startup without a Flask app context, where
+        # ``current_app`` raises, so read the Flask app it built in ``get_fastapi_app``.
+        if has_app_context():
+            return current_app.config.get("AUTH_ROLE_PUBLIC")
+        if self.flask_app is not None:
+            return self.flask_app.config.get("AUTH_ROLE_PUBLIC")
+        return None
 
-    @provide_session
-    def build_public_user(self, *, session: Session = NEW_SESSION) -> AnonymousUser | None:
+    async def build_public_user(self) -> AnonymousUser | None:
         """
         Build an :class:`AnonymousUser` pre-populated with the configured public role.
 
@@ -474,11 +473,18 @@ class FabAuthManager(BaseAuthManager[User]):
             return None
 
         user = AnonymousUser()
-        role = session.scalar(select(Role).where(Role.name == public_role_name))
-        if role is not None:
-            # ``AnonymousUser.roles``/``perms`` normally resolve lazily through Flask's
-            # ``current_app``. Writing ``_roles``/``_perms`` directly freezes a snapshot for
-            # the lifetime of a single FastAPI authorization check.
+        async with create_session_async() as session:
+            role = await session.scalar(select(Role).where(Role.name == public_role_name))
+        # ``AnonymousUser.roles``/``perms`` normally resolve lazily through Flask's
+        # ``current_app``. Writing ``_roles``/``_perms`` directly freezes a snapshot for
+        # the lifetime of a single FastAPI authorization check.
+        if role is None:
+            log.debug(
+                "The public role %r does not exist, so anonymous users get no permissions", public_role_name
+            )
+            user._roles = set()
+            user._perms = set()
+        else:
             user._roles = {role}
             user._perms = {(perm.action.name, perm.resource.name) for perm in role.permissions}
         return user
@@ -504,12 +510,11 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         username = body.get("username")
         password = body.get("password")
-        # Treat a password made only of NUL bytes as empty, as Flask-AppBuilder's login API does.
         if (
             not isinstance(username, str)
             or not isinstance(password, str)
             or not username
-            or not password.strip("\x00")
+            or is_empty_password(password)
         ):
             raise ValueError("Username and password must be provided")
 
@@ -669,6 +674,13 @@ class FabAuthManager(BaseAuthManager[User]):
                 method="MENU",
                 resource_type=_MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE.get(menu_item, menu_item.value),
                 user=user,
+            )
+            # The Required Actions page lists task instances, so it needs Task Instance read too.
+            and (
+                menu_item != getattr(MenuItem, "REQUIRED_ACTIONS", None)
+                or self.is_authorized_dag(
+                    method="GET", access_entity=DagAccessEntity.TASK_INSTANCE, user=user
+                )
             )
         ]
 

@@ -106,7 +106,7 @@ from airflow.timetables.simple import (
     OnceTimetable,
 )
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.session import create_session
+from airflow.utils.session import create_session, create_session_async
 from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, State, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -1158,6 +1158,36 @@ class TestDag:
         # Wrong (logical_date) ordering: last 2 are Run1(+10d, FAILED) and Run3(+6d, FAILED) → paused.
         session.expire_all()
         assert not session.get(DagModel, dag.dag_id).is_paused
+
+    @mock.patch("airflow.models.dagrun.stats.incr")
+    @pytest.mark.db_test
+    def test_auto_pause_emits_metric(self, mock_stats_incr, testing_dag_bundle):
+        """Verify stats.incr("dag.auto_paused") is emitted when the scheduler auto-pauses a DAG."""
+        dag_id = "dag_auto_pause_metric"
+        dag = DAG(dag_id, schedule=None, is_paused_upon_creation=False, max_consecutive_failed_dag_runs=1)
+        op1 = BashOperator(task_id="task", bash_command="exit 1;")
+        dag.add_task(op1)
+        session = settings.Session()
+        session.add(DagModel(dag_id=dag.dag_id, bundle_name="testing", is_stale=False))
+        session.flush()
+
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        self._add_dag_run(
+            scheduler_dag,
+            op1,
+            session,
+            run_id="run_fail",
+            logical_date=TEST_DATE,
+            run_after=TEST_DATE,
+            ti_state=TaskInstanceState.FAILED,
+            run_state=State.FAILED,
+        )
+
+        assert session.get(DagModel, dag.dag_id).is_paused
+        mock_stats_incr.assert_any_call(
+            "dag.auto_paused",
+            tags={"dag_id": dag_id},
+        )
 
     def test_dag_is_deactivated_upon_dagfile_deletion(self, dag_maker):
         dag_id = "old_existing_dag"
@@ -3619,6 +3649,37 @@ class TestDagModel:
         # After clearing the cache the fresh (now team-less) value is returned.
         clear_team_name_cache()
         assert DagModel.get_team_name(dag_id, session=session) is None
+
+    @pytest.mark.asyncio
+    async def test_get_team_name_async_shares_the_cache_of_get_team_name(self, testing_team):
+        session = settings.Session()
+        team_bundle = DagBundleModel(name="async-team-bundle")
+        team_bundle.teams.append(testing_team)
+        no_team_bundle = DagBundleModel(name="async-no-team-bundle")
+        session.add_all([team_bundle, no_team_bundle])
+        session.flush()
+        dag_id = "test_get_team_name_async"
+        orm_dag = DagModel(dag_id=dag_id, bundle_name="async-team-bundle", is_stale=False)
+        session.add(orm_dag)
+        # The async lookup reads on its own connection, so it only sees committed rows.
+        session.commit()
+
+        clear_team_name_cache()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) == "testing"
+
+        # The sync lookup is served from the entry the async one cached.
+        orm_dag.bundle_name = "async-no-team-bundle"
+        session.commit()
+        assert DagModel.get_team_name(dag_id, session=session) == "testing"
+
+        # A cached None is served too, rather than taken for a miss.
+        clear_team_name_cache()
+        assert DagModel.get_team_name(dag_id, session=session) is None
+        orm_dag.bundle_name = "async-team-bundle"
+        session.commit()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) is None
 
     def test_get_dag_id_to_team_name_mapping(self, testing_team):
         session = settings.Session()
