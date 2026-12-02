@@ -21,13 +21,15 @@ import inspect
 import json
 from base64 import b64encode
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from json import JSONDecodeError
 from os.path import dirname
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from httpx import AsyncClient, Response
+from httpx import AsyncClient, Headers, Response
 from httpx._utils import URLPattern
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
@@ -44,6 +46,8 @@ from airflow.providers.microsoft.azure.hooks.msgraph import (
     DefaultResponseHandler,
     KiotaRequestAdapterHook,
     MSGraphMailHook,
+    ThrottledRequestError,
+    _parse_retry_after,
     execute_callable,
     send_email,
 )
@@ -1200,8 +1204,32 @@ class TestResponseHandler:
     def test_handle_response_async_when_internal_server_error(self):
         response = mock_json_response(500, {})
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(AirflowException) as exc_info:
             asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert not isinstance(exc_info.value, ThrottledRequestError)
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_handle_response_async_when_throttled(self, status_code):
+        body = {"error": {"code": "TooManyRequests"}}
+        response = mock_json_response(status_code, body)
+        response.headers = Headers({"Retry-After": "120"})
+
+        with pytest.raises(ThrottledRequestError) as exc_info:
+            asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert isinstance(exc_info.value, AirflowException)
+        assert exc_info.value.args == (body,)
+        assert exc_info.value.status_code == status_code
+        assert exc_info.value.retry_after == 120
+
+    def test_handle_response_async_when_throttled_without_retry_after(self):
+        response = mock_json_response(429, {})
+
+        with pytest.raises(ThrottledRequestError) as exc_info:
+            asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert exc_info.value.retry_after is None
 
     # TODO: Elad: review this after merging the bump 2.10 PR
     # We should not have specific provider test block the release
@@ -1222,6 +1250,35 @@ class TestResponseHandler:
             raise AirflowProviderDeprecationWarning(
                 f"Check TODO's to remove obsolete code in get_proxies method:\n\r\n\r\t\t\t{method_source}"
             )
+
+
+class TestParseRetryAfter:
+    @pytest.mark.parametrize(
+        ("retry_after", "expected"),
+        [
+            pytest.param("120", 120, id="seconds"),
+            pytest.param("1.5", 1.5, id="fractional seconds"),
+            pytest.param("-5", 0, id="negative seconds"),
+            pytest.param(None, None, id="absent"),
+            pytest.param("", None, id="empty"),
+            pytest.param("soon", None, id="unreadable"),
+        ],
+    )
+    def test_parse_retry_after(self, retry_after, expected):
+        assert _parse_retry_after(retry_after) == expected
+
+    def test_parse_retry_after_when_http_date(self):
+        moment = datetime.now(UTC) + timedelta(minutes=5)
+
+        actual = _parse_retry_after(format_datetime(moment, usegmt=True))
+
+        assert actual is not None
+        assert 290 <= actual <= 300
+
+    def test_parse_retry_after_when_http_date_has_passed(self):
+        moment = datetime.now(UTC) - timedelta(minutes=5)
+
+        assert _parse_retry_after(format_datetime(moment, usegmt=True)) == 0
 
 
 class TestMSGraphMailHook:
