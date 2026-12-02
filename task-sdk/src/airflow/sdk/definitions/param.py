@@ -322,7 +322,8 @@ class DagParam(ResolveMixin):
     method decorated by ``@dag``.
 
     It can be used to parameterize a Dag. You can overwrite its value by setting
-    it on conf when you trigger your DagRun.
+    it on conf when you trigger your DagRun, unless
+    ``[core] dag_run_conf_overrides_params`` is ``False``.
 
     This can also be used in templates by accessing ``{{ context.params }}``.
 
@@ -347,14 +348,11 @@ class DagParam(ResolveMixin):
         return ()
 
     def resolve(self, context: Context) -> Any:
-        """Pull DagParam value from DagRun context. This method is run during ``op.execute()``."""
-        with contextlib.suppress(KeyError):
-            if context["dag_run"].conf:
-                return context["dag_run"].conf[self._name]
-        if self._default is not NOTSET:
-            return self._default
+        """Pull DagParam value from the task's params. This method is run during ``op.execute()``."""
         with contextlib.suppress(KeyError):
             return context["params"][self._name]
+        if self._default is not NOTSET:
+            return self._default
         raise RuntimeError(f"No value could be resolved for parameter {self._name}")
 
     def serialize(self) -> dict:
