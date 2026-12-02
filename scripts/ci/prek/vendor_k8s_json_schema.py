@@ -36,6 +36,28 @@ K8S_DEFINITIONS = (
     "/master/v1.31.0-standalone-strict/_definitions.json"
 )
 VALUES_SCHEMA_FILE = AIRFLOW_ROOT_PATH / "chart/values.schema.json"
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"properties", "patternProperties", "definitions", "$defs", "dependentSchemas"}
+)
+_SCHEMA_VALUE_KEYWORDS = frozenset(
+    {
+        "items",
+        "additionalItems",
+        "additionalProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contains",
+        "propertyNames",
+        "not",
+        "if",
+        "then",
+        "else",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "prefixItems",
+    }
+)
 
 
 def find_refs(props: dict) -> Iterator[str]:
@@ -57,44 +79,24 @@ def get_remote_schema(url: str) -> dict:
     return req.json()
 
 
+def find_subschemas(node: dict) -> Iterator[dict]:
+    for keyword, children in node.items():
+        if keyword in _SCHEMA_MAP_KEYWORDS and isinstance(children, dict):
+            yield from (child for child in children.values() if isinstance(child, dict))
+        elif keyword in _SCHEMA_VALUE_KEYWORDS:
+            if isinstance(children, dict):
+                yield children
+            elif isinstance(children, list):
+                yield from (child for child in children if isinstance(child, dict))
+
+
 def migrate_refs(node: dict) -> None:
     ref = node.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/definitions/"):
         node["$ref"] = "#/$defs/" + ref.removeprefix("#/definitions/")
 
-    for keyword in ("properties", "patternProperties", "definitions", "$defs", "dependentSchemas"):
-        children = node.get(keyword)
-
-        if isinstance(children, dict):
-            for child in children.values():
-                if isinstance(child, dict):
-                    migrate_refs(child)
-
-    for keyword in (
-        "items",
-        "additionalItems",
-        "additionalProperties",
-        "unevaluatedItems",
-        "unevaluatedProperties",
-        "contains",
-        "propertyNames",
-        "not",
-        "if",
-        "then",
-        "else",
-        "allOf",
-        "anyOf",
-        "oneOf",
-        "prefixItems",
-    ):
-        children = node.get(keyword)
-
-        if isinstance(children, dict):
-            migrate_refs(children)
-        elif isinstance(children, list):
-            for child in children:
-                if isinstance(child, dict):
-                    migrate_refs(child)
+    for child in find_subschemas(node):
+        migrate_refs(child)
 
 
 def main() -> None:

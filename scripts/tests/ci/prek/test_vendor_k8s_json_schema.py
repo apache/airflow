@@ -30,7 +30,10 @@ def test_migrate_refs_preserves_instance_data():
             "default": {"$ref": "#/definitions/shared"},
             "examples": {"items": {"$ref": "#/definitions/shared"}},
         },
+        "patternProperties": {"^item": {"$ref": "#/definitions/shared"}},
+        "items": {"$ref": "#/definitions/shared"},
         "allOf": [{"$ref": "#/definitions/shared"}],
+        "prefixItems": [{"$ref": "#/definitions/shared"}],
         "default": {"$ref": "#/definitions/instance"},
         "examples": [{"$ref": "#/definitions/instance"}],
     }
@@ -42,7 +45,10 @@ def test_migrate_refs_preserves_instance_data():
             "default": {"$ref": "#/$defs/shared"},
             "examples": {"items": {"$ref": "#/$defs/shared"}},
         },
+        "patternProperties": {"^item": {"$ref": "#/$defs/shared"}},
+        "items": {"$ref": "#/$defs/shared"},
         "allOf": [{"$ref": "#/$defs/shared"}],
+        "prefixItems": [{"$ref": "#/$defs/shared"}],
         "default": {"$ref": "#/definitions/instance"},
         "examples": [{"$ref": "#/definitions/instance"}],
     }
