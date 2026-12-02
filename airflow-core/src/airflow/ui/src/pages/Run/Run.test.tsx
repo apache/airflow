@@ -140,10 +140,13 @@ describe("Run header", () => {
   // The route element stays mounted when only :runId changes, so a failure held for one run must
   // not be shown against the next while that one loads.
   it("drops the previous run's failure when moving to another run", () => {
+    // React Query keeps one error object until the next fetch; a fresh one per render never settles.
+    const runOneError = new Error("run_1 not found");
+
     vi.mocked(useDagRunServiceGetDagRun).mockImplementation(
       ({ dagRunId }) =>
         (dagRunId === "run_1"
-          ? { data: undefined, error: new Error("run_1 not found"), isLoading: false }
+          ? { data: undefined, error: runOneError, isLoading: false }
           : { data: undefined, error: null, isLoading: true }) as unknown as ReturnType<
           typeof useDagRunServiceGetDagRun
         >,

@@ -38,7 +38,7 @@ import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searc
 import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { useConfig } from "src/queries/useConfig";
-import { shouldListReportError, useDocumentTitle } from "src/utils";
+import { useDocumentTitle } from "src/utils";
 
 import { EventsFilters } from "./EventsFilters";
 
@@ -282,7 +282,7 @@ export const Events = () => {
 
   return (
     <>
-      {shouldListReportError(error, dagId !== undefined) ? <ErrorAlert error={error} /> : undefined}
+      <ErrorAlert error={error} />
       <DataTable
         columns={columns}
         data={eventLogs}

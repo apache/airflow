@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useRef } from "react";
+import { useState } from "react";
 
 /**
  * The latest failure, held onto while another attempt is in flight.
@@ -34,17 +34,13 @@ import { useRef } from "react";
  * without it the failure of one run or task would be shown against the next while that one loads.
  */
 export const useStickyError = (error: unknown, hasData: boolean, subject: string): unknown => {
-  const held = useRef<{ error: unknown; subject: string }>({ error: undefined, subject });
+  const [held, setHeld] = useState<{ error: unknown; subject: string }>({ error: undefined, subject });
+  const previous = held.subject === subject ? held.error : undefined;
+  const next = hasData ? undefined : Boolean(error) ? error : previous;
 
-  if (held.current.subject !== subject) {
-    held.current = { error: undefined, subject };
+  if (held.subject !== subject || held.error !== next) {
+    setHeld({ error: next, subject });
   }
 
-  if (hasData) {
-    held.current.error = undefined;
-  } else if (Boolean(error)) {
-    held.current.error = error;
-  }
-
-  return Boolean(error) ? error : held.current.error;
+  return Boolean(error) ? error : next;
 };
