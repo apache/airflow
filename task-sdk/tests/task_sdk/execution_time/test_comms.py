@@ -21,6 +21,7 @@ import asyncio
 import gc
 import os
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -32,12 +33,14 @@ import pytest
 import structlog
 
 from airflow.sdk import timezone
+from airflow.sdk.exceptions import AirflowSupervisorCommsOutOfSync
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
     CommsDecoder,
     DeadlockImminentError,
     GetVariable,
     MaskSecret,
+    ResendLoggingFD,
     SetXCom,
     StartupDetails,
     VariableResult,
@@ -261,6 +264,179 @@ class TestCommsDecoder:
             assert errors[idx] is None, f"Thread {idx} error: {errors[idx]}"
             assert results[idx].key == f"key{idx}", f"Out-of-order or missing response for thread {idx}"
             assert results[idx].value == f"value{idx}", f"Incorrect value for thread {idx}"
+
+    @staticmethod
+    def _queue_stray_ack(sock, frame_id: int) -> None:
+        # An empty acknowledgement for a request this decoder never sent, e.g. one written to the
+        # shared socket by a forked child process that was killed before reading its response.
+        data = msgspec.msgpack.encode(_ResponseFrame(frame_id, None, None))
+        sock.sendall(len(data).to_bytes(4, byteorder="big") + data)
+
+    def test_send_rejects_response_for_another_request(self, socket_pair):
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        self._queue_stray_ack(w, frame_id=7)
+
+        # Without the id check this returned None, and callers failed later with
+        # "'NoneType' object has no attribute ..."
+        with pytest.raises(
+            AirflowSupervisorCommsOutOfSync, match="response for request 7 while waiting for .* request 0"
+        ):
+            decoder.send(GetVariable(key="a"))
+
+    @pytest.mark.asyncio
+    async def test_asend_rejects_response_for_another_request(self, socket_pair):
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        self._queue_stray_ack(w, frame_id=7)
+
+        with pytest.raises(
+            AirflowSupervisorCommsOutOfSync, match="response for request 7 while waiting for .* request 0"
+        ):
+            await asyncio.wait_for(decoder.asend(GetVariable(key="a")), timeout=5)
+
+    @staticmethod
+    def _queue_variable_reply(sock, frame_id: int) -> None:
+        resp = {"type": "VariableResult", "key": "a", "value": "v"}
+        data = msgspec.msgpack.encode(_ResponseFrame(frame_id, resp, None))
+        sock.sendall(len(data).to_bytes(4, byteorder="big") + data)
+
+    @staticmethod
+    def _decoder_with_earlier_request(sock):
+        """A decoder whose next request has id 1, after id 0 was used by a request that finished."""
+        log = mock.Mock()
+        decoder = CommsDecoder(socket=sock, log=log)
+        next(decoder.id_counter)
+        return decoder, log
+
+    @staticmethod
+    def _assert_stale_reply_logged(log) -> None:
+        log.warning.assert_called_once_with(
+            "Discarding a response to an earlier request", stale_request_id=0, pending_request_id=1
+        )
+
+    def test_send_skips_response_for_an_earlier_request(self, socket_pair):
+        r, w = socket_pair
+        decoder, log = self._decoder_with_earlier_request(r)
+        # An orphan reply ahead of the real one. Raising on it would leave the real reply on the
+        # socket and fail every later request as well.
+        self._queue_stray_ack(w, frame_id=0)
+        self._queue_variable_reply(w, frame_id=1)
+
+        resp = decoder.send(GetVariable(key="a"))
+
+        assert resp == VariableResult(key="a", value="v")
+        self._assert_stale_reply_logged(log)
+
+    @pytest.mark.asyncio
+    async def test_asend_skips_response_for_an_earlier_request(self, socket_pair):
+        r, w = socket_pair
+        decoder, log = self._decoder_with_earlier_request(r)
+        self._queue_stray_ack(w, frame_id=0)
+        self._queue_variable_reply(w, frame_id=1)
+
+        resp = await asyncio.wait_for(decoder.asend(GetVariable(key="a")), timeout=5)
+
+        assert resp == VariableResult(key="a", value="v")
+        self._assert_stale_reply_logged(log)
+
+    def test_next_request_is_unaffected_after_skipping_an_orphan(self, socket_pair):
+        r, w = socket_pair
+        decoder, _ = self._decoder_with_earlier_request(r)
+        self._queue_stray_ack(w, frame_id=0)
+        self._queue_variable_reply(w, frame_id=1)
+        decoder.send(GetVariable(key="a"))
+
+        self._queue_variable_reply(w, frame_id=2)
+
+        assert decoder.send(GetVariable(key="a")) == VariableResult(key="a", value="v")
+
+    @pytest.mark.skipif(not hasattr(socket, "send_fds"), reason="needs socket.send_fds")
+    def test_resend_logging_fd_skips_earlier_response_and_closes_its_fds(self, socket_pair):
+        from airflow.sdk.execution_time import comms as comms_module
+
+        r, w = socket_pair
+        decoder, _ = self._decoder_with_earlier_request(r)
+        stale_r, stale_w = os.pipe()
+        real_r, real_w = os.pipe()
+        try:
+            self._send_ack_with_fd(w, frame_id=0, fd=stale_r)
+            self._send_ack_with_fd(w, frame_id=1, fd=real_r)
+            received, spy = self._record_received_fds(comms_module)
+            # Closing the stale fd frees its number, and the next recv_fds hands the same number
+            # out again, so fstat() cannot tell the two apart. Watch the close calls instead.
+            with spy, mock.patch.object(os, "close", wraps=os.close) as close:
+                resp = decoder.send(ResendLoggingFD())
+
+            stale_fd, real_fd = received
+            assert close.call_args_list == [mock.call(stale_fd)]
+            assert resp.fds == [real_fd]
+            os.fstat(real_fd)
+            os.close(real_fd)
+        finally:
+            for fd in (stale_r, stale_w, real_r, real_w):
+                os.close(fd)
+
+    @staticmethod
+    def _send_ack_with_fd(sock, frame_id: int, fd: int) -> None:
+        # The fd travels with the 4-byte length header, which is where _read_frame(maxfds=1) looks.
+        data = msgspec.msgpack.encode(_ResponseFrame(frame_id, {"type": "SentFDs", "fds": [0]}, None))
+        socket.send_fds(sock, [len(data).to_bytes(4, byteorder="big")], [fd])
+        sock.sendall(data)
+
+    @staticmethod
+    def _record_received_fds(decoder_module):
+        received: list[int] = []
+        real = decoder_module.recv_fds
+
+        def spy(*args, **kwargs):
+            result = real(*args, **kwargs)
+            received.extend(result[1])
+            return result
+
+        return received, mock.patch.object(decoder_module, "recv_fds", spy)
+
+    @pytest.mark.skipif(not hasattr(socket, "send_fds"), reason="needs socket.send_fds")
+    def test_resend_logging_fd_rejects_response_for_another_request(self, socket_pair):
+        from airflow.sdk.execution_time import comms as comms_module
+
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            self._send_ack_with_fd(w, frame_id=7, fd=pipe_r)
+            received, spy = self._record_received_fds(comms_module)
+            with spy, pytest.raises(AirflowSupervisorCommsOutOfSync, match="request 7 while waiting"):
+                decoder.send(ResendLoggingFD())
+
+            # The rejected response's fds must not stay open in this process.
+            assert len(received) == 1
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(received[0])
+        finally:
+            for fd in (pipe_r, pipe_w):
+                os.close(fd)
+
+    @pytest.mark.skipif(not hasattr(socket, "send_fds"), reason="needs socket.send_fds")
+    def test_resend_logging_fd_keeps_fds_for_matching_response(self, socket_pair):
+        from airflow.sdk.execution_time import comms as comms_module
+
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            self._send_ack_with_fd(w, frame_id=0, fd=pipe_r)
+            received, spy = self._record_received_fds(comms_module)
+            with spy:
+                resp = decoder.send(ResendLoggingFD())
+
+            # Ownership passes to the caller, so a matching response must leave them open.
+            assert resp.fds == received
+            os.fstat(received[0])
+            os.close(received[0])
+        finally:
+            for fd in (pipe_r, pipe_w):
+                os.close(fd)
 
     @staticmethod
     def _answer_in_order(sock, first_read: threading.Event, answer_first: threading.Event) -> None:
