@@ -194,7 +194,8 @@ on Modal, 3600 seconds by default. The clock runs while the model thinks between
 calls, so set it for the whole agent run.
 
 Modal's ``idle_timeout`` is off by default. The model generating its next step looks
-idle to Modal, and an idle timeout would delete the sandbox and the agent's files.
+idle to Modal, and the next tool call after an idle reclaim reaches a sandbox that is
+gone, which fails the task.
 
 Give two sandboxes to one agent
 -------------------------------

@@ -39,6 +39,8 @@ Six shapes, each a job a data team actually runs:
    this is the shorter shape whenever the file is all that must come out.
 6. The vendor file again, on a self-hosted OpenSandbox server, with PyPI on the
    sandbox's egress allowlist so the agent can install a parser it needs.
+7. The vendor file on Modal, with the parser baked into the image so the sandbox
+   needs no network at all.
 """
 
 from __future__ import annotations
@@ -497,3 +499,42 @@ def example_sandbox_agent_opensandbox():
 # [END howto_sandbox_agent_opensandbox]
 
 example_sandbox_agent_opensandbox()
+
+
+# ---------------------------------------------------------------------------
+# 7. The vendor file on Modal, with the parser baked into the image.
+# ---------------------------------------------------------------------------
+
+if modal is not None:
+    # [START howto_sandbox_agent_modal]
+    # The parser is in the image, so the sandbox keeps the default spec, which blocks
+    # all network access. Modal builds the image on first use and caches it.
+    PARSER_IMAGE = modal.Image.from_registry("python:3.12-slim").pip_install("python-dateutil")
+
+    @dag(tags=["example", "sandbox"])
+    def example_sandbox_agent_modal():
+        """Map a vendor's drifting columns in a Modal sandbox that has no network."""
+        AgentOperator(
+            task_id="map_columns",
+            prompt=(
+                "Here is a sample of this month's vendor export:\n\n"
+                f"{VENDOR_SAMPLE}\n"
+                "Our staging table has the columns order_id, customer_name, ordered_at (ISO "
+                "date), amount_usd (decimal) and country_code. Write a Python script that reads "
+                "the sample and produces a row for each order in the staging shape, parsing the "
+                "dates with python-dateutil, run it, and fix it until every row parses. Then "
+                "report the column mapping you settled on and anything you could not map."
+            ),
+            system_prompt=(
+                "You have a sandbox with Python 3.12 and python-dateutil installed, no network, "
+                "and an empty working directory. Do not try to install anything. Read tracebacks "
+                "and fix the code rather than guessing."
+            ),
+            llm_conn_id="pydanticai_default",
+            output_type=ColumnMapping,
+            toolsets=[SandboxToolset(ModalSandboxBackend(image=PARSER_IMAGE))],
+        )
+
+    # [END howto_sandbox_agent_modal]
+
+    example_sandbox_agent_modal()
