@@ -23,6 +23,8 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, Protocol, TypeVar, cast
 
+from airflow.sdk.exceptions import InvalidOutletError
+
 if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
@@ -34,8 +36,6 @@ R = TypeVar("R")
 
 
 def _record_metadata(outlet_events: OutletEventAccessorsProtocol, metadata: Metadata) -> None:
-    from airflow.sdk.exceptions import InvalidOutletError
-
     try:
         outlet_events[metadata.asset].extra.update(metadata.extra)
     except InvalidOutletError:
