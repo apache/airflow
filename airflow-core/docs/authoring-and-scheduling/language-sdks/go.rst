@@ -611,9 +611,10 @@ The store has ``Get``, ``UnmarshalJSONValue`` (decodes the value into a pointer)
 and ``Clear``.
 
 * A value must be JSON, and not ``nil``. It is stored as ``encoding/json`` writes it, so a ``time.Time`` becomes
-  an RFC 3339 string and a ``[]byte`` a base64 string, and ``UnmarshalJSONValue`` reads them back. A
-  whole-number float such as ``5.0`` is stored as the integer ``5``, so ``Get`` returns it as an ``int64``. A
-  non-finite float is refused before it is sent.
+  an RFC 3339 string and a ``[]byte`` a base64 string, and ``UnmarshalJSONValue`` reads them back. A float stays
+  a float, even a whole number such as ``5.0``, with the exceptions that
+  `PushXCom <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#XComClient.PushXCom>`__ lists. A non-finite float is
+  refused before it is sent.
 * ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
 * ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
@@ -677,17 +678,8 @@ applies to a value read with ``TaskStateStore().Get`` and to the values in ``act
   An integer arrives as ``int64``, or as ``uint64`` when it is above ``math.MaxInt64``. This also applies to
   values in nested maps and arrays. To get a typed Go value, round-trip the value through ``json.Marshal`` and
   ``json.Unmarshal``. A task input from ``airflow.Inputs`` or a TaskFlow argument is already decoded into its
-  parameter type.
-
-.. warning::
-
-  A value that a Go task returns or pushes is written as ``encoding/json`` writes it, and ``encoding/json``
-  writes a whole-number ``float64`` such as ``5.0`` as ``5``, without a decimal point. ``5.0`` is therefore
-  stored as the integer ``5``. A downstream Python task gets ``5`` (an ``int``), not ``5.0``, and ``GetXCom``
-  returns an ``int64``. A downstream Go task parameter or struct field is decoded into its declared type: a
-  ``float64`` gets ``5.0``, and an ``any``, including a value in a ``map[string]any`` or ``[]any``, gets a
-  ``float64`` for every number, integers included. If a downstream Python task needs a float, convert the
-  value with ``float()``.
+  parameter type. In a parameter of type ``any``, ``map[string]any`` or ``[]any``, every number is a ``float64``,
+  integers included.
 
 .. _go-sdk/build:
 

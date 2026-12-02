@@ -112,8 +112,21 @@ type ConnectionClient interface {
 // another task's XCom, or to push under a custom key.
 type XComClient interface {
 	// GetXCom returns the value stored under key by the task identified by
-	// dagID/runID/taskID. For a mapped task instance pass its mapIndex,
-	// otherwise pass nil. If no value exists the error wraps XComNotFound.
+	// dagID/runID/taskID, or nil if none was pushed.
+	//
+	// A nil mapIndex reads the task's result, which depends on whether the task
+	// is mapped, as its definition in the Dag says, not on how many instances it
+	// ran:
+	//
+	//   - For a task that is not mapped, nil reads its value.
+	//   - For a mapped task, nil reads the values of all its instances as a
+	//     []any ordered by map index. Instances that pushed nothing are left
+	//     out. If none pushed a value, including when the task expanded to no
+	//     instances, the result is nil.
+	//
+	// A map index reads that one instance's value. One that selects no task
+	// instance of the task, such as any map index of a task that is not
+	// mapped, reads nil.
 	//
 	// value is reserved for future typed decoding and is currently ignored; the
 	// stored value is returned as the first result instead.
@@ -130,11 +143,15 @@ type XComClient interface {
 	// value is stored as encoding/json writes it, so json struct tags and
 	// MarshalJSON methods apply: a time.Time is stored as an RFC 3339 string
 	// and a byte slice as a base64 string, which GetXCom returns as a string.
-	// A float64 with no fractional part, such as 5.0, is stored as the integer
-	// 5, which GetXCom returns as an int64. nil is allowed and is pushed as
-	// null. A value that json.Marshal rejects, such as a non-finite float, is
-	// rejected before it is sent, and so is an integer that fits in neither
-	// int64 nor uint64, or a number past the range of a float64.
+	// A Go float is stored as a float, also when it has no fractional part,
+	// such as 5.0. The main exceptions are a number that a method such as
+	// MarshalJSON writes and a float in a map whose keys are not plain strings or
+	// integers: each is stored as an integer when it is written without a
+	// fractional part or an exponent. nil, including a nil pointer, slice or
+	// map, is allowed and is pushed as null. A value that json.Marshal rejects,
+	// such as a non-finite float, is rejected before it is sent, and so is an
+	// integer that fits in neither int64 nor uint64, or a number past the range
+	// of a float64.
 	PushXCom(ctx context.Context, ti TaskInstance, key string, value any) error
 }
 

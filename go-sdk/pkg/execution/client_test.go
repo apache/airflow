@@ -559,14 +559,206 @@ func TestCoordinatorClientPushXComRoundTripsThroughBinding(t *testing.T) {
 	}
 }
 
-func TestEncodeJSONValueStoresWholeFloatAsInteger(t *testing.T) {
-	encoded, isNull, err := encodeJSONValue(5.0)
-	require.NoError(t, err)
-	assert.False(t, isNull)
+type wholeFloatInner struct {
+	Ratio float64 `json:"ratio"`
+	Count int     `json:"count"`
+}
 
-	var got any
-	require.NoError(t, unmarshalNormalized(encoded, &got))
-	assert.Equal(t, int64(5), got)
+type wholeFloatOuter struct {
+	wholeFloatInner
+
+	Mean   float64           `json:"mean"`
+	Small  float32           `json:"small"`
+	Ptr    *float64          `json:"ptr"`
+	Any    any               `json:"any"`
+	Total  int               `json:"total"`
+	Hidden float64           `json:"-"`
+	Rows   []wholeFloatInner `json:"rows"`
+}
+
+// wholeFloatMarshaler writes itself, so nothing says that its number came from a float.
+type wholeFloatMarshaler float64
+
+func (wholeFloatMarshaler) MarshalJSON() ([]byte, error) { return []byte("5"), nil }
+
+type wholeFloatSameName struct {
+	OldScore float64 `json:"Score"`
+	Score    int
+	Rank     int
+	OldRank  float64 `json:"Rank"`
+}
+
+type wholeFloatHidden struct {
+	wholeFloatInner
+
+	Ratio int `json:"ratio"`
+}
+
+type wholeFloatUnexported struct {
+	wholeFloatInner
+
+	ratio int
+}
+
+type wholeFloatEmbeddedPointer struct {
+	*wholeFloatInner
+}
+
+type wholeFloatEmbeddedTagged struct {
+	wholeFloatInner `json:"inner"`
+}
+
+type wholeFloatRecursive struct {
+	*wholeFloatRecursive
+
+	Value float64
+}
+
+type wholeFloatPointerMarshaler struct {
+	Mean float64 `json:"mean"`
+}
+
+func (*wholeFloatPointerMarshaler) MarshalJSON() ([]byte, error) {
+	return []byte(`{"mean":7}`), nil
+}
+
+// wholeFloatOtherMethod has a method that encoding/json does not call, because of its parameter.
+type wholeFloatOtherMethod struct {
+	Mean float64 `json:"mean"`
+}
+
+func (wholeFloatOtherMethod) MarshalJSONTo(*slog.Logger) error { return nil }
+
+// wholeFloatTextKey writes the key 1 as 2 and the key 2 as 1.
+type wholeFloatTextKey int
+
+func (k wholeFloatTextKey) MarshalText() ([]byte, error) {
+	return strconv.AppendInt(nil, int64(3-k), 10), nil
+}
+
+// encoding/json writes 5.0 as 5. A downstream task must still get a float, as it did when the
+// value was packed without encoding/json.
+func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
+	five := 5.0
+	tests := []struct {
+		name  string
+		value any
+		want  any
+	}{
+		{name: "float64", value: 5.0, want: 5.0},
+		{name: "float32", value: float32(5), want: 5.0},
+		{name: "pointer", value: &five, want: 5.0},
+		{name: "integer", value: 5, want: int64(5)},
+		{name: "slice", value: []float64{5, 1.5}, want: []any{5.0, 1.5}},
+		{
+			name:  "map of any",
+			value: map[string]any{"f": 5.0, "i": 5, "list": []any{5.0, 5}},
+			want:  map[string]any{"f": 5.0, "i": int64(5), "list": []any{5.0, int64(5)}},
+		},
+		{
+			name: "struct",
+			value: wholeFloatOuter{
+				wholeFloatInner: wholeFloatInner{Ratio: 2, Count: 2},
+				Mean:            5,
+				Small:           3,
+				Ptr:             &five,
+				Any:             7.0,
+				Total:           9,
+				Rows:            []wholeFloatInner{{Ratio: 1, Count: 1}},
+			},
+			want: map[string]any{
+				"ratio": 2.0,
+				"count": int64(2),
+				"mean":  5.0,
+				"small": 3.0,
+				"ptr":   5.0,
+				"any":   7.0,
+				"total": int64(9),
+				"rows":  []any{map[string]any{"ratio": 1.0, "count": int64(1)}},
+			},
+		},
+		{name: "type with MarshalJSON", value: wholeFloatMarshaler(5), want: int64(5)},
+		{
+			name:  "pointer MarshalJSON that is not called",
+			value: wholeFloatPointerMarshaler{Mean: 5},
+			want:  map[string]any{"mean": 5.0},
+		},
+		{
+			name:  "pointer MarshalJSON that is called",
+			value: &wholeFloatPointerMarshaler{Mean: 5},
+			want:  map[string]any{"mean": int64(7)},
+		},
+		{
+			name:  "MarshalJSONTo with another parameter",
+			value: wholeFloatOtherMethod{Mean: 5},
+			want:  map[string]any{"mean": 5.0},
+		},
+		{
+			name: "tag with an option",
+			value: struct {
+				Mean float64 `json:"mean,omitempty"`
+			}{Mean: 5},
+			want: map[string]any{"mean": 5.0},
+		},
+		{
+			name:  "pointer in an any",
+			value: map[string]any{"s": &wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"s": map[string]any{"ratio": 5.0, "count": int64(2)}},
+		},
+		{
+			name:  "tagged field wins a shared name",
+			value: wholeFloatSameName{OldScore: 5, Score: 7, Rank: 7, OldRank: 5},
+			want:  map[string]any{"Score": 5.0, "Rank": 5.0},
+		},
+		{
+			name:  "integer field hides an embedded float",
+			value: wholeFloatHidden{wholeFloatInner: wholeFloatInner{Ratio: 5, Count: 2}, Ratio: 7},
+			want:  map[string]any{"ratio": int64(7), "count": int64(2)},
+		},
+		{
+			name: "unexported field does not hide an embedded float",
+			value: wholeFloatUnexported{
+				wholeFloatInner: wholeFloatInner{Ratio: 5, Count: 2},
+				ratio:           7,
+			},
+			want: map[string]any{"ratio": 5.0, "count": int64(2)},
+		},
+		{
+			name:  "embedded pointer",
+			value: wholeFloatEmbeddedPointer{&wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"ratio": 5.0, "count": int64(2)},
+		},
+		{
+			name:  "embedded struct with a name",
+			value: wholeFloatEmbeddedTagged{wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"inner": map[string]any{"ratio": 5.0, "count": int64(2)}},
+		},
+		{
+			name:  "struct that embeds its own type",
+			value: wholeFloatRecursive{wholeFloatRecursive: &wholeFloatRecursive{}, Value: 5},
+			want:  map[string]any{"Value": 5.0},
+		},
+		{name: "array", value: [2]float64{5, 1.5}, want: []any{5.0, 1.5}},
+		{name: "int map key", value: map[int]float64{-1: 5}, want: map[string]any{"-1": 5.0}},
+		{name: "uint map key", value: map[uint8]float64{1: 5}, want: map[string]any{"1": 5.0}},
+		{
+			name:  "map key with MarshalText",
+			value: map[wholeFloatTextKey]any{1: 5, 2: 5.0},
+			want:  map[string]any{"1": int64(5), "2": int64(5)},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, isNull, err := encodeJSONValue(tc.value)
+			require.NoError(t, err)
+			assert.False(t, isNull)
+
+			var got any
+			require.NoError(t, unmarshalNormalized(encoded, &got))
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestEncodeJSONValueSortsMapKeys(t *testing.T) {

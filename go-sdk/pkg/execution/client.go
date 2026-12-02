@@ -526,7 +526,8 @@ func resolveExpiry(retention *time.Duration, now time.Time) (*genmodels.Time, er
 // and whether that is null. The value must take encoding/json's shape, not only
 // its field names: argument binding and UnmarshalJSONValue decode it with
 // encoding/json, and a ",string" field or an UnmarshalJSON method rejects a
-// value that was written any other way.
+// value that was written any other way. Only a Go float differs: it stays a
+// float, although encoding/json writes 5.0 as 5.
 func encodeJSONValue(value any) (encoded msgpack.RawMessage, isNull bool, err error) {
 	blob, err := json.Marshal(value)
 	if err != nil {
@@ -540,7 +541,7 @@ func encodeJSONValue(value any) (encoded msgpack.RawMessage, isNull bool, err er
 		// levels, so a value nested deeper fails here instead of in json.Marshal.
 		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
-	if decoded, err = jsonvalue.ResolveNumbers(decoded, "value"); err != nil {
+	if decoded, err = jsonvalue.ResolveNumbersOf(decoded, value, "value"); err != nil {
 		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
 	var buf bytes.Buffer
