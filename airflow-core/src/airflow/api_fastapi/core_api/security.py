@@ -53,7 +53,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     PoolDetails,
     VariableDetails,
 )
-from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
+from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.core_api.base import OrmClause
 from airflow.api_fastapi.core_api.datamodels.assets import CreateAssetEventsBody
 from airflow.api_fastapi.core_api.datamodels.common import (
@@ -86,7 +86,6 @@ from airflow.models.xcom import XComModel
 from airflow.utils.session import create_session_async
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import Select
 
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
@@ -651,17 +650,17 @@ def requires_access_backfill(
 
 def requires_access_event_log(
     method: ResourceMethod,
-) -> Callable[[Request, BaseUser, AsyncSession], Coroutine[Any, Any, None]]:
-    """Wrap ``requires_access_dag`` and extract the dag_id from the event_log_id."""
+) -> Callable[[Request, BaseUser], Coroutine[Any, Any, None]]:
+    """Authorize against the event log row's Dag, or the Dag the request names when there is none."""
 
+    # Lookups use their own short session: a request-scoped one would hold its connection, idle,
+    # until the sync handler returns.
     async def inner(
         request: Request,
         user: GetUserDep,
-        # Not the route's sync ``SessionDep``: this dependency runs on the event loop, where a sync
-        # pool checkout blocks the requests holding the pooled connections from releasing them.
-        session: AsyncSessionDep,
     ) -> None:
         dag_id = None
+        team_name = None
 
         event_log_id_raw = request.path_params.get("event_log_id")
         if event_log_id_raw is not None:
@@ -674,9 +673,13 @@ def requires_access_event_log(
                 )
             # Select the id alongside dag_id: a NULL dag_id and a missing row both come back
             # as None from a bare ``Log.dag_id`` scalar, and they authorize differently.
-            row = (
-                await session.execute(select(Log.id, Log.dag_id).where(Log.id == event_log_id))
-            ).one_or_none()
+            async with create_session_async() as session:
+                row = (
+                    await session.execute(select(Log.id, Log.dag_id).where(Log.id == event_log_id))
+                ).one_or_none()
+                if row is not None and row.dag_id is not None:
+                    dag_id = row.dag_id
+                    team_name = await DagModel.get_team_name_async(dag_id, session=session)
             if row is not None and row.dag_id is None:
                 # The row records an operation that is not tied to a Dag, so there is no
                 # per-Dag key to authorize on: gate it on ``AccessView.AUDIT_LOGS_ALL``,
@@ -689,11 +692,21 @@ def requires_access_event_log(
                 return
             # A missing row keeps the Dag-level check so the route can answer 404 rather
             # than turning an unknown id into a permission error.
-            dag_id = row.dag_id if row is not None else None
 
-        requires_access_dag(method, DagAccessEntity.AUDIT_LOG, dag_id)(
-            request,
-            user,
+        if dag_id is None:
+            # The list route and a missing row: the Dag, if any, comes from the query string.
+            dag_id = _get_dag_id_from_request(request)
+            if dag_id:
+                async with create_session_async() as session:
+                    team_name = await DagModel.get_team_name_async(dag_id, session=session)
+
+        _requires_access(
+            is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
+                method=method,
+                access_entity=DagAccessEntity.AUDIT_LOG,
+                details=DagDetails(id=dag_id, team_name=team_name),
+                user=user,
+            )
         )
 
     return inner
