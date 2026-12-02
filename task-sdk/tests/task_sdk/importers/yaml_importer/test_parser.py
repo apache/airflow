@@ -700,6 +700,10 @@ def test_published_schema_accepts_null_and_empty_bodies(task):
             id="expand-kwargs-uses",
         ),
         pytest.param(
+            "tasks:\n  - {id: up, run: {}}\n  - {id: t, uses: X, with: {$expand: [{p: {$x: up}, q: 1}]}}",
+            id="expand-kwargs-marker-in-row",
+        ),
+        pytest.param(
             "templates: {sig: {run: {p: {$: expand}, b: raw}}}\ntasks:\n  - {id: up, run: {}}\n"
             "  - {id: t, extends: sig, run: {$expand: {$x: up}}}\n  - {id: u, extends: sig, run: {p: x}}",
             id="expand-placeholder-template",
@@ -852,11 +856,6 @@ def test_unmapped_task_is_not_mapped():
             "- {id: t, run: {p: {$: expand}, $expand: [1]}}",
             r"each item of a literal \$expand list must be a mapping or \$x",
             id="kwargs-scalar-item",
-        ),
-        pytest.param(
-            "- {id: up, run: {}}\n- {id: t, uses: X, with: {$expand: [{p: {$x: up}}]}}",
-            r"a mapping in a literal \$expand list cannot contain a marker",
-            id="kwargs-marker-in-row",
         ),
         pytest.param(
             "- {id: t, run: {p: {$: expand}, $expand: null}}",

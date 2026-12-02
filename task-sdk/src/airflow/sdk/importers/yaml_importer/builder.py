@@ -51,11 +51,13 @@ from dateutil.relativedelta import relativedelta
 from airflow.sdk import DAG, BaseOperator, XComArg, literal, task as task_decorators
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
+from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.models import (
     CONST_KEY,
     FILE_KEYS,
     TEMPLATE_KEYS,
     XCOM_KEYS,
+    ExpandRef,
     TimetableSchedule,
 )
 
@@ -66,7 +68,15 @@ if TYPE_CHECKING:
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.definitions._internal.templater import LiteralValue
     from airflow.sdk.importers.base import DagDefinition
-    from airflow.sdk.importers.yaml_importer.models import ArgumentValue, DagDocument, Task, XComRef
+    from airflow.sdk.importers.yaml_importer.models import (
+        ArgumentValue,
+        DagDocument,
+        KwargsSource,
+        Task,
+        Value,
+        XComRef,
+    )
+    from airflow.sdk.types import Operator
 
     _T = TypeVar("_T")
 
@@ -93,7 +103,7 @@ class DagBuilder:
 
     _definition: DagDefinition
     _bundle: BaseDagBundle
-    _operators: dict[str, BaseOperator] = attrs.field(factory=dict, init=False)
+    _operators: dict[str, Operator] = attrs.field(factory=dict, init=False)
     _stub_callables: dict[tuple[str, ...], Callable[..., None]] = attrs.field(factory=dict, init=False)
 
     def build(self, doc: DagDocument) -> DAG:
@@ -208,10 +218,8 @@ class DagBuilder:
         )
         return decorator(self._stub_callable(tuple(run_kwargs)))(**run_kwargs).operator
 
-    def _build_operator(self, task: Task) -> BaseOperator:
+    def _build_operator(self, task: Task) -> Operator:
         """Instantiate *task* as an operator."""
-        if task.is_mapped():
-            raise YamlDagBuildError(f"task {task.id_!r}: task mapping is not supported yet")
         if reserved := sorted(
             k for k in (*task.with_, *(task.model_extra or {})) if k in _UNSUPPORTED_TASK_ARGS
         ):
@@ -231,6 +239,8 @@ class DagBuilder:
         _reject_reserved_extra_keys(task.model_extra or {})
 
         if (args := task.run) is not None:
+            if task.is_mapped():
+                raise YamlDagBuildError(f"task {task.id_!r}: expanding 'run:' is not supported yet")
             return self._build_stub_task(task, args)
 
         op_cls: Any
@@ -242,9 +252,13 @@ class DagBuilder:
         template_fields = set(getattr(op_cls, "template_fields", ()))
         coercer = _FieldCoercer.for_target(op_cls)
         kwargs: dict[str, Any] = {}
+        expanded: dict[str, Any] = {}
         render_fields: list[str] = []
         off_template: list[str] = []
         for name, value in task.with_.items():
+            if isinstance(value, ExpandRef):
+                expanded[name] = value.as_expand_argument(self, functools.partial(coercer.coerce, name))
+                continue
             flags = value.build_marker_flags()
             op_arg = value.as_operator_argument(self, rendered=flags.needs_render)
             if not flags.has_marker:
@@ -262,7 +276,51 @@ class DagBuilder:
         if task.model_extra:  # Merge in task-level arguments (never templated).
             kwargs.update(_coerce_temporal(task.model_extra, BaseOperator))
 
-        return _restrict_template_fields(op_cls(task_id=task.id_, **kwargs), task.with_, render_fields)
+        operator: Operator
+        if expanded:
+            operator = op_cls.partial(task_id=task.id_, **kwargs).expand(**expanded)
+        elif task.expand_kwargs is not None:
+            source = self._build_expand_kwargs(task.id_, task.expand_kwargs, coercer, template_fields)
+            operator = op_cls.partial(task_id=task.id_, **kwargs).expand_kwargs(source)
+        else:
+            operator = op_cls(task_id=task.id_, **kwargs)
+
+        # Keep fields marked as templates, and ones left unset for the operator's defaults.
+        keep = {*render_fields, *(f for f in template_fields if f not in task.with_)}
+        return _restrict_template_fields(operator, keep=keep)
+
+    def _build_expand_kwargs(
+        self,
+        task_id: str,
+        kwargs_source: KwargsSource,
+        coercer: _FieldCoercer,
+        template_fields: set[str],
+    ) -> Any:
+        """
+        Build what ``expand_kwargs()`` takes, keeping each row's values literal.
+
+        A row may set any field, including a templated one the operator renders
+        by default when it is left unset. So the field stays rendered, and a
+        value the row sets for it is kept literal instead: wrapped when the Dag
+        is built for a literal row, and when the row is resolved for one from
+        an upstream (each XCom reference in the source is built as a
+        :class:`LiteralKeysXComArg`). A marker in a literal row works as it does
+        in ``with:``, so its ``$x`` stays an ordinary reference.
+        """
+
+        def build_row_value(key: str, value: Value) -> Any:
+            if not value.build_marker_flags().has_marker:
+                arg = coercer.coerce(key, value.as_operator_argument(self, rendered=False))
+                return self.ensure_literal(arg, rendered=key in template_fields)
+            if key not in template_fields:
+                raise YamlDagBuildError(
+                    f"task {task_id!r}: value grammar markers are only allowed "
+                    f"on templated fields, not {[key]} in an $expand row"
+                )
+            return value.as_operator_argument(self, rendered=True)
+
+        ctx = _LiteralRowContext(self, template_fields) if template_fields else self
+        return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         """
@@ -270,7 +328,11 @@ class DagBuilder:
 
         This looks up the upstream operator among the already-built ones.
         """
-        return XComArg(self._operators[ref.target], key=ref.key)
+        return XComArg(self.get_operator(ref.target), key=ref.key)
+
+    def get_operator(self, task_id: str) -> Operator:
+        """Return an already-built operator."""
+        return self._operators[task_id]
 
     def read_file(self, path: str) -> str:
         """Read a ``$f`` at build time, relative to the document."""
@@ -313,21 +375,39 @@ class DagBuilder:
         return stub
 
 
-def _restrict_template_fields(
-    op: BaseOperator, with_: dict[str, Any], render_fields: list[str]
-) -> BaseOperator:
+@attrs.define
+class _LiteralRowContext:
+    """Build each XCom reference of an ``expand_kwargs()`` source to keep its rows' *litkeys* literal."""
+
+    builder: DagBuilder
+    litkeys: set[str]
+
+    def build_xcom_arg(self, ref: XComRef) -> XComArg:
+        return LiteralKeysXComArg(self.builder.get_operator(ref.target), ref.key, litkeys=self.litkeys)
+
+    def read_file(self, path: str) -> str:
+        return self.builder.read_file(path)
+
+    def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue:
+        return self.builder.ensure_literal(value, rendered=rendered)
+
+
+def _restrict_template_fields(op: Operator, *, keep: set[str]) -> Operator:
     """
     Make *op* render literal-by-default, per instance.
 
-    Only fields the author set in ``with:`` without a marker are dropped from
-    ``template_fields``; fields the operator templates by default or marked as
-    templates (e.g. uses ``$t``) are kept, so an operator's own defaults (e.g.
-    ``ExternalTaskMarker.logical_date``) still render.
+    Only the fields in *keep* stay in ``template_fields``. The caller keeps the
+    fields the author marked as templates (e.g. uses ``$t``) and the ones the
+    author did not set, so an operator's own defaults (e.g.
+    ``ExternalTaskMarker.logical_date``) still render. A field set without a
+    marker, including an expanded one, is dropped and never rendered. A field
+    an ``expand_kwargs()`` row may set stays, with the row's values kept
+    literal another way (see ``DagBuilder._build_expand_kwargs``).
 
     ``template_ext`` is emptied: a file is read only when asked for explicitly
     (``$f``), never by a rendered value's suffix.
     """
-    op.template_fields = tuple(f for f in op.template_fields if f not in with_ or f in render_fields)
+    op.template_fields = tuple(f for f in op.template_fields if f in keep)
     op.template_ext = ()
     return op
 

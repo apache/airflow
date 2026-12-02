@@ -49,7 +49,7 @@ from pydantic.json_schema import SkipJsonSchema
 from airflow.sdk.bases.xcom import BaseXCom
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import Protocol, TypeAlias, TypeVar
 
     from pydantic import GetJsonSchemaHandler
@@ -60,6 +60,9 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions._internal.templater import LiteralValue
 
     _T = TypeVar("_T")
+
+    _ExpandArgument: TypeAlias = "list[Any] | XComArg"
+    """What ``expand()`` or ``expand_kwargs()`` takes for one source."""
 
     _OperatorArgument: TypeAlias = (
         "str | int | float | bool | datetime.datetime | datetime.date | None | "  # Plain values.
@@ -274,6 +277,17 @@ class XComRef(_MarkerRef):
     def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> XComArg:
         return ctx.build_xcom_arg(self)
 
+    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+    def as_expand_kwargs_argument(
+        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
 
 class TemplateRef(_MarkerRef):
     """
@@ -413,6 +427,17 @@ class _MisplacedMarker(BaseModel):
     def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> _OperatorArgument:
         raise NotImplementedError
 
+    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+        raise NotImplementedError
+
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> _ExpandArgument:
+        raise NotImplementedError
+
+    def as_expand_kwargs_argument(
+        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> _ExpandArgument:
+        raise NotImplementedError
+
 
 def _iter_source_dependency_task_ids(sources: Any) -> Iterator[str]:
     for source in sources:
@@ -465,24 +490,24 @@ class LiteralListSource(RootModel):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return iter(())
 
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> list[Any]:
+        """Return each item, coerced as the argument it is expanded into."""
+        return [coerce(item.as_operator_argument(ctx, rendered=False)) for item in self.root]
+
 
 class KwargsListSource(RootModel):
-    """A literal list for ``expand_kwargs()``; each item is a literal mapping, or ``$x`` for a whole row."""
+    """A literal list for ``expand_kwargs()``; each item is a mapping, or ``$x`` for a whole row."""
 
     root: list[Value]
 
     @model_validator(mode="after")
     def _check_items(self):
         for item in self.root:
-            if isinstance(item, XComRef):
-                continue
-            if not isinstance(item, Literal) or not isinstance(item.root, dict):
-                raise ValueError("each item of a literal $expand list must be a mapping or $x")
-            if item.build_marker_flags().has_marker:
-                raise ValueError(
-                    "a mapping in a literal $expand list cannot contain a marker; "
-                    "use $x for a whole row from an upstream"
-                )
+            match item:
+                case XComRef() | Literal(root=dict()):
+                    pass
+                case _:
+                    raise ValueError("each item of a literal $expand list must be a mapping or $x")
         return self
 
     def iter_dependency_task_ids(self) -> Iterator[str]:
@@ -493,6 +518,19 @@ class KwargsListSource(RootModel):
         for item in self.root:
             if isinstance(item, XComRef):
                 yield item
+
+    def as_expand_kwargs_argument(
+        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> list[Any]:
+        """Return each row; *build_value* builds each value of a mapping from its key and value."""
+        rows: list[Any] = []
+        for item in self.root:
+            match item:
+                case Literal(root=dict() as row):
+                    rows.append({key: build_value(key, value) for key, value in row.items()})
+                case _:
+                    rows.append(item.as_operator_argument(ctx, rendered=False))
+        return rows
 
 
 _SOURCE_DISCRIMINATOR = Discriminator(
@@ -528,6 +566,20 @@ class ZipRef(_MarkerRef):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return _iter_source_xcom_refs(self.sources)
 
+    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+        first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
+        if self.has_default:
+            return first.zip(*rest, fillvalue=self.default)
+        return first.zip(*rest)
+
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+        return self.as_xcom_arg(ctx)
+
+    def as_expand_kwargs_argument(
+        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> XComArg:
+        return self.as_xcom_arg(ctx)
+
 
 class ConcatRef(_MarkerRef):
     """Python's ``concat()`` of several sources."""
@@ -547,6 +599,18 @@ class ConcatRef(_MarkerRef):
 
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return _iter_source_xcom_refs(self.sources)
+
+    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+        first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
+        return first.concat(*rest)
+
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+        return self.as_xcom_arg(ctx)
+
+    def as_expand_kwargs_argument(
+        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> XComArg:
+        return self.as_xcom_arg(ctx)
 
 
 _SourceItem = Annotated[
@@ -601,6 +665,10 @@ class ExpandRef(_MarkerRef):
 
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return self.source.iter_xcom_refs()
+
+    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> _ExpandArgument:
+        """Build what ``expand()`` takes for this argument; *coerce* converts one literal item."""
+        return self.source.as_expand_argument(ctx, coerce)
 
 
 class ExpandPlaceholder(_MarkerRef):

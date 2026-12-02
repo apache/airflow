@@ -121,7 +121,7 @@
       "type": "object"
     },
     "KwargsListSource": {
-      "description": "A literal list for ``expand_kwargs()``; each item is a literal mapping, or ``$x`` for a whole row.",
+      "description": "A literal list for ``expand_kwargs()``; each item is a mapping, or ``$x`` for a whole row.",
       "items": {
         "oneOf": [
           {

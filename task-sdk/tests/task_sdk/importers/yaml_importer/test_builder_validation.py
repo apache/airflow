@@ -54,10 +54,10 @@ def _patch_declaration(monkeypatch, declaration):
     monkeypatch.setattr("airflow.sdk.execution_time.coordinator.get_coordinator_manager", lambda: manager)
 
 
-def test_mapped_task_not_supported_yet(mock_bundle):
-    result = _build(mock_bundle, "- {id: t, uses: X, with: {p: {$expand: [1, 2]}}}")
+def test_mapped_run_task_not_supported_yet(mock_bundle):
+    result = _build(mock_bundle, "- {id: t, run: {p: {$expand: [1, 2]}}}")
     assert not result.dags
-    assert any("task mapping is not supported yet" in e.message for e in result.errors)
+    assert any("needs language SDK mapped-task support" in e.message for e in result.errors)
 
 
 def test_no_declaration_available_skips_and_builds(mock_bundle):
