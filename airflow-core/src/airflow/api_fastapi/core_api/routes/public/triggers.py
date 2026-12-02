@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from typing import TYPE_CHECKING, Annotated
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -212,9 +213,39 @@ def _get_finished_asset_watchers(
     }
 
 
-def _get_public_map_indexes(triggers: Iterable[Trigger], *, session: Session) -> dict[UUID, int]:
+def _get_finished_task_instances(triggers: Iterable[Trigger], *, session: Session) -> dict[int, TaskInstance]:
+    """Return the task instance each finished task trigger recorded, as it no longer points at the trigger."""
+    recorded: dict[int, UUID] = {}
+    for trigger in triggers:
+        ti_id = (trigger.used_by_ref or {}).get("ti_id")
+        if trigger.finished_at is None or trigger.task_instance is not None or not isinstance(ti_id, str):
+            continue
+        try:
+            recorded[trigger.id] = UUID(ti_id)
+        except ValueError:
+            continue
+    if not recorded:
+        return {}
+    task_instances = {
+        ti.id: ti
+        for ti in session.scalars(select(TaskInstance).where(TaskInstance.id.in_(set(recorded.values()))))
+    }
+    return {
+        trigger_id: task_instances[task_instance_id]
+        for trigger_id, task_instance_id in recorded.items()
+        if task_instance_id in task_instances
+    }
+
+
+def _get_public_map_indexes(
+    triggers: Iterable[Trigger],
+    *,
+    session: Session,
+    extra_task_instances: Iterable[TaskInstance] = (),
+) -> dict[UUID, int]:
     """Return the public map index of each trigger's task instance; one query for those in a dynamic region."""
     task_instances = [trigger.task_instance for trigger in triggers if trigger.task_instance is not None]
+    task_instances.extend(extra_task_instances)
     map_indexes = {ti.id: ti.region_index for ti in task_instances if ti.region_id == SENTINEL_REGION_ID}
     if regional := [ti.id for ti in task_instances if ti.id not in map_indexes]:
         rows = session.execute(
@@ -234,6 +265,7 @@ def _build_response(
     public_map_indexes: dict[UUID, int],
     scheduled_dag_ids: dict[int, list[str]],
     finished_asset_watchers: dict[int, list[TriggerAssetWatcherReferenceResponse]],
+    finished_task_instances: dict[int, TaskInstance],
 ) -> TriggerDetailResponse | None:
     """
     Describe a trigger and what it is used by, the same way for every kind; ``None`` if that just let go.
@@ -244,7 +276,10 @@ def _build_response(
         return None
     task_instance = None
     if kind == TriggerKind.TASK:
+        # A finished trigger no longer has its task instance pointing at it; use the one it recorded.
         ti = trigger.task_instance
+        if ti is None:
+            ti = finished_task_instances.get(trigger.id)
         if ti is not None and (map_index := public_map_indexes.get(ti.id)) is not None:
             task_instance = TriggerTaskInstanceReferenceResponse(
                 dag_id=ti.dag_id,
@@ -369,7 +404,10 @@ def get_triggers(
     )
     triggers = session.scalars(triggers_select).unique().all()
     callback_dag_run_ids = _get_callback_dag_run_ids(triggers, session=session)
-    public_map_indexes = _get_public_map_indexes(triggers, session=session)
+    finished_task_instances = _get_finished_task_instances(triggers, session=session)
+    public_map_indexes = _get_public_map_indexes(
+        triggers, session=session, extra_task_instances=finished_task_instances.values()
+    )
     scheduled_dag_ids = _get_scheduled_dag_ids(
         triggers,
         readable_asset_ids=readable_triggers_filter.asset_ids,
@@ -390,6 +428,7 @@ def get_triggers(
             public_map_indexes=public_map_indexes,
             scheduled_dag_ids=scheduled_dag_ids,
             finished_asset_watchers=finished_asset_watchers,
+            finished_task_instances=finished_task_instances,
         )
         for trigger in triggers
     )
@@ -423,11 +462,14 @@ def get_trigger(
             readable_dag_ids=readable_dag_ids,
             session=session,
         )
+        finished_task_instances = _get_finished_task_instances([trigger], session=session)
         response = _build_response(
             trigger,
             readable_asset_ids=readable_triggers_filter.asset_ids,
             callback_dag_run_ids=_get_callback_dag_run_ids([trigger], session=session),
-            public_map_indexes=_get_public_map_indexes([trigger], session=session),
+            public_map_indexes=_get_public_map_indexes(
+                [trigger], session=session, extra_task_instances=finished_task_instances.values()
+            ),
             scheduled_dag_ids=scheduled_dag_ids,
             finished_asset_watchers=_get_finished_asset_watchers(
                 [trigger],
@@ -435,6 +477,7 @@ def get_trigger(
                 scheduled_dag_ids=scheduled_dag_ids,
                 session=session,
             ),
+            finished_task_instances=finished_task_instances,
         )
     if response is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The trigger with ID `{trigger_id}` was not found")
