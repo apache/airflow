@@ -65,6 +65,7 @@
     "errorAndWarning": "1 Error y {{warningText}}",
     "types": {
       "asset conflict": "Conflicto de Asset",
+      "asset partition pending": "Ejecuciones del Dag particionadas pendientes",
       "duplicate dag id": "Dag ID duplicado",
       "non-existent pool": "Pool inexistente",
       "runtime varying value": "Valor variable en tiempo de ejecución",

@@ -58,6 +58,7 @@
   "history": "Historial",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copiar stack trace",
     "dagImportError_many": "Errores de Importación de Dags",
     "dagImportError_one": "Error de Importación de Dag",
     "dagImportError_other": "Errores de Importación de Dags",

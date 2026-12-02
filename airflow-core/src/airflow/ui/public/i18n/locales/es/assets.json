@@ -58,6 +58,15 @@
   "group": "Grupo",
   "lastAssetEvent": "Último Evento de Asset",
   "name": "Nombre",
+  "partitions": {
+    "consumerRuns": "Ejecuciones Consumidoras",
+    "consumerRunsHelp": "Ejecuciones del Dag que consumieron el último evento de Asset de la partición",
+    "lastProducerRun": "Última Ejecución Productora",
+    "status": {
+      "in_progress": "En Curso",
+      "materialized": "Materializado"
+    }
+  },
   "producingTasks": "Tareas Productoras",
   "scheduledDags": "Dags Programados",
   "scheduling": "Programación",
