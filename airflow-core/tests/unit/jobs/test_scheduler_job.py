@@ -252,6 +252,21 @@ def assert_no_asset_event_materialization(session: Session) -> Generator[None, N
     assert materializing_queries == []
 
 
+@contextmanager
+def track_loaded_task_instances() -> Generator[list[UUID], None, None]:
+    """Collect the ids of the task instances loaded as ORM objects while the context is active."""
+    loaded: list[UUID] = []
+
+    def record(ti: TaskInstance, _context) -> None:
+        loaded.append(ti.id)
+
+    sa_event.listen(TaskInstance, "load", record)
+    try:
+        yield loaded
+    finally:
+        sa_event.remove(TaskInstance, "load", record)
+
+
 DEFAULT_DATE = timezone.datetime(2016, 1, 1)
 DEFAULT_LOGICAL_DATE = timezone.coerce_datetime(DEFAULT_DATE)
 TRY_NUMBER = 1
@@ -1640,6 +1655,95 @@ class TestSchedulerJob:
         assert all("region_id" not in m for m in finished)
         # Naming the tasks must not load the Dag again for each instance of the run.
         assert len(dag_selects) <= (0 if warm else 1)
+
+    @pytest.mark.parametrize(
+        ("ti_state", "event_state"),
+        [
+            (State.SUCCESS, State.SUCCESS),
+            (State.FAILED, State.FAILED),
+            (State.UP_FOR_RETRY, State.FAILED),
+            (State.SKIPPED, State.RESTARTING),
+        ],
+    )
+    def test_process_executor_events_logs_finished_task_instances_from_columns(
+        self, dag_maker, session, caplog, ti_state, event_state
+    ):
+        with dag_maker(dag_id="executor_event_finished", serialized=True):
+            for i in range(3):
+                EmptyOperator(task_id=f"t{i}")
+        tis = dag_maker.create_dagrun().task_instances
+        for ti in tis:
+            ti.state = ti_state
+        ids = [ti.id for ti in tis]
+        tries = {str(ti.id): (ti.try_number, ti.max_tries) for ti in tis}
+        session.commit()
+        session.expunge_all()
+        executor = MockExecutor(do_update=False)
+        job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        for ti_id in ids:
+            executor.event_buffer[TaskInstanceUuid(ti_id)] = event_state, None
+
+        with (
+            caplog.at_level(logging.INFO, logger="airflow.jobs.scheduler_job_runner"),
+            track_loaded_task_instances() as loaded,
+            assert_queries_count(1, session=session),
+        ):
+            assert job_runner._process_executor_events(executor=executor, session=session) == 0
+
+        assert loaded == []
+        assert executor.event_buffer == {}
+        finished = {
+            message.split("ti_id=")[1].split(",")[0]: message
+            for message in caplog.messages
+            if message.startswith("TaskInstance Finished:")
+        }
+        assert finished.keys() == {str(ti_id) for ti_id in ids}
+        for ti_id, message in finished.items():
+            assert f", map_index=-1, ti_id={ti_id}," in message
+            assert f", state={ti_state}, executor={executor}, executor_state={event_state}," in message
+            try_number, max_tries = tries[ti_id]
+            assert f", try_number={try_number}, max_tries={max_tries}," in message
+        assert set(session.scalars(select(TaskInstance.state).where(TaskInstance.id.in_(ids)))) == {ti_state}
+
+    def test_process_executor_events_loads_only_task_instances_an_event_may_change(self, dag_maker, session):
+        with dag_maker(dag_id="executor_event_mixed", serialized=True):
+            EmptyOperator(task_id="done")
+            EmptyOperator(task_id="queued")
+            EmptyOperator(task_id="late_start")
+            BashOperator.partial(task_id="mapped", bash_command="true").expand(env=[{"n": "0"}])
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        tis["done"].state = State.SUCCESS
+        tis["queued"].state = State.QUEUED
+        # A late "started" event still records the external executor id.
+        tis["late_start"].state = State.SUCCESS
+        tis["mapped"].state = State.SUCCESS
+        ids = {task_id: ti.id for task_id, ti in tis.items()}
+        session.commit()
+        session.expunge_all()
+        executor = MockExecutor(do_update=False)
+        job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[TaskInstanceUuid(ids["done"])] = State.SUCCESS, None
+        executor.event_buffer[TaskInstanceUuid(ids["queued"])] = State.FAILED, None
+        executor.event_buffer[TaskInstanceUuid(ids["late_start"])] = State.RUNNING, "external-id"
+        executor.event_buffer[TaskInstanceUuid(ids["mapped"])] = State.SUCCESS, None
+
+        with track_loaded_task_instances() as loaded:
+            job_runner._process_executor_events(executor=executor, session=session)
+            session.flush()
+
+        # The mapped instance is loaded because its log line names it from its task definition.
+        assert set(loaded) == {ids["queued"], ids["late_start"], ids["mapped"]}
+        assert executor.event_buffer == {}
+        session.expunge_all()
+        current = {
+            ti.task_id: ti
+            for ti in session.scalars(select(TaskInstance).where(TaskInstance.run_id == dr.run_id))
+        }
+        assert current["done"].state == State.SUCCESS
+        assert current["queued"].state == State.FAILED
+        assert current["late_start"].external_executor_id == "external-id"
+        assert current["mapped"].state == State.SUCCESS
 
     def test_process_executor_events_drains_connection_test_events(self, dag_maker, session):
         """Connection-test events in the event_buffer are drained without being treated as callbacks."""
