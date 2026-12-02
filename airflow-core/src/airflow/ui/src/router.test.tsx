@@ -128,6 +128,12 @@ describe("lazy routes", () => {
   });
 });
 
+describe("Time Schedule route", () => {
+  it("matches the Dashboard Time Schedule path", () => {
+    expect(matchRoutes(routerConfig, "/time-schedule")).toHaveLength(2);
+  });
+});
+
 type RouteLike = { readonly children?: ReadonlyArray<RouteLike>; readonly path?: string };
 
 describe("taskInstanceRoutes stay in sync with the TaskInstanceTab enum", () => {

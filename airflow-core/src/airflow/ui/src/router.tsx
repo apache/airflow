@@ -101,6 +101,7 @@ const loadRenderedTemplates = lazyRoute(
 );
 const loadTaskInstances = lazyRoute(() => import("src/pages/TaskInstances"), "TaskInstances");
 const loadTaskStateStore = lazyRoute(() => import("src/pages/TaskStateStore"), "TaskStateStore");
+const loadTimeSchedule = lazyRoute(() => import("src/pages/TimeSchedule"), "TimeSchedule");
 const loadTrigger = lazyRoute(() => import("src/pages/Trigger"), "Trigger");
 const loadTriggerDetails = lazyRoute(() => import("src/pages/Trigger"), "Details");
 const loadTriggerUsedBy = lazyRoute(() => import("src/pages/Trigger"), "UsedBy");
@@ -193,6 +194,10 @@ export const routerConfig = [
       {
         lazy: loadTaskInstancesWithLayout,
         path: "task_instances",
+      },
+      {
+        lazy: loadTimeSchedule,
+        path: "time-schedule",
       },
       {
         lazy: loadAssetsList,
