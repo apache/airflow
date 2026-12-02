@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { type PropsWithChildren, useMemo } from "react";
+import { type PropsWithChildren, useState } from "react";
 
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -27,7 +27,9 @@ import { TimezoneProvider } from "src/context/timezone";
 export const BaseWrapper = ({ children }: PropsWithChildren) => {
   // No retries: React Query's default backoff holds an error back for seconds, longer than a test
   // waits for it. src/queryClient.test.ts covers the app's own retry rules.
-  const queryClient = useMemo(
+  // useState rather than useMemo: React may drop a memoized value, and with it the cache.
+  // eslint-disable-next-line react/hook-use-state -- the client is created once and never replaced
+  const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: {
@@ -35,7 +37,6 @@ export const BaseWrapper = ({ children }: PropsWithChildren) => {
           queries: { retry: false, staleTime: Infinity },
         },
       }),
-    [],
   );
 
   return (

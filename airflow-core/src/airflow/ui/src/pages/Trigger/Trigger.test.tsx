@@ -19,35 +19,22 @@
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { TriggerDetailResponse } from "openapi/requests/types.gen";
 
-import { TimezoneContext } from "src/context/timezone";
 import { assetWithDependencies } from "src/mocks/handlers/assets";
 import { alsoWatching, triggers } from "src/mocks/handlers/triggers";
 import { server } from "src/mocks/server";
-import { routerConfig } from "src/router";
-import { BaseWrapper } from "src/utils/Wrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 await preloadAppRoutes(["/triggers/1", "/triggers/1/used_by"]);
 
-// Not AppWrapper: its TimezoneProvider follows the host, and these times must render in UTC.
-const renderAt = (path: string) =>
-  render(
-    <BaseWrapper>
-      <TimezoneContext.Provider value={{ selectedTimezone: "UTC", setSelectedTimezone: vi.fn() }}>
-        <RouterProvider
-          router={createMemoryRouter(
-            routerConfig.map((route) => ({ ...route, loader: undefined })),
-            { initialEntries: [path] },
-          )}
-        />
-      </TimezoneContext.Provider>
-    </BaseWrapper>,
-  );
+// The times below are in UTC, and TimezoneProvider otherwise follows the host's timezone.
+beforeEach(() => localStorage.setItem("timezone", JSON.stringify("UTC")));
+
+const renderAt = (path: string) => render(<AppWrapper initialEntries={[path]} />);
 
 const watcher = triggers.find(({ id }) => id === 3) as TriggerDetailResponse;
 
