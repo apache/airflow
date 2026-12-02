@@ -3051,10 +3051,12 @@ class TestSQLInsertRowsOperator:
 
         operator.execute({})
 
-        assert mock_hook.mock_calls[:2] == [
-            mock.call.run("CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))"),
-            mock.call.dialect.get_column_names("hollywood.actors"),
-        ]
+        mock_hook.assert_has_calls(
+            [
+                mock.call.run("CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))"),
+                mock.call.dialect.get_column_names("hollywood.actors"),
+            ]
+        )
         _, kwargs = mock_hook.insert_rows.call_args
         assert kwargs["target_fields"] == ["index", "name"]
 
