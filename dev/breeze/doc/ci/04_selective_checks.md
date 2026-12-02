@@ -534,8 +534,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   provider tests against released Airflow versions from PyPI, with `airflow-core/src` and `task-sdk/src`
   hidden from the container. They are skipped when every changed file is a Python file in those two trees,
   except the version files `airflow/__init__.py` and `airflow/sdk/__init__.py`, a Python file in
-  `task-sdk/tests/`, a document or image in `airflow-core/docs/` or `task-sdk/docs/`, or an
-  `airflow-core/newsfragments/*.rst` file. Other files in the docs trees, such as a nested prek config, keep
+  `task-sdk/tests/`, a document or image in `airflow-core/docs/` or `task-sdk/docs/`, an
+  `airflow-core/newsfragments/*.rst` file, or a `generated/known_*.txt` allowlist of the prek hooks. Other files in the docs trees, such as a nested prek config, keep
   the tests: the job installs the prek hooks on the host before the sources are hidden. Such a change cannot change their result: a Task SDK change selects all providers,
   but the compatibility tests install the released Task SDK. The other provider test jobs still run.
   Full-test runs and the `upgrade to newer dependencies` case run them as before.
@@ -821,7 +821,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-kubernetes-tests                                    | Whether Kubernetes tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
-| run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs); off on component branches | true                                     |      |
+| run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs, the prek allowlists); off on component branches | true                                     |      |
 | run-shared-distributions-tests                          | Whether the shared distributions tests run: `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml` or `uv.lock` changed; off on component branches | true                                     |      |
 | run-system-tests                                        | Whether system tests should be run ("true"/"false")                                                     | true                                     |      |
 | run-task-sdk-tests                                      | Whether Task SDK tests should be run: Task SDK files or `uv.lock` changed ("true"/"false")              | true                                     |      |

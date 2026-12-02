@@ -30,7 +30,8 @@ violation is a call that creates a mock without a spec:
 * ``Mock``, ``MagicMock``, ``AsyncMock``, ``NonCallableMock`` or
   ``NonCallableMagicMock`` without ``spec``/``spec_set`` or a positional spec.
 * ``patch`` or ``patch.object`` without ``spec``, ``spec_set``, ``autospec``,
-  ``new`` or ``new_callable``, given by keyword or by position.
+  ``new`` or ``new_callable``, given by keyword or by position. A
+  ``new_callable`` that names a mock class or ``PropertyMock`` still counts.
 
 An argument set to its "no spec" value counts as missing: ``None`` or ``False``
 for ``spec``, ``spec_set`` and ``autospec``, ``DEFAULT`` for ``new``, and
@@ -119,6 +120,8 @@ _DEFAULT_NAMES = frozenset(
 
 _MOCK_CLASSES = frozenset({"Mock", "MagicMock", "AsyncMock", "NonCallableMock", "NonCallableMagicMock"})
 
+_UNSPECCED_FACTORIES = _MOCK_CLASSES | {"PropertyMock"}
+
 
 class _SpecRule(NamedTuple):
     target_arg_count: int
@@ -163,14 +166,35 @@ def _is_none_or_false(value: ast.expr) -> bool:
 def _is_spec_or_new_argument(param: str, value: ast.expr) -> bool:
     if param == "new":
         return _get_dotted_name(value) not in _DEFAULT_NAMES
+    if param == "new_callable":
+        name = _get_dotted_name(value)
+        if name is not None and name.split(".")[-1] in _UNSPECCED_FACTORIES:
+            return False
     return not _is_none_or_false(value)
 
 
+def _iter_keywords(call: ast.Call) -> Iterator[tuple[str | None, ast.expr]]:
+    """Yield each keyword argument, with the string keys of an unpacked dict literal read as keywords."""
+    for keyword in call.keywords:
+        value = keyword.value
+        if keyword.arg is None and isinstance(value, ast.Dict):
+            names = [
+                key.value
+                for key in value.keys
+                if isinstance(key, ast.Constant) and isinstance(key.value, str)
+            ]
+            if len(names) == len(value.keys):
+                yield from zip(names, value.values)
+                continue
+        yield keyword.arg, value
+
+
 def _is_unspecced(call: ast.Call, rule: _SpecRule) -> bool:
-    if any(keyword.arg is None for keyword in call.keywords):
+    keywords = list(_iter_keywords(call))
+    if any(name is None for name, _ in keywords):
         return False
     arguments = dict(zip(rule.positional_params, call.args[rule.target_arg_count :]))
-    arguments.update((keyword.arg, keyword.value) for keyword in call.keywords if keyword.arg)
+    arguments.update((name, value) for name, value in keywords if name)
     return not any(
         param in rule.spec_params and _is_spec_or_new_argument(param, value)
         for param, value in arguments.items()

@@ -6491,6 +6491,12 @@ TASK_SDK_SOURCE = "task-sdk/src/airflow/sdk/bases/operator.py"
             id="task-sdk-source-and-core-docs-image",
         ),
         pytest.param(
+            ("task-sdk/tests/task_sdk/bases/test_xcom.py", "generated/known_unspecced_mocks.txt"),
+            (),
+            False,
+            id="task-sdk-tests-and-prek-allowlist",
+        ),
+        pytest.param(
             (TASK_SDK_SOURCE, "airflow-core/docs/.pre-commit-config.yaml"), (), True, id="config-in-docs"
         ),
         pytest.param(("task-sdk/src/airflow/sdk/__init__.py",), (), True, id="task-sdk-version-file"),

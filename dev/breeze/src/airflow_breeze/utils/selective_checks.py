@@ -747,6 +747,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^task-sdk/tests/.*\.py$",
             r"^(airflow-core|task-sdk)/docs/.*\.(rst|md|txt|png|gif|svg|jpe?g|puml|md5sum|csv)$",
             r"^airflow-core/newsfragments/[^/]+\.rst$",
+            r"^generated/known_[^/]*\.txt$",
         ],
     }
 )
