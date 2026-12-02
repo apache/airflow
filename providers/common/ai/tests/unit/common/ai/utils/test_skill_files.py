@@ -427,6 +427,36 @@ class TestRunSkillScript:
 
     @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
     @pytest.mark.asyncio
+    async def test_the_interpreter_flags_of_an_env_shebang_are_kept(self, skill_dir):
+        self.write_script(
+            skill_dir,
+            "scripts/tool",
+            "#!/usr/bin/env -S sh -e\nfalse\nprintf 'CONTINUED AFTER FAILURE\\n'\n",
+            executable=True,
+        )
+
+        output = await call(
+            make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/tool"
+        )
+
+        assert "CONTINUED AFTER FAILURE" not in output
+        assert output.endswith("Script exited with code 1")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    def test_an_env_shebang_keeps_the_flag_and_value_after_the_interpreter(self, skill_dir):
+        script = self.write_script(
+            skill_dir, "scripts/tool", "#!/usr/bin/env -S sh -o errexit\n:\n", executable=True
+        )
+
+        assert skill_files._build_script_command(script) == [
+            shutil.which("sh"),
+            "-o",
+            "errexit",
+            str(script),
+        ]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    @pytest.mark.asyncio
     async def test_a_shebang_wins_over_the_suffix(self, skill_dir):
         self.write_script(skill_dir, "scripts/odd.py", "#!/bin/sh\necho from-sh\n")
 
