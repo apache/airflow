@@ -2420,6 +2420,17 @@ def test_never_failed_trigger_is_deleted_right_away(session):
     assert session.get(Trigger, trigger.id) is None
 
 
+def test_trigger_that_recovered_before_being_released_is_deleted_right_away(session):
+    trigger = _failed_watcher_trigger(session)
+    Trigger.clear_recorded_failures([trigger.id], session=session)
+    session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+    session.commit()
+
+    Trigger.clean_unused()
+
+    assert session.get(Trigger, trigger.id) is None
+
+
 def test_failed_trigger_is_deleted_after_retention(session):
     past = timezone.utcnow() - datetime.timedelta(days=30)
     trigger = _failed_watcher_trigger(session, finished_at=past)
