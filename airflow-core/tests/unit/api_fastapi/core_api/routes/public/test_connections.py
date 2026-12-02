@@ -1779,6 +1779,19 @@ class TestAsyncConnectionTest(TestConnectionEndpoint):
         ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
         assert ct.commit_allows_update is True
 
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_records_existing_connection_team_for_update(self, test_client, session, testing_team):
+        self.create_connection(team_name=testing_team.name)
+        body = {**self.TEST_REQUEST_BODY, "commit_on_success": True}
+
+        response = test_client.post("/connections/enqueue-test", json=body)
+
+        assert response.status_code == 202
+        ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
+        assert ct.commit_allows_update is True
+        assert ct.team_name == testing_team.name
+
     @mock.patch("airflow.api_fastapi.core_api.routes.public.connections.get_auth_manager", autospec=True)
     @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
     def test_post_commit_on_success_existing_connection_requires_edit_permission(
