@@ -54,6 +54,7 @@ from airflow._shared.observability.traces import (
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span
 from airflow.listeners import hookimpl
 from airflow.models.task_coordinates import TaskCoordinateResolver
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger
@@ -2752,8 +2753,6 @@ def test_run_with_asset_outlets(
 
 
 def test_outlet_events_rejects_undeclared_outlet(create_runtime_ti, mock_supervisor_comms):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(outlets=[Asset("declared")], task_id="asset-outlet-task", bash_command="echo 0")
     ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
     outlet_events = ti.get_template_context()["outlet_events"]
@@ -2776,8 +2775,6 @@ def test_outlet_events_rejects_undeclared_outlet(create_runtime_ti, mock_supervi
     ],
 )
 def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_supervisor_comms, metadata):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(
         outlets=[Asset("declared"), AssetAlias("declared-alias")],
         task_id="asset-outlet-task",
@@ -2795,8 +2792,6 @@ def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_s
 
 
 def test_executable_runner_accepts_conflicting_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(
         outlets=[Asset(name="a", uri="s3://bucket/a"), AssetAlias("declared-alias")],
         task_id="asset-outlet-task",
@@ -2824,8 +2819,6 @@ def test_executable_runner_accepts_conflicting_asset_through_alias(create_runtim
 
 
 def test_executable_runner_accepts_undeclared_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(
         outlets=[AssetAlias("declared-alias")], task_id="asset-outlet-task", bash_command="echo 0"
     )
@@ -2852,8 +2845,6 @@ def test_executable_runner_accepts_undeclared_asset_through_alias(create_runtime
 async def test_async_executable_runner_accepts_undeclared_asset_through_alias(
     create_runtime_ti, mock_supervisor_comms
 ):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(
         outlets=[AssetAlias("declared-alias")], task_id="asset-outlet-task", bash_command="echo 0"
     )
@@ -2873,8 +2864,6 @@ async def test_async_executable_runner_accepts_undeclared_asset_through_alias(
 
 @pytest.mark.asyncio
 async def test_async_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_supervisor_comms):
-    from airflow.providers.standard.operators.bash import BashOperator
-
     task = BashOperator(outlets=[Asset("declared")], task_id="asset-outlet-task", bash_command="echo 0")
     ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
     outlet_events = ti.get_template_context()["outlet_events"]
