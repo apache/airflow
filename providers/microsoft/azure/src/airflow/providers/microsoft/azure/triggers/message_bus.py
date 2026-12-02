@@ -49,17 +49,20 @@ class BaseAzureServiceBusTrigger(BaseEventTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
+    :param max_message_count: Maximum number of messages to receive per poll
     """
 
     default_conn_name = "azure_service_bus_default"
     default_max_wait_time = None
     default_poll_interval = 60
+    default_max_message_count = 1
 
     def __init__(
         self,
         poll_interval: float | None = None,
         azure_service_bus_conn_id: str | None = None,
         max_wait_time: float | None = None,
+        max_message_count: int | None = None,
     ) -> None:
         self.connection_id = (
             azure_service_bus_conn_id
@@ -72,6 +75,12 @@ class BaseAzureServiceBusTrigger(BaseEventTrigger):
         self.poll_interval = (
             poll_interval if poll_interval else BaseAzureServiceBusTrigger.default_poll_interval
         )
+        if max_message_count is None:
+            self.max_message_count = BaseAzureServiceBusTrigger.default_max_message_count
+        elif isinstance(max_message_count, bool) or max_message_count < 1:
+            raise ValueError("max_message_count must be greater than or equal to 1")
+        else:
+            self.max_message_count = max_message_count
         self.message_hook = MessageHook(azure_service_bus_conn_id=self.connection_id)
 
     @abstractmethod
@@ -112,6 +121,7 @@ class AzureServiceBusQueueTrigger(BaseAzureServiceBusTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
+    :param max_message_count: Maximum number of messages to receive per poll
     """
 
     def __init__(
@@ -120,8 +130,9 @@ class AzureServiceBusQueueTrigger(BaseAzureServiceBusTrigger):
         poll_interval: float | None = None,
         azure_service_bus_conn_id: str | None = None,
         max_wait_time: float | None = None,
+        max_message_count: int | None = None,
     ) -> None:
-        super().__init__(poll_interval, azure_service_bus_conn_id, max_wait_time)
+        super().__init__(poll_interval, azure_service_bus_conn_id, max_wait_time, max_message_count)
         self.queues = queues
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
@@ -132,24 +143,28 @@ class AzureServiceBusQueueTrigger(BaseAzureServiceBusTrigger):
                 "queues": self.queues,
                 "poll_interval": self.poll_interval,
                 "max_wait_time": self.max_wait_time,
+                "max_message_count": self.max_message_count,
             },
         )
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
-        read_queue_message_async = sync_to_async(self.message_hook.read_message)
+        read_queue_messages_async = sync_to_async(self.message_hook.read_messages)
 
         while True:
             for queue_name in self.queues:
-                message = await read_queue_message_async(
-                    queue_name=queue_name, max_wait_time=self.max_wait_time
+                messages = await read_queue_messages_async(
+                    queue_name=queue_name,
+                    max_message_count=self.max_message_count,
+                    max_wait_time=self.max_wait_time,
                 )
-                if message:
-                    yield TriggerEvent(
-                        {
-                            "message": BaseAzureServiceBusTrigger._get_message_body(message),
-                            "queue": queue_name,
-                        }
-                    )
+                if messages:
+                    for message in messages:
+                        yield TriggerEvent(
+                            {
+                                "message": BaseAzureServiceBusTrigger._get_message_body(message),
+                                "queue": queue_name,
+                            }
+                        )
                     break
             await asyncio.sleep(self.poll_interval)
 
@@ -174,6 +189,7 @@ class AzureServiceBusSubscriptionTrigger(BaseAzureServiceBusTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
+    :param max_message_count: Maximum number of messages to receive per poll
     """
 
     def __init__(
@@ -183,8 +199,9 @@ class AzureServiceBusSubscriptionTrigger(BaseAzureServiceBusTrigger):
         poll_interval: float | None = None,
         azure_service_bus_conn_id: str | None = None,
         max_wait_time: float | None = None,
+        max_message_count: int | None = None,
     ) -> None:
-        super().__init__(poll_interval, azure_service_bus_conn_id, max_wait_time)
+        super().__init__(poll_interval, azure_service_bus_conn_id, max_wait_time, max_message_count)
         self.topics = topics
         self.subscription_name = subscription_name
 
@@ -197,26 +214,29 @@ class AzureServiceBusSubscriptionTrigger(BaseAzureServiceBusTrigger):
                 "subscription_name": self.subscription_name,
                 "poll_interval": self.poll_interval,
                 "max_wait_time": self.max_wait_time,
+                "max_message_count": self.max_message_count,
             },
         )
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
-        read_subscription_message_async = sync_to_async(self.message_hook.read_subscription_message)
+        read_subscription_messages_async = sync_to_async(self.message_hook.read_subscription_messages)
 
         while True:
             for topic_name in self.topics:
-                message = await read_subscription_message_async(
+                messages = await read_subscription_messages_async(
                     topic_name=topic_name,
                     subscription_name=self.subscription_name,
+                    max_message_count=self.max_message_count,
                     max_wait_time=self.max_wait_time,
                 )
-                if message:
-                    yield TriggerEvent(
-                        {
-                            "message": BaseAzureServiceBusTrigger._get_message_body(message),
-                            "topic": topic_name,
-                            "subscription": self.subscription_name,
-                        }
-                    )
+                if messages:
+                    for message in messages:
+                        yield TriggerEvent(
+                            {
+                                "message": BaseAzureServiceBusTrigger._get_message_body(message),
+                                "topic": topic_name,
+                                "subscription": self.subscription_name,
+                            }
+                        )
                     break
             await asyncio.sleep(self.poll_interval)
