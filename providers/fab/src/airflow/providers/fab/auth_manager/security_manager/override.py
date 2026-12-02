@@ -62,6 +62,7 @@ from flask_babel import lazy_gettext
 from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
+from limits import parse_many
 from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
@@ -699,6 +700,32 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     def auth_rate_limit(self) -> str:
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
+
+    def check_api_login_rate_limit(self, client: str) -> bool:
+        """
+        Count a login to the API token endpoints from ``client`` against ``[fab] auth_rate_limit``.
+
+        Flask-Limiter only limits Flask views, so the attempt is counted directly in its storage, in a counter
+        that both token endpoints share, under ``RATELIMIT_KEY_PREFIX`` as Flask-Limiter does. As for the Flask
+        views, a storage error is raised unless ``RATELIMIT_SWALLOW_ERRORS`` is set. Such an error does not
+        switch Flask-Limiter to its in-memory fallback storage, but once a Flask view has switched it, the
+        attempt is counted there.
+
+        :return: whether the login may go ahead.
+        """
+        if not (self.is_auth_limited and self.limiter.enabled):
+            return True
+        key_prefix = current_app.config.get("RATELIMIT_KEY_PREFIX", "")
+        identifiers = [key_prefix, "fab_api_token", client] if key_prefix else ["fab_api_token", client]
+        try:
+            return all(
+                self.limiter.limiter.hit(limit, *identifiers) for limit in parse_many(self.auth_rate_limit)
+            )
+        except Exception:
+            if not current_app.config.get("RATELIMIT_SWALLOW_ERRORS", False):
+                raise
+            log.exception("Failed to rate limit an API token login. Swallowing error")
+            return True
 
     @property
     def auth_role_public(self):

@@ -97,15 +97,24 @@ def _release_scoped_session() -> Generator[None, None, None]:
                 log.warning("Failed to remove the scoped session after a FAB API call", exc_info=True)
 
 
+def _check_login_rate_limit(request: Request) -> None:
+    client = request.client.host if request.client else ""
+    if not get_fab_auth_manager().security_manager.check_api_login_rate_limit(client):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts")
+
+
 @auth_router.post(
     "/token",
     response_model=LoginResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED]),
+    responses=create_openapi_http_exception_doc(
+        [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS]
+    ),
 )
 def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new API token."""
     with _get_flask_app().app_context(), _release_scoped_session():
+        _check_login_rate_limit(request)
         return FABAuthManagerLogin.create_token(headers=dict(request.headers), body=body)
 
 
@@ -113,11 +122,14 @@ def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginRes
     "/token/cli",
     response_model=LoginResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED]),
+    responses=create_openapi_http_exception_doc(
+        [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS]
+    ),
 )
 def create_token_cli(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new CLI API token."""
     with _get_flask_app().app_context(), _release_scoped_session():
+        _check_login_rate_limit(request)
         return FABAuthManagerLogin.create_token(
             headers=dict(request.headers),
             body=body,
