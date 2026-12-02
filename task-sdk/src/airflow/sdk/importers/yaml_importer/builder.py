@@ -41,6 +41,7 @@ import json
 import keyword
 import linecache
 import re
+import types
 from typing import TYPE_CHECKING, Any
 
 import attrs
@@ -48,7 +49,7 @@ import pendulum
 import structlog
 from dateutil.relativedelta import relativedelta
 
-from airflow.sdk import DAG, BaseOperator, XComArg, literal, task as task_decorators
+from airflow.sdk import DAG, BaseOperator, XComArg, literal, task as task_decos
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
@@ -57,6 +58,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     FILE_KEYS,
     TEMPLATE_KEYS,
     XCOM_KEYS,
+    ExpandPlaceholder,
     ExpandRef,
     TimetableSchedule,
 )
@@ -92,157 +94,141 @@ _MARKER_KEYS = frozenset({*XCOM_KEYS, *TEMPLATE_KEYS, *FILE_KEYS, CONST_KEY})
 log = structlog.get_logger(__name__)
 
 
-@attrs.define(kw_only=True)
-class DagBuilder:
+def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBundle) -> DAG:
+    """Build a validated document into a :class:`DAG`."""
+    tasks = {t.id_: t for t in doc.tasks}
+    _reject_reserved_extra_keys(doc.model_extra or {})
+    extras = _coerce_temporal(doc.model_extra or {}, DAG)
+    with DAG(dag_id=doc.dag_id, schedule=_build_schedule(doc.schedule), **extras) as dag:
+        builder = _TaskBuilder(dag=dag, definition=definition)
+        for task_id in _topological_order(doc.tasks):
+            builder.build(tasks[task_id])
+
+        for task in doc.tasks:
+            for upstream in sorted(task.get_dependency_ids()):
+                dag.get_task(upstream) >> dag.get_task(task.id_)
+    _validate_stub_handlers(doc, dag=dag, bundle=bundle)
+    dag.bundle_name = bundle.name
+    dag.fileloc = repr(definition)
+    dag.relative_fileloc = definition.get_relative_loc(bundle.path)
+    return dag
+
+
+def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle) -> None:
     """
-    Build a :class:`DagDocument` into a :class:`DAG`.
+    Check each ``run:`` task's arguments against its handler.
 
-    This holds the state a single build shares. The state belongs to one build
-    and is discarded with the instance.
+    This implements the interface defined in AIP-108 and Language SDK
+    ADR-0011. The routed coordinator is queried to obtain the handler's
+    signature and compared against the ``run:`` arguments. Mismatches are
+    collected and raised together as a :class:`YamlDagBuildError`,
+    eventually recorded as an import error.
+
+    Validation is skipped when no declaration is available (no handler
+    bundle or an unregistered handler), or resolving one fails (an
+    uninitializable bundle, an ImportError in it, or a malformed handler).
+
+    This never fails parsing, so building a Dag does not depend on handler
+    availability. A real problem surfaces when the task runs.
     """
+    if not (stub_tasks := [task for task in doc.tasks if dag.get_task(task.id_).is_stub]):
+        return
+    if problems := "; ".join(_iter_stub_handler_collect_problems(doc, stub_tasks, dag=dag, bundle=bundle)):
+        raise YamlDagBuildError(problems)
 
-    _definition: DagDefinition
-    _bundle: BaseDagBundle
-    _operators: dict[str, Operator] = attrs.field(factory=dict, init=False)
-    _stub_callables: dict[tuple[str, ...], Callable[..., None]] = attrs.field(factory=dict, init=False)
 
-    def build(self, doc: DagDocument) -> DAG:
-        tasks = {t.id_: t for t in doc.tasks}
-        _reject_reserved_extra_keys(doc.model_extra or {})
-        extras = _coerce_temporal(doc.model_extra or {}, DAG)
-        with DAG(dag_id=doc.dag_id, schedule=_build_schedule(doc.schedule), **extras) as dag:
-            for task_id in _topological_order(doc.tasks):
-                self._operators[task_id] = self._build_operator(tasks[task_id])
+def _iter_stub_handler_collect_problems(
+    doc: DagDocument,
+    stub_tasks: list[Task],
+    *,
+    dag: DAG,
+    bundle: BaseDagBundle,
+) -> Iterator[str]:
+    from airflow.sdk.definitions.task_handlers import TaskHandlerSignatureError
+    from airflow.sdk.execution_time.coordinator import get_coordinator_manager
 
-            for task in doc.tasks:
-                for upstream in sorted(task.get_dependency_ids()):
-                    self._operators[upstream] >> self._operators[task.id_]
-        self._validate_stub_handlers(doc)
-        dag.bundle_name = self._bundle.name
-        dag.fileloc = repr(self._definition)
-        dag.relative_fileloc = self._definition.get_relative_loc(self._bundle.path)
-        return dag
-
-    def _validate_stub_handlers(self, doc: DagDocument) -> None:
-        """
-        Check each ``run:`` task's arguments against its handler.
-
-        This implements the interface defined in AIP-108 and Language SDK
-        ADR-0011. The routed coordinator is queried to obtain the handler's
-        signature and compared against the ``run:`` arguments. Mismatches are
-        collected and raised together as a :class:`YamlDagBuildError`,
-        eventually recorded as an import error.
-
-        Validation is skipped when no declaration is available (no handler
-        bundle or an unregistered handler), or resolving one fails (an
-        uninitializable bundle, an ImportError in it, or a malformed handler).
-
-        This never fails parsing, so building a Dag does not depend on handler
-        availability. A real problem surfaces when the task runs.
-        """
-        if not (stub_tasks := [task for task in doc.tasks if self._operators[task.id_].is_stub]):
-            return
-        if problems := "; ".join(self._iter_stub_handler_collect_problems(doc, stub_tasks)):
-            raise YamlDagBuildError(problems)
-
-    def _iter_stub_handler_collect_problems(self, doc: DagDocument, stub_tasks: list[Task]) -> Iterator[str]:
-        from airflow.sdk.definitions.task_handlers import TaskHandlerSignatureError
-        from airflow.sdk.execution_time.coordinator import get_coordinator_manager
-
-        manager = get_coordinator_manager()
-        for task in stub_tasks:
-            coordinator = manager.for_queue(self._operators[task.id_].queue)
-            try:
-                declaration = coordinator.parse_task_handler(
-                    dag_id=doc.dag_id,
-                    task_id=task.id_,
-                    bundle=self._bundle,
-                )
-            except TaskHandlerSignatureError as e:
-                yield str(e)
-                continue
-            except Exception:
-                log.warning(
-                    "Could not validate task handler; skipping parse-time validation",
-                    dag_id=doc.dag_id,
-                    task_id=task.id_,
-                    exc_info=True,
-                )
-                continue
-            if declaration is None:
-                continue  # Best-effort: nothing to match against; defer to execution.
-            run_names = set(task.run) if task.run else set()
-            if missing := sorted({p.name for p in declaration.params if p.required} - run_names):
-                yield f"task {task.id_!r}: missing required handler argument(s) {missing}"
-            if unknown := sorted(run_names - {p.name for p in declaration.params}):
-                yield f"task {task.id_!r}: run argument(s) {unknown} are not parameters of its task handler"
-            # Only names and arity are checked here. Type validation will follow
-            # once Language SDK ADR-0011 is settled.
-
-    def _build_stub_task(self, task: Task, args: dict[str, ArgumentValue]) -> BaseOperator:
-        """
-        Build a stub from a "run:" task.
-
-        The stub is fed a callable whose parameters are the run argument names,
-        so serialization can build and later validate (AIP-108) the handler's
-        argument spec.
-
-        The "real" task body should be a registered SDK task handler resolved at
-        run time; the run mapping binds as that handler's arguments. Only a
-        top-level ``$x`` (an upstream return value) crosses the binding; every
-        other argument must be a JSON-serializable literal.
-        """
-        if task.with_:
-            raise YamlDagBuildError(
-                f"task {task.id_!r}: a run: task takes its inputs under 'run:', not 'with:'"
+    manager = get_coordinator_manager()
+    for task in stub_tasks:
+        coordinator = manager.for_queue(dag.get_task(task.id_).queue)
+        try:
+            declaration = coordinator.parse_task_handler(dag_id=doc.dag_id, task_id=task.id_, bundle=bundle)
+        except TaskHandlerSignatureError as e:
+            yield str(e)
+            continue
+        except Exception:
+            log.warning(
+                "Could not validate task handler; skipping parse-time validation",
+                dag_id=doc.dag_id,
+                task_id=task.id_,
+                exc_info=True,
             )
-        run_kwargs: dict[str, Any] = {}
-        for name, value in args.items():
-            if not name.isidentifier() or keyword.iskeyword(name):
-                raise YamlDagBuildError(f"task {task.id_!r}: run argument {name!r} is not a valid identifier")
-            if name in KNOWN_CONTEXT_KEYS:
-                raise YamlDagBuildError(f"task {task.id_!r}: run argument cannot be named {name!r}")
-            if error := value.get_run_binding_error():
-                raise YamlDagBuildError(f"task {task.id_!r}: {error}")
-            if not isinstance(op_arg := value.as_operator_argument(self, rendered=False), XComArg):
-                try:
-                    json.dumps(op_arg, allow_nan=False)
-                except (TypeError, ValueError):
-                    raise YamlDagBuildError(
-                        f"task {task.id_!r}: run argument {name!r} must be JSON-serializable, "
-                        f"not a {type(op_arg).__name__}"
-                    ) from None
-            run_kwargs[name] = op_arg
-        decorator = task_decorators.stub(
-            task_id=task.id_, **_coerce_temporal(task.model_extra or {}, BaseOperator)
-        )
-        return decorator(self._stub_callable(tuple(run_kwargs)))(**run_kwargs).operator
+            continue
+        if declaration is None:
+            continue  # Best-effort: nothing to match against; defer to execution.
+        run_names = set(task.run) if task.run else set()
+        if missing := sorted({p.name for p in declaration.params if p.required} - run_names):
+            yield f"task {task.id_!r}: missing required handler argument(s) {missing}"
+        if unknown := sorted(run_names - {p.name for p in declaration.params}):
+            yield f"task {task.id_!r}: run argument(s) {unknown} are not parameters of its task handler"
+        # Only names and arity are checked here. Type validation will follow
+        # once Language SDK ADR-0011 is settled.
 
-    def _build_operator(self, task: Task) -> Operator:
-        """Instantiate *task* as an operator."""
-        if reserved := sorted(
-            k for k in (*task.with_, *(task.model_extra or {})) if k in _UNSUPPORTED_TASK_ARGS
-        ):
+
+class _StubCallables(dict[tuple[str, ...], types.FunctionType]):
+    """
+    The placeholder callables for ``@task.stub``, compiled on first use per parameter list.
+
+    Each declares exactly the run arguments as a fixed, ordered parameter list
+    with an empty body; ``@task.stub`` reads the source to check the body is
+    empty, so it is registered with :mod:`linecache` for
+    :func:`inspect.getsource` to read back. The parameters are keyword-only, so
+    one with a default may come before one without and the order stays the
+    run arguments'.
+    """
+
+    def __missing__(self, param_names: tuple[str, ...]) -> types.FunctionType:
+        params = f"*, {', '.join(param_names)}" if param_names else ""
+        source = f"def _stub({params}):\n    ...\n"
+        filename = f"<yaml-dag stub ({', '.join(param_names)})>"
+        linecache.cache[filename] = (len(source), None, source.splitlines(keepends=True), filename)
+        namespace: dict[str, Any] = {}
+        exec(compile(source, filename, "exec"), namespace)
+        self[param_names] = stub = namespace["_stub"]
+        return stub
+
+
+@attrs.define(kw_only=True)
+class _TaskBuilder:
+    """
+    Build a document's tasks into *dag*.
+
+    One instance is used per Dag. It holds the state building its tasks shares,
+    such as the stub callables, and is the context a value is built in.
+    """
+
+    _dag: DAG
+    _definition: DagDefinition
+    _stub_callables: _StubCallables = attrs.field(factory=_StubCallables, init=False)
+
+    def build(self, task: Task) -> None:
+        """Build *task* into the Dag; the operator registers itself with it."""
+        if reserved := sorted(_UNSUPPORTED_TASK_ARGS & {*task.with_, *(task.model_extra or {})}):
             raise YamlDagBuildError(
-                f"task {task.id_!r}: {reserved} cannot be set on a task; the task id comes from 'id', and "
-                "dag/task_group/default_args are managed by the importer"
+                f"task {task.id_!r}: {reserved} are set by the importer; the task id comes from 'id'"
             )
         if misplaced := sorted(k for k in task.with_ if k in _BASE_TASK_ARGS):
-            raise YamlDagBuildError(
-                f"task {task.id_!r}: {misplaced} are task-level arguments; set them at task level, not under 'with'"
-            )
+            raise YamlDagBuildError(f"task {task.id_!r}: {misplaced} go at task level, not under 'with'")
         if unknown := sorted(k for k in (task.model_extra or {}) if k not in _BASE_TASK_ARGS):
-            raise YamlDagBuildError(
-                f"task {task.id_!r}: {unknown} are not task-level (BaseOperator) arguments; "
-                "operator-specific arguments belong under 'with'"
-            )
+            raise YamlDagBuildError(f"task {task.id_!r}: {unknown} are not task-level; put them under 'with'")
         _reject_reserved_extra_keys(task.model_extra or {})
 
         if (args := task.run) is not None:
-            if task.is_mapped():
-                raise YamlDagBuildError(f"task {task.id_!r}: expanding 'run:' is not supported yet")
-            return self._build_stub_task(task, args)
+            self._build_run_task(task, args)
+        else:
+            self._build_uses_task(task)
 
+    def _build_uses_task(self, task: Task) -> None:
+        """Build a ``uses:`` task (or a bodyless one) as the operator it names."""
         op_cls: Any
         if task.uses is None:  # uses: null (or omitted) becomes EmptyOperator.
             from airflow.providers.standard.operators.empty import EmptyOperator as op_cls  # noqa: SDK002
@@ -270,8 +256,7 @@ class DagBuilder:
                 render_fields.append(name)
         if off_template:
             raise YamlDagBuildError(
-                f"task {task.id_!r}: value grammar markers are only allowed "
-                f"on templated fields, not {off_template}"
+                f"task {task.id_!r}: markers are only allowed on templated fields, not {off_template}"
             )
         if task.model_extra:  # Merge in task-level arguments (never templated).
             kwargs.update(_coerce_temporal(task.model_extra, BaseOperator))
@@ -287,7 +272,62 @@ class DagBuilder:
 
         # Keep fields marked as templates, and ones left unset for the operator's defaults.
         keep = {*render_fields, *(f for f in template_fields if f not in task.with_)}
-        return _restrict_template_fields(operator, keep=keep)
+        _restrict_template_fields(operator, keep=keep)
+
+    def _build_run_task(self, task: Task, args: dict[str, ArgumentValue]) -> None:
+        """
+        Build a stub from a "run:" task.
+
+        The stub is fed a callable whose parameters are the run argument names,
+        so serialization can build and later validate (AIP-108) the handler's
+        argument spec. A ``{$: expand}`` placeholder's ``default`` is that
+        parameter's default, since a stub's call is checked against the stub
+        (Language SDK ADR-0016).
+
+        The "real" task body should be a registered SDK task handler resolved at
+        run time; the run mapping binds as that handler's arguments. Only a
+        top-level ``$x`` (an upstream return value) crosses the binding; every
+        other argument must be a JSON-serializable literal. For a mapped task,
+        that holds for each element and each row value too.
+        """
+        if task.with_:
+            raise YamlDagBuildError(
+                f"task {task.id_!r}: a run: task takes its inputs under 'run:', not 'with:'"
+            )
+        partial_kwargs: dict[str, Any] = {}
+        expanded: dict[str, Any] = {}
+        defaults: dict[str, Any] = {}
+        for name, value in args.items():
+            if not name.isidentifier() or keyword.iskeyword(name):
+                raise YamlDagBuildError(f"task {task.id_!r}: run argument {name!r} is not a valid identifier")
+            if name in KNOWN_CONTEXT_KEYS:
+                raise YamlDagBuildError(f"task {task.id_!r}: run argument cannot be named {name!r}")
+            match value:
+                case ExpandRef():
+                    check = functools.partial(_check_run_literal, task.id_, name)
+                    expanded[name] = value.as_expand_argument(self, check)
+                case ExpandPlaceholder():
+                    if value.has_default:
+                        defaults[name] = _check_run_literal(task.id_, name, value.default)
+                case _:
+                    partial_kwargs[name] = self._build_run_argument(task.id_, name, value)
+
+        deco = task_decos.stub(task_id=task.id_, **_coerce_temporal(task.model_extra or {}, BaseOperator))
+        stub = deco(self._stub_callable(tuple(args), defaults))
+        if expanded:
+            stub.partial(**partial_kwargs).expand(**expanded)
+        elif (kwargs_source := task.expand_kwargs) is not None:
+            build_row_value = functools.partial(self._build_run_argument, task.id_)
+            source = kwargs_source.as_expand_kwargs_argument(self, build_row_value)
+            stub.partial(**partial_kwargs).expand_kwargs(source)
+        else:
+            stub(**partial_kwargs)
+
+    def _build_run_argument(self, task_id: str, name: str, value: Value) -> Any:
+        """Build one value a ``run:`` handler binds: a top-level upstream return value, or a literal."""
+        if error := value.get_run_binding_error():
+            raise YamlDagBuildError(f"task {task_id!r}: {error}")
+        return _check_run_literal(task_id, name, value.as_operator_argument(self, rendered=False))
 
     def _build_expand_kwargs(
         self,
@@ -314,12 +354,12 @@ class DagBuilder:
                 return self.ensure_literal(arg, rendered=key in template_fields)
             if key not in template_fields:
                 raise YamlDagBuildError(
-                    f"task {task_id!r}: value grammar markers are only allowed "
-                    f"on templated fields, not {[key]} in an $expand row"
+                    f"task {task_id!r}: markers are only allowed on templated fields, "
+                    f"not {[key]} in an $expand row"
                 )
             return value.as_operator_argument(self, rendered=True)
 
-        ctx = _LiteralRowContext(self, template_fields) if template_fields else self
+        ctx = _LiteralRowContext(self, self._dag, template_fields) if template_fields else self
         return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
@@ -328,11 +368,7 @@ class DagBuilder:
 
         This looks up the upstream operator among the already-built ones.
         """
-        return XComArg(self.get_operator(ref.target), key=ref.key)
-
-    def get_operator(self, task_id: str) -> Operator:
-        """Return an already-built operator."""
-        return self._operators[task_id]
+        return XComArg(self._dag.get_task(ref.target), key=ref.key)
 
     def read_file(self, path: str) -> str:
         """Read a ``$f`` at build time, relative to the document."""
@@ -351,39 +387,33 @@ class DagBuilder:
         """
         return literal(value) if rendered else value
 
-    def _stub_callable(self, param_names: tuple[str, ...]) -> Callable[..., None]:
+    def _stub_callable(self, param_names: tuple[str, ...], defaults: dict[str, Any]) -> types.FunctionType:
         """
         Build a placeholder callable to feed to ``@task.stub``.
 
         The stub needs a real callable with a meaningful signature; core
         serialization reads it to build the TaskFlow arg-binding spec a lang-SDK
-        handler is validated against (AIP-108), and ``@task.stub`` reads the
-        callable's source to check the body is empty.
-
-        The callable declares exactly the run arguments as a fixed, ordered
-        parameter list with an empty body, and its source is registered with
-        :mod:`linecache` so :func:`inspect.getsource` can read it back.
+        handler is validated against (AIP-108). *defaults* is set on a copy, so
+        the compiled function is shared by every stub with these names.
         """
-        if (cached := self._stub_callables.get(param_names)) is not None:
-            return cached
-        source = f"def _stub({', '.join(param_names)}):\n    ...\n"
-        filename = f"<yaml-dag stub ({', '.join(param_names)})>"
-        linecache.cache[filename] = (len(source), None, source.splitlines(keepends=True), filename)
-        namespace: dict[str, Any] = {}
-        exec(compile(source, filename, "exec"), namespace)
-        self._stub_callables[param_names] = stub = namespace["_stub"]
-        return stub
+        stub = self._stub_callables[param_names]
+        if not defaults:
+            return stub
+        with_defaults = types.FunctionType(stub.__code__, stub.__globals__, stub.__name__)
+        with_defaults.__kwdefaults__ = defaults
+        return with_defaults
 
 
 @attrs.define
 class _LiteralRowContext:
     """Build each XCom reference of an ``expand_kwargs()`` source to keep its rows' *litkeys* literal."""
 
-    builder: DagBuilder
+    builder: _TaskBuilder
+    dag: DAG
     litkeys: set[str]
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
-        return LiteralKeysXComArg(self.builder.get_operator(ref.target), ref.key, litkeys=self.litkeys)
+        return LiteralKeysXComArg(self.dag.get_task(ref.target), ref.key, litkeys=self.litkeys)
 
     def read_file(self, path: str) -> str:
         return self.builder.read_file(path)
@@ -392,7 +422,20 @@ class _LiteralRowContext:
         return self.builder.ensure_literal(value, rendered=rendered)
 
 
-def _restrict_template_fields(op: Operator, *, keep: set[str]) -> Operator:
+def _check_run_literal(task_id: str, name: str, value: _T) -> _T:
+    """Return *value* if a ``run:`` handler can bind it: an XCom reference, or a JSON-serializable literal."""
+    if isinstance(value, XComArg):
+        return value
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        raise YamlDagBuildError(
+            f"task {task_id!r}: run argument {name!r} must be JSON-serializable, not a {type(value).__name__}"
+        ) from None
+    return value
+
+
+def _restrict_template_fields(op: Operator, *, keep: set[str]) -> None:
     """
     Make *op* render literal-by-default, per instance.
 
@@ -402,14 +445,13 @@ def _restrict_template_fields(op: Operator, *, keep: set[str]) -> Operator:
     ``ExternalTaskMarker.logical_date``) still render. A field set without a
     marker, including an expanded one, is dropped and never rendered. A field
     an ``expand_kwargs()`` row may set stays, with the row's values kept
-    literal another way (see ``DagBuilder._build_expand_kwargs``).
+    literal another way (see ``_TaskBuilder._build_expand_kwargs``).
 
     ``template_ext`` is emptied: a file is read only when asked for explicitly
     (``$f``), never by a rendered value's suffix.
     """
     op.template_fields = tuple(f for f in op.template_fields if f in keep)
     op.template_ext = ()
-    return op
 
 
 def _reject_reserved_extra_keys(extras: Any) -> None:
