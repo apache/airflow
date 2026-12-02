@@ -214,6 +214,7 @@
     },
     "save": "Guardar"
   },
+  "moreTabs": "Mais",
   "nav": {
     "admin": "Administração",
     "assets": "Assets",
@@ -279,6 +280,7 @@
     "asset_triggered": "Asset Acionado",
     "backfill": "Backfill",
     "manual": "Manual",
+    "operator_triggered": "Operador Acionado",
     "scheduled": "Agendado"
   },
   "scroll": {
