@@ -774,7 +774,8 @@ class CommandFactory:
             "datetime.datetime": is_iso_datetime_type,
             "dict[str, typing.Any]": json_dict_type,
         }
-        # A nested model such as ``AssetEventAccessControl`` is passed as a JSON object.
+        # A RootModel wraps one plain value (``Note``, ``TeamName``), so it stays a string.
+        # Any other nested model, such as ``AssetEventAccessControl``, takes a JSON object.
         if (
             isinstance(type_name, type)
             and issubclass(type_name, BaseModel)
