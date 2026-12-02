@@ -400,12 +400,13 @@ export const routerConfig = [
     ),
     // Use react router loader to ensure we have the config before any other requests are made
     loader: async () => {
-      const data = await client.ensureQueryData(
-        queryOptions({
-          queryFn: ConfigService.getConfigs,
+      const data = await client.query({
+        ...queryOptions({
+          queryFn: () => ConfigService.getConfigs(),
           queryKey: UseConfigServiceGetConfigsKeyFn(),
         }),
-      );
+        staleTime: "static",
+      });
 
       return data;
     },

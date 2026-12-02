@@ -144,10 +144,7 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("duration")}:{" "}
                     {taskInstance.state === "running" || taskInstance.state === "deferred"
-                      ? formatElapsed(
-                          taskInstance.start_date,
-                          taskInstance.end_date ?? new Date().toISOString(),
-                        )
+                      ? formatElapsed(taskInstance.start_date, taskInstance.end_date)
                       : renderDuration(taskInstance.duration)}
                   </Text>
                 </>

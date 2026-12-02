@@ -238,27 +238,27 @@ const rewriteGroupEdges = ({
   const seen = new Set<string>();
 
   return edges
-    .filter((fe) => preserveInternal || !(childIdSet.has(fe.source_id) && childIdSet.has(fe.target_id)))
-    .map((fe) => {
-      const sourceIsChild = childIdSet.has(fe.source_id);
-      const targetIsChild = childIdSet.has(fe.target_id);
+    .filter((edge) => preserveInternal || !(childIdSet.has(edge.source_id) && childIdSet.has(edge.target_id)))
+    .map((edge) => {
+      const sourceIsChild = childIdSet.has(edge.source_id);
+      const targetIsChild = childIdSet.has(edge.target_id);
 
       // Internal edges of an open group must pass through unchanged so the
       // caller can recognise and extract them. Rewriting both endpoints to
       // ``groupId`` would (a) collapse them to a self-loop and (b) hide them
       // from the subsequent internal-edge extraction loop.
       if (preserveInternal && sourceIsChild && targetIsChild) {
-        return fe;
+        return edge;
       }
 
       return {
-        ...fe,
-        source_id: sourceIsChild ? groupId : fe.source_id,
-        target_id: targetIsChild ? groupId : fe.target_id,
+        ...edge,
+        source_id: sourceIsChild ? groupId : edge.source_id,
+        target_id: targetIsChild ? groupId : edge.target_id,
       };
     })
-    .filter((fe) => {
-      const key = `${fe.source_id}-${fe.target_id}`;
+    .filter((edge) => {
+      const key = `${edge.source_id}-${edge.target_id}`;
 
       if (seen.has(key)) {
         return false;
@@ -418,7 +418,7 @@ export const generateElkGraph = ({
   };
 
   const children = nodes.map(formatChildNode);
-  const edges = filteredEdges.map((fe) => formatElkEdge(fe, font));
+  const edges = filteredEdges.map((edge) => formatElkEdge(edge, font));
 
   return {
     children: children as Array<ElkNode>,
@@ -433,7 +433,7 @@ export const generateElkGraph = ({
       ...(filteredEdges.length > 100 ? { "elk.layered.thoroughness": "3" } : {}),
       // hierarchyHandling is only needed when open groups create cross-hierarchy
       // edges. For flat DAGs (no open groups) omitting it simplifies ELK's task.
-      ...(Boolean(openGroupIds?.length) ? { hierarchyHandling: "INCLUDE_CHILDREN" } : {}),
+      ...(openGroupIds?.length ? { hierarchyHandling: "INCLUDE_CHILDREN" } : {}),
       "spacing.edgeLabel": "10.0",
     },
   };

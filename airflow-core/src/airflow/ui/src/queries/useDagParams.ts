@@ -56,11 +56,8 @@ export const useDagParams = (dagId: string, open: boolean) => {
     enabled: open,
   });
 
-  if (Boolean(error)) {
-    const errorDescription =
-      typeof error === "object" && error !== null
-        ? JSON.stringify(error, undefined, 2) // Safely stringify the object with pretty-printing
-        : String(Boolean(error) ? error : ""); // Convert other types (e.g., numbers, strings) to string
+  if (error) {
+    const errorDescription = JSON.stringify(error, undefined, 2);
 
     toaster.create({
       description: errorDescription,

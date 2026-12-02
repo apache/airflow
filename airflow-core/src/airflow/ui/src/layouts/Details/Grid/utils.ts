@@ -46,7 +46,7 @@ export const estimateTaskNameColumnWidthPx = (nodes: Array<GridTask>): number =>
     // TaskNames uses fontSize="sm" (~14px); average glyph width ~8px for mixed labels.
     const labelChars =
       node.label.length +
-      (Boolean(node.is_mapped) ? 6 : 0) +
+      (node.is_mapped ? 6 : 0) +
       (node.setup_teardown_type === "setup" || node.setup_teardown_type === "teardown" ? 4 : 0);
     const textPx = labelChars * 8;
     const groupChevronPx = node.isGroup ? 28 : 0;
@@ -105,7 +105,7 @@ export const flattenGraphNodes = (
       const { allGroupIds: childGroupIds, allOperators: childOperators } = flattenGraphNodes(node.children);
 
       allGroupIds = [...allGroupIds, ...childGroupIds];
-      childOperators.forEach((op) => operators.add(op));
+      childOperators.forEach((operator) => operators.add(operator));
     }
   });
 

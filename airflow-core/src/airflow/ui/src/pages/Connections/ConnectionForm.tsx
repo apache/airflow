@@ -241,7 +241,7 @@ const ConnectionForm = ({
                           onChange={field.onChange}
                           value={field.value}
                         />
-                        {Boolean(errors.conf) ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
+                        {errors.conf ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
                         {isEditMode ? (
                           <Field.HelperText>
                             {translate("connections.form.helperTextForRedactedFields")}

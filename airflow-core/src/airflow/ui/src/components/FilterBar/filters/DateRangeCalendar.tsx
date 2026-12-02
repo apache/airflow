@@ -150,7 +150,7 @@ export const DateRangeCalendar = ({
                 variant="ghost"
               >
                 {dayItem.date()}
-                {Boolean(styles.showTodayIndicator) && (
+                {styles.showTodayIndicator ? (
                   <Box
                     bg="red.solid"
                     borderRadius="full"
@@ -161,7 +161,7 @@ export const DateRangeCalendar = ({
                     transform="translateX(-50%)"
                     width="3px"
                   />
-                )}
+                ) : undefined}
               </Button>
             );
           })}

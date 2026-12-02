@@ -70,8 +70,8 @@ export const DashboardDeadlines = ({ endDate, startDate }: DashboardDeadlinesPro
   });
 
   const hasNoDeadlines =
-    !Boolean(pendingError) &&
-    !Boolean(missedError) &&
+    !pendingError &&
+    !missedError &&
     !isPendingLoading &&
     !isMissedLoading &&
     (pendingData?.total_entries ?? 0) === 0 &&

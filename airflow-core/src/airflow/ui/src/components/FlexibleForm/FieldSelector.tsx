@@ -35,12 +35,12 @@ import { FieldPassword } from "./FieldPassword";
 import { FieldString } from "./FieldString";
 
 const inferType = (param: ParamSpec) => {
-  if (Boolean(param.schema.type)) {
+  if (param.schema.type) {
     // If there are multiple types, we assume that the first one is the correct one that is not "null".
     // "null" is only used to signal the value is optional.
     return Array.isArray(param.schema.type)
       ? (param.schema.type.find((type) => type !== "null") ?? "string")
-      : (param.schema.type ?? "string");
+      : param.schema.type;
   }
 
   // If the type is not defined, we infer it from the value.

@@ -37,7 +37,7 @@ vi.mock("openapi/requests/services.gen", async (importOriginal) => {
 
   return {
     ...mod,
-    DagService: { ...mod.DagService, getDagTags: vi.fn() },
+    DagService: { getDagTags: vi.fn() },
   };
 });
 

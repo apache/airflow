@@ -102,7 +102,7 @@ export const flattenGraph = ({
         })),
         sections: edge.sections?.map((section) => ({
           ...section,
-          bendPoints: section.bendPoints?.map((bp) => ({ x: bp.x + x, y: bp.y + y })),
+          bendPoints: section.bendPoints?.map((bendPoint) => ({ x: bendPoint.x + x, y: bendPoint.y + y })),
           endPoint: { x: section.endPoint.x + x, y: section.endPoint.y + y },
           startPoint: { x: section.startPoint.x + x, y: section.startPoint.y + y },
         })),

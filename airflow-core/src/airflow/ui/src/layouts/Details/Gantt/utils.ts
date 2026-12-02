@@ -95,11 +95,11 @@ export const transformGanttData = ({
   // Pre-index both lookups as Maps to keep the overall transform O(n+m).
   const triesByTask = new Map<string, Array<GanttTaskInstance>>();
 
-  for (const ti of allTries) {
-    const existing = triesByTask.get(ti.task_id) ?? [];
+  for (const taskInstance of allTries) {
+    const existing = triesByTask.get(taskInstance.task_id) ?? [];
 
-    existing.push(ti);
-    triesByTask.set(ti.task_id, existing);
+    existing.push(taskInstance);
+    triesByTask.set(taskInstance.task_id, existing);
   }
 
   const summaryByTaskId = gridSummariesToTaskIdMap(gridSummaries);

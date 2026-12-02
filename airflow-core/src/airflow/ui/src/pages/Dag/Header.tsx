@@ -80,11 +80,8 @@ export const Header = ({
           label: translate("dagDetails.nextRun"),
           value: dag?.is_paused ? undefined : dag?.scheduling_state === "draining" ? (
             <DrainingBadge dagId={dag.dag_id} />
-          ) : Boolean(dag?.next_dagrun_run_after) ? (
-            <DagRunInfo
-              logicalDate={dag?.next_dagrun_logical_date}
-              runAfter={dag?.next_dagrun_run_after as string}
-            />
+          ) : dag?.next_dagrun_run_after ? (
+            <DagRunInfo logicalDate={dag.next_dagrun_logical_date} runAfter={dag.next_dagrun_run_after} />
           ) : undefined,
         },
       ];

@@ -85,7 +85,7 @@ export const SearchDags = ({
   // it is already showing without waiting for the state it just set.
   const search = useDebouncedCallback((value: string, anywhere: boolean) => {
     void queryClient
-      .fetchQuery({
+      .query({
         queryFn: () =>
           DagService.getDagsUi({
             ...buildNameArg(value, anywhere),

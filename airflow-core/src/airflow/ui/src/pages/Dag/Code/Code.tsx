@@ -155,9 +155,9 @@ export const Code = () => {
 
   // Show an empty state on 404 instead of an error
   const displayedCode =
-    codeError?.status === 404 && !Boolean(code?.content) ? translate("code.noCode") : (code?.content ?? "");
+    codeError?.status === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
   const displayedCompareCode =
-    compareCodeError?.status === 404 && !Boolean(compareCode?.content)
+    compareCodeError?.status === 404 && !compareCode?.content
       ? translate("code.noCode")
       : (compareCode?.content ?? "");
 

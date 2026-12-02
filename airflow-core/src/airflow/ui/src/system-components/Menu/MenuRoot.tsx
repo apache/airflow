@@ -28,7 +28,7 @@ type MenuRootProps = {
 
 export const Root = ({ children, ids, tooltipLabel, ...rest }: MenuRootProps) => {
   const generatedId = useId();
-  const triggerId = Boolean(tooltipLabel) ? generatedId : undefined;
+  const triggerId = tooltipLabel ? generatedId : undefined;
 
   return (
     <MenuContext.Provider value={{ tooltipLabel, triggerId }}>
