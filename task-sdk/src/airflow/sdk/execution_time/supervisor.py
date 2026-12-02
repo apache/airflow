@@ -1809,6 +1809,13 @@ class ActivitySubprocess(WatchedSubprocess):
         # self._monitor_subprocess() will set the exit code when the process has finished
         # If it hasn't, assume it's failed
         self._exit_code = self._exit_code if self._exit_code is not None else 1
+        if self._exit_code != 0 and self._terminal_state not in (None, SERVER_TERMINATED):
+            self.process_log.warning(
+                "Task process exited with a non-zero code after reporting its state; "
+                "the exit code does not change the reported state",
+                exit_code=self._exit_code,
+                reported_state=self._terminal_state,
+            )
 
         try:
             self.update_task_state_if_needed()
@@ -2001,11 +2008,12 @@ class ActivitySubprocess(WatchedSubprocess):
         if self._task_end_time_monotonic is None:
             return
         if (time.monotonic() - self._task_end_time_monotonic) > TASK_OVERTIME_THRESHOLD:
-            log.warning(
+            self.process_log.warning(
                 "Task success overtime reached; terminating process. "
+                "The exit code from this kill does not change a state the task already reported. "
                 "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
-                ti_id=self.id,
+                reported_state=self._terminal_state,
             )
             self.kill(signal.SIGTERM, force=True)
 
