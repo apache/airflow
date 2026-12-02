@@ -28,6 +28,7 @@ from click.testing import CliRunner
 from airflow_breeze.commands import developer_commands
 from airflow_breeze.commands.developer_commands import build_docs, down, run
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.utils.shared_options import _SharedOptions
 
 
 @pytest.fixture
@@ -132,6 +133,7 @@ def test_exec_selects_the_project_and_allocates_a_terminal_only_when_attached(
         patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
         patch("airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True),
         patch("airflow_breeze.commands.developer_commands.run_command", autospec=True) as run_command,
+        patch("airflow_breeze.params.shell_params.get_host_id", autospec=True, return_value="this-host"),
         patch("sys.stdin", autospec=True) as stdin,
         patch("sys.stdout", autospec=True) as stdout,
     ):
@@ -170,21 +172,27 @@ def test_exec_selects_the_project_and_allocates_a_terminal_only_when_attached(
     ]
 
 
-def test_exec_reports_a_project_without_a_running_container(runner):
+def test_exec_reports_a_project_without_a_running_container(runner, monkeypatch):
+    monkeypatch.setattr(_SharedOptions, "verbose_value", False)
     with (
         patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
-        patch("airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True),
+        patch(
+            "airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True
+        ) as check_docker_resources,
         patch(
             "airflow_breeze.commands.developer_commands.run_command",
             autospec=True,
             return_value=CompletedProcess(args=[], returncode=0, stdout=""),
         ) as run_command,
+        patch("airflow_breeze.params.shell_params.get_host_id", autospec=True, return_value="this-host"),
     ):
-        result = runner.invoke(developer_commands.exec, ["--project-name", "foobar"])
+        result = runner.invoke(developer_commands.exec, ["--project-name", "foobar", "--verbose"])
     assert result.exit_code == 1
     run_command.assert_called_once()
+    check_docker_resources.assert_not_called()
     output = " ".join(click.unstyle(result.output).split())
     assert "No airflow container is running in the foobar compose project" in output
+    assert "Docker Image:" not in output
 
 
 @pytest.fixture

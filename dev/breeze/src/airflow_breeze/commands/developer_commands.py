@@ -1219,7 +1219,7 @@ def down(
         run_command(command_to_execute)
 
 
-@main.command(name="exec", help="Joins the interactive shell of running airflow container.")
+@main.command(name="exec", help="Opens a shell in the running airflow container, or runs a command in it.")
 @option_project_name
 @option_verbose
 @option_dry_run
@@ -1257,8 +1257,6 @@ def stop_exec_on_error(returncode: int):
 
 def find_airflow_container(project_name: str) -> str | None:
     shell_params = ShellParams(project_name=project_name)
-    check_docker_resources(shell_params.airflow_image_name)
-    shell_params.print_badge_info()
     cmd = [
         "docker",
         "compose",
