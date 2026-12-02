@@ -196,6 +196,12 @@ to push again after you enabled the workflow. The `pull request lifecycle
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#pull-request-lifecycle>`__
 diagram shows each step and who acts next.
 
+GitHub does not notify you when that comment is updated. To be notified when CI in your fork
+fails, turn on Actions notifications under **System > Actions** in your `notification settings
+<https://github.com/settings/notifications>`__. When a run fails for a reason unrelated to your
+change, use **Re-run jobs > Re-run failed jobs** on the run page in your fork instead of pushing
+again; maintainers cannot re-run jobs there.
+
 The checks of your pull request:
 
 * ``Fork CI / Tests (AMD)`` is the result of the ``Tests (AMD)`` run in your fork for the latest

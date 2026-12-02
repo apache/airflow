@@ -218,6 +218,26 @@ def test_state_comment_links_the_contributor_documentation(startup_failure):
     assert text.endswith(FOOTER)
 
 
+@pytest.mark.parametrize(
+    ("state", "startup_failure", "explains_rerun", "explains_notifications"),
+    [
+        pytest.param("running", False, False, True, id="running"),
+        pytest.param("failed", False, True, True, id="failed"),
+        pytest.param("failed", True, False, False, id="startup-failure"),
+        pytest.param("green", False, False, False, id="green"),
+    ],
+)
+def test_state_comment_explains_how_to_follow_up_on_failures(
+    state, startup_failure, explains_rerun, explains_notifications
+):
+    text = state_comment(
+        Marker(state, "a", MARKER.since), fork="u/airflow", run_url=None, startup_failure=startup_failure
+    )
+
+    assert ("Re-run failed jobs" in text) is explains_rerun
+    assert ("https://github.com/settings/notifications" in text) is explains_notifications
+
+
 def test_failed_job_list_is_safe_markdown_and_capped():
     jobs = [
         FailedJob("Tests `evil`\n\n@someone", "https://job/0", "timed_out"),

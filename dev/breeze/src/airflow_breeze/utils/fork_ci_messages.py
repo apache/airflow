@@ -210,6 +210,12 @@ _CHANGES_CI_FILES = (
     "sources, the breeze installation or `scripts/ci/prek/`), and the fork run used those changed files."
 )
 
+_NOTIFY_ON_FAILURE = (
+    "GitHub does not notify you when this comment is updated. To be notified when CI in your fork "
+    "fails, turn on Actions notifications under **System > Actions** in your "
+    "[notification settings](https://github.com/settings/notifications)."
+)
+
 _STATE_TEXTS = {
     "setup_required": "**Fork CI: setup required.** CI for this pull request has not run in your fork yet, "
     "because the `Tests (AMD)` workflow is not enabled there.",
@@ -219,9 +225,10 @@ _STATE_TEXTS = {
         "If you already pushed, verify in your fork's Actions tab that workflows are not disabled "
         "by GitHub's fork banner."
     ),
-    "running": "**Fork CI: running.** CI for the latest commit is running in your fork.",
+    "running": f"**Fork CI: running.** CI for the latest commit is running in your fork. {_NOTIFY_ON_FAILURE}",
     "failed": "**Fork CI: failed.** CI for the latest commit failed in your fork. Fix the failures and "
-    "push again.",
+    "push again. If a failure is unrelated to your change, use **Re-run jobs > Re-run failed jobs** on "
+    f"the run page in your fork instead; maintainers cannot re-run jobs there. {_NOTIFY_ON_FAILURE}",
     "green": "**Fork CI: green.** CI for the latest commit passed in your fork. The pull request is "
     "ready for maintainer review.",
     "green_unverified": "**Fork CI: green, needs a maintainer.** CI for the latest commit passed in your "
