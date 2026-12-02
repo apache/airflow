@@ -153,7 +153,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 if TYPE_CHECKING:
     from types import FrameType
 
-    from sqlalchemy.engine import CursorResult
+    from sqlalchemy.engine import CursorResult, Row
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
@@ -213,6 +213,16 @@ still selects at least one runnable task instance queued behind blocked ones.
 
 :meta private:
 """
+
+_EXTERNAL_EXECUTOR_ID_EVENT_STATES = (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING)
+"""Executor event states that carry the external executor id of a task instance."""
+
+_UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT = (
+    TaskInstanceState.SCHEDULED,
+    TaskInstanceState.QUEUED,
+    TaskInstanceState.RUNNING,
+)
+"""Task instance states for which an executor event saying the workload finished may fail the task instance."""
 
 CANDIDATE_BATCHES = 4
 """
@@ -2217,14 +2227,48 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             cls._emit_executor_events_batch_metrics(num_events)
             return len(event_buffer)
 
-        # Check state of finished tasks
+        # Check state of finished tasks. For most events the worker already recorded a state that the handling
+        # below does not act on: these columns are enough to log them, so only the others are loaded and locked.
         candidates = session.execute(
-            select(TI.id, TI.dag_id, TI.run_id, regional_expression(TI)).where(
-                TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state])
-            )
+            select(
+                TI.id,
+                TI.dag_id,
+                TI.run_id,
+                regional_expression(TI).label("regional"),
+                TI.task_id,
+                TI.region_id,
+                TI.region_index,
+                TI.start_date,
+                TI.end_date,
+                TI.duration,
+                TI.state,
+                TI.try_number,
+                TI.max_tries,
+                TI.pool,
+                TI.queue,
+                TI.priority_weight,
+                TI.operator,
+                TI.queued_dttm,
+                TI.scheduled_dttm,
+                TI.queued_by_job_id,
+                TI.pid,
+            ).where(TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state]))
         ).all()
+        rows_to_load = []
+        for row in candidates:
+            key = TaskInstanceUuid(row.id)
+            if cls._is_event_only_logged(event_buffer[key][0], row):
+                state, _ = event_buffer.pop(key)
+                cls._log_finished_task_instance(
+                    row,
+                    display_coordinates=f"map_index={row.region_index}",
+                    executor=executor,
+                    event_state=state,
+                )
+            else:
+                rows_to_load.append(row)
         locked_runs: set[tuple[str, str]] = set()
-        if regional_runs := {(dag_id, run_id) for _, dag_id, run_id, regional in candidates if regional}:
+        if regional_runs := {(row.dag_id, row.run_id) for row in rows_to_load if row.regional}:
             run_query = (
                 select(DagRun.dag_id, DagRun.run_id)
                 .where(tuple_(DagRun.dag_id, DagRun.run_id).in_(regional_runs))
@@ -2236,19 +2280,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     with_row_locks(run_query, of=DagRun, session=session, skip_locked=True)
                 )
             }
-        available_ids = []
+        ids_to_load = []
         num_requeued = 0
-        for ti_id, dag_id, run_id, regional in candidates:
-            if not regional or (dag_id, run_id) in locked_runs:
-                available_ids.append(ti_id)
+        for row in rows_to_load:
+            if not row.regional or (row.dag_id, row.run_id) in locked_runs:
+                ids_to_load.append(row.id)
             else:
-                key = TaskInstanceUuid(ti_id)
+                key = TaskInstanceUuid(row.id)
                 executor.event_buffer.setdefault(key, event_buffer.pop(key))
                 num_requeued += 1
         asset_loader, alias_loader = _eager_load_dag_run_for_validation()
         query = (
             select(TI)
-            .where(TI.id.in_(available_ids))
+            .where(TI.id.in_(ids_to_load))
             .options(selectinload(TI.dag_model))
             .options(asset_loader)
             .options(alias_loader)
@@ -2264,52 +2308,28 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # row lock this entire set of taskinstances to make sure the scheduler doesn't fail when we have
         # multi-schedulers
         locked_query = with_row_locks(query, of=TI, session=session, skip_locked=True)
-        tis: Iterator[TI] = session.scalars(locked_query.execution_options(populate_existing=True))
+        tis: Iterable[TI] = (
+            session.scalars(locked_query.execution_options(populate_existing=True)) if ids_to_load else ()
+        )
         for ti in tis:
             buffer_key = TaskInstanceUuid(ti.id)
-            try_number = ti.try_number
             state, info = event_buffer.pop(buffer_key)
 
-            if state in (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING):
+            if state in _EXTERNAL_EXECUTOR_ID_EVENT_STATES:
                 ti.external_executor_id = info
                 cls.logger().info("Setting external_executor_id for %s to %s", ti, info)
                 continue
 
-            msg = (
-                "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
-                "run_start_date=%s, run_end_date=%s, "
-                "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
-                "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
-                "queued_by_job_id=%s, pid=%s"
-            )
-            cls.logger().info(
-                msg,
-                ti.dag_id,
-                ti.task_id,
-                ti.run_id,
-                ", ".join(
+            cls._log_finished_task_instance(
+                ti,
+                display_coordinates=", ".join(
                     f"{name}={value}"
                     for name, value in ti.get_display_coordinates(
                         include_unmapped=True, task=cls._find_task_to_display(coordinates, ti)
                     ).items()
                 ),
-                ti.id,
-                ti.start_date,
-                ti.end_date,
-                ti.duration,
-                ti.state,
-                executor,
-                state,
-                try_number,
-                ti.max_tries,
-                ti.pool,
-                ti.queue,
-                ti.priority_weight,
-                ti.operator,
-                ti.queued_dttm,
-                ti.scheduled_dttm,
-                ti.queued_by_job_id,
-                ti.pid,
+                executor=executor,
+                event_state=state,
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
@@ -2336,11 +2356,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
 
-            ti_queued = ti.state in (
-                TaskInstanceState.SCHEDULED,
-                TaskInstanceState.QUEUED,
-                TaskInstanceState.RUNNING,
-            )
+            ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
             ti_requeued = (
                 ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
                 or executor.has_task(ti)  # This scheduler has this task already
@@ -2484,6 +2500,63 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
+
+    @staticmethod
+    def _is_event_only_logged(event_state: str | None, row: Row) -> bool:
+        """
+        Whether the executor event of the task instance read as ``row`` only needs its log line.
+
+        It mirrors how ``process_executor_events`` handles a loaded task instance, through the same state
+        constants: an event changes nothing unless it carries an external executor id, or the task instance
+        is restarting or not finished. Such an event writes nothing, so it needs neither the task instance
+        lock nor the Dag run lock. An instance outside the sentinel region is loaded too, because its log
+        line names it from its task definition; in the sentinel region the line shows ``map_index``, as
+        ``get_display_coordinates`` does.
+        """
+        return (
+            event_state not in _EXTERNAL_EXECUTOR_ID_EVENT_STATES
+            and row.state not in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
+            and row.state != TaskInstanceState.RESTARTING
+            and row.region_id == SENTINEL_REGION_ID
+        )
+
+    @classmethod
+    def _log_finished_task_instance(
+        cls,
+        ti: TI | Row,
+        *,
+        display_coordinates: str,
+        executor: BaseExecutor,
+        event_state: str | None,
+    ) -> None:
+        cls.logger().info(
+            "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
+            "run_start_date=%s, run_end_date=%s, "
+            "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
+            "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
+            "queued_by_job_id=%s, pid=%s",
+            ti.dag_id,
+            ti.task_id,
+            ti.run_id,
+            display_coordinates,
+            ti.id,
+            ti.start_date,
+            ti.end_date,
+            ti.duration,
+            ti.state,
+            executor,
+            event_state,
+            ti.try_number,
+            ti.max_tries,
+            ti.pool,
+            ti.queue,
+            ti.priority_weight,
+            ti.operator,
+            ti.queued_dttm,
+            ti.scheduled_dttm,
+            ti.queued_by_job_id,
+            ti.pid,
+        )
 
     def _execute(self) -> int | None:
         import os
