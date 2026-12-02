@@ -320,5 +320,6 @@ dag.task("load", async () => {
   accessor rejects. These land after the Python change that makes the same cases raise.
 - `add()` returns a promise, since it can make a round trip: to fetch a ref, or to normalize the
   URI of an asset that is not declared. It rejects on a non-alias accessor or a missing ref.
-- The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
-  from ADR-0019 catch that in CI.
+- The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
+  change. A new constructor parameter fails the parameter coverage test from ADR-0019 until the
+  builder has it. `events()` sorts its dates.

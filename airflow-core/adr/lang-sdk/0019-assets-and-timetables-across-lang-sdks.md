@@ -39,7 +39,8 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 1. **No new stored format.** Assets, refs, aliases and `all`/`any` conditions use
    `encode_asset_like`, flat in the timetable's asset condition and watchers, and wrapped as
-   `{"__type": "asset", "__var": {...}}` in task `inlets` and `outlets`. Timetables and partition mappers are stored as
+   `{"__type": <the discriminator encode_asset_like returns>, "__var": {...}}` in task `inlets` and
+   `outlets`, such as `asset`, `asset_alias` or `asset_ref`. Timetables and partition mappers are stored as
    `{"__type": <import path>, "__var": <the class's serialize() output>}`. Asset watcher triggers use
    `{"classpath": <import path>, "kwargs": {...}, "queue": <optional>}`.
 2. **What every SDK can author**: `Asset` (name and/or URI, group, extra, watchers, access
@@ -57,13 +58,27 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    `validate_serialized_dag` and steps that need the deserialized Dag run after it:
 
    ```python
-   class PostParseStep(Protocol):
-       def apply(self, data: dict[str, Any], dag: SerializedDAG | None, ctx: PostParseContext) -> None: ...
+   class RawDagStep(Protocol):
+       def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None: ...
 
 
-   PRE_VALIDATE_STEPS = [FillConfigDefaults(), NormalizeAssets(), BuildPythonRefs(), FillBatchAssetEvents()]
-   POST_VALIDATE_STEPS = [ApplyTeamRules(), NormalizeLoops(), DeriveDagDependencies()]
+   class SerializedDagStep(Protocol):
+       def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None: ...
+
+
+   PRE_VALIDATE_STEPS: list[RawDagStep] = [
+       FillConfigDefaults(),
+       NormalizeAssets(),
+       BuildTimetablesAndMappers(),
+       FillBatchAssetEvents(),
+   ]
+   POST_VALIDATE_STEPS: list[SerializedDagStep] = [ApplyTeamRules(), NormalizeLoops(), DeriveDagDependencies()]
    ```
+
+   A pre-validate step mutates `data` in place, and the next step sees the result. A result that is
+   not JSON, such as a class a step built, goes on `ctx`, so a later step reads it from there and
+   fails clearly when it is missing. A post-validate step reads the Dag from `dag` and writes only
+   derived fields, such as `dag_dependencies`, into `data`, which is what the Dag processor stores.
 
    `NormalizeAssets` runs the checks Python's `Asset` runs, including `_sanitize_uri` with the URI
    handlers providers register, and writes the normalized URI back in both asset shapes of decision
@@ -73,13 +88,18 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    as in Python. `FillBatchAssetEvents` fills Python's default when an SDK leaves
    `batch_asset_events` unset: `[scheduler] batch_asset_events`, or true when the condition needs
    batching as Python's `requires_batching` computes it (an `all` over more than one object,
-   directly or nested) or a mapper is a rollup, which it reads from the class `BuildPythonRefs`
-   built for a mapper ref. `DeriveDagDependencies` adds the asset `dag_dependencies` with the
+   directly or nested) or a mapper is a rollup, which it reads from the mapper classes
+   `BuildTimetablesAndMappers` put on `ctx`. `DeriveDagDependencies` adds the asset `dag_dependencies` with the
    existing dependency detectors on the deserialized Dag and keeps the ones the SDK wrote. Any error
    becomes an import error. URI handlers and the constructors of Python refs run only in the
    parse-time Python sidecar, which the steps reach through `ctx`: one sidecar per Dag file parse,
-   where a failure for one Dag is an import error for that Dag and a sidecar crash is an import
-   error for the file. As today for any Dag, `validate_serialized_dag` still runs a plugin
+   started only when a Dag has an asset URI or a Python ref, where a failure for one Dag is an
+   import error for that Dag and a sidecar crash is an import error for the file. A step that needs
+   the sidecar sends its request and returns; the Dag processor waits for the reply in its selector
+   loop, as the supervisor waits for an XCom backend call, so other files keep parsing. The wait has
+   a deadline from the file's import timeout (`[core] dagbag_import_timeout` or the
+   `get_dagbag_import_timeout` policy), and passing it stops the sidecar and is an import error for
+   the file. As today for any Dag, `validate_serialized_dag` still runs a plugin
    timetable's or mapper's `deserialize()` in the Dag processor manager and, when the Dag processor
    publishes through the Execution API, again in the API server. The stored Dag, the UI and
    `dag_dependencies` show the normalized URI. An SDK checks a subset that needs no Python, such as
@@ -94,8 +114,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    calls, which fails the task. The runtime sends the declared inlets and outlets in one batch
    before the handler runs, so a bad URI fails the attempt before any side effect, and sends again
    for a URI built at run time. It caches each result for the task instance, then keys triggering
-   events, outlet events, `task_outlets` and inlet event queries on a concrete asset's normalized
-   URI. An `AssetUriRef` is sent raw, as Python sends it, and the asset state store keys by name or
+   events, outlet events, `task_outlets` and inlet event queries on a concrete asset's name and
+   normalized URI, as Python keys them on `AssetUniqueKey`. The same batch resolves each ref among
+   the declared outlets with the existing `GetAssetByName` or `GetAssetByUri`, since an outlet event
+   needs the asset's name and URI. A missing ref is recorded, and an outlet event for it throws
+   when the handler asks for it, as Python raises on the accessor lookup. An `AssetUriRef` is sent raw, as Python sends it, and the asset state store keys by name or
    by a ref's URI (decision 9). A stub TaskHandler cannot tell whether its task declares assets, so
    it always sends `GetStubTaskAssets` instead: the sidecar imports the Python Dag file, as
    [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) does for a mapped stub task, once per task
@@ -105,7 +128,9 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    sidecar crash or timeout fails the task the same way. When the Python Dag file does not import
    or the stub task is missing, `GetStubTaskAssets` fails as Python's task startup does: the
    supervisor reports `RescheduleTask` while the task's reschedule count is below `[workers]
-   missing_dag_retries`, and otherwise the task fails and retries apply.
+   missing_dag_retries`, and otherwise the task fails and retries apply. When an older supervisor
+   answers `GetStubTaskAssets` with an unknown-message error, the runtime uses no assets, as stub
+   tasks do today.
 
    ```python
    class NormalizeAssetUris(BaseModel):  # runtime to supervisor
@@ -133,21 +158,22 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    `kwargs` are constructor arguments, sent as `encode_trigger` writes them: scalars and arrays pass
    through, and the SDK wraps an object and a typed value in their `BaseSerialization` tags. A
    timetable or mapper ref is sent as `{"__type": <import path>, "__kwargs": {...}}`.
-   `BuildPythonRefs` constructs the class in the Python sidecar at parse time and replaces it with
-   the stored envelope of decision 1, and checks that a watcher's trigger is a `BaseEventTrigger`,
-   as Python does, so a plugin's `serialize()` format stays private to the
+   `BuildTimetablesAndMappers` constructs the class in the Python sidecar at parse time and replaces
+   it with the stored envelope of decision 1, and checks that a watcher's trigger is a
+   `BaseEventTrigger`, as Python does, so a plugin's `serialize()` format stays private to the
    plugin and the stored format does not change. Future Python references, such as callbacks and retry
    policies, go in the same module.
-7. **Every built-in timetable and partition mapper has a typed builder** in each SDK, which writes
-   the stored envelope directly. They cover `BUILTIN_TIMETABLES` and `BUILTIN_PARTITION_MAPPERS` in
-   `airflow/serialization/encoders.py`, plus the windows and wait policies a rollup or fan-out mapper
-   takes. Builder parameters follow the Python constructors, including which are required, such as
-   the timezone of a cron timetable. A cron builder resolves a preset to its cron expression, as
-   Python's constructor does. CI generates golden JSON from Python's encoders for each
-   built-in. Each SDK's conformance tests check that its builders produce the same JSON, and that
-   `decode_timetable` or `decode_partition_mapper` reads it back. A CI test also checks that each
-   builder covers every constructor parameter, except `presorted` of `EventsTimetable`, which the
-   stored form drops. A duration is sent as seconds. `decode_run_immediately` will accept an
+7. **Every built-in timetable and partition mapper has a typed builder** in each SDK, which sends
+   the same `{"__type", "__kwargs"}` shape as a ref. They cover `BUILTIN_TIMETABLES` and
+   `BUILTIN_PARTITION_MAPPERS` in `airflow/serialization/encoders.py`, plus the windows and wait
+   policies a rollup or fan-out mapper takes. `BuildTimetablesAndMappers` constructs a built-in in
+   the Dag processor itself, since it is core code, and a plugin class in the sidecar. Each SDK's
+   output is therefore a parse-time form that the Dag processor turns into the stored form; no SDK
+   copies a class's `serialize()` output. Builder parameters follow the Python constructors,
+   including which are required, such as the timezone of a cron timetable, and a constructor error
+   is an import error. A CI test checks that each builder covers every constructor parameter, except
+   `presorted` of `EventsTimetable`: the events builder sorts the dates itself and does not send it.
+   A duration is sent as seconds. `decode_run_immediately` will accept an
    integer as well as a float, but not a boolean, so an SDK does not need to force a float.
 8. **`schedule` accepts a timetable.** Cron expressions and presets keep their current meaning, and
    a timetable is now accepted too. TS and Java widen the field in place; Go changes its type, as
@@ -157,9 +183,8 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    Outlet events and triggering events are on the task context, since they are local. Triggering
    events come from `consumed_asset_events` in the start-up details, so they have no `id` or asset
    `group` and add the source alias names; each SDK gives them their own type. A lookup needs no
-   round trip: an `Asset` or an `AssetNameRef` matches an event's asset by name, which is unique and
-   never normalized, and an `AssetUriRef` matches by its raw URI, as the server matches it in
-   Python. Inlet events and the asset state store (`get`, `set`, `delete`, `clear`) are on the
+   round trip: an `Asset` matches an event's asset by name and normalized URI (decision 5), an
+   `AssetNameRef` by name and an `AssetUriRef` by its raw URI, as Python matches them. Inlet events and the asset state store (`get`, `set`, `delete`, `clear`) are on the
    client, since each call is a round trip. The asset state store addresses an `Asset` or an
    `AssetNameRef` by name and an `AssetUriRef` by URI, as Python does. It throws for an asset that
    is not among the task's inlets or outlets, as Python raises `KeyError`. It does not take an
@@ -184,7 +209,8 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     `GetAssetByUri` message, since the event needs the asset's name, URI and `extra`, and a missing
     ref throws. Two cases throw: an alias event on a non-alias accessor, and an
     outlet event for an asset that is not among the task's outlets. Python drops these events
-    silently today. A separate Python change makes them raise, and the SDKs land after it.
+    silently today. A separate Python change makes them raise
+    ([#77759](https://github.com/apache/airflow/pull/77759)), and the SDKs land after it.
 12. **Not supported for now**: an `@asset`-style asset-producing Dag and a trigger written in a
     Lang SDK. An asset watcher takes a `triggerRef` only.
 
@@ -198,9 +224,12 @@ sequenceDiagram
     participant DP as Lang SDK Dag processor
     participant HP as Python sidecar
     participant DB as Metadata DB
-    RT->>DP: Dag JSON with raw asset URIs and Python refs with kwargs
-    DP->>HP: raw URIs, Python refs
-    HP-->>DP: normalized URIs, serialize() output
+    RT->>DP: Dag JSON with raw asset URIs, timetables and mappers with kwargs
+    DP->>DP: build built-in timetables and mappers
+    opt an asset URI or a plugin ref
+        DP->>HP: raw URIs, plugin refs
+        HP-->>DP: normalized URIs, serialize() output
+    end
     DP->>DP: pre-validate steps, validate_serialized_dag, post-validate steps
     alt a step fails
         DP->>DB: import error
@@ -244,7 +273,7 @@ sequenceDiagram
     SV->>API: start the task instance
     API-->>SV: run context with consumed_asset_events
     SV-->>RT: start-up details
-    RT->>RT: triggeringAssetEvents filters them by normalized asset key or alias
+    RT->>RT: triggeringAssetEvents filters them by asset key, ref or alias
 ```
 
 Task success. Everything after the runtime is the Python task path, unchanged.
@@ -302,10 +331,7 @@ parsing flow writes.
     store backend path, all through the Python sidecar process, which must land first;
   - the Lang SDK Dag processor: the registered post-parse steps, a Python sidecar per parse, and
     the existing detectors accepting a deserialized Dag;
-  - `decode_run_immediately` accepting an integer;
-  - `EventsTimetable`'s stored form keeping `_summary`, which its `deserialize()` reads and its
-    encoder drops today, so its golden fixture decodes;
-  - the golden fixtures and their decode check.
+  - `decode_run_immediately` accepting an integer.
 - The XCom backend process becomes a Python sidecar process. It runs every partial Python step of
   a Lang SDK task or parse that involves user code or provider code, starting with the XCom
   backend, URI normalization and Python refs.
@@ -313,8 +339,10 @@ parsing flow writes.
   side. It is the escape hatch for timetables, partition mappers and triggers from providers and
   plugins that have no typed builder.
 - A new Lang SDK post-parse feature adds a step to a list instead of editing the Dag processor.
-- Each new built-in timetable or mapper needs a builder in each SDK; the golden fixtures fail CI
-  until it has one.
+- Each new built-in timetable or mapper needs a builder in each SDK; the parameter coverage test
+  fails CI until it has one. A change to a built-in's `serialize()` needs no SDK change.
+- A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor
+  turns it into one.
 - Every stub TaskHandler pays for a Python Dag file import in the sidecar, as a Python task does,
   so the docs remind users to keep that file light to import. This replaces ADR-0016's rule that
   only a stub task consuming `map()` imports the Dag file. A later optimization can skip the import:
@@ -324,7 +352,7 @@ parsing flow writes.
   mapped stub task, and a missing one fails the task instance.
 - Every task that uses assets starts the per-task sidecar, which today starts only for a custom
   XCom backend.
-- A runtime that gets an unknown-message error for `NormalizeAssetUris` or `GetStubTaskAssets`
-  fails the task with a message naming the minimum Airflow version.
+- A runtime that gets an unknown-message error for `NormalizeAssetUris` fails the task with a
+  message naming the minimum Airflow version. For `GetStubTaskAssets` it uses no assets instead.
 - A worker needs the same providers as the Dag processor to normalize a URI the same way, as a
   Python task already does.
