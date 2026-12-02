@@ -1045,7 +1045,6 @@ def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
     with TemporaryDirectory(prefix="airflow-ctl-tests-") as work_dir:
         requirements = str(Path(work_dir) / "requirements.txt")
         venv = Path(work_dir) / "venv"
-        test_python = str(venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
         run_command(
             [
                 "uv",
@@ -1060,6 +1059,11 @@ def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
             cwd=AIRFLOW_ROOT_PATH,
         )
         run_command(["uv", "venv", "--no-project", "--python", python, str(venv)])
+        interpreter = run_command(
+            ["uv", "python", "find", "--no-project", str(venv)], capture_output=True, text=True
+        )
+        # In dry-run mode the lookup has no stdout.
+        test_python = (interpreter.stdout or str(venv / "<python>")).strip()
         run_command(
             ["uv", "pip", "sync", "--python", test_python, requirements],
             cwd=AIRFLOW_ROOT_PATH,
