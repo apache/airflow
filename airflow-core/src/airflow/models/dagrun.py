@@ -481,6 +481,11 @@ class DagRun(Base, LoggingMixin):
         "max_dagruns_per_loop_to_schedule",
         fallback=20,
     )
+    DEFAULT_MAX_ACTIVE_RUNS = airflow_conf.getint(
+        "core",
+        "max_active_runs_per_dag",
+        fallback=16,
+    )
     _ti_dag_versions = association_proxy("task_instances", "dag_version")
     _historical_dag_versions = association_proxy("historical_task_instances", "dag_version")
 
@@ -963,8 +968,11 @@ class DagRun(Base, LoggingMixin):
             select(DagRun, available_dagruns_rn.c.rn)
             .join(
                 available_dagruns_rn,
-                and_(available_dagruns_rn.c.id == DagRun.id,
-                available_dagruns_rn.c.dag_id == DagRun.dag_id, available_dagruns_rn.c.run_id == DagRun.run_id)
+                and_(
+                    available_dagruns_rn.c.id == DagRun.id,
+                    available_dagruns_rn.c.dag_id == DagRun.dag_id,
+                    available_dagruns_rn.c.run_id == DagRun.run_id,
+                ),
             )
             .order_by(
                 nulls_first(available_dagruns_rn.c.sort_ordinal, session=session),
@@ -975,7 +983,8 @@ class DagRun(Base, LoggingMixin):
             .join(Backfill, isouter=True)
             .join(
                 DagModel,
-                    DagModel.dag_id == cls.dag_id,)
+                DagModel.dag_id == cls.dag_id,
+            )
             .where(
                 # this check returns strictly only the amount of dagruns
                 # which can run according to the max active runs limit
@@ -983,6 +992,7 @@ class DagRun(Base, LoggingMixin):
                 <= coalesce(
                     Backfill.max_active_runs,
                     DagModel.max_active_runs,
+                    cls.DEFAULT_DAGRUNS_TO_EXAMINE,
                 )
                 - coalesce(available_dagruns_rn.c.num_running, 0),
                 # don't set paused dag runs as running
