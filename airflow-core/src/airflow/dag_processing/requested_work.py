@@ -56,6 +56,9 @@ class RequestedWorkSource:
         """Claim callbacks for the configured bundles."""
         return []
 
+    def drain_started(self) -> None:
+        """Record that a finite run claims no new work and only finishes the work it holds."""
+
     def attempt_finished(self, attempt_id: UUID) -> None:
         """
         Finish the priority claims assigned to this attempt.

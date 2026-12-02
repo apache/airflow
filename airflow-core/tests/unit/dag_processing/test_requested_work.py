@@ -55,6 +55,7 @@ def test_default_source_does_not_claim_or_retain_work():
         == []
     )
     assert source.fetch_callbacks([], limit=1) == []
+    source.drain_started()
     source.callbacks_started(attempt_id, [request])
     source.parse_started(file, attempt_id)
     source.callback_deferred(request)
@@ -215,3 +216,10 @@ def test_manager_defaults_to_database_source(fetch_callbacks, claim_priority):
 
     claim_priority.assert_called_once_with(manager)
     fetch_callbacks.assert_called_once_with(manager)
+
+
+def test_manager_with_an_api_client_needs_a_work_source():
+    with pytest.raises(ValueError, match="needs a work_source that claims work through it"):
+        DagFileProcessorManager(
+            max_runs=1, api_client=mock.create_autospec(DagProcessorAPIClient, instance=True)
+        )

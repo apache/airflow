@@ -271,6 +271,55 @@ def test_flush_preserves_pending_work_after_deadline(monotonic, api_source):
     assert not source.has_outstanding_work()
 
 
+@mock.patch("airflow.dag_processing.api_requested_work.time.monotonic", autospec=True, return_value=0)
+@conf_vars(
+    {("dag_processor", "job_heartbeat_timeout"): "10", ("dag_processor", "health_check_threshold"): "10"}
+)
+@pytest.mark.parametrize("draining", [True, False])
+def test_draining_run_fails_once_acknowledgments_make_no_progress_for_the_job_heartbeat_timeout(
+    monotonic, api_source, draining
+):
+    source, client, bundle = api_source
+    work = [
+        make_work(
+            bundle.name,
+            callback=DagCallbackRequest(
+                filepath="a.py", bundle_name=bundle.name, bundle_version=None, dag_id=dag_id, run_id="run"
+            ),
+        )
+        for dag_id in ("first", "second", "third")
+    ]
+    client.claim_work.return_value = work
+    for request in source.fetch_callbacks([bundle], limit=3):
+        source.callback_discarded(request)
+    client.replay_pending_claim.return_value = []
+    unavailable = make_status_error(503)
+    client.acknowledge_work.side_effect = [*(unavailable,) * 3, None, *(unavailable,) * 6]
+    if draining:
+        source.drain_started()
+
+    def drain_at(now):
+        monotonic.return_value = now
+        source.flush()
+        source.fetch_callbacks([bundle], limit=0)
+
+    drain_at(0)
+    # Delivering one acknowledgment restarts the wait while the others stay queued.
+    drain_at(9)
+    drain_at(18)
+    if draining:
+        with pytest.raises(RuntimeError, match="Unable to acknowledge 2 requested work item"):
+            drain_at(19)
+    else:
+        # A continuous run with max_callbacks_per_loop set to 0 also passes no limit, and keeps retrying.
+        drain_at(19)
+
+    assert client.acknowledge_work.call_args_list == [
+        mock.call("callbacks", item) for item in [*work, *work, *work[1:], *work[1:]]
+    ]
+    assert source.has_outstanding_work()
+
+
 @mock.patch("airflow.dag_processing.api_requested_work.time.monotonic", autospec=True, return_value=10)
 @conf_vars(
     {("dag_processor", "job_heartbeat_timeout"): "3", ("dag_processor", "health_check_threshold"): "3"}

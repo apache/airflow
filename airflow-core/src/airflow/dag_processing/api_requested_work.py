@@ -80,6 +80,9 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
     _pending_work_acks: list[tuple[Literal["callbacks", "priority"], ProcessorWorkItem]] = attrs.field(
         factory=list, init=False
     )
+    _draining: bool = attrs.field(default=False, init=False)
+    _drain_ack_deadline: float | None = attrs.field(default=None, init=False)
+    """When a draining run stops waiting for acknowledgments, cleared whenever one is delivered."""
 
     def claim_priority_files(
         self,
@@ -113,7 +116,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
             if capacity:
                 work = self.client.claim_work("priority", eligible_bundles, available)
             else:
-                work = self.client.replay_pending_claim("priority")
+                work = self._replay_pending_claim("priority")
         except httpx2.HTTPError as error:
             self.log.warning(
                 "Unable to claim priority parses; retrying on a later loop",
@@ -174,7 +177,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
             if limit:
                 work = self.client.claim_work("callbacks", eligible_bundles, available)
             else:
-                work = self.client.replay_pending_claim("callbacks")
+                work = self._replay_pending_claim("callbacks")
         except httpx2.HTTPError as error:
             self.log.warning(
                 "Unable to claim callbacks; retrying on a later loop",
@@ -185,6 +188,22 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
         for item in work:
             self._retain_callback_claim(item)
         return list(self._deferred_api_callbacks)
+
+    def drain_started(self) -> None:
+        self._draining = True
+
+    def _replay_pending_claim(self, kind: Literal["callbacks", "priority"]) -> list[ProcessorWorkItem]:
+        """Resolve the last claim, failing a draining Job once its acknowledgments stop making progress."""
+        if self._draining and self._pending_work_acks:
+            if self._drain_ack_deadline is None:
+                self._drain_ack_deadline = time.monotonic() + get_job_heartbeat_timeout()
+            elif time.monotonic() >= self._drain_ack_deadline:
+                # Each flush gets a fresh budget, so the run would otherwise wait for as long as delivery fails.
+                raise RuntimeError(
+                    f"Unable to acknowledge {len(self._pending_work_acks)} requested work item(s) while "
+                    "draining the Dag processor; the API server offers them again once this Job ends"
+                )
+        return self.client.replay_pending_claim(kind)
 
     def _retain_callback_claim(self, item: ProcessorWorkItem) -> CallbackRequest | None:
         if item.callback is None:
@@ -280,6 +299,7 @@ class ExecutionAPIWorkSource(RequestedWorkSource, LoggingMixin):
                             status_code,
                         )
                 self._pending_work_acks.pop(0)
+                self._drain_ack_deadline = None
 
     def has_outstanding_work(self) -> bool:
         return bool(

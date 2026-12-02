@@ -6068,7 +6068,7 @@ class TestDagFileProcessorManager:
         bundle.get_current_version.return_value = current_version
         return bundle
 
-    def _refresh_with_mocked_state(self, manager, bundles, initial_state, *, force=False):
+    def _refresh_with_mocked_state(self, manager, bundles, initial_state, *, force=False, find_files=None):
         """Refresh bundles with mocked state and return the get/update mocks for assertions."""
         manager._dag_bundles = bundles
         manager._force_refresh_bundles = {bundle.name for bundle in bundles} if force else set()
@@ -6099,6 +6099,7 @@ class TestDagFileProcessorManager:
                 "_find_files_in_bundle",
                 autospec=True,
                 return_value=DagBundleDiscoveryResult(files=set(), failed_sources=frozenset()),
+                side_effect=find_files,
             ),
             mock.patch.object(manager, "deactivate_deleted_dags", autospec=True),
             mock.patch.object(manager, "clear_orphaned_import_errors", autospec=True),
@@ -7077,21 +7078,34 @@ class TestDagFileProcessorManager:
         assert manager._bundle_versions[bundle.name] is None
         assert not manager._pending_inventories
 
-    def test_refresh_dag_bundles_heartbeats_before_each_bundle(self):
+    def test_refresh_dag_bundles_heartbeats_before_each_bundle_operation(self):
         events = []
         manager = DagFileProcessorManager(max_runs=1)
         manager.heartbeat = lambda: events.append("heartbeat")
         manager._dag_bundles = []
-        for name in ("first", "second"):
+        for name, initialized in (("first", False), ("second", True)):
             bundle = self._make_refresh_bundle()
             bundle.name = name
-            bundle.refresh.side_effect = lambda name=name: events.append(name)
+            bundle.is_initialized = initialized
+            bundle.initialize.side_effect = lambda name=name: events.append(f"initialize {name}")
+            bundle.refresh.side_effect = lambda name=name: events.append(f"refresh {name}")
             manager._dag_bundles.append(bundle)
+
+        def find_files(bundle):
+            events.append(f"list {bundle.name}")
+            return DagBundleDiscoveryResult(files=set(), failed_sources=frozenset())
+
         self._refresh_with_mocked_state(
-            manager, manager._dag_bundles, BundleState(last_refreshed=None, version=None)
+            manager,
+            manager._dag_bundles,
+            BundleState(last_refreshed=None, version=None),
+            find_files=find_files,
         )
 
-        assert events == ["heartbeat", "first", "heartbeat", "second"]
+        assert events == [
+            *("heartbeat", "initialize first", "heartbeat", "refresh first", "heartbeat", "list first"),
+            *("heartbeat", "refresh second", "heartbeat", "list second"),
+        ]
 
 
 class TestMultiTeamMetrics:
@@ -9841,6 +9855,7 @@ def test_finite_run_stops_claiming_requested_work_once_parsing_finishes(
     assert [call.args[0] for call in client.claim_work.call_args_list] == (
         ["priority", "callbacks"] if claims else []
     )
+    assert get_api_work_source(manager)._draining is not claims
 
 
 @pytest.mark.parametrize("inventory", ["accepted", "pending", "conflicted"])

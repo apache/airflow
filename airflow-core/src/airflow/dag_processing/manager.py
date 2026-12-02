@@ -418,12 +418,7 @@ class DagFileProcessorManager(LoggingMixin):
     """
 
     work_source: RequestedWorkSource = attrs.field(
-        default=attrs.Factory(
-            lambda self: DatabaseRequestedWorkSource(
-                self._claim_priority_files, self._fetch_callbacks_from_db
-            ),
-            takes_self=True,
-        )
+        default=attrs.Factory(lambda self: self._create_database_work_source(), takes_self=True)
     )
 
     _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
@@ -464,6 +459,11 @@ class DagFileProcessorManager(LoggingMixin):
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
+
+    def _create_database_work_source(self) -> RequestedWorkSource:
+        if self.api_client is not None:
+            raise ValueError("A manager with an api_client needs a work_source that claims work through it")
+        return DatabaseRequestedWorkSource(self._claim_priority_files, self._fetch_callbacks_from_db)
 
     def _create_bundle_manager(self) -> DagBundlesManager:
         if self.api_client is None:
@@ -1403,6 +1403,7 @@ class DagFileProcessorManager(LoggingMixin):
                         self.log.exception("Error initializing bundle %s: %s", bundle.name, e)
                         self._bundles_needing_refresh.add(bundle.name)
                         continue
+                    self.heartbeat()
                 try:
                     bundle_state = (
                         catalog.get(bundle.name)
@@ -1530,6 +1531,7 @@ class DagFileProcessorManager(LoggingMixin):
                     self.log.info(
                         "Version changed for %s, new version: %s", bundle.name, version_after_refresh
                     )
+                self.heartbeat()
                 try:
                     discovery = self._find_files_in_bundle(bundle)
                 except Exception:
@@ -3011,8 +3013,9 @@ class DagFileProcessorManager(LoggingMixin):
         it open. Once set it stays set: a request claimed earlier and parsed afterwards must not reopen
         claiming. The database source ignores these claim limits, so only API mode stops claiming.
         """
-        if not self._draining:
-            self._draining = self._has_met_parse_quotas()
+        if not self._draining and self._has_met_parse_quotas():
+            self._draining = True
+            self.work_source.drain_started()
         return self._draining
 
     def _release_claims_of_failing_bundles_when_draining(self) -> None:

@@ -606,7 +606,9 @@ Operating the processor
   process supervisor must restart the command.
 
 Callbacks are delivered at least once. An acknowledgment confirms delivery, not successful
-execution of user code, so a crash after a callback's side effect can repeat it.
+execution of user code, so a crash after a callback's side effect can repeat it. So can a
+``--num-runs`` processor that fails its Job while finishing because it delivered none of its
+remaining acknowledgments for ``job_heartbeat_timeout``.
 
 The API checks bundle access and Dag ownership before accepting a result and never reads the
 processor's source paths. Publication and inventory bodies are limited to 16 MiB. When the API
