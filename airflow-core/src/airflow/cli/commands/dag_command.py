@@ -54,7 +54,6 @@ from airflow.utils.cli import (
     suppress_logs_and_warning,
     validate_dag_bundle_arg,
 )
-from airflow.utils.dot_renderer import render_dag, render_dag_dependencies
 from airflow.utils.helpers import ask_yesno, chunks
 from airflow.utils.platform import getuser
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
@@ -313,6 +312,8 @@ def set_is_paused(is_paused: bool, args, dag: DAG | None = None, *, session: Ses
 @providers_configuration_loaded
 def dag_dependencies_show(args) -> None:
     """Display DAG dependencies, save to file or show as imgcat image."""
+    from airflow.utils.dot_renderer import render_dag_dependencies
+
     deduplicated_dag_dependencies = {
         dag_id: list(set(dag_dependencies))
         for dag_id, dag_dependencies in SerializedDagModel.get_dag_dependencies().items()
@@ -338,6 +339,7 @@ def dag_dependencies_show(args) -> None:
 def dag_show(args) -> None:
     """Display DAG or saves its graphic representation to the file."""
     from airflow.models.serialized_dag import SerializedDagModel
+    from airflow.utils.dot_renderer import render_dag
 
     if not (dag := SerializedDagModel.get_dag(dag_id=args.dag_id)):
         raise SystemExit(f"Can not find dag {args.dag_id!r} in database")
@@ -873,6 +875,8 @@ def dag_test(args, dag: DAG | None = None, *, session: Session = NEW_SESSION) ->
                 TaskInstance.run_id == dr.run_id,
             )
         ).all()
+
+        from airflow.utils.dot_renderer import render_dag
 
         dot_graph = render_dag(cast("SerializedDAG", dag), tis=list(tis))
         print()
