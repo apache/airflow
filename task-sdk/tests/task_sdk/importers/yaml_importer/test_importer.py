@@ -536,6 +536,10 @@ def test_import_code_task_builds_stub_operator(mock_bundle):
     # The stub is fed a callable whose ordered parameters are the run argument names, so core
     # serialization can build the handler arg-binding spec (AIP-108) from a real signature.
     assert list(inspect.signature(b.python_callable).parameters) == ["value", "label"]
+    assert all(
+        p.kind is inspect.Parameter.KEYWORD_ONLY
+        for p in inspect.signature(b.python_callable).parameters.values()
+    )
 
 
 def test_import_mixed_container_keeps_literal_siblings_literal(mock_bundle):
@@ -1033,3 +1037,118 @@ def test_import_expand_unknown_argument_errors(mock_bundle):
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     assert any("unexpected keyword argument 'nope'" in e.message for e in result.errors)
+
+
+def _stub_params(task) -> list[tuple[str, inspect._ParameterKind, object]]:
+    return [(p.name, p.kind, p.default) for p in inspect.signature(task.python_callable).parameters.values()]
+
+
+def test_import_run_expand(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, run: {{region: eu, row: {{$expand: {{$x: up}}}}, n: {{$expand: [1, 2]}}}}}}
+        """,
+    )
+    assert t.is_stub
+    assert t.partial_kwargs["op_kwargs"] == {"region": "eu"}
+    expand_input = t.op_kwargs_expand_input
+    assert isinstance(expand_input, DictOfListsExpandInput)
+    assert type(expand_input.value["row"]) is PlainXComArg
+    assert expand_input.value["n"] == [1, 2]
+    assert t.upstream_task_ids == {"up"}
+    # Every run argument is a parameter, in order, mapped or not.
+    kw = inspect.Parameter.KEYWORD_ONLY
+    empty = inspect.Parameter.empty
+    assert _stub_params(t) == [("region", kw, empty), ("row", kw, empty), ("n", kw, empty)]
+
+
+def test_import_run_expand_kwargs_placeholder_defaults(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        """
+        - id: t
+          run:
+            scale: {$: expand, default: 2}
+            region: eu
+            row: {$: expand}
+            note: {$: expand, default: null}
+            $expand: [{row: a}, {row: b, scale: 3}]
+        """,
+    )
+    assert t.partial_kwargs["op_kwargs"] == {"region": "eu"}
+    assert isinstance(t.op_kwargs_expand_input, ListOfDictsExpandInput)
+    assert t.op_kwargs_expand_input.value == [{"row": "a"}, {"row": "b", "scale": 3}]
+    # A default may come before a required parameter; the order stays the run arguments'.
+    kw = inspect.Parameter.KEYWORD_ONLY
+    empty = inspect.Parameter.empty
+    assert _stub_params(t) == [
+        ("scale", kw, 2),
+        ("region", kw, empty),
+        ("row", kw, empty),
+        ("note", kw, None),
+    ]
+
+
+def test_import_run_stub_defaults_are_per_task(mock_bundle):
+    definition = _def(
+        mock_bundle,
+        "dag.yaml",
+        _doc("""
+            - {id: a, run: {row: {$: expand, default: 1}, $expand: [{}]}}
+            - {id: b, run: {row: {$: expand}, $expand: [{row: 2}]}}
+            - {id: c, run: {row: 3}}
+        """),
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    dag = result.dags[0]
+    defaults = {tid: _stub_params(dag.get_task(tid))[0][2] for tid in ("a", "b", "c")}
+    assert defaults == {"a": 1, "b": inspect.Parameter.empty, "c": inspect.Parameter.empty}
+
+
+def test_import_run_expand_kwargs_rows(mock_bundle):
+    t = _import_mapped(
+        mock_bundle,
+        f"""
+        - {{id: up, uses: {OP}, with: {{payload: x}}}}
+        - {{id: t, run: {{row: {{$: expand}}, $expand: [{{row: {{$x: up}}}}, {{$x: up}}]}}}}
+        """,
+    )
+    value_row, xcom_row = t.op_kwargs_expand_input.value
+    assert type(value_row["row"]) is PlainXComArg
+    assert type(xcom_row) is PlainXComArg  # A stub renders nothing, so nothing to keep literal.
+    assert t.upstream_task_ids == {"up"}
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        pytest.param("{d: {$expand: [2024-01-01]}}", "must be JSON-serializable", id="element"),
+        pytest.param(
+            "{d: {$: expand, default: 2024-01-01}, $expand: [{d: 1}]}",
+            "must be JSON-serializable",
+            id="placeholder-default",
+        ),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: 2024-01-01}]}", "must be JSON-serializable", id="row-value"
+        ),
+        pytest.param("{d: {$: expand}, $expand: [{d: {$t: x}}]}", "template ($t)", id="row-template"),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: [{$x: up}]}]}", "nested inside a run argument", id="row-nested"
+        ),
+    ],
+)
+def test_import_run_mapping_rejects_unbindable_value(mock_bundle, run, message):
+    definition = _def(
+        mock_bundle,
+        "dag.yaml",
+        _doc(f"""
+            - {{id: up, uses: {OP}, with: {{payload: x}}}}
+            - {{id: t, run: {run}}}
+        """),
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    assert any(message in e.message for e in result.errors), result.errors
