@@ -79,7 +79,6 @@ def test_build_codex_provider(skill_eval_module, tmp_path):
             "enable_streaming": True,
             "model": "gpt-test",
             "network_access_enabled": False,
-            "output_schema": skill_eval_module.OUTPUT_FORMAT["schema"],
             "sandbox_mode": "read-only",
             "web_search_mode": "disabled",
             "working_dir": str(working_dir),
@@ -88,10 +87,51 @@ def test_build_codex_provider(skill_eval_module, tmp_path):
     }
 
 
-def test_output_schema_requires_every_property(skill_eval_module):
-    schema = skill_eval_module.OUTPUT_FORMAT["schema"]
+def test_every_output_schema_requires_every_property(skill_eval_module):
+    for name, _, schema in skill_eval_module.load_case_suites():
+        assert set(schema["required"]) == set(schema["properties"]), name
 
-    assert set(schema["required"]) == set(schema["properties"])
+
+@pytest.fixture
+def cases_dir(monkeypatch, skill_eval_module, tmp_path):
+    monkeypatch.setattr(skill_eval_module, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(skill_eval_module, "CASES_DIR", tmp_path)
+    return tmp_path
+
+
+def test_load_case_suites_pairs_each_case_file_with_its_schema(skill_eval_module, cases_dir):
+    for name in ("b", "a"):
+        (cases_dir / f"{name}.yaml").write_text("[]")
+        (cases_dir / f"{name}.schema.json").write_text(f'{{"type": "object", "title": "{name}"}}')
+
+    suites = skill_eval_module.load_case_suites()
+
+    assert [(name, path.name, schema["title"]) for name, path, schema in suites] == [
+        ("a", "a.yaml", "a"),
+        ("b", "b.yaml", "b"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("schema_text", "message"),
+    [
+        pytest.param(None, "has no output schema", id="missing"),
+        pytest.param("{not json", "is not valid JSON", id="invalid-json"),
+        pytest.param('{"type": "array"}', 'must be a JSON schema with "type": "object"', id="not-object"),
+    ],
+)
+def test_load_case_suites_rejects_a_bad_schema(skill_eval_module, cases_dir, schema_text, message):
+    (cases_dir / "a.yaml").write_text("[]")
+    if schema_text is not None:
+        (cases_dir / "a.schema.json").write_text(schema_text)
+
+    with pytest.raises(ValueError, match=message):
+        skill_eval_module.load_case_suites()
+
+
+def test_load_case_suites_rejects_an_empty_cases_dir(skill_eval_module, cases_dir):
+    with pytest.raises(ValueError, match="no case files found"):
+        skill_eval_module.load_case_suites()
 
 
 def test_build_codex_provider_uses_runtime_default_model(skill_eval_module, tmp_path):
