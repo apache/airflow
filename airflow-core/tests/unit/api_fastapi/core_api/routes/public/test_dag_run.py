@@ -2816,7 +2816,7 @@ class TestBulkClearDagRuns:
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_applies_note_to_each_run(self, test_client, session):
-        """``note`` in the body is applied to every cleared run in the same transaction."""
+        """``note`` in the body is applied to every cleared run."""
         response = test_client.post(
             f"/dags/{DAG1_ID}/clearDagRuns",
             json={
@@ -2865,6 +2865,42 @@ class TestBulkClearDagRuns:
             },
         )
         assert response.status_code == 404
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_commits_each_run(self, session):
+        with mock.patch.object(session, "commit", wraps=session.commit) as mock_commit:
+            result = clear_dag_runs(
+                dag_id=DAG1_ID,
+                body=BulkDAGRunClearBody(
+                    dry_run=False,
+                    dag_runs=[
+                        BulkDAGRunBody(dag_run_id=DAG1_RUN1_ID),
+                        BulkDAGRunBody(dag_run_id=DAG1_RUN2_ID),
+                    ],
+                ),
+                dag_bag=_dag_bag_from_serialized(session),
+                session=session,
+                user=SimpleAuthManagerUser(username="test", role="admin"),
+            )
+        assert result.total_entries == 2
+        assert mock_commit.call_count == 2
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_missing_run_clears_nothing(self, test_client, session):
+        response = test_client.post(
+            f"/dags/{DAG1_ID}/clearDagRuns",
+            json={
+                "dry_run": False,
+                "dag_runs": [{"dag_run_id": DAG1_RUN1_ID}, {"dag_run_id": "does_not_exist"}],
+            },
+        )
+        assert response.status_code == 404
+        assert "does_not_exist" in response.json()["detail"]
+        session.expire_all()
+        dag_run = session.scalar(
+            select(DagRun).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN1_ID)
+        )
+        assert dag_run.state == DAG1_RUN1_STATE
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_rejects_only_new_with_only_failed(self, test_client):

@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import joinedload, subqueryload
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -452,6 +452,22 @@ def clear_dag_runs(
             total_entries=len(affected),
         )
 
+    # Runs are committed one at a time below, so reject a request naming a missing run before clearing any.
+    if runs_to_clear:
+        existing_runs = set(
+            session.execute(
+                select(DagRun.dag_id, DagRun.run_id).where(
+                    tuple_(DagRun.dag_id, DagRun.run_id).in_(list(runs_to_clear))
+                )
+            ).tuples()
+        )
+        for run_dag_id, run_id in runs_to_clear:
+            if (run_dag_id, run_id) not in existing_runs:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND,
+                    f"The DagRun with dag_id: `{run_dag_id}` and run_id: `{run_id}` was not found",
+                )
+
     cleared_runs: list[DagRun] = []
     for run_dag_id, run_id in runs_to_clear:
         dag_run, dag = get_dag_run_and_dag_for_clear(
@@ -471,6 +487,9 @@ def clear_dag_runs(
                 user=user,
             )
         )
+        # Clearing locks the run's rows until commit. Committing per run releases them in seconds instead
+        # of holding every run's locks, which block the scheduler and running tasks, for the whole request.
+        session.commit()
     attach_dag_versions_to_runs(cleared_runs, session=session)
     return DAGRunCollectionResponse(
         dag_runs=[DAGRunResponse.model_validate(cleared_run) for cleared_run in cleared_runs],
