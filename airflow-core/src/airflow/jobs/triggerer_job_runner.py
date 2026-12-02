@@ -390,6 +390,11 @@ def format_trigger_error(exc: list[str] | None) -> str:
     return error.replace("\x00", "\\x00").encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _serialize_shared_stream_key(key: Hashable) -> str:
+    """Serialize a hashable shared stream key into a canonical string for IPC."""
+    return json.dumps({"type": type(key).__qualname__, "key": key}, sort_keys=True, default=str)
+
+
 @attrs.define
 class _TriggerFailures:
     consecutive: int = 0
@@ -397,6 +402,8 @@ class _TriggerFailures:
     started_at: float | None = None
     # When the trigger may be re-created after failing; None until it has failed.
     next_attempt_at: float | None = None
+    # Canonical shared stream key when the trigger opted into a shared stream; None otherwise.
+    stream_key: str | None = None
 
 
 @attrs.define
@@ -454,14 +461,27 @@ class TriggerFailureTracker:
             return None
         return state.next_attempt_at - now
 
-    def record_failure(self, trigger_id: int, now: float) -> int:
+    def record_failure(self, trigger_id: int, now: float, stream_key: str | None = None) -> int:
         """Count a failure and return the trigger's consecutive failures."""
         state = self.failures.setdefault(trigger_id, _TriggerFailures())
         if state.started_at is not None and now - state.started_at >= self.recovery_uptime:
             state.consecutive = 0
         state.consecutive += 1
         state.started_at = None
-        state.next_attempt_at = now + self._retry_delay(state.consecutive)
+        if stream_key is not None:
+            state.stream_key = stream_key
+
+        if state.stream_key is not None:
+            group = [s for s in self.failures.values() if s.stream_key == state.stream_key]
+            max_delay = max(self._retry_delay(s.consecutive) for s in group)
+            shared_next_attempt = max(
+                max((s.next_attempt_at for s in group if s.next_attempt_at is not None), default=0.0),
+                now + max_delay,
+            )
+            for s in group:
+                s.next_attempt_at = shared_next_attempt
+        else:
+            state.next_attempt_at = now + self._retry_delay(state.consecutive)
         return state.consecutive
 
     def record_success(self, trigger_id: int) -> int:
@@ -522,6 +542,8 @@ class messages:
         ]
         # Format of list[str] is the exc traceback format
         failures: list[tuple[int, list[str] | None]] | None = None
+        # Canonical shared stream keys for failing triggers that opted into a shared stream
+        shared_stream_keys: dict[int, str] | None = None
         finished: list[int] | None = None
         # Ids the runner has a live coroutine for; None when the message carries no information
         running_ids: set[int] | None = None
@@ -887,8 +909,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if msg.failures:
                 self.failed_triggers.extend(msg.failures)
                 now = time.monotonic()
+                stream_keys = msg.shared_stream_keys or {}
                 for trigger_id, _ in msg.failures:
-                    consecutive = self.failure_tracker.record_failure(trigger_id, now)
+                    consecutive = self.failure_tracker.record_failure(
+                        trigger_id, now, stream_key=stream_keys.get(trigger_id)
+                    )
                     self.recovered_triggers.discard(trigger_id)
                     if self.trigger_kinds.get(trigger_id) != TriggerKind.TASK.value:
                         log.info(
@@ -1679,6 +1704,7 @@ class TriggerDetails(TypedDict):
     is_asset_watcher: NotRequired[bool]
     name: str
     events: int
+    shared_stream_key: NotRequired[str | None]
 
 
 @attrs.define(kw_only=True)
@@ -1805,8 +1831,8 @@ class TriggerRunner:
     # Outbound queue of events
     events: deque[TriggerEventEntry]
 
-    # Outbound queue of failed triggers
-    failed_triggers: deque[tuple[int, BaseException | None]]
+    # Outbound queue of failed triggers: (trigger_id, exception, serialized_shared_stream_key)
+    failed_triggers: deque[tuple[int, BaseException | None, str | None]]
 
     # Team associated with this triggerer instance.
     team_name: str | None
@@ -1994,7 +2020,7 @@ class TriggerRunner:
             except BaseException as e:
                 # Either the trigger code or the path to it is bad. Fail the trigger.
                 self.log.error("Trigger failed to load code", error=e, classpath=workload.classpath)
-                self.failed_triggers.append((trigger_id, e))
+                self.failed_triggers.append((trigger_id, e, None))
                 continue
 
             # Loading the trigger class could have been expensive. Lets give other things a chance to run!
@@ -2028,7 +2054,7 @@ class TriggerRunner:
                 # Kwargs are decoded here rather than when queued, so one trigger with undecodable
                 # kwargs (e.g. a class not in allowed_deserialization_classes) must not stop the runner.
                 self.log.error("Trigger failed to inflate", error=err, trigger_id=trigger_id)
-                self.failed_triggers.append((trigger_id, err))
+                self.failed_triggers.append((trigger_id, err, None))
                 continue
             trigger_instance.trigger_id = trigger_id
             trigger_instance.triggerer_job_id = self.job_id
@@ -2138,7 +2164,7 @@ class TriggerRunner:
                             trigger_id=trigger_id,
                         )
                     # TODO: better formatting of the exception?
-                    self.failed_triggers.append((trigger_id, saved_exc))
+                    self.failed_triggers.append((trigger_id, saved_exc, details.get("shared_stream_key")))
                 del self.triggers[trigger_id]
             await asyncio.sleep(0)
         return finished_ids
@@ -2147,15 +2173,18 @@ class TriggerRunner:
         # Copy out of our dequeues in threadsafe manner to sync state with parent
         events_to_send: list[TriggerEventEntry] = []
         failures_to_send: list[tuple[int, list[str] | None]] = []
+        shared_stream_keys_to_send: dict[int, str] = {}
         finished_to_send = list(finished_ids)
 
         while self.events:
             events_to_send.append(self.events.popleft())
 
         while self.failed_triggers:
-            trigger_id, exc = self.failed_triggers.popleft()
+            trigger_id, exc, stream_key = self.failed_triggers.popleft()
             tb = format_exception(type(exc), exc, exc.__traceback__) if exc else None
             failures_to_send.append((trigger_id, tb))
+            if stream_key is not None:
+                shared_stream_keys_to_send[trigger_id] = stream_key
             if trigger_id not in self.triggers and trigger_id not in finished_to_send:
                 finished_to_send.append(trigger_id)
 
@@ -2163,6 +2192,7 @@ class TriggerRunner:
             events=events_to_send if events_to_send else None,
             finished=finished_to_send if finished_to_send else None,
             failures=failures_to_send if failures_to_send else None,
+            shared_stream_keys=shared_stream_keys_to_send if shared_stream_keys_to_send else None,
             running_ids=set(self.triggers),
         )
 
@@ -2184,7 +2214,12 @@ class TriggerRunner:
                     # the bound shared-stream advance times out as failed and
                     # the broker redelivers — the safe direction for an event
                     # that was never persisted.
-                    self.failed_triggers.append((entry.trigger_id, e))
+                    stream_key = (
+                        self.triggers[entry.trigger_id].get("shared_stream_key")
+                        if entry.trigger_id in self.triggers
+                        else None
+                    )
+                    self.failed_triggers.append((entry.trigger_id, e, stream_key))
                 else:
                     events_to_send.append(entry)
 
@@ -2192,6 +2227,7 @@ class TriggerRunner:
             events=events_to_send if events_to_send else None,
             finished=msg.finished,
             failures=msg.failures,
+            shared_stream_keys=msg.shared_stream_keys,
             running_ids=msg.running_ids,
         )
 
@@ -2313,6 +2349,7 @@ class TriggerRunner:
                         shared_key = None
 
                 if shared_key is not None and event_trigger is not None:
+                    self.triggers[trigger_id]["shared_stream_key"] = _serialize_shared_stream_key(shared_key)
                     # subscribe() may start the group's poll task, which copies the current context but
                     # serves several triggers.
                     subscribe_ctx = contextvars.copy_context()

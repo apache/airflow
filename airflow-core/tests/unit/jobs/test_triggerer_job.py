@@ -6647,9 +6647,21 @@ class TestTriggerFailureBackoff:
         return jobless_supervisor
 
     @staticmethod
-    def _fail(supervisor, trigger_id, req_id=1, error="ValueError: boom\n", log=None):
+    def _fail(
+        supervisor,
+        trigger_id,
+        req_id=1,
+        error="ValueError: boom\n",
+        log=None,
+        shared_stream_key: str | None = None,
+    ):
         supervisor._handle_request(
-            messages.TriggerStateChanges(failures=[(trigger_id, [error])], finished=[trigger_id]),
+            messages.TriggerStateChanges(
+                events=None,
+                failures=[(trigger_id, [error])],
+                shared_stream_keys={trigger_id: shared_stream_key} if shared_stream_key is not None else None,
+                finished=[trigger_id],
+            ),
             log=log or MagicMock(),
             req_id=req_id,
         )
@@ -6733,6 +6745,124 @@ class TestTriggerFailureBackoff:
             clock.return_value += 5.0
             supervisored.update_triggers({1, 2})
             build.assert_called_once_with(supervisored, {1, 2})
+
+    def test_shared_stream_triggers_share_largest_delay_including_late_joiner(
+        self, supervisored, mocker, clock
+    ):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        build = mocker.patch.object(
+            TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
+        )
+        stream_key = '{"key": ["kafka", "orders"], "type": "tuple"}'
+
+        with conf_vars(self.BACKOFF):
+            # Watchers 1 and 2 fail 3 times on the same shared stream -> 15s backoff (5 * 3)
+            for attempt in range(3):
+                for trigger_id in (1, 2):
+                    self._fail(
+                        supervisored,
+                        trigger_id,
+                        req_id=attempt * 10 + trigger_id,
+                        shared_stream_key=stream_key,
+                    )
+                supervisored.handle_failed_triggers()
+
+            assert supervisored.failure_tracker.consecutive(1) == 3
+            assert supervisored.failure_tracker.consecutive(2) == 3
+            assert supervisored.failure_tracker.retry_in(1, clock.return_value) == 15.0
+            assert supervisored.failure_tracker.retry_in(2, clock.return_value) == 15.0
+
+            # A late joiner (watcher 3) is added to the failing stream 5s later and fails its 1st time
+            clock.return_value += 5.0
+            self._fail(supervisored, 3, req_id=99, shared_stream_key=stream_key)
+            supervisored.handle_failed_triggers()
+
+            # Per-trigger failure count stays 1 for the late joiner, while all 3 share the largest delay (15s)
+            assert supervisored.failure_tracker.consecutive(3) == 1
+            assert supervisored.failure_tracker.consecutive(1) == 3
+            assert supervisored.failure_tracker.consecutive(2) == 3
+            assert supervisored.failure_tracker.retry_in(1, clock.return_value) == 15.0
+            assert supervisored.failure_tracker.retry_in(2, clock.return_value) == 15.0
+            assert supervisored.failure_tracker.retry_in(3, clock.return_value) == 15.0
+
+            # None are re-created before the unified delay passes
+            clock.return_value += 14.9
+            supervisored.update_triggers({1, 2, 3})
+            build.assert_not_called()
+
+            # All three are re-created together once the single unified delay expires
+            clock.return_value += 0.1
+            supervisored.update_triggers({1, 2, 3})
+            build.assert_called_once_with(supervisored, {1, 2, 3})
+
+    def test_trigger_without_shared_stream_key_keeps_independent_delay(self, supervisored, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        build = mocker.patch.object(
+            TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
+        )
+        stream_key = '{"key": ["kafka", "orders"], "type": "tuple"}'
+
+        with conf_vars(self.BACKOFF):
+            # Trigger 1 fails 3 times on a shared stream -> 15s delay
+            for attempt in range(3):
+                self._fail(supervisored, 1, req_id=attempt + 1, shared_stream_key=stream_key)
+            # Trigger 2 has no shared stream key and fails once -> 5s delay
+            self._fail(supervisored, 2, req_id=10, shared_stream_key=None)
+            supervisored.handle_failed_triggers()
+
+            clock.return_value += 5.0
+            supervisored.update_triggers({1, 2})
+            build.assert_called_once_with(supervisored, {2})
+
+            clock.return_value += 10.0
+            supervisored.update_triggers({1, 2})
+            assert build.call_args_list[-1] == mocker.call(supervisored, {1, 2})
+
+    @pytest.mark.asyncio
+    async def test_runner_reports_shared_stream_key_on_failure(self):
+        class FailingSharedTrigger(BaseEventTrigger):
+            def __init__(self, topic: str):
+                super().__init__()
+                self.topic = topic
+
+            def serialize(self):
+                return ("unused", {"topic": self.topic})
+
+            def shared_stream_key(self):
+                return ("kafka", self.topic)
+
+            @classmethod
+            async def open_shared_stream(cls, kwargs):
+                raise RuntimeError("broker down")
+                yield  # pragma: no cover
+
+            async def filter_shared_stream(self, raw_event):
+                return TriggerEvent(raw_event)
+
+            async def run(self):
+                raise RuntimeError("standalone run should not be called")
+                yield  # pragma: no cover
+
+        runner = TriggerRunner()
+        trigger = FailingSharedTrigger(topic="orders")
+        runner.triggers[42] = {
+            "task": None,  # type: ignore[typeddict-item]
+            "name": "watcher-1",
+            "events": 0,
+            "is_watcher": True,
+            "is_asset_watcher": True,
+        }
+        task = asyncio.create_task(runner.run_trigger(trigger_id=42, trigger=trigger, context=None))
+        runner.triggers[42]["task"] = task
+
+        await asyncio.gather(task, return_exceptions=True)
+
+        finished_ids = await runner.cleanup_finished_triggers()
+        changes = runner.process_trigger_events(finished_ids)
+
+        assert changes.failures is not None
+        assert [tid for tid, _ in changes.failures] == [42]
+        assert changes.shared_stream_keys == {42: '{"key": ["kafka", "orders"], "type": "tuple"}'}
 
 
 class TestEncryptPlaintextTriggerKwargs:
