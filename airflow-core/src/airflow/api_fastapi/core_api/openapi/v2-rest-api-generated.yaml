@@ -12903,6 +12903,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CliLoginMetadataResponse'
+  /api/v2/auth/cli/token:
+    post:
+      tags:
+      - Login
+      summary: Create Cli Token
+      description: 'Exchange a code approved in the UI for the CLI token it carries.
+
+
+        This is the ``token_endpoint`` of the ``authorization_code`` grant the API
+        server advertises in
+
+        ``GET /auth/cli/metadata``. Unauthenticated, like an OAuth token endpoint:
+        the code and the PKCE
+
+        verifier are the credential.'
+      operationId: create_cli_token
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CliTokenBody'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CliTokenResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v2/auth/logout:
     get:
       tags:
@@ -14818,6 +14859,45 @@ components:
       title: CliLoginMetadataResponse
       description: Login methods the auth manager offers to command-line clients,
         named as in RFC 8414.
+    CliTokenBody:
+      properties:
+        grant_type:
+          type: string
+          const: authorization_code
+          title: Grant Type
+        code:
+          type: string
+          title: Code
+          description: One-time code the approval page sent to the client's loopback
+            callback.
+        code_verifier:
+          type: string
+          pattern: ^[A-Za-z0-9._~-]{43,128}$
+          title: Code Verifier
+          description: PKCE verifier whose S256 challenge the code was issued for.
+        redirect_uri:
+          type: string
+          title: Redirect Uri
+          description: Loopback redirect URI the code was issued for.
+      type: object
+      required:
+      - grant_type
+      - code
+      - code_verifier
+      - redirect_uri
+      title: CliTokenBody
+      description: 'Request body of the ``authorization_code`` grant: a code approved
+        in the UI and its PKCE verifier.'
+    CliTokenResponse:
+      properties:
+        access_token:
+          type: string
+          title: Access Token
+      type: object
+      required:
+      - access_token
+      title: CliTokenResponse
+      description: CLI token issued in exchange for a code approved in the UI.
     Config:
       properties:
         sections:

@@ -114,6 +114,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/auth/cli/metadata``
      - ``Public``
      - ``No Airflow permission required``
+   * - ``POST``
+     - ``/api/v2/auth/cli/token``
+     - ``Public``
+     - ``No Airflow permission required``
    * - ``GET``
      - ``/api/v2/auth/login``
      - ``Public``

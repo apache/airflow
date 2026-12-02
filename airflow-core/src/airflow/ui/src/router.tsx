@@ -52,6 +52,7 @@ const loadAssetEvents = lazyRoute(() => import("src/pages/Asset/AssetEvents"), "
 const loadAssetPartitions = lazyRoute(() => import("src/pages/Asset/AssetPartitions"), "AssetPartitions");
 const loadAssetStateStore = lazyRoute(() => import("src/pages/Asset/AssetStateStore"), "AssetStateStore");
 const loadAssetsList = lazyRoute(() => import("src/pages/AssetsList"), "AssetsList");
+const loadCliAuthorize = lazyRoute(() => import("src/pages/CliAuthorize"), "CliAuthorize");
 const loadConfigs = lazyRoute(() => import("src/pages/Configs"), "Configs");
 const loadConnections = lazyRoute(() => import("src/pages/Connections"), "Connections");
 const loadDag = lazyRoute(() => import("src/pages/Dag"), "Dag");
@@ -220,6 +221,10 @@ export const routerConfig = [
       {
         lazy: loadConfigs,
         path: "configs",
+      },
+      {
+        lazy: loadCliAuthorize,
+        path: "cli/authorize",
       },
       {
         lazy: loadSettings,
