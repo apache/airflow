@@ -146,6 +146,8 @@ async def resolve_user_from_token(token_str: str | None) -> BaseUser:
 # accidental write from silently bypassing JWT validation.
 USER_INJECTED_BY_TRUSTED_MIDDLEWARE = object()
 
+MAX_TOKENS_REVOKED_PER_LOGOUT = 5
+
 
 async def get_user(
     request: Request,
@@ -200,7 +202,9 @@ def collect_request_tokens(
     for candidate in candidates:
         if candidate and candidate not in tokens:
             tokens.append(candidate)
-    return tokens
+    # Logout needs no authentication, so a crafted Cookie header could otherwise make it validate
+    # hundreds of tokens. A browser sends one ``_token`` per cookie path, a handful at most.
+    return tokens[:MAX_TOKENS_REVOKED_PER_LOGOUT]
 
 
 GetUserDep = Annotated[BaseUser, Depends(get_user)]
