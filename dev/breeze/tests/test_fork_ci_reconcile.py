@@ -19,7 +19,16 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 from unittest import mock
 from urllib.parse import quote
 
@@ -82,7 +91,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     compute_projection,
     count_jobs,
     describe_error,
-    discover,
+    discover_by_search,
     drop_reported,
     fetch_fork_observations,
     fetch_open_pull_requests,
@@ -2254,9 +2263,9 @@ def test_discover_labels_pilot_pull_requests_while_disabled(client):
     client.rest_get.return_value = {"workflow_runs": []}
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
 
-    labelled = discover(client, configs, repo=REPO, now=NOW)
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
 
-    assert labelled == [1]
+    assert discovery.labelled == [1]
     client.add_labels.assert_called_once_with(1, ["fork ci required"])
     client.rest_get.assert_called_once_with(
         f"repos/{REPO}/actions/workflows/ci-amd.yml/runs?event=pull_request&branch=branch-2"
@@ -2278,9 +2287,9 @@ def test_discover_labels_an_older_pilot_pull_request_after_a_run_since_joining(c
     }
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
 
-    labelled = discover(client, configs, repo=REPO, now=NOW)
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
 
-    assert labelled == [2]
+    assert discovery.labelled == [2]
     client.add_labels.assert_called_once_with(2, ["fork ci required"])
 
 
@@ -2333,9 +2342,8 @@ def test_discover_posts_project_ci_success_for_an_ungated_pull_request_with_a_st
     mock_read.return_value = passed_url
     client.graphql.side_effect = [_search_result(node), _search_result()]
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
-    written: list[int] = []
 
-    discover(client, configs, repo=REPO, now=NOW, ci_passed_written=written)
+    written = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[]).ci_passed_written
 
     assert written == expected_written
     if expected_written:
@@ -2358,12 +2366,37 @@ def test_discover_recovers_a_status_on_a_base_branch_without_the_gate(mock_read,
     }
     mock_read.return_value = PROJECT_PASSED_URL
     client.graphql.side_effect = [_search_result(node), _search_result()]
-    written: list[int] = []
 
-    discover(client, configs, repo=REPO, now=NOW, ci_passed_written=written)
+    written = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[]).ci_passed_written
 
     assert written == [1]
     client.add_labels.assert_not_called()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.MAX_PROJECT_CI_PASSED_PER_RUN", 2)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.read_project_ci_passed_url", autospec=True)
+def test_discover_recovers_the_status_of_a_pull_request_both_searches_list_once(mock_read, client):
+    configs = mock.create_autospec(BaseGateConfigs, instance=True)
+    configs.get.return_value = None
+    listed_twice, listed_once = (
+        {
+            **_pr_node(number),
+            "headRefOid": f"sha{number}",
+            "labels": {"nodes": [{"name": "use fork ci"}]},
+            "commits": _ci_passed_commit("PENDING", CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION, f"sha{number}"),
+        }
+        for number in (1, 2)
+    )
+    mock_read.return_value = PROJECT_PASSED_URL
+    client.graphql.side_effect = [_search_result(listed_twice), _search_result(listed_twice, listed_once)]
+
+    written = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[]).ci_passed_written
+
+    assert written == [1, 2]
+    assert [call.args[:3] for call in client.set_status.call_args_list] == [
+        (1, "sha1", "success"),
+        (2, "sha2", "success"),
+    ]
 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.read_project_ci_passed_url", autospec=True)
@@ -2385,9 +2418,8 @@ def test_discover_reads_the_status_of_a_head_commit_the_search_did_not_list(mock
         }
     ]
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
-    written: list[int] = []
 
-    discover(client, configs, repo=REPO, now=NOW, ci_passed_written=written)
+    written = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[]).ci_passed_written
 
     assert written == [1]
     mock_read.assert_called_once_with(client, REPO, "sha1")
@@ -2409,7 +2441,7 @@ def test_discover_keeps_going_when_the_project_ci_lookup_of_one_pull_request_fai
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
     unknown: list[tuple[int, str]] = []
 
-    discover(client, configs, repo=REPO, now=NOW, unknown=unknown, ci_passed_written=[])
+    discover_by_search(client, configs, repo=REPO, now=NOW, unknown=unknown)
 
     assert unknown == [(1, "`CI passed` not updated: GitHubError: HTTP 502")]
     assert client.rest_get.call_count == 2
@@ -2465,7 +2497,7 @@ def test_discover_skips_base_branches_without_the_gate(client):
     configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=CONFIG)
     unknown: list[tuple[int, str]] = []
 
-    assert discover(client, configs, repo=REPO, now=NOW, unknown=unknown) == []
+    assert discover_by_search(client, configs, repo=REPO, now=NOW, unknown=unknown) == ([], [])
     client.add_labels.assert_not_called()
     assert [number for number, _ in unknown] == [2]
 
@@ -2649,8 +2681,8 @@ def test_run_reconcile_isolates_failures_and_reports_them(client, tmp_path):
         _search_result(),
         _search_result(),
         _search_result(_pr_node(1), _pr_node(2, isDraft=False)),
-        {"pr0": {"object": None}, "pr1": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
     ]
     workflow_state_calls = []
     client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
@@ -2704,8 +2736,8 @@ def test_run_reconcile_rereads_workflow_state_while_awaiting_push(client, tmp_pa
         _search_result(),
         _search_result(),
         _search_result(_pr_node(1, comments={"nodes": [marker_comment]})),
-        {"pr0": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}},
     ]
     client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
 
@@ -2749,8 +2781,8 @@ def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state
         _search_result(
             _pr_node(1, headRefName="my-change", headRepository={"nameWithOwner": "someone/airflow"})
         ),
-        {"pr0": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}},
     ]
     client.rest_get_pages.side_effect = lambda path: [
         {"total_count": 1, "workflow_runs": [_run(7, minutes=1)] if "event=pull_request&" in path else []}
@@ -2936,6 +2968,344 @@ def test_run_reconcile_posts_a_persisting_item_once(client, tmp_path, first_dry_
     output.unlink()
     assert reconcile() is second_has_alerts
     assert output.exists() is second_has_alerts
+
+
+def _fork_suite(status="IN_PROGRESS", conclusion=None, updated_at="2026-11-10T11:59:30Z"):
+    return {
+        "createdAt": "2026-11-10T11:59:00Z",
+        "updatedAt": updated_at,
+        "status": status,
+        "conclusion": conclusion,
+        "workflowRun": {
+            "databaseId": 9,
+            "runAttempt": 1,
+            "url": RUN_URL,
+            "event": "push",
+            "workflow": {"resourcePath": "/x/ci-amd.yml"},
+        },
+    }
+
+
+RUNNING_FORK_SUITE = _fork_suite()
+# Open with `use project ci` and the fork `CI passed` success it had before, which a scheduled run revokes.
+PROJECT_CI_NODE = _pr_node(
+    9,
+    labels={"nodes": [{"name": "use project ci"}]},
+    commits={
+        "nodes": [
+            {
+                "commit": {
+                    "oid": "sha9",
+                    "status": {"context": {"state": "SUCCESS", "description": FORK_CI_PASSED_DESCRIPTION}},
+                    "checkSuites": {"nodes": []},
+                }
+            }
+        ]
+    },
+)
+
+
+@pytest.fixture
+def project_ci_passes(mock_project_ci_heads, mock_report_project_ci_passed):
+    """The passes over pull requests whose CI runs in apache/airflow, as a scheduled run makes them."""
+    mock_project_ci_heads.side_effect = find_project_ci_label_heads
+    mock_report_project_ci_passed.side_effect = report_project_ci_passed
+
+
+def _reconcile_targeted(
+    client,
+    tmp_path,
+    *nodes,
+    pull_requests=None,
+    fork_reads=((RUNNING_FORK_SUITE,),),
+    workflow_state="active",
+    reported_file=None,
+    jobs=(),
+):
+    """
+    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE`.
+
+    :param pull_requests: the numbers the run is for; those of ``nodes`` by default.
+    :param fork_reads: the fork's check suites of the head commit at each read; None for an unreadable fork.
+    """
+    reads = iter(fork_reads)
+    by_number = {node["number"]: node for node in nodes}
+
+    def graphql(query, variables=None, allow_partial=False):
+        if "search(" in query:
+            return _search_result(PROJECT_CI_NODE)
+        if "pullRequest(number:" in query:
+            numbers = re.findall(r"(pr\d+): pullRequest\(number: (\d+)\)", query)
+            return {"repository": {alias: {**by_number[int(n)], "state": "OPEN"} for alias, n in numbers}}
+        suites = next(reads)
+        return {
+            alias: None if suites is None else {"object": {"checkSuites": {"nodes": suites}}}
+            for alias in re.findall(r"(pr\d+): repository\(", query)
+        }
+
+    def rest_get(path, paginate=False, items_key=None):
+        if path.endswith("/actions/workflows/ci-amd.yml"):
+            return {"state": workflow_state}
+        if path.endswith("/files?per_page=100") or "/status?" in path:
+            return []
+        if path.startswith(f"repos/{REPO}/pulls/"):
+            return {"head": {"sha": "sha1"}, "base": {"ref": "main"}, "labels": []}
+        if path.startswith(f"repos/{REPO}/pulls?"):
+            return []
+        if "/compare/" in path:
+            return {"merge_base_commit": {"sha": MERGE_BASE}, "behind_by": 0, "files": []}
+        if "/actions/workflows/fork-ci-monitor.yml/runs" in path:
+            return {
+                "workflow_runs": [
+                    _monitor_run(100, "2026-11-10T11:59:00Z", status="in_progress"),
+                    _monitor_run(99, "2026-11-10T11:50:00Z"),
+                ]
+            }
+        raise AssertionError(path)
+
+    client.graphql.side_effect = graphql
+    client.rest_get.side_effect = rest_get
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.get_run_jobs.return_value = list(jobs)
+    client.dry_run = False
+    draft_changes_file = tmp_path / "draft-changes.json"
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url=MONITOR_RUN_URL,
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        reported_file=reported_file,
+        draft_changes_file=draft_changes_file,
+        pull_requests=pull_requests or [node["number"] for node in nodes],
+    )
+    return json.loads(draft_changes_file.read_text())
+
+
+def _mutated_pull_requests(client):
+    return {
+        call.args[0]
+        for method in (
+            client.add_labels,
+            client.remove_label,
+            client.create_comment,
+            client.update_comment,
+            client.set_status,
+            client.close,
+            client.delete_run,
+        )
+        for call in method.call_args_list
+    }
+
+
+def _searches(client):
+    return [call for call in client.graphql.call_args_list if "search(" in call.args[0]]
+
+
+def _slack_text(tmp_path):
+    output = tmp_path / "s.json"
+    if not output.exists():
+        return ""
+    return "\n".join(block["text"]["text"] for block in json.loads(output.read_text())["blocks"])
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
+def test_targeted_run_touches_only_its_pull_requests(mock_sleep, client, tmp_path, project_ci_passes):
+    _reconcile_targeted(client, tmp_path, _pr_node(1))
+
+    assert _mutated_pull_requests(client) == {1}
+    assert (1, "sha1", "success", RUN_URL, CI_RUN_STARTED_DESCRIPTION) in [
+        call.args for call in client.set_status.call_args_list
+    ]
+    assert _searches(client) == []
+    mock_sleep.assert_not_called()
+
+
+def test_targeted_run_reconciles_a_pull_request_named_twice_once(client, tmp_path):
+    _reconcile_targeted(client, tmp_path, _pr_node(1), pull_requests=[1, 1])
+
+    contexts = [call.kwargs.get("context", STATUS_CONTEXT) for call in client.set_status.call_args_list]
+    assert contexts == [STATUS_CONTEXT, CI_RUN_STARTED_CONTEXT]
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
+def test_targeted_run_reads_the_fork_again_until_it_lists_the_run(mock_sleep, client, tmp_path):
+    _reconcile_targeted(client, tmp_path, _pr_node(1), fork_reads=([], [RUNNING_FORK_SUITE]))
+
+    assert client.set_status.call_args_list[0].args[:3] == (1, "sha1", "pending")
+    assert "running" in client.create_comment.call_args.args[1]
+    assert mock_sleep.call_count == 1
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
+def test_targeted_run_leaves_a_pull_request_whose_fork_lists_no_run(mock_sleep, client, tmp_path):
+    draft_changes = _reconcile_targeted(client, tmp_path, _pr_node(1), fork_reads=([], [], []))
+
+    assert draft_changes == []
+    assert _mutated_pull_requests(client) == set()
+    assert _slack_text(tmp_path) == ""
+    assert mock_sleep.call_count == 2
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
+def test_targeted_run_reports_a_fork_that_becomes_unreadable_while_it_waits(mock_sleep, client, tmp_path):
+    _reconcile_targeted(client, tmp_path, _pr_node(1), fork_reads=([], None, []))
+
+    assert "fork someone/my-airflow is not readable" in _slack_text(tmp_path)
+    assert _mutated_pull_requests(client) == set()
+    assert mock_sleep.call_count == 1
+
+
+def _status_context(status, created_at="2026-11-10T11:00:00Z"):
+    state, target_url, description = status
+    return {
+        "state": state.upper(),
+        "targetUrl": target_url,
+        "description": description,
+        "createdAt": created_at,
+    }
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        pytest.param(_pr_node(1, isDraft=False), id="undecided"),
+        pytest.param(
+            _pr_node(
+                1,
+                isDraft=False,
+                labels={"nodes": [{"name": "fork ci required"}, {"name": "needs project ci"}]},
+                commits={
+                    "nodes": [
+                        {"commit": {"oid": "sha1", "status": {"context": _status_context(UNVERIFIED_STATUS)}}}
+                    ]
+                },
+                timelineItems={
+                    "nodes": [
+                        {
+                            "__typename": "BaseRefChangedEvent",
+                            "createdAt": "2026-11-10T11:30:00Z",
+                            "previousRefName": "v3-1-test",
+                            "currentRefName": "main",
+                        }
+                    ]
+                },
+            ),
+            id="green-unverified-before-a-retarget",
+        ),
+    ],
+)
+def test_targeted_run_leaves_a_green_pull_request_to_the_scheduled_runs(client, tmp_path, node):
+    green = _fork_suite("COMPLETED", "SUCCESS")
+
+    draft_changes = _reconcile_targeted(client, tmp_path, node, fork_reads=([green],))
+
+    assert draft_changes == []
+    assert _mutated_pull_requests(client) == set()
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        pytest.param(_pr_node(1, authorAssociation="MEMBER", labels={"nodes": []}), id="trusted-author"),
+        pytest.param(_pr_node(1, labels={"nodes": [{"name": "use project ci"}]}), id="use-project-ci"),
+    ],
+)
+def test_targeted_run_does_nothing_for_a_pull_request_the_gate_leaves_to_project_ci(client, tmp_path, node):
+    assert _reconcile_targeted(client, tmp_path, node) == []
+    assert _mutated_pull_requests(client) == set()
+
+
+def test_targeted_run_labels_a_new_pull_request_and_explains_the_setup(client, tmp_path):
+    node = _pr_node(1, isDraft=False, labels={"nodes": []})
+
+    draft_changes = _reconcile_targeted(
+        client, tmp_path, node, fork_reads=([],), workflow_state="disabled_manually"
+    )
+
+    client.add_labels.assert_any_call(1, ["fork ci required"])
+    assert "gh workflow enable ci-amd.yml" in client.create_comment.call_args.args[1]
+    assert client.set_status.call_args.args[:3] == (1, "sha1", "error")
+    assert draft_changes == [{"number": 1, "node_id": "PR_1", "draft": True, "release": False}]
+    assert _mutated_pull_requests(client) == {1}
+
+
+def test_targeted_run_leaves_job_statuses_and_the_record_to_the_scheduled_runs(client, tmp_path):
+    reported_file = tmp_path / "reported.json"
+    record = {
+        "unknown": [[9, "x"]],
+        "attention": [],
+        "notes": [],
+        "rate_limited_runs": 2,
+        "job_status_failure_runs": {"9": 3},
+    }
+    reported_file.write_text(json.dumps(record))
+    failed_long_ago = _fork_suite("COMPLETED", "FAILURE", updated_at="2026-11-10T10:00:00Z")
+
+    _reconcile_targeted(
+        client,
+        tmp_path,
+        _pr_node(1),
+        fork_reads=([failed_long_ago],),
+        reported_file=reported_file,
+        jobs=[_fork_job("Tests", conclusion="failure")],
+    )
+
+    contexts = [call.kwargs.get("context", STATUS_CONTEXT) for call in client.set_status.call_args_list]
+    assert contexts == [STATUS_CONTEXT, CI_RUN_STARTED_CONTEXT]
+    paths = [call.args[0] for call in client.rest_get.call_args_list]
+    assert not [path for path in paths if "/status?" in path or "fork-ci-monitor.yml/runs" in path]
+    assert _slack_text(tmp_path) == ""
+    assert json.loads(reported_file.read_text()) == record
+
+
+def test_targeted_run_leaves_pull_requests_it_cannot_read_to_the_scheduled_runs(client, tmp_path):
+    client.graphql.side_effect = GitHubError("gh api failed: HTTP 502")
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    has_alerts = run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url=MONITOR_RUN_URL,
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        pull_requests=[1],
+    )
+
+    assert has_alerts is False
+    assert _mutated_pull_requests(client) == set()
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "expected"),
+    [
+        pytest.param([], {}, (), id="all"),
+        pytest.param(["--pull-request", "12", "--pull-request", "34"], {}, (12, 34), id="options"),
+        pytest.param([], {"PULL_REQUESTS": "12 34"}, (12, 34), id="workflow-input"),
+        pytest.param([], {"PULL_REQUESTS": ""}, (), id="empty-workflow-input"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.run_reconcile", autospec=True, return_value=False)
+def test_command_passes_the_pull_requests(mock_run, tmp_path, monkeypatch, args, env, expected):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    result = CliRunner().invoke(fork_ci_reconcile, ["--output-file", str(tmp_path / "s.json"), *args])
+
+    assert result.exit_code == 0, result.output
+    assert mock_run.call_args.kwargs["pull_requests"] == expected
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.run_reconcile", autospec=True, return_value=False)
+def test_command_rejects_a_pull_request_that_is_not_a_number(mock_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("PULL_REQUESTS", "12 $(id)")
+
+    result = CliRunner().invoke(fork_ci_reconcile, ["--output-file", str(tmp_path / "s.json")])
+
+    assert result.exit_code == 2
+    mock_run.assert_not_called()
 
 
 def test_slack_payload_stays_within_slack_limits():
@@ -3382,8 +3752,8 @@ def test_run_reconcile_reports_job_statuses_before_classifying(
         _search_result(),
         _search_result(),
         _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
-        {"pr0": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}},
     ]
     client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
     client.rest_get.return_value = {"state": "active"}
@@ -3466,8 +3836,8 @@ def _reconcile_with_reporter(client, tmp_path, config=CONFIG, reported_file=None
         _search_result(),
         _search_result(),
         _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
-        {"pr0": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}},
     ]
     client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
     client.rest_get.return_value = {"state": "active"}
@@ -3650,7 +4020,7 @@ def test_find_time_since_previous_monitor_run(client, runs, expected):
 
     assert find_time_since_previous_monitor_run(client, REPO, run_url=MONITOR_RUN_URL) == expected
     client.rest_get.assert_called_once_with(
-        f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs?per_page=10"
+        f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs?event=schedule&per_page=10"
     )
 
 
@@ -4438,8 +4808,8 @@ def test_run_reconcile_retries_a_pull_request_whose_head_moved(client, tmp_path)
         _search_result(),
         _search_result(),
         _search_result(_pr_node(1)),
-        {"pr0": {"object": None}},
         _search_result(),
+        {"pr0": {"object": None}},
     ]
     client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
 
@@ -4505,7 +4875,9 @@ def test_run_reconcile_marks_older_pilot_pull_requests_and_reports_project_ci_ru
 
     assert mock_classify.call_args.args[0].ci_run_at == datetime(2026, 11, 2, tzinfo=UTC)
     mock_report.assert_called_once_with(client, repo=REPO, skip={1})
-    mock_reporter.assert_called_once_with(client, repo=REPO, budget=job_status_budget, now=NOW, read_jobs={})
+    mock_reporter.assert_called_once_with(
+        client, repo=REPO, budget=job_status_budget, alert_delays_as_of=NOW, read_jobs={}
+    )
     assert has_alerts is fails
     if fails:
         assert "reporting `CI run started` for project CI failed: GitHubError: HTTP 502" in output.read_text()
@@ -4756,7 +5128,7 @@ def test_job_status_reporter_reports_statuses_deferred_long_after_the_run_finish
         if completed_minutes_ago is None
         else NOW - timedelta(minutes=completed_minutes_ago),
     )
-    reporter = JobStatusReporter(client, repo=REPO, budget=0, now=NOW)
+    reporter = JobStatusReporter(client, repo=REPO, budget=0, alert_delays_as_of=NOW)
 
     assert reporter.report(_pr(), fork) is None
 
@@ -5502,11 +5874,674 @@ def test_jobs_of_a_listed_failed_run_are_not_read_again(fork, marker_overrides, 
 
 
 def test_monitor_interval_is_the_monitor_workflow_cadence():
-    workflow = yaml.safe_load((AIRFLOW_ROOT_PATH / ".github/workflows/fork-ci-monitor.yml").read_text())
+    workflow = yaml.safe_load(MONITOR_WORKFLOW.read_text())
 
     crons = [entry["cron"] for entry in workflow[True]["schedule"]]
 
     assert crons == [f"*/{MONITOR_INTERVAL // timedelta(minutes=1)} * * * *"]
+
+
+MONITOR_WORKFLOW = AIRFLOW_ROOT_PATH / ".github/workflows/fork-ci-monitor.yml"
+GATE_WORKFLOW = AIRFLOW_ROOT_PATH / ".github/workflows/ci-amd.yml"
+GATE_SCRIPT_PATH = "dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py"
+# Answers `gh api` from the JSON file FAKE_GH_RESPONSES, by endpoint, and records each call.
+FAKE_GH = r"""
+import json, os, subprocess, sys
+
+method, endpoint, fields, jq = None, None, {}, None
+args = sys.argv[2:]
+while args:
+    flag = args.pop(0)
+    if flag == "-X":
+        method = args.pop(0)
+    elif flag in ("-f", "-F"):
+        name, _, value = args.pop(0).partition("=")
+        fields[name] = value
+    elif flag == "--jq":
+        jq = args.pop(0)
+    else:
+        endpoint = flag
+with open(os.environ["FAKE_GH_CALLS"], "a") as calls:
+    calls.write(json.dumps([method, endpoint, fields]) + "\n")
+if endpoint == "graphql":
+    endpoint = "graphql " + (fields.get("config", "").partition(":")[0] or fields.get("id", ""))
+elif method in ("POST", "DELETE"):
+    sys.exit(0)
+response = json.load(open(os.environ["FAKE_GH_RESPONSES"]))[endpoint]
+if response is None:
+    sys.exit("gh: Server Error (HTTP 502)")
+output = json.dumps(response)
+if jq is not None:
+    jq_run = subprocess.run(["jq", "-r", "-c", jq], input=output, capture_output=True, text=True, check=True)
+    output = jq_run.stdout
+sys.stdout.write(output)
+"""
+
+
+def _run_workflow_step(tmp_path, job, step_name, env, responses, files=None, workflow=MONITOR_WORKFLOW):
+    """
+    Run a step of a workflow with bash, against a fake ``gh`` answering from ``responses``.
+
+    :param env: the values of the step's ``${{ }}`` environment variables.
+    :param responses: per endpoint, what ``gh api`` returns; None fails the call. A GraphQL request is
+        ``graphql <base branch>`` for the gate files and ``graphql <node id>`` for a mutation.
+    :param files: files to create in the working directory, by path.
+    :return: the finished process, and the ``gh`` calls as ``[method, endpoint, fields]``.
+    """
+    if shutil.which("jq") is None:
+        pytest.fail("jq is not installed; the workflow steps and the fake gh run it")
+    step = next(
+        step
+        for step in yaml.safe_load(workflow.read_text())["jobs"][job]["steps"]
+        if step.get("name") == step_name
+    )
+    work, bin_dir, runner_temp = tmp_path / "work", tmp_path / "bin", tmp_path / "runner"
+    for directory in (work, bin_dir, runner_temp):
+        directory.mkdir(parents=True, exist_ok=True)
+    for path, text in (files or {}).items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text)
+    (tmp_path / "fake_gh.py").write_text(FAKE_GH)
+    (tmp_path / "responses.json").write_text(json.dumps(responses))
+    for name, command in (
+        ("gh", f'"{sys.executable}" "{tmp_path / "fake_gh.py"}"'),
+        ("python3", f'"{sys.executable}"'),
+    ):
+        (bin_dir / name).write_text(
+            textwrap.dedent(
+                f"""\
+                #!/bin/sh
+                exec {command} "$@"
+                """
+            )
+        )
+        (bin_dir / name).chmod(0o755)
+    process = subprocess.run(
+        [shutil.which("bash"), "-eo", "pipefail", "-c", step["run"]],
+        env={
+            **{name: value for name, value in step.get("env", {}).items() if "${{" not in str(value)},
+            **env,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "GITHUB_REPOSITORY": REPO,
+            "FAKE_GH_RESPONSES": str(tmp_path / "responses.json"),
+            "FAKE_GH_CALLS": str(tmp_path / "calls.jsonl"),
+        },
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = tmp_path / "calls.jsonl"
+    return process, [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+
+
+EXPRESSION_TOKEN = re.compile(r"\s*('(?:[^']|'')*'|==|!=|&&|\|\||[!(),]|[\w.-]+)\s*")
+
+
+def _to_string(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
+
+
+def _to_number(value: Any) -> float:
+    if value is None or value == "":
+        return 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def _equals(left: Any, right: Any) -> bool:
+    if isinstance(left, str) and isinstance(right, str):
+        return left.casefold() == right.casefold()
+    if type(left) is type(right):
+        return left == right
+    return _to_number(left) == _to_number(right)
+
+
+def _evaluate(expression: str, context: dict[str, Any], status: str = "success") -> Any:
+    """
+    Evaluate a GitHub Actions expression made of the operators and functions the workflows here use.
+
+    As in GitHub, a missing property is null, strings compare ignoring case, and values of different
+    types compare as numbers.
+
+    :param status: the job's status that ``success()``, ``failure()`` and ``cancelled()`` see.
+    """
+    functions: dict[str, Callable[..., Any]] = {
+        "format": lambda template, *args: template.format(*map(_to_string, args)),
+        "always": lambda: True,
+        "success": lambda: status == "success",
+        "failure": lambda: status == "failure",
+        "cancelled": lambda: status == "cancelled",
+    }
+    tokens: list[str] = []
+    expression = expression.strip()
+    position = 0
+    while position < len(expression):
+        match = EXPRESSION_TOKEN.match(expression, position)
+        if match is None:
+            raise ValueError(f"Unsupported expression: {expression[position:]!r}")
+        tokens.append(match[1])
+        position = match.end()
+    tokens.reverse()
+
+    def peek() -> str | None:
+        return tokens[-1] if tokens else None
+
+    def parse_or() -> Any:
+        value = parse_and()
+        while peek() == "||":
+            tokens.pop()
+            right = parse_and()
+            value = value or right
+        return value
+
+    def parse_and() -> Any:
+        value = parse_comparison()
+        while peek() == "&&":
+            tokens.pop()
+            right = parse_comparison()
+            value = value and right
+        return value
+
+    def parse_comparison() -> Any:
+        value = parse_unary()
+        while peek() in ("==", "!="):
+            equal = tokens.pop() == "=="
+            value = _equals(value, parse_unary()) is equal
+        return value
+
+    def parse_unary() -> Any:
+        if peek() == "!":
+            tokens.pop()
+            return not parse_unary()
+        return parse_primary()
+
+    def parse_primary() -> Any:
+        token = tokens.pop()
+        if token == "(":
+            inner = parse_or()
+            tokens.pop()
+            return inner
+        if token.startswith("'"):
+            return token[1:-1].replace("''", "'")
+        if peek() == "(":
+            tokens.pop()
+            arguments = []
+            while peek() != ")":
+                arguments.append(parse_or())
+                if peek() == ",":
+                    tokens.pop()
+            tokens.pop()
+            return functions[token](*arguments)
+        if token in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[token]
+        value: Any = context
+        for name in token.split("."):
+            value = value.get(name) if isinstance(value, dict) else None
+        return value
+
+    value = parse_or()
+    if tokens:
+        raise ValueError(f"Unsupported expression: {expression!r}")
+    return value
+
+
+def _render(text: str, context: dict[str, Any]) -> str:
+    """Replace each ``${{ }}`` of a workflow value with what it evaluates to."""
+    return re.sub(
+        r"\$\{\{(.*?)\}\}", lambda match: _to_string(_evaluate(match[1], context)), text, flags=re.S
+    )
+
+
+def _monitor_event(event_name, *, inputs=None, workflow_run=None):
+    """The contexts a monitor run in apache/airflow has for this event."""
+    return {
+        "github": {
+            "event_name": event_name,
+            "repository": REPO,
+            "run_id": 1234,
+            "event": {"workflow_run": workflow_run},
+        },
+        "inputs": inputs or {},
+    }
+
+
+def _tests_amd_run(event="pull_request", head_repository="someone/airflow"):
+    """The `workflow_run` payload of a `Tests (AMD)` run; ``head_repository`` is None for a deleted fork."""
+    return {"event": event, "head_repository": head_repository and {"full_name": head_repository}}
+
+
+MONITOR_EVENTS = {
+    "schedule": _monitor_event("schedule"),
+    "started-by-hand": _monitor_event("workflow_dispatch", inputs={"dry-run": False, "pull-requests": ""}),
+    "targeted": _monitor_event("workflow_dispatch", inputs={"dry-run": False, "pull-requests": "12 34"}),
+    "push-from-a-fork": _monitor_event("workflow_run", workflow_run=_tests_amd_run()),
+    "push-from-a-deleted-fork": _monitor_event(
+        "workflow_run", workflow_run=_tests_amd_run(head_repository=None)
+    ),
+    "push-from-a-branch-here": _monitor_event(
+        "workflow_run", workflow_run=_tests_amd_run(head_repository=REPO)
+    ),
+    "push-to-main": _monitor_event("workflow_run", workflow_run=_tests_amd_run("push", head_repository=REPO)),
+}
+SKIPPED_RUN_NAME = "Skipped: not a push to a pull request from a fork"
+
+
+@pytest.mark.parametrize(
+    ("event", "started", "group", "run_name"),
+    [
+        pytest.param("schedule", ["reconcile"], "fork-ci-monitor", "Scheduled run", id="schedule"),
+        pytest.param(
+            "started-by-hand", ["reconcile"], "fork-ci-monitor", "Scheduled run", id="started-by-hand"
+        ),
+        pytest.param(
+            "targeted",
+            ["reconcile"],
+            "fork-ci-monitor",
+            "Targeted run for pull requests 12 34",
+            id="targeted",
+        ),
+        pytest.param(
+            "push-from-a-fork",
+            ["dispatch-for-gated-push"],
+            "fork-ci-monitor-1234",
+            "Dispatch job for a push from someone/airflow",
+            id="push-from-a-fork",
+        ),
+        pytest.param(
+            "push-from-a-deleted-fork", [], "fork-ci-monitor-1234", SKIPPED_RUN_NAME, id="deleted-fork"
+        ),
+        pytest.param(
+            "push-from-a-branch-here", [], "fork-ci-monitor-1234", SKIPPED_RUN_NAME, id="branch-here"
+        ),
+        pytest.param("push-to-main", [], "fork-ci-monitor-1234", SKIPPED_RUN_NAME, id="push-to-main"),
+    ],
+)
+def test_monitor_starts_the_jobs_of_each_event(event, started, group, run_name):
+    workflow = yaml.safe_load(MONITOR_WORKFLOW.read_text())
+    context = MONITOR_EVENTS[event]
+
+    jobs = [
+        name for name, job in workflow["jobs"].items() if "needs" not in job and _evaluate(job["if"], context)
+    ]
+
+    assert jobs == started
+    assert _render(workflow["concurrency"]["group"], context) == group
+    assert _render(workflow["run-name"], context) == run_name
+
+
+@pytest.mark.parametrize(
+    ("event", "draft_changes", "runs"),
+    [
+        pytest.param("targeted", "[]", False, id="targeted-without-changes"),
+        pytest.param("targeted", '[{"number": 1}]', True, id="targeted-with-changes"),
+        pytest.param("schedule", "[]", True, id="scheduled-without-changes"),
+        pytest.param("schedule", "", False, id="reconcile-failed-before-the-list"),
+    ],
+)
+def test_draft_state_job_runs_for_draft_changes_and_for_every_scheduled_run(event, draft_changes, runs):
+    draft_state = yaml.safe_load(MONITOR_WORKFLOW.read_text())["jobs"]["draft-state"]
+    context = {**MONITOR_EVENTS[event], "needs": {"reconcile": {"outputs": {"draft-changes": draft_changes}}}}
+
+    assert bool(_evaluate(draft_state["if"], context)) is runs
+
+
+PUSH_SHA = "a" * 40
+GATE_ON = textwrap.dedent(
+    """\
+    enabled = true
+    enabled_since = 2026-10-01T00:00:00Z
+    """
+)
+GATE_OFF = "enabled = false\n"
+
+
+def _gate_files(config: str | None, script: bool = True) -> dict:
+    return {
+        "data": {
+            "repository": {
+                "config": None if config is None else {"text": config},
+                "script": {"id": "B_1"} if script else None,
+            }
+        }
+    }
+
+
+def _push_pull_request(number, base="main", association="CONTRIBUTOR", head_sha=PUSH_SHA):
+    return {
+        "number": number,
+        "user": {"login": "someone"},
+        "author_association": association,
+        "created_at": "2026-11-01T00:00:00Z",
+        "head": {"sha": head_sha},
+        "base": {"ref": base},
+    }
+
+
+def _dispatch_for_push(tmp_path, pulls, gate_files, monitor_runs=(), gate_script=None, responses=None):
+    """
+    Run the dispatch job's step for a push of ``PUSH_SHA`` to someone/airflow's branch.
+
+    :param gate_files: per base branch, what the gate files query returns; None fails the query.
+    :param gate_script: the gate script main has; ``fork_ci_gate.py`` by default.
+    :param responses: answers of ``gh api`` that replace the default ones, by endpoint.
+    :return: the finished step, and the pull requests it started a targeted run for, or None.
+    """
+    script = gate_script or (AIRFLOW_ROOT_PATH / GATE_SCRIPT_PATH).read_text()
+    process, calls = _run_workflow_step(
+        tmp_path,
+        "dispatch-for-gated-push",
+        "Start a targeted run for the gated pull requests",
+        env={
+            "GH_TOKEN": "token",
+            "REPO": REPO,
+            "HEAD_REPOSITORY": "someone/airflow",
+            "HEAD_BRANCH": "my-change",
+            "HEAD_SHA": PUSH_SHA,
+            "CI_RUN_ID": "77",
+        },
+        responses={
+            f"repos/{REPO}/pulls": list(pulls),
+            **{f"repos/{REPO}/pulls/{pull['number']}": {"labels": []} for pull in pulls},
+            **{f"graphql {base}": files for base, files in gate_files.items()},
+            f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs": {"workflow_runs": list(monitor_runs)},
+            **(responses or {}),
+        },
+        files={GATE_SCRIPT_PATH: script},
+    )
+    dispatches = [
+        fields["inputs[pull-requests]"]
+        for method, endpoint, fields in calls
+        if method == "POST" and endpoint.endswith("/fork-ci-monitor.yml/dispatches")
+    ]
+    assert len(dispatches) <= 1
+    return process, dispatches[0] if dispatches else None
+
+
+def test_dispatch_job_starts_a_targeted_run_for_the_gated_pull_requests_of_the_push(tmp_path):
+    pulls = [
+        _push_pull_request(1),
+        _push_pull_request(2, association="MEMBER"),
+        _push_pull_request(3),
+        _push_pull_request(4, head_sha="b" * 40),
+    ]
+
+    process, dispatched = _dispatch_for_push(tmp_path, pulls, {"main": _gate_files(GATE_ON)})
+
+    assert process.returncode == 0, process.stderr
+    assert dispatched == "1 3"
+
+
+@pytest.mark.parametrize(
+    ("gate_files", "dispatched"),
+    [
+        pytest.param(
+            {"main": _gate_files(GATE_OFF), "v3-1-test": _gate_files(GATE_ON)}, "1", id="gated-base"
+        ),
+        pytest.param({"main": _gate_files(GATE_ON), "v3-1-test": _gate_files(GATE_OFF)}, None, id="gate-off"),
+        pytest.param(
+            {"main": _gate_files(GATE_ON), "v3-1-test": _gate_files(None, script=False)},
+            None,
+            id="base-without-the-gate",
+        ),
+    ],
+)
+def test_dispatch_job_decides_with_the_gate_configuration_of_the_base_branch(
+    tmp_path, gate_files, dispatched
+):
+    process, started = _dispatch_for_push(tmp_path, [_push_pull_request(1, base="v3-1-test")], gate_files)
+
+    assert process.returncode == 0, process.stderr
+    assert started == dispatched
+
+
+def _decide_in_the_gate_job(tmp_path, *, config, script):
+    """
+    Run the gate step of ci-amd.yml for an external contributor's pull request.
+
+    :param config: whether the base branch has the gate configuration.
+    :param script: whether the base branch has the gate script.
+    :return: "fork CI" or "project CI", or "undecided" when the step fails.
+    """
+    files = {".github/fork-ci-gate.toml": GATE_ON} if config else {}
+    if script:
+        files[GATE_SCRIPT_PATH] = (AIRFLOW_ROOT_PATH / GATE_SCRIPT_PATH).read_text()
+    process, _ = _run_workflow_step(
+        tmp_path,
+        "gate",
+        "Decide whether project CI runs",
+        env={
+            "GITHUB_EVENT_NAME": "pull_request",
+            "PR_NUMBER": "1",
+            "PR_HEAD_REPO": "someone/airflow",
+            "PR_AUTHOR": "someone",
+            "PR_AUTHOR_ASSOCIATION": "CONTRIBUTOR",
+            "PR_CREATED_AT": "2026-11-01T00:00:00Z",
+        },
+        responses={f"repos/{REPO}/pulls/1": {"labels": []}},
+        files=files,
+        workflow=GATE_WORKFLOW,
+    )
+    if process.returncode:
+        return "undecided"
+    return "fork CI" if "project-ci=false" in (tmp_path / "output").read_text().splitlines() else "project CI"
+
+
+def _decide_in_the_dispatch_job(tmp_path, *, config, script):
+    """``_decide_in_the_gate_job`` for the same pull request in the dispatch job, where "undecided" warns."""
+    process, started = _dispatch_for_push(
+        tmp_path, [_push_pull_request(1)], {"main": _gate_files(GATE_ON if config else None, script=script)}
+    )
+    assert process.returncode == 0, process.stderr
+    if "::warning::#1:" in process.stdout:
+        return "undecided"
+    return "project CI" if started is None else "fork CI"
+
+
+@pytest.mark.parametrize(
+    ("config", "script", "decision"),
+    [
+        pytest.param(False, False, "project CI", id="neither"),
+        pytest.param(True, False, "undecided", id="only-the-configuration"),
+        pytest.param(False, True, "undecided", id="only-the-script"),
+        pytest.param(True, True, "fork CI", id="both"),
+    ],
+)
+def test_dispatch_job_decides_as_the_gate_job_whichever_gate_files_the_base_branch_has(
+    tmp_path, config, script, decision
+):
+    gate_job = _decide_in_the_gate_job(tmp_path / "gate-job", config=config, script=script)
+    dispatch_job = _decide_in_the_dispatch_job(tmp_path / "dispatch-job", config=config, script=script)
+
+    assert (gate_job, dispatch_job) == (decision, decision)
+
+
+@pytest.mark.parametrize(
+    ("gate_files", "responses"),
+    [
+        pytest.param(_gate_files(GATE_ON, script=False), {}, id="one-gate-file"),
+        pytest.param(None, {}, id="gate-files-unreadable"),
+        pytest.param(_gate_files(GATE_ON), {f"repos/{REPO}/pulls/1": None}, id="labels-unreadable"),
+    ],
+)
+def test_dispatch_job_still_starts_the_others_when_one_pull_request_cannot_be_decided(
+    tmp_path, gate_files, responses
+):
+    pulls = [_push_pull_request(1, base="v3-1-test"), _push_pull_request(2)]
+
+    process, started = _dispatch_for_push(
+        tmp_path, pulls, {"main": _gate_files(GATE_ON), "v3-1-test": gate_files}, responses=responses
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert started == "2"
+    assert "::warning::#1:" in process.stdout
+
+
+def test_dispatch_job_reads_the_decision_from_the_outputs_the_gate_job_sets(tmp_path):
+    gate_script = textwrap.dedent(
+        r"""
+        import os
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write("project-ci=false\nreason=external\n")
+        """
+    )
+
+    process, started = _dispatch_for_push(
+        tmp_path, [_push_pull_request(1)], {"main": _gate_files(GATE_ON)}, gate_script=gate_script
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert started == "1"
+
+
+@pytest.mark.parametrize(
+    ("status", "dispatched"),
+    [
+        pytest.param("pending", None, id="waiting-in-the-group"),
+        pytest.param("queued", None, id="queued"),
+        pytest.param("in_progress", "1", id="in-progress"),
+        pytest.param("completed", "1", id="completed"),
+    ],
+)
+def test_dispatch_job_leaves_the_push_to_a_scheduled_run_that_has_not_started(tmp_path, status, dispatched):
+    process, started = _dispatch_for_push(
+        tmp_path,
+        [_push_pull_request(1)],
+        {"main": _gate_files(GATE_ON)},
+        monitor_runs=[{"id": 5, "status": status, "event": "schedule"}],
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert started == dispatched
+
+
+def _change_draft_state(tmp_path, *, pull_requests, recorded):
+    """
+    Run the draft-state job's step for a draft change of #5 that GitHub refuses.
+
+    :param recorded: the failed changes the scheduled runs recorded, None when there is no record.
+    :return: whether the step asks for a Slack post.
+    """
+    if recorded is not None:
+        (tmp_path / "runner" / "fork-ci-draft-state").mkdir(parents=True)
+        (tmp_path / "runner" / "fork-ci-draft-state" / "failed.txt").write_text(recorded)
+    process, _ = _run_workflow_step(
+        tmp_path,
+        "draft-state",
+        "Change the draft state",
+        env={
+            "GH_TOKEN": "token",
+            "REPO": REPO,
+            "DRAFT_CHANGES": json.dumps([{"number": 5, "node_id": "PR_5", "draft": True, "release": False}]),
+            "PULL_REQUESTS": pull_requests,
+        },
+        responses={"graphql PR_5": None},
+    )
+    assert process.returncode == 0, process.stderr
+    return "new-failures=true" in (tmp_path / "output").read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("pull_requests", "recorded", "posts"),
+    [
+        pytest.param("5", "5\n9\n", False, id="targeted-recorded"),
+        pytest.param("5", "9\n", True, id="targeted-new"),
+        pytest.param("5", None, True, id="targeted-no-record"),
+        pytest.param("", "5\n9\n", True, id="scheduled-changed"),
+        pytest.param("", "5\n", False, id="scheduled-unchanged"),
+    ],
+)
+def test_draft_state_job_posts_failures_the_record_does_not_hold(tmp_path, pull_requests, recorded, posts):
+    assert _change_draft_state(tmp_path, pull_requests=pull_requests, recorded=recorded) is posts
+
+
+@pytest.mark.parametrize(
+    ("event", "writers"),
+    [
+        pytest.param(
+            "schedule",
+            {
+                "Record what this run reported",
+                "Clear the reported failure",
+                "Record the reported failure",
+                "Save what was reported",
+                "Record the failed changes",
+                "Save the failed changes",
+            },
+            id="scheduled",
+        ),
+        pytest.param(
+            "targeted",
+            {"Clear the reported failure", "Record the reported failure", "Save what was reported"},
+            id="targeted",
+        ),
+    ],
+)
+def test_targeted_runs_leave_the_monitor_records_but_their_failure_to_the_scheduled_runs(event, writers):
+    jobs = yaml.safe_load(MONITOR_WORKFLOW.read_text())["jobs"]
+    outcomes = {
+        step["id"]: {"outcome": "success"} for job in jobs.values() for step in job["steps"] if "id" in step
+    }
+    context = {**MONITOR_EVENTS[event], "steps": outcomes}
+
+    running = {
+        step["name"]
+        for job in ("reconcile", "draft-state")
+        for step in jobs[job]["steps"]
+        if (
+            step.get("uses", "").startswith("actions/cache/save@")
+            or step["name"].startswith(("Record ", "Clear "))
+        )
+        and any(_evaluate(step["if"], context, status) for status in ("success", "failure"))
+    }
+
+    assert running == writers
+
+
+def _end_monitor_run(tmp_path, event, outcome):
+    """
+    Run the reconcile job's steps that follow a run's outcome, with the cache every run shares in ``tmp_path``.
+
+    :return: for a failed run, whether its failure is posted to Slack.
+    """
+    reconcile = yaml.safe_load(MONITOR_WORKFLOW.read_text())["jobs"]["reconcile"]
+    env = {"FAILURE_MARKER": _render(reconcile["env"]["FAILURE_MARKER"], MONITOR_EVENTS[event])}
+    if outcome == "success":
+        _run_workflow_step(tmp_path, "reconcile", "Clear the reported failure", env, {})
+        return None
+    (tmp_path / "output").unlink(missing_ok=True)
+    _run_workflow_step(
+        tmp_path, "reconcile", "Check whether the previous run's failure was reported", env, {}
+    )
+    posted = "reported=false" in (tmp_path / "output").read_text().splitlines()
+    if posted:
+        _run_workflow_step(tmp_path, "reconcile", "Record the reported failure", env, {})
+    return posted
+
+
+def test_monitor_posts_the_first_of_consecutive_failed_runs_of_each_kind(tmp_path):
+    history = [
+        ("targeted", "failure"),
+        ("targeted", "failure"),
+        ("schedule", "failure"),
+        ("targeted", "success"),
+        ("targeted", "failure"),
+        ("schedule", "failure"),
+    ]
+
+    posted = [_end_monitor_run(tmp_path, event, outcome) for event, outcome in history]
+
+    assert posted == [True, False, True, None, True, False]
 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)

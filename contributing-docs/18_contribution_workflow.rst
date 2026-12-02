@@ -190,9 +190,10 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it about every 5 minutes and keeps one comment on the pull request up to date with the
-current state and what to do next. It posts a new comment only when you need to act, for example
-to push again after you enabled the workflow. The `pull request lifecycle
+checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+keeps one comment on the pull request up to date with the current state and what to do next. It
+posts a new comment only when you need to act, for example to push again after you enabled the
+workflow. The `pull request lifecycle
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#pull-request-lifecycle>`__
 diagram shows each step and who acts next.
 
@@ -203,8 +204,9 @@ The checks of your pull request:
   monitor waits for your push or the run is in progress, green when it passed.
 * ``Fork CI job / <job name>`` shows each finished job of that run and links to it in your fork.
   These are for information only.
-* ``CI run started`` turns green once the monitor sees the run in your fork, usually within 5 to
-  10 minutes of your push.
+* ``CI run started`` turns green once the monitor sees the run in your fork. Your push starts a
+  check of your pull request, so this does not wait for the next scheduled check, unless your fork
+  lists the run late or many pushes come at once.
 * ``CI passed`` is the check that merging requires. It is set when the fork run is green, your
   branch is close enough to the target branch (see below) and the pull request does not change
   CI files (see below).
