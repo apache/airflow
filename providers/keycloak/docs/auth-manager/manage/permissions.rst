@@ -185,8 +185,15 @@ With the ``Affirmative`` decision strategy (see :doc:`/auth-manager/setup/env`),
 can only add access to what the CLI permissions grant. It cannot remove access they already grant: you cannot use
 it to stop the ``User`` role from deleting some Dags, for example.
 
-For example, the following steps let the ``Viewer`` role trigger runs of the Dags whose id starts with ``dev_``.
-Triggering a run is checked as ``Dag#POST`` with ``dag_entity`` set to ``RUN``.
+For example, the following steps let the ``Viewer`` role do these actions on the Dags whose id starts with
+``dev_``:
+
+- trigger a run
+- create a backfill or a backfill dry run
+- materialize an asset that one of these Dags produces
+
+Airflow checks all three actions as ``Dag#POST`` with ``dag_entity`` set to ``RUN``, so the permission below
+grants all of them.
 
 1. Create a regex policy named ``dev-dags``, with **Target claim** ``resource_id``, **Regex pattern**
    ``dev_.*`` and **Target Context Attributes** turned on.
