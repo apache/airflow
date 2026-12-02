@@ -5102,6 +5102,88 @@ class TestTIUpdateState:
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == State.RUNNING
 
+    def test_ti_update_state_to_failed_when_fail_fast_raises(self, client, session, dag_maker):
+        """A fail_fast failure in the fallback branch must not prevent persisting FAILED."""
+        with dag_maker(dag_id="test_dag_fail_fast_raises_fallback", fail_fast=True, serialized=True):
+            EmptyOperator(task_id="task1")
+            EmptyOperator(task_id="task2")
+
+        dr = dag_maker.create_dagrun()
+        ti1 = dr.get_task_instance(task_id="task1", session=session)
+        ti1.state = State.RUNNING
+        ti1.start_date = DEFAULT_START_DATE
+
+        ti2 = dr.get_task_instance(task_id="task2", session=session)
+        ti2.state = State.QUEUED
+        session.commit()
+
+        with mock.patch(
+            "airflow.api_fastapi.execution_api.routes.task_instances._stop_remaining_tasks",
+            autospec=True,
+            side_effect=RuntimeError("boom"),
+        ):
+            response = client.patch(
+                f"/execution/task-instances/{ti1.id}/state",
+                json={
+                    "state": TerminalTIState.FAILED,
+                    "end_date": DEFAULT_END_DATE.isoformat(),
+                },
+            )
+
+        assert response.status_code == 204
+        session.expire_all()
+        updated_ti1 = session.get(TaskInstance, ti1.id)
+        assert updated_ti1.state == State.FAILED
+        assert updated_ti1.end_date is not None
+
+    @pytest.mark.parametrize(
+        ("initial_states", "expected_states"),
+        [
+            pytest.param((State.RUNNING, State.QUEUED), (State.FAILED, State.SKIPPED), id="running-queued"),
+            pytest.param((State.RUNNING, State.RUNNING), (State.FAILED, State.FAILED), id="running-running"),
+            pytest.param((State.QUEUED, State.RUNNING), (State.SKIPPED, State.FAILED), id="queued-running"),
+        ],
+    )
+    def test_ti_update_state_fallback_applies_fail_fast_to_all_remaining_tasks(
+        self, client, session, dag_maker, initial_states, expected_states
+    ):
+        """The fallback still stops every remaining task when the error came from elsewhere."""
+        with dag_maker(dag_id="test_dag_fail_fast_fallback_siblings", fail_fast=True, serialized=True):
+            EmptyOperator(task_id="task1")
+            EmptyOperator(task_id="task2")
+            EmptyOperator(task_id="task3")
+
+        dr = dag_maker.create_dagrun()
+        ti1 = dr.get_task_instance(task_id="task1", session=session)
+        ti2 = dr.get_task_instance(task_id="task2", session=session)
+        ti3 = dr.get_task_instance(task_id="task3", session=session)
+        ti1.state = State.RUNNING
+        ti1.start_date = DEFAULT_START_DATE
+        for ti, state in zip((ti2, ti3), initial_states):
+            ti.state = state
+            if state == State.RUNNING:
+                ti.start_date = DEFAULT_START_DATE
+        session.commit()
+
+        with mock.patch.object(
+            TaskInstance, "register_asset_changes_in_db", side_effect=RuntimeError("boom")
+        ):
+            response = client.patch(
+                f"/execution/task-instances/{ti1.id}/state",
+                json={
+                    "state": TerminalTIState.SUCCESS,
+                    "end_date": DEFAULT_END_DATE.isoformat(),
+                    "task_outlets": [],
+                    "outlet_events": [],
+                },
+            )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.get(TaskInstance, ti1.id).state == State.FAILED
+        assert session.get(TaskInstance, ti2.id).state == expected_states[0]
+        assert session.get(TaskInstance, ti3.id).state == expected_states[1]
+
 
 class TestTISkipDownstream:
     def test_skip_downstream_selects_consumer_loop_pass(self, client, session, dag_maker):
