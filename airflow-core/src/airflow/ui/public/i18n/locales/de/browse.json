@@ -28,6 +28,8 @@
         "lastParsed": "Zuletzt geparst",
         "parseDuration": "Parsezeit"
       },
+      "file_one": "Datei",
+      "file_other": "Dateien",
       "importErrorForbidden": "Keine Berechtigung den Import-Fehler zu lesen.",
       "importErrorGone": "Der Importfehler ist nicht mehr aufgetreten. Vermutlich durch ein Wiedereinlesen behoben.",
       "neverParsed": "Nie",
