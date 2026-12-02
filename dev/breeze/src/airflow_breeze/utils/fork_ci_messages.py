@@ -68,17 +68,14 @@ MARKER_PREFIX = "<!-- fork-ci-gate: "
 MARKER_PATTERN = re.compile(r"<!-- fork-ci-gate: (?P<payload>.*?) -->")
 # Texts on pull requests are for their authors, so they link the contributor documentation; it links
 # the design document for maintainers.
-CONTRIBUTING_URL = (
+CONTRIBUTION_WORKFLOW_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
-    "#ci-in-your-fork"
 )
-BASE_BRANCH_FAILURE_URL = (
-    "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
-    "#when-fork-ci-fails-in-code-you-did-not-change"
-)
-BASE_BRANCH_FAILURE_TEXT = (
-    "If a job fails in code you did not change, the failure may come from the base branch. See "
-    f"[When fork CI fails in code you did not change]({BASE_BRANCH_FAILURE_URL})."
+CONTRIBUTING_URL = f"{CONTRIBUTION_WORKFLOW_URL}#ci-in-your-fork"
+TARGET_BRANCH_FAILURE_URL = f"{CONTRIBUTION_WORKFLOW_URL}#when-fork-ci-fails-in-code-you-did-not-change"
+TARGET_BRANCH_FAILURE_TEXT = (
+    "If a job fails in code you did not change, the failure may come from the target branch. See "
+    f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL})."
 )
 OPEN_PR_LIMIT_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/32_open_pull_request_limit.rst"
@@ -413,7 +410,7 @@ def state_comment(
     if marker.state == "failed" and failed_jobs:
         parts.append(build_failed_job_list(failed_jobs))
     if marker.state == "failed" and not startup_failure:
-        parts.append(BASE_BRANCH_FAILURE_TEXT)
+        parts.append(TARGET_BRANCH_FAILURE_TEXT)
     if marker.state == "setup_required" and fork:
         parts.append(_setup_instructions(fork))
     parts.append(f"How this works: [CI in your fork]({CONTRIBUTING_URL}).")

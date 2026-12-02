@@ -246,7 +246,7 @@ To tell whether a failure comes from the target branch:
 * Look at what failed. A test or a static check in files that your pull request does not change is
   a first hint, not proof: your change can break a test in another file, and a flaky test fails on
   its own.
-* Look at the `scheduled runs of Tests (AMD) on main
+* For a pull request to ``main``, look at the `scheduled runs of Tests (AMD) on main
   <https://github.com/apache/airflow/actions/workflows/ci-amd.yml?query=event%3Aschedule+branch%3Amain>`__.
   They run all tests twice a day. The run that a push to ``main`` starts tests nothing, so the
   green check on a commit of ``main`` says nothing about it. The same job failing in a scheduled
