@@ -540,6 +540,36 @@ class TestMetastoreBackendAssetScope:
         assert row.last_updated_by_dag_id == ti2.dag_id
         assert row.last_updated_by_task_id == ti2.task_id
 
+    @pytest.mark.backend("postgres", "mysql", "sqlite")
+    def test_watcher_watermark_is_not_overwritten_by_task(
+        self, backend: MetastoreBackend, asset_committed: AssetModel, create_task_instance
+    ):
+        ti = create_task_instance()
+        scope = AssetScope(asset_id=asset_committed.id)
+
+        backend.set_asset_state_store(
+            scope,
+            "watermark",
+            "100",
+            kind=AssetStateStoreWriterKind.WATCHER,
+        )
+
+        assert backend.get_value(scope, "watermark") == 100
+
+        backend.set_asset_state_store(
+            scope,
+            "watermark",
+            "50",
+            kind=AssetStateStoreWriterKind.TASK,
+            dag_id=ti.dag_id,
+            run_id=ti.run_id,
+            task_id=ti.task_id,
+            map_index=ti.map_index,
+        )
+
+        # An unrelated task write must not change the watcher's watermark.
+        assert backend.get_value(scope, "watermark") == 100
+
     def test_set_stores_null_writer(self, session: Session, backend: MetastoreBackend, asset: AssetModel):
         scope = AssetScope(asset_id=asset.id)
         backend.set(scope, "watermark", "v", session=session)
