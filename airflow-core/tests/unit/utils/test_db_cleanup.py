@@ -536,10 +536,12 @@ class TestDBCleanup:
             assert expected_archived <= actual_archived, (
                 f"Expected archive tables not found: {expected_archived - actual_archived}"
             )
-            callback_archive = next(
+            callback_archives = [
                 name for name in archive_tables if name.startswith(f"{ARCHIVE_TABLE_PREFIX}callback__")
+            ]
+            assert (
+                sum(session.scalar(text(f"SELECT COUNT(*) FROM {name}")) for name in callback_archives) == 1
             )
-            assert session.scalar(text(f"SELECT COUNT(*) FROM {callback_archive}")) == 1
 
     def test_dag_run_cleanup_archives_active_and_recent_callbacks(self):
         base_date = pendulum.datetime(2022, 1, 1, tz="UTC")
