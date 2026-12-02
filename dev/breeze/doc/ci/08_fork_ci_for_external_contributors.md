@@ -254,10 +254,10 @@ Consequences for the other components:
 - A pull request carrying both `fork ci required` and `use project ci` is *released*: the
   reconciler removes `fork ci required`, undrafts it if the bot drafted it, edits the state
   comment to say project CI is in use, and posts a `success` status with the description
-  "Project CI in use (label `use project ci`)". Project CI then runs on the next push, or when
-  a maintainer closes and reopens the pull request. From that run on, and until project CI has
-  passed on the head commit, the pull request cannot merge: its `CI passed` status is `pending`
-  (see "The `CI passed` check").
+  "No action needed: moved to project CI". Project CI then runs on the next push, or when a
+  maintainer closes and reopens the pull request. From that run on, and until project CI has passed
+  on the head commit, the pull request cannot merge: its `CI passed` status is `pending` (see "The
+  `CI passed` check").
 - Both override labels on one pull request resolve to project CI and are reported to Slack as
   a conflict.
 
@@ -614,38 +614,43 @@ needs a free slot: GitHub refuses it for an author at the limit, whoever tries, 
 included. The state comment of a green author's draft therefore tells the author to close or finish
 one of their other open pull requests first.
 
-| State | Next | Draft | `ready for maintainer review` | `needs project ci` |
+The "Turn" column is the first line of the state comment and the `Fork CI / Tests (AMD)`
+description (see "State comment").
+
+| State | Turn | Draft | `ready for maintainer review` | `needs project ci` |
 |---|---|---|---|---|
-| setup_required | Author enables the workflow | draft | remove | remove |
-| awaiting_push | Author pushes | draft | remove | remove |
-| failed | Author fixes and pushes | unchanged | remove | remove |
-| running | Nobody, fork CI runs | unchanged | remove | remove |
-| green | Maintainer reviews | undraft | add | remove |
-| green, author's draft | Author marks it ready | unchanged | remove | remove |
-| green_unverified | Maintainer reviews the CI change and adds `use project ci` | undraft | remove | add |
-| green_unverified, author's draft | Author marks it ready | unchanged | remove | remove |
-| released | Usual review with project CI | undraft, except the author's draft | unchanged | remove |
-| ungated | Usual review with project CI | undraft, except the author's draft | unchanged | remove |
-| closed | Author sets up fork CI and reopens | unchanged | remove | remove |
-| gate_modified | Author restores the gate and reopens, or maintainer adds `use project ci` | unchanged | remove | remove |
-| gate_bypassed | Maintainer reopens and adds `use project ci` | unchanged | remove | remove |
+| setup_required | Author's turn: enable CI in your fork | draft | remove | remove |
+| awaiting_push | Author's turn: push a new commit | draft | remove | remove |
+| failed | Author's turn: fix the failed jobs | unchanged | remove | remove |
+| failed, the run could not start | Author's turn: check your fork's Actions settings | unchanged | remove | remove |
+| running | No action needed: CI is running in the fork | unchanged | remove | remove |
+| green | Maintainers' turn: review | undraft | add | remove |
+| green, base too old | Author's turn: rebase and push | undraft | add | remove |
+| green, author's draft | Author's turn: mark it ready for review (on a base too old: rebase and push) | unchanged | remove | remove |
+| green_unverified | Maintainers' turn: review the CI change and run project CI | undraft | remove | add |
+| green_unverified, author's draft | Author's turn: mark it ready for review | unchanged | remove | remove |
+| released | No action needed: moved to project CI | undraft, except the author's draft | unchanged | remove |
+| ungated | No action needed: the base branch uses project CI | undraft, except the author's draft | unchanged | remove |
+| closed | Author's turn: enable CI in your fork, then reopen | unchanged | remove | remove |
+| gate_modified | Author's turn: remove the change to the fork CI gate | unchanged | remove | remove |
+| gate_bypassed | Maintainers' turn: check the project CI run that should not have run | unchanged | remove | remove |
 
 The reconciler never undrafts the author's draft. It does not draft a closed pull request either,
 since the draft-state job runs after the close and GitHub refuses to draft a closed pull request.
 
 | Observed fork state | Commit status | Comment |
 |---|---|---|
-| **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: how to enable, with the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines, and `breeze ci audit`; on transition from any other state but `closed` (the workflow stopped running after it worked): also post a **new** comment saying why it stopped |
-| **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | on transition from setup_required: post a **new** comment asking to push again (an edit would not notify) |
-| **running**: run in progress | `pending` (yellow), link to the run | update state and run link |
-| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run; for a startup failure the description says the run could not start | update with the run link and the jobs that did not pass; for a startup failure the text says no job ran and points to the fork's Actions settings |
-| **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: ready for review, run link; on the author's draft: mark it ready for review when it is |
-| **green_unverified**: conclusion success, but the pull request changes CI-defining files (see "Trusting a green fork run") | `pending` (yellow), link to the run | update: a maintainer must run project CI; on the author's draft: mark it ready for review, then a maintainer runs project CI |
-| **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment; reopening restarts the clock |
-| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: project CI is in use; `fork ci required` is removed |
-| **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use; `fork ci required` is removed |
-| **gate_modified**: the pull request changes the fork CI gate (see "Gate protection") | `error` (red), link to the pull request's changed files | post a **new** comment explaining why, then close; checked after gate tampering, before the fork state |
-| **gate_bypassed**: a recorded project CI run of the pull request's branch bypassed the gate (see "Gate tampering") | `error` (red), link to the project CI run that should not have happened | post a **new** comment explaining why, then close; takes precedence over every row above |
+| **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines followed by `git commit --amend --no-edit` and `git push --force-with-lease`, and under "More" the browser alternative and `breeze ci audit`; on transition from any other state but `closed` (the workflow stopped running after it worked): also post a **new** comment, "Author's turn: enable CI in your fork again", saying why it stopped |
+| **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | update: names the head commit and gives the amend-and-push lines, since a push without a new commit starts no run; on transition from setup_required: post a **new** comment, "Author's turn: push a new commit" (an edit would not notify) |
+| **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
+| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a failure that does not come from the change; for a startup failure the text says no job ran and points to the fork's Actions settings |
+| **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
+| **green_unverified**: conclusion success, but the pull request changes CI-defining files (see "Trusting a green fork run") | `pending` (yellow), link to the run | update: a maintainer reviews the CI change, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
+| **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
+| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: the label alone starts nothing, so a maintainer closes and reopens unless a push has started project CI; `fork ci required` is removed |
+| **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use and starts on the next push, or when a maintainer closes and reopens; `fork ci required` is removed |
+| **gate_modified**: the pull request changes the fork CI gate (see "Gate protection") | `error` (red), link to the pull request's changed files | post a **new** comment, "Author's turn: remove the change to the fork CI gate, then reopen", explaining why, then close; checked after gate tampering, before the fork state |
+| **gate_bypassed**: a recorded project CI run of the pull request's branch bypassed the gate (see "Gate tampering") | `error` (red), link to the project CI run that should not have happened | post a **new** comment, "Maintainers' turn: check the project CI run that should not have run", explaining why, then close; takes precedence over every row above |
 
 Rules that sit under the table:
 
@@ -886,10 +891,29 @@ an HTML marker the reconciler parses:
 <!-- fork-ci-gate: {"state": "awaiting_push", "sha": "abc123", "since": "2026-09-19T10:00:00Z"} -->
 ```
 
-followed by the human text for the current state. Editing does not notify, which is the
-point: state churn is silent. The moments that need the author's attention, such as the nudge
-after enabling workflows, the close after inactivity and the close for
-gate tampering, are new comments.
+followed by the human text for the current state. Its first line says whose turn it is, in bold:
+"Author's turn", "Maintainers' turn" or "No action needed", a colon and the one thing to do. Then
+come a paragraph for the author, with the exact command when there is one, and one for
+maintainers. The rest (setup alternatives, the tested base, the run link and, while CI runs in the
+fork, why it does) is under a collapsed "More", and the AI-attribution footer follows it. `TURNS` in
+`fork_ci_messages.py` holds the first line and both paragraphs for every state, the author's draft
+and a base too old for `CI passed`; `find_turn_case` picks the entry, and the state comment, the
+`Fork CI / Tests (AMD)` description and the `pending` `CI passed` asking to rebase all read it, so
+they agree. A `pending` `CI passed` of a green run on an old base is rewritten when its description
+differs, for example after a failed re-run revoked it. The new comments and the notes on CI file
+changes open with the same kind of line.
+
+The reconciler does not edit the state comment of a `released` or `ungated` pull request again, since
+it no longer carries `fork ci required`. Its first line therefore states where CI runs, not a step,
+and the paragraphs say how project CI starts if it has not.
+
+Editing does not notify, which is the point: state churn is silent. The moments that need the
+author's attention, such as the nudge after enabling workflows, the close after inactivity and the
+close for gate tampering, are new comments.
+
+A commit status belongs to the commit, not the pull request. When two gated pull requests have the
+same head commit and different turns, `Fork CI / Tests (AMD)` shows the turn of the one reconciled
+last, and the state comment of each shows its own turn.
 
 All comment texts live in `dev/breeze/src/airflow_breeze/utils/fork_ci_messages.py` as
 templates so wording can be reviewed in one place. Every comment ends with the AI-attribution
@@ -903,8 +927,8 @@ A fork run that ends in `startup_failure` never ran a job: GitHub rejected the w
 running it, most often because the fork's Actions settings do not allow the actions or reusable
 workflows it uses, sometimes because the workflow file is invalid. The run has no jobs, so there
 are no job statuses either, and GitHub's error is only on the run page. It is handled as `failed`,
-but `Fork CI / Tests (AMD)` says "Fork CI run could not start - check your fork's Actions
-settings", and the state comment explains what to check instead of asking to fix failures.
+but `Fork CI / Tests (AMD)` says "Author's turn: check your fork's Actions settings", and the state
+comment explains what to check instead of asking to fix failures.
 
 For a failed run that started, the state comment lists the jobs that did not pass, each linking
 to the job in the fork, at most 10 of them, failed jobs before timed-out and cancelled ones; the
@@ -917,7 +941,9 @@ one per reconciler run. Job names come from the contributor's workflow, so each 
 span with backticks and line breaks replaced. When the jobs cannot be read and the state comment
 already shows this head commit as `failed`, it is left as it is until the next run, rather than
 dropping the list; otherwise the `failed` state is posted without the list, so the comment does
-not keep describing a running or earlier run, and the next run tries the read again. A read that
+not keep describing a running or earlier run, and the next run tries the read again. With the list
+the comment gives `gh run rerun <run id> --failed -R <fork>`: a re-run keeps its check suite, so the
+reconciler sees it as `running` and then as the result of the new attempt. A read that
 failed after its retries is not repeated in
 the same run, whether the job statuses or the state comment made it, so persistent server errors
 cost each failed pull request one sequence of retries a run, not two.
@@ -931,16 +957,19 @@ and `gate_bypassed` (`error`) and `failed` (`failure`), yellow for `awaiting_pus
 `running` (`pending`), green for `green` (`success`). `target_url` is the run in the fork
 when one exists and the fork's Actions page for `ci-amd.yml` otherwise, so a maintainer can
 open the fork run in one click; for `gate_bypassed` it is the project CI run that was
-observed. The `description` is a short sentence under 140 characters that always ends with
-where to look next. For `running`, `failed`, `green` and `green_unverified` it is followed by the
-fork run's passed and cancelled jobs, such as "Fork CI passed - see Details (127 jobs passed)" or
-"Fork CI failed - see Details (97 jobs passed, 31 cancelled)", since neither is posted as statuses
+observed. The `description` is the first line of the state comment, under 140 characters, so it
+says whose turn it is. For `running`, `failed`, `green` and `green_unverified` it is followed by the
+fork run's passed and cancelled jobs, such as "Maintainers' turn: review (127 jobs passed)" or
+"Author's turn: fix the failed jobs (97 jobs passed, 31 cancelled)", since neither is posted as statuses
 of their own (see "Job statuses"). The counts are taken from the jobs the run read for its job
 statuses, or else from the marker of a completed run whose jobs are all reported, so a status
 write that failed after the state comment recorded the run still gets them; otherwise the status
 keeps the counts it shows, and they are never carried over from another state. The reconciler
 reads the state back from the description without the counts, and accepts counts only on those
-four states.
+four states. The descriptions of `running`, `failed`, `green`, `green_unverified` and
+`gate_bypassed` from before they said whose turn it is are recognised too: an open pull request
+carries one until the next run rewrites it, and a closed one until it is reopened, keeping its green
+decision, its job counts and the link to the run that bypassed the gate.
 
 Statuses are immutable and per SHA. The reconciler compares the desired `(state,
 target_url, description)` with the current one fetched in the pass 2 query and posts only on
