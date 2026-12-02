@@ -22,6 +22,7 @@ import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import patch
 
@@ -53,6 +54,9 @@ from tests_common.test_utils.db import (
     clear_db_import_errors,
     clear_db_teams,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 
 @pytest.mark.parametrize(
@@ -285,6 +289,15 @@ def clear_db():
     clear_db_dag_bundles()
 
 
+@pytest.fixture
+def clear_db_with_teams():
+    clear_db_dag_bundles()
+    clear_db_teams()
+    yield
+    clear_db_dag_bundles()
+    clear_db_teams()
+
+
 @pytest.mark.parametrize("operation", ["get", "list", "sync"])
 @pytest.mark.db_test
 @conf_vars({("core", "load_examples"): "False"})
@@ -469,7 +482,7 @@ def _store_bundles_with_teams(bundle_teams: dict[str, str | None]) -> None:
 
 
 @contextlib.contextmanager
-def _change_team_after_session_loads_it(session, bundle_name: str, team_name: str | None):
+def _change_team_after_session_loads_it(session: Session, bundle_name: str, team_name: str | None):
     """Once ``session`` has loaded the teams of ``bundle_name``, commit ``team_name`` from another session."""
     changed = False
 
@@ -482,7 +495,6 @@ def _change_team_after_session_loads_it(session, bundle_name: str, team_name: st
             return None
         changed = True
         result = orm_execute_state.invoke_statement().freeze()
-        # Not the scoped session: that is this same session, and committing it would end its transaction.
         with create_session(scoped=False) as other_session:
             bundle = other_session.get(DagBundleModel, bundle_name)
             bundle.teams = [other_session.get(Team, team_name)] if team_name else []
@@ -505,7 +517,7 @@ def _change_team_after_session_loads_it(session, bundle_name: str, team_name: st
     ],
 )
 def test_sync_bundles_to_db_when_another_processor_changes_the_team_first(
-    clean_db_with_connection, stored_team, configured_team
+    clear_db_with_teams, stored_team, configured_team
 ):
     """Another Dag processor commits the same team change after this one read the bundle's team."""
     _store_bundles_with_teams({"my-test-bundle": stored_team})
@@ -535,9 +547,7 @@ def test_sync_bundles_to_db_when_another_processor_changes_the_team_first(
         ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
     }
 )
-def test_sync_bundles_to_db_when_another_processor_disables_the_removed_bundle_first(
-    clean_db_with_connection,
-):
+def test_sync_bundles_to_db_when_another_processor_disables_the_removed_bundle_first(clear_db_with_teams):
     """Another Dag processor removes the team of a bundle left out of the config after this one read it."""
     _store_bundles_with_teams({"my-test-bundle": None, "removed-bundle": "team-a"})
 

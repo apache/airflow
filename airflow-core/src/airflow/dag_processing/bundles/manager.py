@@ -42,7 +42,7 @@ from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.providers_manager import ProvidersManager
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
-from airflow.utils.sqlalchemy import build_upsert_stmt, get_dialect_name
+from airflow.utils.sqlalchemy import get_dialect_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable
@@ -339,21 +339,24 @@ def _set_bundle_team(bundle: DagBundleModel, team_name: str | None, *, session: 
 
     Dag processors that start together with the same bundle config make the same change. Through
     ``bundle.teams``, all but one would fail: on the primary key when adding the team, or on
-    finding no row to delete when removing it.
+    finding no row to delete when removing it. The insert skips a row on any unique key: an
+    upsert on ``dag_bundle_name`` alone still fails on PostgreSQL when the same row is inserted
+    concurrently, because the primary key is not its conflict target.
     """
     table = dag_bundle_team_association_table
+    delete_stmt = delete(table).where(table.c.dag_bundle_name == bundle.name)
     if team_name:
-        session.execute(
-            build_upsert_stmt(
-                get_dialect_name(session),
-                table,
-                conflict_cols=["dag_bundle_name"],
-                values={"dag_bundle_name": bundle.name, "team_name": team_name},
-                update_fields={"team_name": team_name},
-            )
-        )
-    else:
-        session.execute(delete(table).where(table.c.dag_bundle_name == bundle.name))
+        delete_stmt = delete_stmt.where(table.c.team_name != team_name)
+    session.execute(delete_stmt)
+    if team_name:
+        insert_stmt: Any
+        if (dialect_name := get_dialect_name(session)) == "postgresql":
+            insert_stmt = postgresql_insert(table).on_conflict_do_nothing()
+        elif dialect_name == "mysql":
+            insert_stmt = mysql_insert(table).on_duplicate_key_update(team_name=table.c.team_name)
+        else:
+            insert_stmt = sqlite_insert(table).on_conflict_do_nothing()
+        session.execute(insert_stmt, [{"dag_bundle_name": bundle.name, "team_name": team_name}])
     session.expire(bundle, ["teams"])
 
 
