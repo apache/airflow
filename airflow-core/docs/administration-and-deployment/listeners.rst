@@ -138,7 +138,11 @@ Failure cause
 ``on_task_instance_failed`` can receive ``failure_kind`` and ``reason``. Listeners can compare
 the kind to the strings ``"infra"``, ``"application"``, ``"timeout"``, or ``"manual"``
 without importing an enum from Airflow core or the Task SDK. If the cause is unknown, the
-kind is ``None``. An executor can still supply a short diagnostic reason.
+kind is ``None``. An executor can still supply a short diagnostic reason. The scheduler
+passes that diagnostic to its listener even if the ending try already has a retry policy
+reason. In that case the existing reason stays in ``state_reason``. A worker-side listener
+gets the task exception through ``error``; its ``reason`` argument does not contain the
+retry policy decision.
 
 Existing listeners can omit either argument. To receive the values across supported pluggy
 versions, declare the arguments without defaults: pluggy 1.5 and 1.6 omit defaulted

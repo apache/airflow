@@ -1779,10 +1779,11 @@ class TestSchedulerJob:
         session.merge(ti1)
         session.commit()
 
-        executor.event_buffer[TaskInstanceUuid(ti1.id)] = State.FAILED, None
+        executor.fail(key=TaskInstanceUuid(ti1.id), reason="QueueRejected")
         self.job_runner._process_executor_events(executor=executor, session=session)
         ti1.refresh_from_db()
         assert ti1.state == State.FAILED
+        assert ti1.retry_reason == "QueueRejected"
 
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
@@ -12532,13 +12533,14 @@ class TestSchedulerJob:
         assert session.scalar(select(func.count()).select_from(DbCallbackRequest)) == 1
 
     @pytest.mark.parametrize(
-        ("retries", "failure_kind", "reason", "uuid_key"),
+        ("retries", "failure_kind", "reason", "uuid_key", "policy_reason"),
         [
-            pytest.param(0, None, None, False, id="legacy-unclassified"),
-            pytest.param(1, None, None, True, id="uuid-unclassified-retry"),
-            pytest.param(0, TaskFailureKind.INFRA, "QueueRejected", True, id="uuid-kind-and-reason"),
-            pytest.param(1, None, "SIGKILL", False, id="legacy-reason-only-retry"),
-            pytest.param(0, TaskFailureKind.TIMEOUT, None, False, id="legacy-kind-only"),
+            pytest.param(0, None, None, False, None, id="legacy-unclassified"),
+            pytest.param(1, None, None, True, None, id="uuid-unclassified-retry"),
+            pytest.param(0, TaskFailureKind.INFRA, "QueueRejected", True, None, id="uuid-kind-and-reason"),
+            pytest.param(1, None, "SIGKILL", False, None, id="legacy-reason-only-retry"),
+            pytest.param(0, TaskFailureKind.TIMEOUT, None, False, None, id="legacy-kind-only"),
+            pytest.param(1, None, "WorkerLost", True, "Rate limited", id="keep-worker-reason"),
         ],
     )
     def test_external_kill_sets_callback_type_param(
@@ -12550,6 +12552,7 @@ class TestSchedulerJob:
         failure_kind: TaskFailureKind | None,
         reason: str | None,
         uuid_key: bool,
+        policy_reason: str | None,
     ) -> None:
         received: list[tuple[UUID, int, TaskFailureKind | None, str | None]] = []
 
@@ -12576,6 +12579,7 @@ class TestSchedulerJob:
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[executor])
         ti.state = State.RUNNING if failure_kind is not None else State.QUEUED
         ti.try_number = 1
+        ti.retry_reason = policy_reason
         session.flush()
         attempt = ti.id
         key = TaskInstanceUuid(attempt) if uuid_key else ti.key
@@ -12601,6 +12605,11 @@ class TestSchedulerJob:
         current = dr.get_task_instance(task_id="t1", session=session)
         assert current is not None
         assert (current.state, current.max_tries) == (expected, retries)
+        assert session.scalar(
+            select(TaskInstance.retry_reason)
+            .where(TaskInstance.id == attempt)
+            .execution_options(include_all_attempts=True)
+        ) == (policy_reason or reason)
 
     @pytest.mark.parametrize(
         ("dag_run_bv", "dag_version_bv", "expected_bv"),

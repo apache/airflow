@@ -91,6 +91,7 @@ from airflow._shared.observability.traces import (
     new_dagrun_trace_carrier,
     new_task_run_carrier,
 )
+from airflow._shared.state import RETRY_REASON_MAX_LENGTH
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -1295,7 +1296,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     # Cleared on clear, on scheduling or deferring the next attempt, and on task start (ti_run).
     # Read by next_retry_datetime().
     retry_delay_override: Mapped[float | None] = mapped_column(Float, nullable=True)
-    retry_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    retry_reason: Mapped[str | None] = mapped_column(String(RETRY_REASON_MAX_LENGTH), nullable=True)
     # When an UP_FOR_RETRY attempt becomes due; written by the scheduler on its first pass after the
     # attempt is created.
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
@@ -2993,13 +2994,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :param fail_fast: if True, fail all downstream tasks
         :param failure_kind: Known failure category, or ``None`` when unknown
-        :param reason: Short producer-owned reason passed to listeners without being persisted
+        :param reason: Executor diagnostic for the ending try; an existing retry policy reason takes precedence
         """
         if error:
             cls.logger().error("%s", error)
         if not test_mode:
             ti.refresh_from_db(session=session)
 
+        ti.record_executor_failure_reason(reason)
         ti.end_date = timezone.utcnow()
         ti.set_duration()
 
@@ -3045,6 +3047,10 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
         return ti
 
+    def record_executor_failure_reason(self, reason: str | None) -> None:
+        if reason is not None and self.retry_reason is None:
+            self.retry_reason = reason[:RETRY_REASON_MAX_LENGTH]
+
     def notify_failure(
         self,
         error: str | None,
@@ -3088,7 +3094,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param test_mode: doesn't record success or failure in the DB if True
         :param session: SQLAlchemy ORM Session
         :param failure_kind: Known failure category forwarded to listeners and metrics
-        :param reason: Short producer-owned reason passed to listeners without being persisted
+        :param reason: Short executor diagnostic for the ending try
         """
         if TYPE_CHECKING:
             assert self.task

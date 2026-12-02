@@ -102,6 +102,9 @@ class AssetScope:
 StoreScope = TaskScope | AssetScope
 
 
+RETRY_REASON_MAX_LENGTH: int = 500
+
+
 class TaskFailureKind(str, Enum):
     """Cause of a task failure, when Airflow can establish it."""
 

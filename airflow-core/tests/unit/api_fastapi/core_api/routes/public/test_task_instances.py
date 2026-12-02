@@ -39,7 +39,10 @@ from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.core_api.services.public import task_instances as task_instances_service
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
+from airflow.executors.base_executor import BaseExecutor
+from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import Job
+from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.listeners import hookimpl
 from airflow.models import DagModel, DagRun, Log, TaskInstance
@@ -82,6 +85,8 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from airflow._shared.state import TaskFailureKind
+
+    from tests_common.pytest_plugin import DagMaker
 
 pytestmark = pytest.mark.db_test
 
@@ -3256,6 +3261,39 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
         )
         assert response.status_code == 200
         assert response.json()["state_reason"] == "auth error, do not retry"
+
+    @pytest.mark.parametrize("retries", [0, 1], ids=["final-failure", "next-try-succeeds"])
+    def test_executor_reason_belongs_to_the_failed_try(
+        self, test_client: TestClient, dag_maker: DagMaker, session: Session, retries: int
+    ) -> None:
+        with dag_maker(dag_id="executor_reason", session=session, serialized=True):
+            MockOperator(task_id="task", retries=retries)
+        run = dag_maker.create_dagrun()
+        (attempt,) = run.get_task_instances(session=session)
+        attempt.state = State.QUEUED
+        attempt.try_number = 1
+        session.flush()
+        executor = BaseExecutor()
+        executor.fail(key=TaskInstanceUuid(attempt.id), reason="WorkerLost")
+        SchedulerJobRunner(job=Job(), executors=[executor])._process_executor_events(
+            executor=executor, session=session
+        )
+        if retries:
+            (successor,) = run.get_task_instances(session=session)
+            successor.set_state(state=State.SUCCESS, session=session)
+            session.commit()
+
+        path = f"/dags/{run.dag_id}/dagRuns/{run.run_id}/taskInstances/task"
+        failed = test_client.get(f"{path}/tries/1")
+        current = test_client.get(path)
+        assert failed.status_code == current.status_code == 200
+        assert (failed.json()["state"], failed.json()["state_reason"]) == ("failed", "WorkerLost")
+        expected = (2, "success", None) if retries else (1, "failed", "WorkerLost")
+        assert (
+            current.json()["try_number"],
+            current.json()["state"],
+            current.json()["state_reason"],
+        ) == expected
 
     @pytest.fixture
     def masked_secret(self):

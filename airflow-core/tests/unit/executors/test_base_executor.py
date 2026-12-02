@@ -33,14 +33,14 @@ import structlog
 import time_machine
 from sqlalchemy.orm import Session
 
-from airflow._shared.state import TaskFailureKind
+from airflow._shared.secrets_masker import mask_secret
 from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import CallbackRequest
 from airflow.cli.cli_config import DefaultHelpParser, GroupCommand
 from airflow.cli.cli_parser import AirflowHelpFormatter
 from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.executors import workloads
-from airflow.executors.base_executor import BaseExecutor, RunningRetryAttemptType
+from airflow.executors.base_executor import BaseExecutor, RunningRetryAttemptType, TaskFailureKind
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.base import BundleInfo
@@ -998,6 +998,18 @@ def test_state_fail_carries_infra_kind_and_reason() -> None:
     executor.fail(key=key, failure_kind=TaskFailureKind.INFRA, reason="PreemptionByScheduler")
 
     assert executor.get_task_failure_info(key) == (TaskFailureKind.INFRA, "PreemptionByScheduler")
+
+
+@pytest.mark.enable_redact
+def test_executor_masks_a_reason_before_truncating_it() -> None:
+    executor = BaseExecutor()
+    key = TaskInstanceUuid(uuid4())
+    secret = uuid4().hex
+    mask_secret(secret)
+
+    executor.fail(key=key, reason="x" * 495 + secret + "detail")
+
+    assert executor.get_task_failure_info(key) == (None, "x" * 495 + "***de")
 
 
 @pytest.mark.parametrize(

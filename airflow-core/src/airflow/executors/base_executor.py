@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import pendulum
 
 from airflow._shared.observability.metrics import stats
-from airflow._shared.state import TaskFailureKind as TaskFailureKind  # noqa: TC001 - public re-export
+from airflow._shared.secrets_masker import redact
+from airflow._shared.state import (
+    RETRY_REASON_MAX_LENGTH,
+    TaskFailureKind as TaskFailureKind,
+)
 from airflow.cli.cli_config import DefaultHelpParser
 from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
@@ -786,6 +790,9 @@ class BaseExecutor(LoggingMixin):
         """
         self.change_state(key=key, state=state_class_for_key(key).FAILED, info=info)
         if failure_kind is not None or reason is not None:
+            if reason is not None:
+                # Mask before truncating: a secret can straddle the column boundary.
+                reason = str(redact(reason))[:RETRY_REASON_MAX_LENGTH]
             self._task_failure_info[key] = failure_kind, reason
 
     def success(self, key: WorkloadKey, info=None) -> None:

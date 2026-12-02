@@ -100,7 +100,10 @@ export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceRe
           {
             label: translate(`taskInstance.stateReasonSummary.${stateReasonDisplayed.titleKey}`, {
               totalTries: taskInstance.max_tries + 1,
-              tryNumber: taskInstance.try_number,
+              tryNumber:
+                taskInstance.state === "up_for_retry"
+                  ? Math.max(1, taskInstance.try_number - 1)
+                  : taskInstance.try_number,
             }),
             value: (
               // A reason can run to a whole traceback, so the stat shows its first line and the

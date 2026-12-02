@@ -9654,7 +9654,7 @@ export const $TaskInstanceHistoryResponse = {
                 }
             ],
             title: 'State Reason',
-            description: 'The reason this try ended, as recorded by a retry policy.'
+            description: 'The reason this try ended, when reported by a retry policy, executor, or task supervisor.'
         },
         retry_at: {
             anyOf: [
@@ -10002,7 +10002,7 @@ export const $TaskInstanceResponse = {
                 }
             ],
             title: 'State Reason',
-            description: 'The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: a task waiting to be retried still carries the reason its last attempt ended. It is cleared when the task is cleared and when the next attempt is scheduled or deferred.'
+            description: "The reason the task instance reached its current state, when reported by a retry policy, executor, or task supervisor. A task waiting to retry still carries the previous attempt's reason. It is cleared when the task is cleared and when the next attempt is scheduled or deferred."
         },
         retry_at: {
             anyOf: [

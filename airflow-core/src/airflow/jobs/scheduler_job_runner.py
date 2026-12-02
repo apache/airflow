@@ -2406,6 +2406,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         ti.handle_failure(error=msg, session=session)
                         continue
                     cls.logger().exception("Marking task instance %s as %s", ti, state)
+                    if state == TaskInstanceState.FAILED:
+                        ti.record_executor_failure_reason(reason)
                     ti.set_state(state, session=session)
                     continue
                 ti.task = task
