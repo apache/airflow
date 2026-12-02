@@ -52,6 +52,7 @@ class TestProjectStructure:
         pyprojects = [
             AIRFLOW_ROOT_PATH / "pyproject.toml",
             *AIRFLOW_ROOT_PATH.glob("*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("clients/*/pyproject.toml"),
             *AIRFLOW_ROOT_PATH.glob("dev/*/pyproject.toml"),
             *AIRFLOW_ROOT_PATH.glob("shared/*/pyproject.toml"),
             *AIRFLOW_ROOT_PATH.glob("providers/*/pyproject.toml"),
