@@ -152,7 +152,7 @@ def test_static_checks_are_left_to_prek(mock_files, args: list[str]):
     assert result.exit_code == 0
     output = " ".join(result.output.split())
     assert "Static checks are not listed. Run prek as usual." in output
-    assert "prek run --stage manual mypy-providers --from-ref main" in output
+    assert "prek run --stage manual mypy-providers --all-files" in output
     assert "migration-round-trip" not in output
 
 
@@ -439,12 +439,12 @@ def test_verify_runs_the_listed_commands_and_the_manual_prek_hooks(
     mock_files, mock_plan, mock_run, return_codes, exit_code: int, summary: str
 ):
     mock_run.return_value = return_codes
-    result = CliRunner().invoke(verify, ["--run", "--base-ref", "my branch"], catch_exceptions=False)
+    result = CliRunner().invoke(verify, ["--run"], catch_exceptions=False)
     mock_run.assert_called_once_with(
         [
             "first command",
             "second command",
-            "prek run --stage manual migration-round-trip --from-ref 'my branch'",
+            "prek run --stage manual migration-round-trip --all-files",
         ]
     )
     assert result.exit_code == exit_code

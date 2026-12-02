@@ -21,12 +21,13 @@ import json
 import shlex
 import subprocess
 from functools import cached_property
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
 import yaml
 
-from airflow_breeze.commands import testing_commands
+from airflow_breeze.commands import developer_commands, testing_commands
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION, GithubEvents
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.selective_checks import SelectiveChecks
@@ -38,6 +39,9 @@ from airflow_breeze.utils.verification_plan import (
     build_local_verification_plan,
     build_unit_test_items,
 )
+
+if TYPE_CHECKING:
+    import click
 
 NEUTRAL_COMMIT = "938f0c1f3cc4cbe867123ee8aa9f290f9f18100a"
 # Exported by SelectiveChecks but no workflow job is gated on them (build-info pass-through only).
@@ -110,9 +114,9 @@ def test_core_change_splits_db_and_non_db_cells():
     ]
     assert unit == [
         "breeze testing core-tests --run-in-parallel --run-db-tests-only --backend sqlite "
-        f"--parallel-test-types {shlex.quote(core_types)}",
+        f"--python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(core_types)}",
         "breeze testing core-tests --use-xdist --skip-db-tests --no-db-cleanup --backend none "
-        f"--parallel-test-types {shlex.quote(core_types)}",
+        f"--python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(core_types)}",
     ]
 
 
@@ -169,15 +173,24 @@ def test_unit_test_commands_use_the_same_flags_as_the_ci_script(group: str):
     for item in build_unit_test_items(group, json.dumps([{"description": "x", "test_types": "Always"}])):
         tokens = shlex.split(item.command)[3:]
         cut = tokens.index("--parallel-test-types")
-        flags = tokens[:cut] + tokens[cut + 2 :]
+        flags = _drop_option(tokens[:cut] + tokens[cut + 2 :], "--python")
         # CI picks the database with the BACKEND env var, not with a flag.
         if flags[-2:] == ["--backend", "sqlite"]:
             flags = flags[:-2]
         assert frozenset(flags) in ci_flag_sets, item.command
 
 
-def test_commands_that_take_a_backend_pass_one():
-    """breeze caches --backend, so a command without it reuses the "none" of an earlier command."""
+def _get_breeze_command(tokens: list[str]) -> click.Command | None:
+    if tokens[:2] == ["breeze", "testing"]:
+        return testing_commands.testing_group.commands[tokens[2]]
+    if tokens[:2] == ["breeze", "shell"]:
+        return developer_commands.shell
+    return None
+
+
+@pytest.mark.parametrize("param", ["backend", "python"])
+def test_commands_pass_the_options_breeze_caches(param: str):
+    """breeze caches --backend and --python, so a command without them reuses an earlier choice."""
     commands = [command for items in FLAG_COMMANDS.values() for _, command, _ in items]
     for group in ("core", "providers"):
         commands += [
@@ -188,12 +201,9 @@ def test_commands_that_take_a_backend_pass_one():
         ]
     for command in commands:
         tokens = shlex.split(command)
-        if tokens[:2] != ["breeze", "testing"]:
-            continue
-        if any(
-            param.name == "backend" for param in testing_commands.testing_group.commands[tokens[2]].params
-        ):
-            assert "--backend" in tokens, command
+        breeze_command = _get_breeze_command(tokens)
+        if breeze_command and any(option.name == param for option in breeze_command.params):
+            assert f"--{param}" in tokens, command
 
 
 def _drop_option(tokens: list[str], option: str) -> list[str]:
@@ -216,13 +226,24 @@ def test_api_client_commands_follow_the_ci_job():
     verify_commands = []
     for _, command, _ in FLAG_COMMANDS["run_api_codegen"]:
         tokens = shlex.split(command)
-        verify_commands.append(_drop_option(tokens[tokens.index("breeze") :], "--backend"))
+        tokens = _drop_option(tokens[tokens.index("breeze") :], "--backend")
+        verify_commands.append(_drop_option(tokens, "--python"))
     assert verify_commands == ci_commands
 
 
 def test_api_client_is_prepared_with_the_default_python():
     prepare, _ = FLAG_COMMANDS["run_api_codegen"]
-    assert shlex.split(prepare[1])[0] == f"UV_PYTHON={DEFAULT_PYTHON_MAJOR_MINOR_VERSION}"
+    tokens = shlex.split(prepare[1])
+    assert tokens[: tokens.index("breeze")] == [
+        "uv",
+        "run",
+        "--isolated",
+        "--python",
+        DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
+        "--project",
+        "dev/breeze",
+        "--locked",
+    ]
 
 
 def test_empty_diff_lists_nothing():
