@@ -68,7 +68,8 @@ class CappedBytesLogger(structlog.BytesLogger):
     A ``BytesLogger`` that appends to ``path`` and moves the file to the rotated directory at ``max_bytes``.
 
     ``may_rotate`` can postpone a rotation, ``on_rotate`` is called after each one, and ``max_bytes <= 0``
-    disables the cap. If something else closes or removes the file, the next line reopens it.
+    disables the cap. ``rotate_if_due`` also rotates it by time. If something else closes or removes the file,
+    the next line reopens it.
     """
 
     __slots__ = (
@@ -78,6 +79,7 @@ class CappedBytesLogger(structlog.BytesLogger):
         "_may_rotate",
         "_on_rotate",
         "_path",
+        "_rotated_at",
         "_size",
         "_torn_at",
     )
@@ -96,6 +98,8 @@ class CappedBytesLogger(structlog.BytesLogger):
         self._size = self._file.tell()
         # Inode and size of the file before a write that failed part way, so the partial line can be cut.
         self._torn_at: tuple[int, int] | None = None
+        # When the file was last rotated, or opened if it never was (``time.monotonic``).
+        self._rotated_at = time.monotonic()
 
     @property
     def rotated_path(self) -> Path:
@@ -136,19 +140,7 @@ class CappedBytesLogger(structlog.BytesLogger):
                 self._flush()
                 self._size += len(message) + 1
                 if 0 < self._max_bytes <= self._size and (self._may_rotate is None or self._may_rotate()):
-                    self._file.close()
-                    self.rotated_path.parent.mkdir(mode=self._folder_mode, parents=True, exist_ok=True)
-                    with suppress(FileNotFoundError):
-                        os.replace(self._path, self.rotated_path)
-                    if self._on_rotate is not None:
-                        try:
-                            self._on_rotate()
-                        except Exception:
-                            # The line is already written, so a failed upload must not raise into the caller.
-                            log.exception(
-                                "Failed to upload a rotated trigger log", path=str(self.rotated_path)
-                            )
-                    self.ensure_open()  # Last, so a failure here does not stop the rotated file's upload.
+                    self._rotate(reopen=True)
             except OSError:
                 # Close the file so its disk space is freed if it was removed; the next line reopens it.
                 with suppress(OSError, ValueError):
@@ -157,6 +149,45 @@ class CappedBytesLogger(structlog.BytesLogger):
                 with suppress(OSError):
                     self._file.close()
                 raise
+
+    def rotate_if_due(self, interval: float) -> bool:
+        """
+        Rotate the file if it has lines and was last rotated ``interval`` seconds ago or more.
+
+        This gets a watcher's newest lines uploaded while it stays on one triggerer. A closed file is rotated
+        without being opened again, so it does not count against ``watcher_log_max_open_files``. Return
+        whether the file was rotated.
+        """
+        with self._lock:
+            if time.monotonic() - self._rotated_at < interval or self._torn_at is not None:
+                return False  # The next line cuts a torn one first, and the following check rotates.
+            if not self._size or not _has_lines(self._path):
+                return False
+            if self._may_rotate is not None and not self._may_rotate():
+                return False
+            self._rotate(reopen=not self._file.closed)
+            return True
+
+    def _rotate(self, *, reopen: bool) -> None:
+        """Move the file to the rotated directory and call ``on_rotate``; call with the lock held."""
+        # First, so a rotation that fails is tried again only after a full interval.
+        self._rotated_at = time.monotonic()
+        self._file.close()
+        self.rotated_path.parent.mkdir(mode=self._folder_mode, parents=True, exist_ok=True)
+        with suppress(FileNotFoundError):
+            os.replace(self._path, self.rotated_path)
+        if self._on_rotate is not None:
+            try:
+                self._on_rotate()
+            except Exception:
+                # The lines are already written, so a failed upload must not raise into the caller.
+                log.exception("Failed to upload a rotated trigger log", path=str(self.rotated_path))
+        if reopen:
+            self.ensure_open()  # Last, so a failure here does not stop the rotated file's upload.
+        else:
+            # Left closed, and opened by the next line; the file stays, as readers look for it.
+            self._size = 0
+            self._path.touch(mode=self._file_mode)
 
     def close(self) -> None:
         # Closing flushes, and lines that cannot be flushed are lost either way.
@@ -546,6 +577,30 @@ class WatcherLogs:
 
         self._pending_rotated_uploads[trigger_id] = pool.submit(upload)
         self._rotated_parts[trigger_id] = part
+
+    def rotate_watcher_logs_due_for_upload(self) -> None:
+        """
+        Rotate the watcher files with lines not uploaded for ``watcher_log_upload_interval``, to upload them.
+
+        Otherwise a watcher's current file is uploaded only when the watcher leaves this triggerer or the
+        triggerer stops, so the lines of a triggerer killed together with its disk would be lost.
+        """
+        # Imported here: the triggerer imports this module.
+        from airflow.jobs.triggerer_job_runner import WatcherLoggingFactory
+        from airflow.sdk.log import load_remote_log_handler  # noqa: SDK001
+
+        if (interval := conf.getint("triggerer", "watcher_log_upload_interval")) <= 0:
+            return
+        handler = load_remote_log_handler()
+        if handler is None or handler_keeps_no_copy(handler):
+            return  # Nowhere to upload to, or each line is sent as it is written.
+        for trigger_id, factory in list(self.logger_cache.items()):
+            if not isinstance(factory, WatcherLoggingFactory) or not hasattr(factory, "bound_logger"):
+                continue
+            try:
+                factory.bound_logger._logger.rotate_if_due(interval)
+            except Exception:
+                log.exception("Failed to rotate a trigger log for upload", trigger_id=trigger_id)
 
     def upload_and_close(self, trigger_id: int, factory: TriggerLoggingFactory) -> None:
         if (release := self._releases.get(trigger_id)) is not None:

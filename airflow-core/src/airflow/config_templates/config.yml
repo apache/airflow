@@ -3256,6 +3256,20 @@ triggerer:
       type: integer
       example: ~
       default: "2097152"
+    watcher_log_upload_interval:
+      description: |
+        How often, in seconds, an asset watcher's local log file is rotated, so that its newest lines are
+        uploaded while the watcher stays on one triggerer. Otherwise the file is only uploaded when it
+        reaches ``watcher_log_max_bytes``, when the watcher leaves the triggerer, or when the triggerer
+        stops, so the lines of a triggerer killed together with its local disk are lost. A file is only
+        rotated if lines were written to it since its last rotation, so a quiet watcher uploads nothing.
+        Only used with a remote log handler that stores files, such as S3, GCS or Azure Blob Storage, where
+        each rotation is stored as its own object. Handlers that send each line as it is written, such as
+        CloudWatch, don't need it. Set to 0 to disable.
+      version_added: 3.5.0
+      type: integer
+      example: "300"
+      default: "0"
     queues_enabled:
       description: |
         When set to True, deferred tasks will register triggers with the task queue they originated from,

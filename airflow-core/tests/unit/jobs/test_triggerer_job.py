@@ -1993,6 +1993,76 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             else:
                 supervisor.watcher_logs.upload_and_close(trigger_id, supervisor.logger_cache.pop(trigger_id))
 
+    @staticmethod
+    def _rotate_due(supervisor, trigger_id=42, age=301):
+        """Age the watcher's file by ``age`` seconds, rotate what is due, and wait for the upload."""
+        supervisor.logger_cache[trigger_id].bound_logger._logger._rotated_at -= age
+        supervisor.watcher_logs.rotate_watcher_logs_due_for_upload()
+        if (upload := supervisor.watcher_logs._pending_rotated_uploads.get(trigger_id)) is not None:
+            upload.result()
+
+    def test_with_an_upload_interval_new_lines_reach_the_store_while_the_watcher_stays(
+        self, jobless_supervisor, mocker, tmp_path
+    ):
+        store = self.S3RemoteLogIO(tmp_path)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        job_dir = get_trigger_log_dir(42, jobless_supervisor.id)
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): str(tmp_path),
+                ("triggerer", "watcher_log_upload_interval"): "300",
+            }
+        ):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log(jobless_supervisor, 42, range(5))
+            self._rotate_due(jobless_supervisor, age=0)
+            assert store.attempts == 0  # not due yet
+
+            self._rotate_due(jobless_supervisor)
+            assert store.lines() == list(range(5))
+            self._rotate_due(jobless_supervisor)
+            assert store.attempts == 1  # a quiet watcher uploads nothing
+
+            self._log(jobless_supervisor, 42, range(5, 8))
+            self._rotate_due(jobless_supervisor)
+            jobless_supervisor.watcher_logs.upload_and_close(42, jobless_supervisor.logger_cache.pop(42))
+
+        assert store.lines() == list(range(8))
+        assert [path for path, _, _ in store.uploads] == [
+            f"{job_dir}/rotated/trigger.000001.log",
+            f"{job_dir}/rotated/trigger.000002.log",
+        ]
+
+    @pytest.mark.parametrize(
+        ("interval", "handler"),
+        [
+            pytest.param("0", "store", id="interval-off"),
+            pytest.param("300", None, id="no-remote-logging"),
+            pytest.param("300", "streaming", id="handler-sending-each-line"),
+        ],
+    )
+    def test_no_rotation_by_time_without_an_interval_or_a_store_of_files(
+        self, jobless_supervisor, mocker, tmp_path, interval, handler
+    ):
+        # Without a store of files, a rotation would only replace the previous rotated file on local disk.
+        if handler == "store":
+            handler = self.S3RemoteLogIO(tmp_path)
+        elif handler == "streaming":
+            handler = mocker.Mock(spec=["processors", "upload"], processors=(mocker.Mock(),))
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=handler)
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): str(tmp_path),
+                ("triggerer", "watcher_log_upload_interval"): interval,
+            }
+        ):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log(jobless_supervisor, 42, range(5))
+            self._rotate_due(jobless_supervisor)
+            jobless_supervisor.logger_cache[42].close()
+
+        assert not (tmp_path / get_trigger_log_dir(42, jobless_supervisor.id) / "rotated").exists()
+
     def test_each_rotated_file_is_its_own_remote_object(self, jobless_supervisor, mocker, tmp_path):
         # S3, GCS and WASB append by downloading the object: to one object, each rotation would move all before it.
         store = self._Store(tmp_path)
