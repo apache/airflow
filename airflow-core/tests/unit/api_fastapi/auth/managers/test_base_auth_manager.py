@@ -25,6 +25,7 @@ import pytest
 from jwt import InvalidTokenError
 from sqlalchemy.orm import Session
 
+from airflow.api_fastapi.auth.cli_authorization_code import get_core_cli_login_methods
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager, T
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -274,8 +275,9 @@ class TestBaseAuthManager:
     def test_get_url_logout_return_none(self, auth_manager):
         assert auth_manager.get_url_logout() is None
 
-    def test_get_cli_login_methods_return_empty(self, auth_manager):
-        assert auth_manager.get_cli_login_methods() == CliLoginMethods()
+    def test_get_cli_login_methods_returns_the_browser_login_of_the_api_server(self, auth_manager):
+        assert auth_manager.get_cli_login_methods() == get_core_cli_login_methods()
+        assert auth_manager.get_cli_login_methods() != CliLoginMethods()
 
     def test_get_extra_menu_items_return_empty_list(self, auth_manager):
         assert auth_manager.get_extra_menu_items(user=BaseAuthManagerUserTest(name="test")) == []

@@ -31,6 +31,7 @@ from jwt import InvalidTokenError
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
+from airflow.api_fastapi.auth.cli_authorization_code import get_core_cli_login_methods
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.auth.managers.models.resource_details import (
     AssetDetails,
@@ -240,9 +241,11 @@ class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
         Return the login methods offered to command-line clients such as airflowctl.
 
         Clients read them before logging in, so they can tell which flows the server supports.
-        By default, no method is advertised.
+        By default, the browser login the API server provides itself is advertised: the user approves
+        the login on a page of the UI, so it works with any auth manager. An auth manager with flows of
+        its own overrides this; returning ``CliLoginMethods()`` advertises nothing.
         """
-        return CliLoginMethods()
+        return get_core_cli_login_methods()
 
     def refresh_user(self, *, user: T) -> T | None:
         """
