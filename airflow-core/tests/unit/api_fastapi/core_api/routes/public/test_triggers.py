@@ -279,11 +279,11 @@ def _mapped_task_triggers(session, dag_maker, job, mapped):
     session.commit()
 
 
-def _delete_mapped_task_instances_then_get_public_map_indexes(page, *, session):
+def _delete_mapped_task_instances_then_get_public_map_indexes(page, *, session, extra_task_instances=()):
     """Another session deletes the task instances after the page and its task instances were read."""
     with create_session() as other:
         other.execute(delete(TaskInstance).where(TaskInstance.dag_id == "dag_mapped_wait"))
-    return _get_public_map_indexes(page, session=session)
+    return _get_public_map_indexes(page, session=session, extra_task_instances=extra_task_instances)
 
 
 class TestGetTriggers:
@@ -826,11 +826,11 @@ class TestGetTriggers:
         assert test_client.get("/triggers").json() == {"triggers": [], "total_entries": 0}
         assert test_client.get(f"/triggers/{trigger.id}").status_code == 404
 
-    def test_lists_a_finished_task_trigger_after_its_task_instance_is_gone(
+    def test_a_finished_task_trigger_names_the_task_instance_it_recorded(
         self, test_client, session, create_task_instance
     ):
         trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
-        _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
         session.commit()
 
         Trigger.clean_unused()
@@ -844,6 +844,34 @@ class TestGetTriggers:
             (trigger.id, "task", "finished")
         ]
         assert detail["dag_id"] == "dag_finished_task"
+        assert detail["task_instance"] == {
+            "dag_id": "dag_finished_task",
+            "dag_run_id": ti.run_id,
+            "task_id": "finished_task_task",
+            "map_index": -1,
+            "try_number": ti.try_number,
+            "state": "scheduled",
+        }
+
+    def test_a_finished_task_trigger_survives_its_deleted_task_instance(
+        self, test_client, session, create_task_instance
+    ):
+        trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
+        ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        session.commit()
+
+        Trigger.clean_unused()
+        session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
+        session.commit()
+        session.expire_all()
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "task", "finished")
+        ]
         assert detail["task_instance"] is None
 
     def test_should_respond_401(self, unauthenticated_test_client):
