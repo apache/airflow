@@ -38,7 +38,7 @@ from typing import Any, NamedTuple
 
 import httpx
 import rich
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 from rich.markup import escape
 
 import airflowctl.api.datamodels.generated as generated_datamodels
@@ -774,6 +774,13 @@ class CommandFactory:
             "datetime.datetime": is_iso_datetime_type,
             "dict[str, typing.Any]": json_dict_type,
         }
+        # A nested model such as ``AssetEventAccessControl`` is passed as a JSON object.
+        if (
+            isinstance(type_name, type)
+            and issubclass(type_name, BaseModel)
+            and not issubclass(type_name, RootModel)
+        ):
+            return json_dict_type
         # Default to ``str`` to preserve previous behaviour for any unrecognised
         # type names while still allowing the CLI to function.
         if isinstance(type_name, type):
