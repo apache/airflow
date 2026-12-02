@@ -34,9 +34,20 @@ from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-from socket import socket
+from socket import SHUT_RD, socket
 from traceback import format_exception
-from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, ClassVar, Literal, NamedTuple, TextIO, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    BinaryIO,
+    ClassVar,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TextIO,
+    TypedDict,
+)
 from uuid import uuid4
 
 import anyio
@@ -182,6 +193,9 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
 
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
+# The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
+# after it, which a redelivered cancel would also abort.
+_CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 
 # Task instance of the trigger whose request the supervisor is handling, sent to the API as
 # ``TRIGGER_TI_ID_HEADER``.
@@ -332,8 +346,10 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
             # to force-kill here. trigger_runner may be None if start() raised.
             if self.trigger_runner is not None:
                 self.trigger_runner.kill(escalation_delay=10, force=True)
-                # Lines still in the runner's sockets are not read into the files, as draining them hangs
-                # while a trigger's child process keeps writing.
+                # kill() can return with log lines still unread, e.g. the "trigger completed" lines the
+                # runner writes as it cancels its triggers, so drain the sockets before uploading.
+                self.trigger_runner.stop_taking_output()
+                self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
             self.log.info("Exited trigger loop")
             if _prev_ctx is None:
@@ -690,11 +706,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     runner: TriggerRunner | None = None
     stop: bool = False
 
-    # Timestamp of the last message received from the TriggerRunner subprocess.  Updated on
-    # every message; if it goes silent for longer than runner_health_check_threshold the
-    # subprocess's async event loop has likely deadlocked.  Initialised to +inf so the watchdog
-    # stays silent until the first message arrives — avoids false positives on slow/cold-start
-    # hosts where startup can exceed the threshold.
+    # Timestamp of the last handled message from the TriggerRunner subprocess.  Updated when
+    # the handling of a message ends; if the subprocess goes silent for longer than
+    # runner_health_check_threshold its async event loop has likely deadlocked.  Initialised to
+    # +inf so the watchdog stays silent until the first message is handled — avoids false
+    # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
 
@@ -809,12 +825,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             yield
         finally:
             _handling_trigger_ti_id.reset(token)
+            # Set when the request is done, not when it arrives: the runner waits for the reply, so
+            # the time spent on the request is not its silence.
+            self._last_runner_comms = time.monotonic()
 
     def _handle_request(self, msg: ToTriggerSupervisor, log: FilteringBoundLogger, req_id: int) -> None:
 
         resp: BaseModel | None = None
         dump_opts: dict[str, bool] = {}
-        self._last_runner_comms = time.monotonic()
 
         if isinstance(msg, messages.TriggerStateChanges):
             # Events before failures: a trigger that fired and then failed starts a new count.
@@ -941,13 +959,26 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 error=str(error),
             )
 
+    def stop_taking_output(self) -> None:
+        """
+        Shut the runner's sockets for reading, so a drain stops at what is already queued.
+
+        A trigger's child process can inherit the runner's stdout and outlive it. If it keeps writing, the
+        socket never runs empty and ``cleanup_sockets_after_kill()`` would never return.
+        """
+        for sock in list(self._open_sockets):
+            with suppress(OSError):
+                sock.shutdown(SHUT_RD)
+
     def close_trigger_log_files(self) -> None:
-        """Upload and close every watcher log file still open; call only once the runner has exited."""
-        factories = [
-            (trigger_id, self.logger_cache.pop(trigger_id))
-            for trigger_id, factory in list(self.logger_cache.items())
-            if isinstance(factory, WatcherLoggingFactory)
-        ]
+        """
+        Upload and close every trigger log file still open; call only once the runner has exited.
+
+        A trigger's log is otherwise only uploaded when the runner reports it finished, so the logs of
+        triggers still running when the triggerer stops would be lost with the local disk.
+        """
+        factories = list(self.logger_cache.items())
+        self.logger_cache.clear()
         self.watcher_logs.upload_and_close_all(factories)
 
     def run(self) -> None:
@@ -991,7 +1022,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "subclasses without a metadata-DB Job must override this method."
             )
         elapsed = time.monotonic() - self._last_runner_comms
-        if self.runner_health_check_threshold > 0 and elapsed > self.runner_health_check_threshold:
+        if (
+            self.runner_health_check_threshold > 0
+            and elapsed > self.runner_health_check_threshold
+            # The work of this loop since the sockets were last read can outlast the threshold on its
+            # own. The runner is not silent while a request from it is still waiting to be read.
+            and not self._has_unread_runner_request()
+        ):
             if not self._runner_comms_silence_logged:
                 log.error(
                     "TriggerRunner subprocess event loop appears deadlocked: no communication received "
@@ -1004,6 +1041,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return
         self._runner_comms_silence_logged = False
         perform_heartbeat(self.job, heartbeat_callback=self.heartbeat_callback, only_if_necessary=True)
+
+    def _has_unread_runner_request(self) -> bool:
+        """Return whether data from the runner is waiting unread on the request socket."""
+        return any(key.fileobj is self.stdin for key, _ in self.selector.select(timeout=0))
 
     def heartbeat_callback(self, session: Session | None = None) -> None:
         stats.incr("triggerer_heartbeat", 1, 1, tags=prune_dict({"team_name": self.team_name}))
@@ -1568,6 +1609,7 @@ class TriggerDetails(TypedDict):
 
     task: asyncio.Task
     is_watcher: bool
+    is_asset_watcher: NotRequired[bool]
     name: str
     events: int
 
@@ -1685,6 +1727,14 @@ class TriggerRunner:
     # Inbound queue of triggers reassigned to another triggerer (dropped locally; on_kill() skipped)
     to_release: deque[int]
 
+    # time.monotonic() at which each id's cancel/release was delivered to its task. The supervisor
+    # re-sends the full cancelling/releasing sets on every sync until a trigger reports finished, and
+    # a repeat task.cancel() would land inside run_trigger()'s on_kill() await and abort it long
+    # before the [triggerer] on_kill_timeout grace expires. A task still running after
+    # _CANCEL_REDELIVERY_DELAY has outlived that grace, for example because the trigger or a library
+    # swallowed the cancellation, so the repeat is delivered then.
+    _cancel_delivered_at: dict[int, float]
+
     # Outbound queue of events
     events: deque[TriggerEventEntry]
 
@@ -1710,6 +1760,7 @@ class TriggerRunner:
         self.to_create = deque()
         self.to_cancel = deque()
         self.to_release = deque()
+        self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
         self.team_name = None
@@ -1935,6 +1986,7 @@ class TriggerRunner:
                     name=trigger_name,
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
+                "is_asset_watcher": workload.watched_assets is not None,
                 "name": trigger_name,
                 "events": 0,
             }
@@ -1955,7 +2007,11 @@ class TriggerRunner:
             while queue:
                 trigger_id = queue.popleft()
                 if trigger_id in self.triggers:
-                    self.triggers[trigger_id]["task"].cancel(cancel_msg)
+                    now = time.monotonic()
+                    delivered_at = self._cancel_delivered_at.get(trigger_id)
+                    if delivered_at is None or now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
+                        self.triggers[trigger_id]["task"].cancel(cancel_msg)
+                        self._cancel_delivered_at[trigger_id] = now
                 await asyncio.sleep(0)
 
     async def cleanup_finished_triggers(self) -> list[int]:
@@ -1968,6 +2024,9 @@ class TriggerRunner:
         for trigger_id, details in list(self.triggers.items()):
             if details["task"].done():
                 finished_ids.append(trigger_id)
+                # The supervisor re-creates an id only after it is reported finished, so the next
+                # trigger with this id gets its cancel delivered at once.
+                self._cancel_delivered_at.pop(trigger_id, None)
                 # Check to see if it exited for good reasons
                 saved_exc = None
                 try:
@@ -1992,14 +2051,25 @@ class TriggerRunner:
                             trigger=details["name"],
                             trigger_id=trigger_id,
                         )
-                # See if this exited without sending an event, in which case
-                # any task instances depending on it need to be failed
-                if details["events"] == 0:
-                    self.log.error(
-                        "Trigger exited without sending an event. Dependent tasks will be failed.",
-                        name=details["name"],
-                        trigger_id=trigger_id,
-                    )
+                # See if this exited without sending an event, or if a watcher
+                # failed after sending an event. A deferred task is resumed by
+                # its first event, but a watcher is restarted and must still
+                # record a failure so repeated crashes are visible.
+                if details["events"] == 0 or (
+                    details.get("is_asset_watcher", False) and saved_exc is not None
+                ):
+                    if details["events"] == 0:
+                        self.log.error(
+                            "Trigger exited without sending an event. Dependent tasks will be failed.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
+                    else:
+                        self.log.error(
+                            "Watcher exited with an error after sending an event.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
                     # TODO: better formatting of the exception?
                     self.failed_triggers.append((trigger_id, saved_exc))
                 del self.triggers[trigger_id]

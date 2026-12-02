@@ -7373,7 +7373,7 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "modal", specifier = ">=1.5.0" },
+    { name = "modal", specifier = ">=1.5.5" },
 ]
 
 [package.metadata.requires-dev]

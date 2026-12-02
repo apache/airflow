@@ -33,6 +33,7 @@ import { encodeRequest, encodeResponse, FrameReader, type Frame } from "./frames
 import { connectTcp } from "./tcp-connect.js";
 import { Deferred } from "./deferred.js";
 import type { LogChannel } from "./log-channel.js";
+import { errorMessage } from "../sdk/error-message.js";
 
 /** What `CommChannel.connect` resolves to: the live channel plus the
  *  supervisor's first frame (StartupDetails / DagFileParseRequest),
@@ -189,7 +190,7 @@ export class CommChannel {
       // Frame decode failure — protocol violation or socket
       // corruption. Surface it so it's not a silent dropped chunk.
       this.logs?.error("Frame decode failed", {
-        error: (err as Error).message ?? String(err),
+        error: errorMessage(err),
         pending_bytes: this.reader.pending,
       });
       this.handleClose(err as Error);
