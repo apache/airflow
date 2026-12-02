@@ -1674,9 +1674,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             else:
                 session.execute(queued_update)
 
-            for ti in executable_tis:
-                ti.emit_state_change_metric(TaskInstanceState.QUEUED)
-
         for ti in executable_tis:
             make_transient(ti)
         return executable_tis
@@ -1814,8 +1811,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         Build the workloads of TaskInstances already committed as QUEUED and enqueue them in their executors.
 
+        Emits the batch's ``scheduled_duration`` metrics first: here they do not hold the critical-section lock,
+        and ``_enqueue_workloads_or_reset`` resets the batch to SCHEDULED if sending them fails.
+
         :return: How many workloads were enqueued.
         """
+        for ti in queued_tis:
+            ti.emit_state_change_metric(TaskInstanceState.QUEUED)
         # Committing the QUEUED state released the row locks the selection took, so another transaction may
         # have changed or deleted some of these task instances since. Building the workloads does not lock
         # them again: it only builds workloads for the ones still queued by this scheduler.
