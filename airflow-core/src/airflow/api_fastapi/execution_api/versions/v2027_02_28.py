@@ -121,3 +121,16 @@ class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):
     instructions_to_migrate_to_previous_version = (
         schema(GetXcomFilterParams).field("map_index").had(type=int, default=-1),
     )
+
+
+class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
+    """
+    Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
+
+    The callback was previously treated as teamless: it could not access its own team's
+    resources, and could write and delete global XComs. This is an authorization fix, so it
+    is deliberately not gated on the client's requested API version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
