@@ -19,11 +19,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import textwrap
-<<<<<<< HEAD
 from datetime import UTC, datetime, timedelta, timezone
-=======
-from datetime import UTC, datetime, timedelta
->>>>>>> 05695836ed (Add PollingTrigger compatibility support for older Airflow versions)
 from unittest.mock import AsyncMock
 
 import pytest
@@ -162,13 +158,8 @@ class TestStandIn:
         assert events == [
             TriggerEvent(
                 {
-<<<<<<< HEAD
                     "status": "timeout",
                     "message": "Polling deadline exceeded",
-=======
-                    "status": "error",
-                    "message": "Polling timed out",
->>>>>>> 05695836ed (Add PollingTrigger compatibility support for older Airflow versions)
                 }
             )
         ]
@@ -190,13 +181,8 @@ class TestStandIn:
         assert events == [
             TriggerEvent(
                 {
-<<<<<<< HEAD
                     "status": "timeout",
                     "message": "Polling deadline exceeded",
-=======
-                    "status": "error",
-                    "message": "Polling timed out",
->>>>>>> 05695836ed (Add PollingTrigger compatibility support for older Airflow versions)
                 }
             )
         ]
@@ -298,13 +284,8 @@ class TestStandIn:
         assert await self.collect_events(trigger) == [
             TriggerEvent(
                 {
-<<<<<<< HEAD
                     "status": "timeout",
                     "message": "Polling deadline exceeded",
-=======
-                    "status": "error",
-                    "message": "Polling timed out",
->>>>>>> 05695836ed (Add PollingTrigger compatibility support for older Airflow versions)
                 }
             )
         ]
@@ -334,7 +315,6 @@ class TestStandIn:
         [
             ({"poll_interval": 0}, "poll_interval"),
             ({"poll_interval": -1}, "poll_interval"),
-<<<<<<< HEAD
             ({"poll_interval": float("inf")}, "poll_interval"),
             ({"poll_interval": float("nan")}, "poll_interval"),
             ({"max_retries": -1}, "max_retries"),
@@ -355,24 +335,3 @@ class TestStandIn:
 
         with pytest.raises(ValueError, match="end_time"):
             self.make_trigger(end_time=deadline)
-=======
-            ({"max_retries": -1}, "max_retries"),
-            ({"end_time": datetime(2026, 1, 1)}, "timezone-aware"),
-        ],
-    )
-    def test_invalid_configuration(self, kwargs, message):
-        """Reject invalid polling intervals, retry budgets and naive deadlines."""
-        with pytest.raises(ValueError, match=message):
-            self.make_trigger(**kwargs)
-
-    def test_aware_deadline_is_normalized_to_utc(self):
-        """Normalize timezone-aware deadlines to UTC."""
-        from datetime import timezone
-
-        offset = timezone(timedelta(hours=2))
-        deadline = datetime(2026, 1, 1, 12, 0, tzinfo=offset)
-
-        trigger = self.make_trigger(end_time=deadline)
-
-        assert trigger.end_time == datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
->>>>>>> 05695836ed (Add PollingTrigger compatibility support for older Airflow versions)
