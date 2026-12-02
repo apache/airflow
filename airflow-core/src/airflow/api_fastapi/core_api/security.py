@@ -154,6 +154,28 @@ USER_INJECTED_BY_TRUSTED_MIDDLEWARE = object()
 MAX_TOKENS_REVOKED_PER_LOGOUT = 5
 
 
+def get_token_cookies(request: Request) -> list[str]:
+    """
+    Return every ``_token`` cookie the request carries, in the order the browser sent them.
+
+    A browser holding ``_token`` cookies for several paths, for example one at ``/`` left from before
+    Airflow moved behind a subpath and one at the subpath, sends them all, longest path first. We can't
+    use ``request.cookies`` because Starlette only keeps the last one.
+    """
+    return [
+        value
+        for header in request.headers.getlist("cookie")
+        for chunk in header.split(";")
+        for name, value in cookie_parser(chunk).items()
+        if name == COOKIE_NAME_JWT_TOKEN
+    ]
+
+
+def get_token_cookie(request: Request) -> str | None:
+    """Return the ``_token`` cookie of the most specific path, the one set for this Airflow."""
+    return next(iter(get_token_cookies(request)), None)
+
+
 async def get_user(
     request: Request,
     # Kept for the OpenAPI security spec so ``/docs`` still renders the OAuth2 password
@@ -176,7 +198,7 @@ async def get_user(
     trust_marker = getattr(request.state, "user_authenticated_via", None)
     if user and trust_marker is USER_INJECTED_BY_TRUSTED_MIDDLEWARE:
         return user
-    return await resolve_user_from_token(request.cookies.get(COOKIE_NAME_JWT_TOKEN))
+    return await resolve_user_from_token(get_token_cookie(request))
 
 
 def collect_request_tokens(
@@ -195,13 +217,7 @@ def collect_request_tokens(
     candidates: list[str | None] = []
     if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
         candidates.append(bearer_credentials.credentials)
-    # A browser holding ``_token`` cookies for several paths sends them all. We can't use
-    # ``request.cookies`` because Starlette only keeps the last one.
-    for header in request.headers.getlist("cookie"):
-        for chunk in header.split(";"):
-            candidates.extend(
-                value for name, value in cookie_parser(chunk).items() if name == COOKIE_NAME_JWT_TOKEN
-            )
+    candidates.extend(get_token_cookies(request))
 
     tokens: list[str] = []
     for candidate in candidates:
