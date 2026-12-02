@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Badge, Box, Text } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
 
 import { api } from "./api";
@@ -33,6 +34,19 @@ import {
   type Observance,
   type SolarTermZone,
 } from "./model";
+import {
+  Actions,
+  ErrorText,
+  Field,
+  Fieldset,
+  Hint,
+  Legend,
+  OutlineButton,
+  PrimaryButton,
+  Row,
+  Select,
+  TextInput,
+} from "./ui";
 
 type Props = {
   initial: Holiday | null; // null: a new holiday
@@ -113,15 +127,15 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
   const valid = name.trim() !== "" && error === null && explained !== null;
 
   return (
-    <fieldset className="asc-holiday-form" aria-label={initial ? "Edit holiday" : "New holiday"}>
-      <legend>{initial ? "Edit holiday" : "New holiday"}</legend>
-      <label>
+    <Fieldset aria-label={initial ? "Edit holiday" : "New holiday"}>
+      <Legend>{initial ? "Edit holiday" : "New holiday"}</Legend>
+      <Field>
         Name
-        <input value={name} placeholder="e.g. Founders' Day" onChange={(e) => setName(e.target.value)} />
-      </label>
-      <label>
+        <TextInput value={name} placeholder="e.g. Founders' Day" onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field>
         How its day is found
-        <select
+        <Select
           value={rule.type}
           onChange={(e) => setRule(ruleOfType(e.target.value as HolidayRule["type"], rule))}
         >
@@ -130,34 +144,34 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
               {HOLIDAY_TYPES[t]}
             </option>
           ))}
-        </select>
-      </label>
+        </Select>
+      </Field>
 
       {rule.type === "fixed" && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             Month
-            <select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
+            <Select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
               {MONTH_NAMES.map((m, i) => (
                 <option key={m} value={i + 1}>
                   {m}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             Day
-            <input
+            <TextInput
               type="number"
               min={1}
               max={31}
               value={rule.day}
               onChange={(e) => patch({ day: num(e.target.value) || 1 })}
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             On a weekend
-            <select
+            <Select
               value={rule.observance}
               onChange={(e) => patch({ observance: e.target.value as Observance })}
             >
@@ -166,73 +180,73 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
                   {OBSERVANCE_LABELS[o]}
                 </option>
               ))}
-            </select>
-          </label>
-        </div>
+            </Select>
+          </Field>
+        </Row>
       )}
       {rule.type === "nth_weekday" && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             Which
-            <select value={rule.nth} onChange={(e) => patch({ nth: num(e.target.value) })}>
+            <Select value={rule.nth} onChange={(e) => patch({ nth: num(e.target.value) })}>
               {NTH_LABELS.map(([n, label]) => (
                 <option key={n} value={n}>
                   {label}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             Weekday
-            <select value={rule.weekday} onChange={(e) => patch({ weekday: num(e.target.value) })}>
+            <Select value={rule.weekday} onChange={(e) => patch({ weekday: num(e.target.value) })}>
               {WEEKDAY_NAMES.map((w, i) => (
                 <option key={w} value={i}>
                   {w}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             of
-            <select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
+            <Select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
               {MONTH_NAMES.map((m, i) => (
                 <option key={m} value={i + 1}>
                   {m}
                 </option>
               ))}
-            </select>
-          </label>
-        </div>
+            </Select>
+          </Field>
+        </Row>
       )}
       {rule.type === "easter" && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             Days from Easter Sunday (negative = before)
-            <input
+            <TextInput
               type="number"
               min={-100}
               max={100}
               value={rule.offset}
               onChange={(e) => patch({ offset: num(e.target.value) || 0 })}
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             Easter
-            <select
+            <Select
               value={rule.calendar}
               onChange={(e) => patch({ calendar: e.target.value as "western" | "orthodox" })}
             >
               <option value="western">Western</option>
               <option value="orthodox">Orthodox</option>
-            </select>
-          </label>
-        </div>
+            </Select>
+          </Field>
+        </Row>
       )}
       {rule.type === "lunar" && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             Calendar
-            <select
+            <Select
               value={rule.calendar}
               onChange={(e) => patch({ calendar: e.target.value as LunarCalendar })}
             >
@@ -241,55 +255,55 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
                   {LUNAR_CALENDARS[c]}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             Lunar month
-            <select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
+            <Select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
               {LUNAR_MONTHS.map((m) => (
                 <option key={m} value={m}>
                   {ORDINAL(m)} month
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             Lunar day
-            <input
+            <TextInput
               type="number"
               min={1}
               max={30}
               value={rule.day}
               onChange={(e) => patch({ day: num(e.target.value) || 1 })}
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             Days before (negative) or after
-            <input
+            <TextInput
               type="number"
               min={-30}
               max={30}
               value={rule.offset}
               onChange={(e) => patch({ offset: num(e.target.value) || 0 })}
             />
-          </label>
-        </div>
+          </Field>
+        </Row>
       )}
       {rule.type === "solar_term" && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             Solar term
-            <select value={rule.term} onChange={(e) => patch({ term: e.target.value })}>
+            <Select value={rule.term} onChange={(e) => patch({ term: e.target.value })}>
               {SOLAR_TERMS.map(([key, label]) => (
                 <option key={key} value={key}>
                   {label}
                 </option>
               ))}
-            </select>
-          </label>
-          <label>
+            </Select>
+          </Field>
+          <Field>
             Day counted in
-            <select
+            <Select
               value={rule.calendar}
               onChange={(e) => patch({ calendar: e.target.value as SolarTermZone })}
             >
@@ -298,75 +312,75 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
                   {SOLAR_TERM_ZONES[z]}
                 </option>
               ))}
-            </select>
-          </label>
-        </div>
+            </Select>
+          </Field>
+        </Row>
       )}
       {rule.type === "date" && (
-        <label>
+        <Field>
           Date
-          <input type="date" value={rule.date} onChange={(e) => patch({ date: e.target.value })} />
-        </label>
+          <TextInput type="date" value={rule.date} onChange={(e) => patch({ date: e.target.value })} />
+        </Field>
       )}
       {years && (
-        <div className="asc-row">
-          <label>
+        <Row>
+          <Field>
             From year (optional)
-            <input
+            <TextInput
               type="number"
               min={1900}
               max={2200}
               value={"from_year" in rule ? (rule.from_year ?? "") : ""}
               onChange={(e) => patch({ from_year: e.target.value ? num(e.target.value) : undefined })}
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             To year (optional)
-            <input
+            <TextInput
               type="number"
               min={1900}
               max={2200}
               value={"to_year" in rule ? (rule.to_year ?? "") : ""}
               onChange={(e) => patch({ to_year: e.target.value ? num(e.target.value) : undefined })}
             />
-          </label>
-        </div>
+          </Field>
+        </Row>
       )}
 
-      <div className="asc-explain" aria-live="polite">
+      <Box mt={2} px={3} py={2} borderRadius="l3" bg="bg.muted" aria-live="polite">
         {error ? (
-          <p role="alert" className="asc-error">
-            {error}
-          </p>
+          <ErrorText role="alert">{error}</ErrorText>
         ) : explained ? (
           <>
-            <p>
-              <span className="asc-badge">{explained.kind}</span> {explained.how}
-            </p>
-            <p className="asc-hint">
+            <Text>
+              <Badge size="sm" variant="outline">
+                {explained.kind}
+              </Badge>{" "}
+              {explained.how}
+            </Text>
+            <Hint>
               Next:{" "}
               {explained.next_dates.map((d) => `${d.weekday.slice(0, 3)} ${d.date}`).join(", ") ||
                 "none in the next six years"}
-            </p>
+            </Hint>
           </>
         ) : (
-          <p className="asc-hint">Checking...</p>
+          <Hint>Checking...</Hint>
         )}
-      </div>
-      <div className="asc-actions">
-        <button
+      </Box>
+      <Actions>
+        <PrimaryButton
           type="button"
-          className="asc-primary"
           disabled={!valid}
           onClick={() => onDone({ name: name.trim(), rule: clean(rule) })}
         >
           {initial ? "Update" : "Add to the list"}
-        </button>
-        <button type="button" onClick={onCancel}>
+        </PrimaryButton>
+        <OutlineButton type="button" onClick={onCancel}>
           Cancel
-        </button>
-      </div>
-    </fieldset>
+        </OutlineButton>
+      </Actions>
+    </Fieldset>
   );
 }
 

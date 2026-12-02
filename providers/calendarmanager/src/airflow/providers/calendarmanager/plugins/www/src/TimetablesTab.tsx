@@ -16,10 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box, Heading, Link, Table, Text } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
 
 import { api } from "./api";
 import type { DagUse, Info, Usage } from "./model";
+import { Actions, Check, DangerButton, ErrorText, Hint, Note, OkText, OutlineButton } from "./ui";
 
 type Props = { info: Info; onEdit: (name: string) => void; onDeleted: (names: string[]) => void };
 
@@ -27,21 +29,23 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** A Dag's page in the Airflow UI, relative to Airflow's <base href> so it works under any base path. */
 function DagLinks({ dags, hidden }: { dags: DagUse[]; hidden: number }) {
-  if (dags.length === 0 && hidden === 0) return <span className="asc-hint">no Dag</span>;
+  if (dags.length === 0 && hidden === 0) return <Hint as="span">no Dag</Hint>;
   return (
-    <span className="asc-dags">
+    <Box as="span" display="inline-flex" flexWrap="wrap" gap="4px 10px">
       {dags.map((d) => (
-        <a
+        <Link
+          color="fg.info"
+          fontWeight="medium"
           key={d.dag_id}
           href={`dags/${encodeURIComponent(d.dag_id)}`}
           title={d.is_paused ? "paused" : "active"}
         >
           {d.dag_id}
           {d.is_paused && <small> (paused)</small>}
-        </a>
+        </Link>
       ))}
-      {hidden > 0 && <span className="asc-hint">{plural(hidden, "Dag")} you cannot see</span>}
-    </span>
+      {hidden > 0 && <Hint as="span">{plural(hidden, "Dag")} you cannot see</Hint>}
+    </Box>
   );
 }
 
@@ -76,14 +80,7 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
     };
   }, [version]);
 
-  if (!usage)
-    return error ? (
-      <p role="alert" className="asc-error">
-        {error}
-      </p>
-    ) : (
-      <p>Loading...</p>
-    );
+  if (!usage) return error ? <ErrorText role="alert">{error}</ErrorText> : <Text>Loading...</Text>;
 
   const all = usage.timetables.map((t) => t.name);
   const toggle = (name: string) =>
@@ -116,21 +113,16 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
     .filter((t) => t && t.dags.length + t.hidden_dags > 0);
 
   return (
-    <div className="asc-timetables">
-      <p className="asc-hint">
+    <Box>
+      <Hint>
         Every timetable saved on this page and the Dags that use it. Deleting one leaves its Dags loading,
         with no new runs until a timetable with the same name is saved again.
-      </p>
-      {usage.usage_error && (
-        <p role="note" className="asc-warn">
-          {usage.usage_error}
-        </p>
-      )}
+      </Hint>
+      {usage.usage_error && <Note role="note">{usage.usage_error}</Note>}
 
-      <div className="asc-actions">
-        <button
+      <Actions>
+        <DangerButton
           type="button"
-          className="asc-danger"
           disabled={readOnly || picked.size === 0 || busy}
           onClick={() => {
             setNotice(null);
@@ -138,20 +130,20 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
           }}
         >
           Delete selected ({picked.size})
-        </button>
-        <button type="button" onClick={reload} disabled={busy}>
+        </DangerButton>
+        <OutlineButton type="button" onClick={reload} disabled={busy}>
           Refresh
-        </button>
-      </div>
+        </OutlineButton>
+      </Actions>
 
       {confirming && (
-        <div role="alertdialog" aria-label="Confirm delete" className="asc-warn">
-          <p>
+        <Note as="div" role="alertdialog" aria-label="Confirm delete">
+          <Text>
             <strong>
               Delete {plural(confirming.length, "timetable")}: {confirming.join(", ")}?
             </strong>{" "}
             This cannot be undone.
-          </p>
+          </Text>
           {inUse.length > 0 ? (
             <ul>
               {inUse.map((t) => (
@@ -163,87 +155,74 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
               ))}
             </ul>
           ) : (
-            <p>No Dag uses {confirming.length === 1 ? "it" : "them"}.</p>
+            <Text>No Dag uses {confirming.length === 1 ? "it" : "them"}.</Text>
           )}
-          <div className="asc-actions">
-            <button
-              type="button"
-              className="asc-danger"
-              disabled={busy}
-              onClick={() => void remove(confirming)}
-            >
+          <Actions>
+            <DangerButton type="button" disabled={busy} onClick={() => void remove(confirming)}>
               {busy ? "Deleting..." : `Delete ${plural(confirming.length, "timetable")}`}
-            </button>
-            <button type="button" disabled={busy} onClick={() => setConfirming(null)}>
+            </DangerButton>
+            <OutlineButton type="button" disabled={busy} onClick={() => setConfirming(null)}>
               Cancel
-            </button>
-          </div>
-        </div>
+            </OutlineButton>
+          </Actions>
+        </Note>
       )}
-      {error && (
-        <p role="alert" className="asc-error">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="asc-ok">
-          {notice}
-        </p>
-      )}
+      {error && <ErrorText role="alert">{error}</ErrorText>}
+      {notice && <OkText role="status">{notice}</OkText>}
 
-      <table className="asc-table" aria-label="Saved timetables">
-        <thead>
-          <tr>
-            <th>
-              <input
+      <Table.Root size="sm" my={2} aria-label="Saved timetables">
+        <Table.Header>
+          <Table.Row>
+            <Table.ColumnHeader>
+              <Check
                 type="checkbox"
                 aria-label="Select all timetables"
                 disabled={readOnly || all.length === 0}
                 checked={all.length > 0 && picked.size === all.length}
                 onChange={(e) => setPicked(e.target.checked ? new Set(all) : new Set())}
               />
-            </th>
-            <th>Timetable</th>
-            <th>Runs</th>
-            <th>Used by</th>
-            <th>Updated</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
+            </Table.ColumnHeader>
+            <Table.ColumnHeader>Timetable</Table.ColumnHeader>
+            <Table.ColumnHeader>Runs</Table.ColumnHeader>
+            <Table.ColumnHeader>Used by</Table.ColumnHeader>
+            <Table.ColumnHeader>Updated</Table.ColumnHeader>
+            <Table.ColumnHeader />
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
           {usage.timetables.length === 0 && (
-            <tr>
-              <td colSpan={6} className="asc-hint">
+            <Table.Row>
+              <Table.Cell color="fg.muted" colSpan={6}>
                 No saved timetables.
-              </td>
-            </tr>
+              </Table.Cell>
+            </Table.Row>
           )}
           {usage.timetables.map((t) => (
-            <tr key={t.name}>
-              <td>
-                <input
+            <Table.Row key={t.name}>
+              <Table.Cell>
+                <Check
                   type="checkbox"
                   aria-label={`Select ${t.name}`}
                   disabled={readOnly}
                   checked={picked.has(t.name)}
                   onChange={() => toggle(t.name)}
                 />
-              </td>
-              <td>
+              </Table.Cell>
+              <Table.Cell>
                 <strong>{t.name}</strong>
                 {t.description && (
                   <div>
                     <small>{t.description}</small>
                   </div>
                 )}
-              </td>
-              <td>
+              </Table.Cell>
+              <Table.Cell>
                 <small>{t.description_text}</small>
-              </td>
-              <td>
+              </Table.Cell>
+              <Table.Cell>
                 <DagLinks dags={t.dags} hidden={t.hidden_dags} />
-              </td>
-              <td>
+              </Table.Cell>
+              <Table.Cell>
                 <small>
                   {t.updated_at ? `${t.updated_at.slice(0, 16).replace("T", " ")} UTC` : "-"}
                   {t.updated_by && (
@@ -253,14 +232,13 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
                     </>
                   )}
                 </small>
-              </td>
-              <td className="asc-row-actions">
-                <button type="button" aria-label={`Edit ${t.name}`} onClick={() => onEdit(t.name)}>
+              </Table.Cell>
+              <Table.Cell whiteSpace="nowrap">
+                <OutlineButton type="button" aria-label={`Edit ${t.name}`} onClick={() => onEdit(t.name)}>
                   Edit
-                </button>
-                <button
+                </OutlineButton>
+                <DangerButton
                   type="button"
-                  className="asc-danger"
                   aria-label={`Delete ${t.name}`}
                   disabled={readOnly || busy}
                   onClick={() => {
@@ -269,72 +247,74 @@ export function TimetablesTab({ info, onEdit, onDeleted }: Props) {
                   }}
                 >
                   Delete
-                </button>
-              </td>
-            </tr>
+                </DangerButton>
+              </Table.Cell>
+            </Table.Row>
           ))}
-        </tbody>
-      </table>
+        </Table.Body>
+      </Table.Root>
 
       {usage.missing.length > 0 && (
         <>
-          <h3>Dags naming a timetable that is not saved</h3>
-          <p className="asc-hint">
-            These Dags load but get no runs. Save a timetable with that name, or change the Dag.
-          </p>
-          <table className="asc-table" aria-label="Missing timetables">
-            <thead>
-              <tr>
-                <th>Timetable</th>
-                <th>Named by</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Heading as="h3" size="md" mt={4.5} mb={1}>
+            Dags naming a timetable that is not saved
+          </Heading>
+          <Hint>These Dags load but get no runs. Save a timetable with that name, or change the Dag.</Hint>
+          <Table.Root size="sm" my={2} aria-label="Missing timetables">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeader>Timetable</Table.ColumnHeader>
+                <Table.ColumnHeader>Named by</Table.ColumnHeader>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {usage.missing.map((m) => (
-                <tr key={m.name}>
-                  <td>{m.name}</td>
-                  <td>
+                <Table.Row key={m.name}>
+                  <Table.Cell>{m.name}</Table.Cell>
+                  <Table.Cell>
                     <DagLinks dags={m.dags} hidden={m.hidden_dags} />
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </>
       )}
 
-      <h3>Timetables defined in Dag code</h3>
+      <Heading as="h3" size="md" mt={4.5} mb={1}>
+        Timetables defined in Dag code
+      </Heading>
       {!usage.code_listed ? (
-        <p className="asc-hint">Listed on Airflow 3.2 and later, which records each Dag's timetable class.</p>
+        <Hint>Listed on Airflow 3.2 and later, which records each Dag's timetable class.</Hint>
       ) : usage.code.length === 0 ? (
-        <p className="asc-hint">No Dag uses WeekDayTimetable, ValidDayTimetable or BusinessDayTimetable.</p>
+        <Hint>No Dag uses WeekDayTimetable, ValidDayTimetable or BusinessDayTimetable.</Hint>
       ) : (
         <>
-          <p className="asc-hint">Set in the Dag file, so changed there, not here.</p>
-          <table className="asc-table" aria-label="Timetables in code">
-            <thead>
-              <tr>
-                <th>Dag</th>
-                <th>Timetable</th>
-                <th>Runs</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Hint>Set in the Dag file, so changed there, not here.</Hint>
+          <Table.Root size="sm" my={2} aria-label="Timetables in code">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeader>Dag</Table.ColumnHeader>
+                <Table.ColumnHeader>Timetable</Table.ColumnHeader>
+                <Table.ColumnHeader>Runs</Table.ColumnHeader>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {usage.code.map((d) => (
-                <tr key={d.dag_id}>
-                  <td>
+                <Table.Row key={d.dag_id}>
+                  <Table.Cell>
                     <DagLinks dags={[d]} hidden={0} />
-                  </td>
-                  <td>{d.timetable}</td>
-                  <td>
+                  </Table.Cell>
+                  <Table.Cell>{d.timetable}</Table.Cell>
+                  <Table.Cell>
                     <small>{d.summary}</small>
-                  </td>
-                </tr>
+                  </Table.Cell>
+                </Table.Row>
               ))}
-            </tbody>
-          </table>
+            </Table.Body>
+          </Table.Root>
         </>
       )}
-    </div>
+    </Box>
   );
 }

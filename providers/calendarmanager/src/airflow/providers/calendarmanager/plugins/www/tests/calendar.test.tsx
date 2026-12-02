@@ -16,10 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { Calendar } from "../src/Calendar";
+import { render } from "./render";
 
 const base = { month: { year: 2026, month: 12 }, onMonth: () => {} };
 
@@ -51,8 +52,8 @@ describe("Calendar", () => {
       "aria-selected",
       "true",
     );
-    expect(screen.getByRole("gridcell", { name: "2026-12-07, runs" })).toHaveClass("asc-run");
-    expect(screen.getByRole("gridcell", { name: "2026-12-25, holiday" })).toHaveClass("asc-holiday");
+    expect(screen.getByRole("gridcell", { name: "2026-12-07, runs" })).toHaveAttribute("data-run");
+    expect(screen.getByRole("gridcell", { name: "2026-12-25, holiday" })).toHaveAttribute("data-holiday");
   });
 
   it("names the holidays on a day for the tooltip and screen readers", () => {

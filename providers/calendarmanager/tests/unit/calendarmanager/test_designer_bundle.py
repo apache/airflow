@@ -64,7 +64,8 @@ def test_the_bundle_is_a_umd_file_that_exposes_airflowplugin_and_uses_airflows_r
     assert "ReactJSXRuntime" in bundle
     assert "react.production" not in bundle
     assert "scheduler" not in bundle.lower()[:2000]
-    assert len(bundle) < 200_000  # a small page; a bundled React would be ten times this
+    # Chakra UI is bundled (as in Airflow's React plugin template); React itself must not be
+    assert len(bundle) < 600_000
 
 
 @built

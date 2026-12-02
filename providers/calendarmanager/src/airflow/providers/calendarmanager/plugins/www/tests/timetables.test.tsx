@@ -16,12 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
 import type { Saved } from "../src/model";
 import { fakeServer, viewer, weekdays } from "./helpers";
+import { render } from "./render";
 
 afterEach(() => vi.unstubAllGlobals());
 

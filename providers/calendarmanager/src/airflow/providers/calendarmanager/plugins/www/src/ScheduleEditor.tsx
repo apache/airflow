@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box, Heading, Text } from "@chakra-ui/react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Calendar } from "./Calendar";
@@ -48,6 +49,24 @@ import {
   type Saved,
   type Zone,
 } from "./model";
+import {
+  Actions,
+  Check,
+  CodeBlock,
+  DangerButton,
+  ErrorText,
+  Field,
+  Fieldset,
+  Hint,
+  InlineField,
+  Legend,
+  LinkButton,
+  OkText,
+  OutlineButton,
+  PrimaryButton,
+  Row,
+  TextInput,
+} from "./ui";
 
 type Props = {
   initial: Saved | null; // null: a new schedule
@@ -203,19 +222,19 @@ export function ScheduleEditor({
   const runs = new Set(preview?.run_days ?? []);
 
   return (
-    <form className="asc-editor" onSubmit={(e) => e.preventDefault()} aria-label="Schedule editor">
-      <div className="asc-row">
-        <label>
+    <Box as="form" onSubmit={(e) => e.preventDefault()} aria-label="Schedule editor">
+      <Row>
+        <Field>
           Timetable name
-          <input
+          <TextInput
             value={draft.name}
             disabled={existing || readOnly}
             placeholder="e.g. month_end_close"
             onChange={(e) => change({ name: e.target.value.trim() })}
             aria-invalid={!existing && draft.name !== "" && !!issue?.startsWith("Name")}
           />
-        </label>
-      </div>
+        </Field>
+      </Row>
       <ZoneSelect
         zones={zones}
         value={draft.timezone}
@@ -223,19 +242,19 @@ export function ScheduleEditor({
         disabled={readOnly}
         onChange={(timezone, observe_dst) => change({ timezone, observe_dst })}
       />
-      <label>
+      <Field>
         Description (optional)
-        <input
+        <TextInput
           value={draft.description}
           disabled={readOnly}
           onChange={(e) => change({ description: e.target.value })}
         />
-      </label>
+      </Field>
 
-      <fieldset disabled={readOnly}>
-        <legend>Time of day</legend>
-        <label className="asc-inline">
-          <input
+      <Fieldset disabled={readOnly}>
+        <Legend>Time of day</Legend>
+        <InlineField>
+          <Check
             type="checkbox"
             checked={draft.business_hours !== null}
             onChange={(e) =>
@@ -246,7 +265,7 @@ export function ScheduleEditor({
             }
           />
           Run repeatedly during business hours
-        </label>
+        </InlineField>
         {draft.business_hours ? (
           <BusinessHoursFields
             value={draft.business_hours}
@@ -255,54 +274,48 @@ export function ScheduleEditor({
         ) : (
           <>
             {draft.times.map((t, i) => (
-              <span key={i} className="asc-time">
-                <input
+              <Box as="span" display="inline-flex" gap={1} mr={2.5} key={i}>
+                <TextInput
                   type="time"
                   aria-label={`Time ${i + 1}`}
                   value={t}
                   onChange={(e) => setTime(i, e.target.value)}
                 />
                 {draft.times.length > 1 && (
-                  <button
+                  <OutlineButton
                     type="button"
                     aria-label={`Remove time ${i + 1}`}
                     onClick={() => change({ times: draft.times.filter((_, j) => j !== i) })}
                   >
                     ×
-                  </button>
+                  </OutlineButton>
                 )}
-              </span>
+              </Box>
             ))}
-            <button
-              type="button"
-              className="asc-link"
-              onClick={() => change({ times: [...draft.times, "12:00"] })}
-            >
+            <LinkButton type="button" onClick={() => change({ times: [...draft.times, "12:00"] })}>
               + add a time
-            </button>
+            </LinkButton>
           </>
         )}
-      </fieldset>
+      </Fieldset>
 
-      <fieldset disabled={readOnly}>
-        <legend>Which days</legend>
-        <div className="asc-radios">
+      <Fieldset disabled={readOnly}>
+        <Legend>Which days</Legend>
+        <Box display="flex" flexWrap="wrap" mb={2}>
           {(Object.keys(RULE_LABELS) as Rule["type"][]).map((type) => (
-            <label key={type} className="asc-inline">
-              <input
+            <InlineField key={type}>
+              <Check
                 type="radio"
                 name="rule"
                 checked={rule.type === type}
                 onChange={() => changeRule(ruleOfType(type, rule))}
               />
               {RULE_LABELS[type]}
-            </label>
+            </InlineField>
           ))}
-        </div>
+        </Box>
 
-        {rule.type === "dates" && (
-          <p className="asc-hint">Click days on the calendar below. {rule.dates.length} picked.</p>
-        )}
+        {rule.type === "dates" && <Hint>Click days on the calendar below. {rule.dates.length} picked.</Hint>}
         {rule.type === "weekly" && (
           <>
             <NumberChips
@@ -313,9 +326,9 @@ export function ScheduleEditor({
               format={(n) => WEEKDAY_NAMES[n].slice(0, 3)}
               onChange={(days) => changeRule({ ...rule, days })}
             />
-            <label className="asc-inline">
+            <InlineField>
               every
-              <input
+              <TextInput
                 type="number"
                 min={1}
                 max={52}
@@ -329,7 +342,7 @@ export function ScheduleEditor({
                 }
               />
               week(s)
-            </label>
+            </InlineField>
           </>
         )}
         {rule.type === "monthly" && (
@@ -341,14 +354,14 @@ export function ScheduleEditor({
               selected={rule.days}
               onChange={(days) => changeRule({ ...rule, days })}
             />
-            <label className="asc-inline">
-              <input
+            <InlineField>
+              <Check
                 type="checkbox"
                 checked={rule.from_end}
                 onChange={(e) => changeRule({ ...rule, from_end: e.target.checked })}
               />
               count from the end of the month (1 = last day)
-            </label>
+            </InlineField>
           </>
         )}
         {rule.type === "business" && (
@@ -360,14 +373,14 @@ export function ScheduleEditor({
               selected={rule.index}
               onChange={(index) => changeRule({ ...rule, index })}
             />
-            <label className="asc-inline">
-              <input
+            <InlineField>
+              <Check
                 type="checkbox"
                 checked={rule.from_end}
                 onChange={(e) => changeRule({ ...rule, from_end: e.target.checked })}
               />
               count from the end of the month (1 = last business day)
-            </label>
+            </InlineField>
           </>
         )}
         {(rule.type === "monthly" || rule.type === "business") && (
@@ -383,10 +396,10 @@ export function ScheduleEditor({
             />
           </details>
         )}
-      </fieldset>
+      </Fieldset>
 
-      <label className="asc-inline">
-        <input
+      <InlineField>
+        <Check
           type="checkbox"
           checked={draft.skip_holidays}
           disabled={readOnly}
@@ -396,7 +409,7 @@ export function ScheduleEditor({
         {holidayCount === 0
           ? " (none are set: every Mon-Fri is a business day)"
           : ` (${holidayCount} on the Holidays tab)`}
-      </label>
+      </InlineField>
 
       <Calendar
         month={month}
@@ -417,59 +430,50 @@ export function ScheduleEditor({
         }
       />
 
-      <section className="asc-preview" aria-label="Next runs">
-        <h4>Next runs</h4>
+      <Box as="section" aria-label="Next runs">
+        <Heading as="h4" size="sm" mt={3.5} mb={1}>
+          Next runs
+        </Heading>
         {preview ? (
           <>
-            <p>{preview.description_text}</p>
-            <ol>
+            <Text>{preview.description_text}</Text>
+            <Box as="ol" ps={5} listStyleType="decimal">
               {preview.next_runs.map((r) => (
                 <li key={r}>{r.replace("T", " ")}</li>
               ))}
-            </ol>
-            {preview.next_runs.length === 0 && <p className="asc-hint">No further runs.</p>}
+            </Box>
+            {preview.next_runs.length === 0 && <Hint>No further runs.</Hint>}
           </>
         ) : (
-          <p className="asc-hint">{issue ? issue : "Calculating..."}</p>
+          <Hint>{issue ? issue : "Calculating..."}</Hint>
         )}
-      </section>
+      </Box>
 
-      <section aria-label="Code">
-        <h4>Use it in a Dag</h4>
-        <pre className="asc-code">{snippet(draft.name)}</pre>
-        <button type="button" className="asc-link" onClick={copy}>
+      <Box as="section" aria-label="Code">
+        <Heading as="h4" size="sm" mt={3.5} mb={1}>
+          Use it in a Dag
+        </Heading>
+        <CodeBlock>{snippet(draft.name)}</CodeBlock>
+        <LinkButton type="button" onClick={copy}>
           {copied ? "Copied" : "Copy"}
-        </button>
-      </section>
+        </LinkButton>
+      </Box>
 
-      {error && (
-        <p role="alert" className="asc-error">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="asc-ok">
-          {notice}
-        </p>
-      )}
+      {error && <ErrorText role="alert">{error}</ErrorText>}
+      {notice && <OkText role="status">{notice}</OkText>}
 
-      <div className="asc-actions">
-        <button
-          type="button"
-          className="asc-primary"
-          disabled={readOnly || saving || issue !== null}
-          onClick={save}
-        >
+      <Actions>
+        <PrimaryButton type="button" disabled={readOnly || saving || issue !== null} onClick={save}>
           {saving ? "Saving..." : existing ? "Save changes" : "Create schedule"}
-        </button>
+        </PrimaryButton>
         {existing && (
-          <button type="button" className="asc-danger" disabled={readOnly} onClick={remove}>
+          <DangerButton type="button" disabled={readOnly} onClick={remove}>
             Delete
-          </button>
+          </DangerButton>
         )}
-        {issue && !readOnly && <span className="asc-hint">{issue}</span>}
-      </div>
-    </form>
+        {issue && !readOnly && <Hint as="span">{issue}</Hint>}
+      </Actions>
+    </Box>
   );
 }
 
@@ -483,29 +487,29 @@ function BusinessHoursFields({
   const times = businessHourTimes(value);
   const valid = value.start < value.end && value.every_minutes >= 5;
   return (
-    <div className="asc-business-hours">
-      <div className="asc-row">
-        <label>
+    <Box>
+      <Row>
+        <Field>
           From
-          <input
+          <TextInput
             type="time"
             aria-label="Business hours from"
             value={value.start}
             onChange={(e) => onChange({ ...value, start: e.target.value })}
           />
-        </label>
-        <label>
+        </Field>
+        <Field>
           To
-          <input
+          <TextInput
             type="time"
             aria-label="Business hours to"
             value={value.end}
             onChange={(e) => onChange({ ...value, end: e.target.value })}
           />
-        </label>
-        <label>
+        </Field>
+        <Field>
           Every (minutes)
-          <input
+          <TextInput
             type="number"
             min={5}
             max={720}
@@ -514,16 +518,16 @@ function BusinessHoursFields({
             value={value.every_minutes}
             onChange={(e) => onChange({ ...value, every_minutes: Number.parseInt(e.target.value, 10) || 0 })}
           />
-        </label>
-      </div>
+        </Field>
+      </Row>
       {valid && (
-        <p className="asc-hint">
+        <Hint>
           {times.length} run{times.length === 1 ? "" : "s"} a day:{" "}
           {times.length > 8
             ? `${times.slice(0, 4).join(", ")}, ... ${times[times.length - 1]}`
             : times.join(", ")}
-        </p>
+        </Hint>
       )}
-    </div>
+    </Box>
   );
 }

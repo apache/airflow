@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Badge, Box, Table } from "@chakra-ui/react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Calendar } from "./Calendar";
@@ -30,6 +31,7 @@ import {
   type HolidayDay,
   type Info,
 } from "./model";
+import { Actions, ErrorText, Hint, InlineField, OkText, OutlineButton, PrimaryButton, Select } from "./ui";
 
 type Props = { info: Info; saved: DescribedHoliday[]; onSaved: (holidays: DescribedHoliday[]) => void };
 
@@ -132,70 +134,70 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
   for (const d of days) names.set(d.date, [...(names.get(d.date) ?? []), d.name]);
 
   return (
-    <div className="asc-holidays">
-      <p className="asc-hint">
+    <Box>
+      <Hint>
         Holidays are blank until you add them; with none, every Monday-Friday is a business day. Schedules
         that skip holidays skip these days. Each holiday is a rule, so it never runs out.
-      </p>
+      </Hint>
 
-      <table className="asc-table" aria-label="Holidays">
-        <thead>
-          <tr>
-            <th>Holiday</th>
-            <th>Type</th>
-            <th>How its day is found</th>
-            <th>Next</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
+      <Table.Root size="sm" my={2} aria-label="Holidays">
+        <Table.Header>
+          <Table.Row>
+            <Table.ColumnHeader>Holiday</Table.ColumnHeader>
+            <Table.ColumnHeader>Type</Table.ColumnHeader>
+            <Table.ColumnHeader>How its day is found</Table.ColumnHeader>
+            <Table.ColumnHeader>Next</Table.ColumnHeader>
+            <Table.ColumnHeader />
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
           {list.length === 0 && (
-            <tr>
-              <td colSpan={5} className="asc-hint">
+            <Table.Row>
+              <Table.Cell color="fg.muted" colSpan={5}>
                 No holidays.
-              </td>
-            </tr>
+              </Table.Cell>
+            </Table.Row>
           )}
           {list.map((h, i) => {
             const d = described.get(holidayKey(h));
             return (
-              <tr key={`${i}-${holidayKey(h)}`}>
-                <td>{h.name}</td>
-                <td>
-                  <span className="asc-badge">
+              <Table.Row key={`${i}-${holidayKey(h)}`}>
+                <Table.Cell>{h.name}</Table.Cell>
+                <Table.Cell>
+                  <Badge size="sm" variant="outline">
                     {d?.kind ??
                       (h.rule.type === "fixed"
                         ? "Fixed date"
                         : h.rule.type === "date"
                           ? "One-time"
                           : "Calculated")}
-                  </span>
-                </td>
-                <td>{d?.how ?? <span className="asc-hint">...</span>}</td>
-                <td>{nextDate(h) ?? "-"}</td>
-                <td className="asc-row-actions">
-                  <button
+                  </Badge>
+                </Table.Cell>
+                <Table.Cell>{d?.how ?? <Hint as="span">...</Hint>}</Table.Cell>
+                <Table.Cell>{nextDate(h) ?? "-"}</Table.Cell>
+                <Table.Cell whiteSpace="nowrap">
+                  <OutlineButton
                     type="button"
                     disabled={readOnly}
                     aria-label={`Edit ${h.name}`}
                     onClick={() => setEditing(i)}
                   >
                     Edit
-                  </button>
-                  <button
+                  </OutlineButton>
+                  <OutlineButton
                     type="button"
                     disabled={readOnly}
                     aria-label={`Remove ${h.name}`}
                     onClick={() => edit(list.filter((_, j) => j !== i))}
                   >
                     Remove
-                  </button>
-                </td>
-              </tr>
+                  </OutlineButton>
+                </Table.Cell>
+              </Table.Row>
             );
           })}
-        </tbody>
-      </table>
+        </Table.Body>
+      </Table.Root>
 
       {editing !== null ? (
         <HolidayForm
@@ -208,14 +210,14 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
           }}
         />
       ) : (
-        <div className="asc-actions">
-          <button type="button" disabled={readOnly} onClick={() => setEditing("new")}>
+        <Actions>
+          <OutlineButton type="button" disabled={readOnly} onClick={() => setEditing("new")}>
             + Add a holiday
-          </button>
+          </OutlineButton>
           {catalog.length > 0 && (
-            <label className="asc-inline">
+            <InlineField>
               or add a common one:
-              <select
+              <Select
                 aria-label="Add a common holiday"
                 disabled={readOnly}
                 value=""
@@ -236,10 +238,10 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
                     )}
                   </optgroup>
                 ))}
-              </select>
-            </label>
+              </Select>
+            </InlineField>
           )}
-        </div>
+        </Actions>
       )}
 
       <Calendar
@@ -249,32 +251,23 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
         holidayNames={names}
       />
 
-      {error && (
-        <p role="alert" className="asc-error">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="asc-ok">
-          {notice}
-        </p>
-      )}
-      <div className="asc-actions">
-        <button
+      {error && <ErrorText role="alert">{error}</ErrorText>}
+      {notice && <OkText role="status">{notice}</OkText>}
+      <Actions>
+        <PrimaryButton
           type="button"
-          className="asc-primary"
           disabled={readOnly || saving || !dirty || editing !== null}
           onClick={save}
         >
           {saving ? "Saving..." : "Save holidays"}
-        </button>
-        <button type="button" disabled={readOnly || list.length === 0} onClick={() => edit([])}>
+        </PrimaryButton>
+        <OutlineButton type="button" disabled={readOnly || list.length === 0} onClick={() => edit([])}>
           Clear all
-        </button>
-        <button type="button" disabled={!dirty} onClick={() => edit(saved.map(strip))}>
+        </OutlineButton>
+        <OutlineButton type="button" disabled={!dirty} onClick={() => edit(saved.map(strip))}>
           Undo changes
-        </button>
-      </div>
-    </div>
+        </OutlineButton>
+      </Actions>
+    </Box>
   );
 }

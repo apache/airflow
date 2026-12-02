@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box, Button, Grid, Text } from "@chakra-ui/react";
+
 import {
   MONTH_NAMES,
   WEEKDAY_SHORT,
@@ -27,6 +29,12 @@ import {
   today,
   type Month,
 } from "./dates";
+import { LinkButton } from "./ui";
+
+/** A legend swatch. */
+const Key = ({ bg, round }: { bg: string; round?: boolean }) => (
+  <Box as="i" display="inline-block" w="10px" h="10px" borderRadius={round ? "full" : "2px"} bg={bg} mr={1} />
+);
 
 export type CalendarProps = {
   month: Month;
@@ -58,35 +66,43 @@ export function Calendar({
   const now = today();
   const weeks = monthGrid(month);
   return (
-    <div className="asc-calendar" role="group" aria-label={`${MONTH_NAMES[month.month - 1]} ${month.year}`}>
-      <div className="asc-cal-head">
-        <button type="button" aria-label="Previous month" onClick={() => onMonth(addMonths(month, -1))}>
+    <Box maxW="360px" my={3.5} role="group" aria-label={`${MONTH_NAMES[month.month - 1]} ${month.year}`}>
+      <Box display="flex" alignItems="center" gap={2} mb={1.5}>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label="Previous month"
+          onClick={() => onMonth(addMonths(month, -1))}
+        >
           ‹
-        </button>
-        <strong>
+        </Button>
+        <Text flex={1} textAlign="center" fontWeight="medium">
           {MONTH_NAMES[month.month - 1]} {month.year}
-        </strong>
-        <button type="button" aria-label="Next month" onClick={() => onMonth(addMonths(month, 1))}>
+        </Text>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label="Next month"
+          onClick={() => onMonth(addMonths(month, 1))}
+        >
           ›
-        </button>
-        <button type="button" className="asc-link" onClick={() => onMonth(monthOf(now))}>
+        </Button>
+        <LinkButton type="button" onClick={() => onMonth(monthOf(now))}>
           Today
-        </button>
-      </div>
-      <div className={onToggle ? "asc-cal-grid" : "asc-cal-grid asc-readonly"} role="grid">
+        </LinkButton>
+      </Box>
+      <Grid templateColumns="repeat(7, 1fr)" gap="3px" role="grid">
         {WEEKDAY_SHORT.map((w) => (
-          <div key={w} className="asc-cal-dow" role="columnheader">
+          <Box key={w} textAlign="center" fontSize="xs" color="fg.muted" py={0.5} role="columnheader">
             {w}
-          </div>
+          </Box>
         ))}
         {weeks.flat().map(({ day, inMonth }) => {
-          const classes = ["asc-day"];
-          if (!inMonth) classes.push("asc-out");
-          if (picked?.has(day)) classes.push("asc-picked");
-          if (runs?.has(day)) classes.push("asc-run");
-          if (holidays?.has(day)) classes.push("asc-holiday");
-          if (day === now) classes.push("asc-today");
-          if (!isWeekday(day)) classes.push("asc-weekend");
+          const isPicked = picked?.has(day) ?? false;
+          const isRun = runs?.has(day) ?? false;
+          const isHoliday = holidays?.has(day) ?? false;
           const named = holidayNames?.get(day);
           const label = [
             day,
@@ -97,54 +113,78 @@ export function Calendar({
             .filter(Boolean)
             .join(", ");
           return (
-            <button
+            <Button
               key={day}
               type="button"
               role="gridcell"
-              className={classes.join(" ")}
+              size="sm"
+              h="38px"
+              minW={0}
+              px={0}
+              position="relative"
+              fontWeight="normal"
+              variant={isPicked ? "solid" : "outline"}
+              colorPalette={isPicked ? "brand" : "gray"}
+              bg={isPicked ? undefined : isRun ? "bg.success" : isWeekday(day) ? undefined : "bg.muted"}
+              borderColor={isPicked ? undefined : isRun ? "border.success" : "border"}
+              opacity={inMonth ? 1 : 0.35}
+              outline={day === now ? "2px solid" : undefined}
+              outlineColor={day === now ? "brand.focusRing" : undefined}
+              outlineOffset="-2px"
+              cursor={onToggle ? "pointer" : "default"}
+              data-run={isRun || undefined}
+              data-holiday={isHoliday || undefined}
               aria-label={label}
-              aria-selected={picked ? picked.has(day) : undefined}
+              aria-selected={picked ? isPicked : undefined}
               title={named?.join(", ")}
               aria-disabled={!onToggle}
               onClick={() => onToggle?.(day)}
               tabIndex={onToggle ? 0 : -1}
             >
               {Number(day.slice(8, 10))}
-            </button>
+              {isHoliday && (
+                <Box
+                  as="span"
+                  position="absolute"
+                  top="3px"
+                  right="3px"
+                  w="7px"
+                  h="7px"
+                  borderRadius="full"
+                  bg="danger.solid"
+                />
+              )}
+            </Button>
           );
         })}
-      </div>
+      </Grid>
       {onBulk && (
-        <div className="asc-cal-bulk">
-          <button
-            type="button"
-            className="asc-link"
-            onClick={() => onBulk(monthDays(month).filter(isWeekday), true)}
-          >
+        <Box display="flex" gap={2} mt={1}>
+          <LinkButton type="button" onClick={() => onBulk(monthDays(month).filter(isWeekday), true)}>
             Add Mon-Fri of this month
-          </button>
-          <button type="button" className="asc-link" onClick={() => onBulk(monthDays(month), false)}>
+          </LinkButton>
+          <LinkButton type="button" onClick={() => onBulk(monthDays(month), false)}>
             Clear this month
-          </button>
-        </div>
+          </LinkButton>
+        </Box>
       )}
-      <div className="asc-legend" aria-hidden="true">
+      <Box display="flex" gap={3.5} fontSize="xs" color="fg.muted" mt={1} aria-hidden="true">
         {picked && (
           <span>
-            <i className="asc-key asc-picked" /> picked
+            <Key bg="brand.solid" /> picked
           </span>
         )}
         {runs && (
           <span>
-            <i className="asc-key asc-run" /> runs
+            <Key bg="success.solid" /> runs
           </span>
         )}
         {holidays && (
           <span>
-            <i className="asc-key asc-holiday" /> holiday
+            <Key bg="danger.solid" round /> holiday
           </span>
         )}
-      </div>
-    </div>
+      </Box>
+    </Box>
   );
 }

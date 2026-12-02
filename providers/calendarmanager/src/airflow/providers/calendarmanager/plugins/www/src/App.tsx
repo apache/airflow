@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box, Grid, Heading, Tabs, chakra } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
 
 import { HolidayEditor } from "./HolidayEditor";
@@ -23,10 +24,35 @@ import { ScheduleEditor } from "./ScheduleEditor";
 import { TimetablesTab } from "./TimetablesTab";
 import { api } from "./api";
 import { defaultZone, type DescribedHoliday, type Info, type Saved, type Zone } from "./model";
-import "./styles.css";
+import { ErrorText, Hint, Note, OutlineButton, Page, PrimaryButton } from "./ui";
 
 type Tab = "schedules" | "holidays" | "timetables";
 const NEW = "__new__";
+
+/** A saved schedule in the list: a card that is also a button. */
+const ScheduleCard = chakra("button", {
+  base: {
+    width: "100%",
+    textAlign: "left",
+    display: "flex",
+    flexDirection: "column",
+    gap: 0.5,
+    px: 3,
+    py: 2,
+    cursor: "pointer",
+    bg: "bg.subtle",
+    borderWidth: "1px",
+    borderColor: "border",
+    borderRadius: "l3",
+    _hover: { bg: "bg.muted" },
+    _focusVisible: { outline: "2px solid", outlineColor: "brand.focusRing" },
+    "&[aria-current=true]": {
+      borderColor: "brand.solid",
+      bg: "brand.subtle",
+      boxShadow: "inset 3px 0 0 var(--chakra-colors-brand-solid)",
+    },
+  },
+});
 
 export function App() {
   const [info, setInfo] = useState<Info | null>(null);
@@ -57,88 +83,95 @@ export function App() {
 
   if (loadError) {
     return (
-      <div className="asc-app">
-        <p role="alert" className="asc-error">
-          Could not load the schedules: {loadError}
-        </p>
-        <button type="button" onClick={() => setAttempt((n) => n + 1)}>
+      <Page>
+        <ErrorText role="alert">Could not load the schedules: {loadError}</ErrorText>
+        <OutlineButton type="button" onClick={() => setAttempt((n) => n + 1)}>
           Try again
-        </button>
-      </div>
+        </OutlineButton>
+      </Page>
     );
   }
   if (!info)
     return (
-      <div className="asc-app">
-        <p>Loading...</p>
-      </div>
+      <Page>
+        <Hint>Loading...</Hint>
+      </Page>
     );
 
   const current = selected && selected !== NEW ? (schedules.find((s) => s.name === selected) ?? null) : null;
 
   return (
-    <div className="asc-app">
-      <h2>Timetable designer</h2>
-      <p className="asc-hint">
+    <Page>
+      <Heading as="h2" size="xl" mb={1}>
+        Timetable designer
+      </Heading>
+      <Hint>
         Name a schedule, pick its days and times, and use the name in a Dag. Signed in as {info.user}
         {info.can_edit ? "." : ", read-only: editing needs permission to edit Airflow Variables."}
-      </p>
+      </Hint>
       {!info.shared_storage && (
-        <p role="note" className="asc-warn">
+        <Note role="note">
           Schedules are saved in {info.stored_in}. The scheduler and Dag processor must read the same
           directory: set [calendarmanager] data_dir to a volume that all Airflow components mount, or store
           them in the Airflow database (leave [calendarmanager] store unset).
-        </p>
+        </Note>
       )}
-      <div className="asc-tabs" role="tablist">
-        {(["schedules", "holidays", "timetables"] as Tab[]).map((t) => (
-          <button
-            key={t}
-            role="tab"
-            type="button"
-            aria-selected={tab === t}
-            className={tab === t ? "asc-on" : ""}
-            onClick={() => setTab(t)}
-          >
-            {t === "schedules"
-              ? `Schedules (${schedules.length})`
-              : t === "holidays"
-                ? `Holidays (${holidays.length})`
-                : "All timetables"}
-          </button>
-        ))}
-      </div>
+      <Tabs.Root
+        value={tab}
+        onValueChange={(e) => setTab(e.value as Tab)}
+        variant="line"
+        colorPalette="brand"
+        my={3}
+      >
+        <Tabs.List>
+          {(["schedules", "holidays", "timetables"] as Tab[]).map((t) => (
+            <Tabs.Trigger key={t} value={t}>
+              {t === "schedules"
+                ? `Schedules (${schedules.length})`
+                : t === "holidays"
+                  ? `Holidays (${holidays.length})`
+                  : "All timetables"}
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
+      </Tabs.Root>
 
       {tab === "schedules" ? (
-        <div className="asc-split">
-          <nav className="asc-list" aria-label="Saved schedules">
-            <button
-              type="button"
-              className="asc-primary"
-              disabled={!info.can_edit}
-              onClick={() => setSelected(NEW)}
-            >
+        <Grid templateColumns={{ base: "1fr", md: "260px 1fr" }} gap={5} alignItems="start">
+          <Box as="nav" aria-label="Saved schedules">
+            <PrimaryButton type="button" disabled={!info.can_edit} onClick={() => setSelected(NEW)}>
               + New schedule
-            </button>
-            {schedules.length === 0 && <p className="asc-hint">No schedules yet.</p>}
-            <ul>
+            </PrimaryButton>
+            {schedules.length === 0 && <Hint>No schedules yet.</Hint>}
+            <Box
+              as="ul"
+              listStyleType="none"
+              m={0}
+              mt={2}
+              p={0}
+              display="flex"
+              flexDirection="column"
+              gap={1.5}
+            >
               {schedules.map((s) => (
                 <li key={s.name}>
-                  <button
+                  <ScheduleCard
                     type="button"
-                    className={selected === s.name ? "asc-item asc-on" : "asc-item"}
+                    aria-current={selected === s.name}
                     onClick={() => setSelected(s.name)}
                   >
                     <strong>{s.name}</strong>
-                    <small>{s.description_text}</small>
-                  </button>
+                    <Box as="small" color="fg.muted">
+                      {s.description_text}
+                    </Box>
+                  </ScheduleCard>
                 </li>
               ))}
-            </ul>
-          </nav>
-          <div className="asc-main">
+            </Box>
+          </Box>
+          <Box>
             {selected === null ? (
-              <p className="asc-hint">Choose a schedule, or create a new one.</p>
+              <Hint>Choose a schedule, or create a new one.</Hint>
             ) : (
               <ScheduleEditor
                 key={selected}
@@ -161,8 +194,8 @@ export function App() {
                 }}
               />
             )}
-          </div>
-        </div>
+          </Box>
+        </Grid>
       ) : tab === "holidays" ? (
         <HolidayEditor info={info} saved={holidays} onSaved={setHolidays} />
       ) : (
@@ -178,6 +211,6 @@ export function App() {
           }}
         />
       )}
-    </div>
+    </Page>
   );
 }

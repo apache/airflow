@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box, Button } from "@chakra-ui/react";
+
 type Props = {
   label: string;
   from: number;
@@ -31,19 +33,22 @@ export function NumberChips({ label, from, to, selected, onChange, format = Stri
   const toggle = (n: number) =>
     onChange(selected.includes(n) ? selected.filter((x) => x !== n) : [...selected, n].sort((a, b) => a - b));
   return (
-    <div className="asc-chips" role="group" aria-label={label}>
+    <Box display="flex" flexWrap="wrap" gap={1} my={1.5} role="group" aria-label={label}>
       {Array.from({ length: to - from + 1 }, (_, i) => from + i).map((n) => (
-        <button
+        <Button
           key={n}
           type="button"
-          className={selected.includes(n) ? "asc-chip asc-on" : "asc-chip"}
+          size="xs"
+          minW={9}
+          colorPalette="brand"
+          variant={selected.includes(n) ? "solid" : "outline"}
           aria-pressed={selected.includes(n)}
           disabled={disabled}
           onClick={() => toggle(n)}
         >
           {format(n)}
-        </button>
+        </Button>
       ))}
-    </div>
+    </Box>
   );
 }
