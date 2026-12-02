@@ -1221,7 +1221,7 @@ Usage:
 {{- end -}}
 
 {{/*
- Compute a ConfigMap or Secret checksum from its data only, for the checksum/* pod annotations.
+ Compute a ConfigMap or Secret checksum from its data and stringData, for the checksum/* pod annotations.
  The full manifest carries labels, which may change on every chart deployment and
  would restart every Airflow component on upgrade even when no configuration changes.
  */}}

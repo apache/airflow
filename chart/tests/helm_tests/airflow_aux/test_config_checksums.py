@@ -23,6 +23,9 @@ from chart_utils.helm_template_generator import render_chart
 STABLE_VALUES = {
     "jwtSecret": "a-fixed-jwt-secret",
     "metadataConnection": {"pass": "a-fixed-password"},
+    "flower": {"enabled": True, "username": "flower", "password": "a-fixed-password"},
+    "pgbouncer": {"enabled": True},
+    "otelCollector": {"metricsEnabled": True},
 }
 
 CHECKSUM_BEARING_TEMPLATES = [
@@ -32,6 +35,9 @@ CHECKSUM_BEARING_TEMPLATES = [
     "templates/triggerer/triggerer-deployment.yaml",
     "templates/dag-processor/dag-processor-deployment.yaml",
     "templates/statsd/statsd-deployment.yaml",
+    "templates/flower/flower-deployment.yaml",
+    "templates/pgbouncer/pgbouncer-deployment.yaml",
+    "templates/otel-collector/otel-collector-deployment.yaml",
 ]
 
 
@@ -52,7 +58,7 @@ class TestConfigChecksums:
 
     def test_checksums_ignore_object_labels(self):
         before = _checksums(STABLE_VALUES, CHECKSUM_BEARING_TEMPLATES)
-        assert before, "expected at least one checksum/* annotation"
+        assert {key.split(":")[0] for key in before} == set(CHECKSUM_BEARING_TEMPLATES)
 
         after = _checksums(
             {**STABLE_VALUES, "labels": {"probe": "xyz"}},
