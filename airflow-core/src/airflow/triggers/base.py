@@ -338,6 +338,23 @@ class BaseEventTrigger(BaseTrigger):
         normalized = encode_trigger({"classpath": classpath, "kwargs": kwargs})["kwargs"]
         return hash((classpath, json.dumps(BaseSerialization.serialize(normalized)).encode("utf-8")))
 
+    @staticmethod
+    def state_fingerprint(classpath: str, kwargs: dict[str, Any]) -> str:
+        """Return a deterministic fingerprint for watcher state identity."""
+        import hashlib
+
+        from airflow.serialization.encoders import encode_trigger
+        from airflow.serialization.serialized_objects import BaseSerialization
+
+        normalized = encode_trigger({"classpath": classpath, "kwargs": kwargs})["kwargs"]
+        payload = json.dumps(
+            [classpath, BaseSerialization.serialize(normalized)],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
     def shared_stream_key(self) -> Hashable | None:
         """
         Identify an underlying I/O stream that can be shared with sibling triggers.
