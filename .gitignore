@@ -140,6 +140,9 @@ ENV/
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/aip-user-stories
+!.claude/skills/airflow-java-sdk
+!.claude/skills/airflow-new-sdk
+!.claude/skills/airflow-performance-harness
 !.claude/skills/airflow-pr-draft-summary
 !.claude/skills/airflow-publish-changes
 !.claude/skills/airflow-translations

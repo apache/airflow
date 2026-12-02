@@ -22,10 +22,10 @@ from unittest import mock
 
 import pendulum
 import pytest
-from httpx import Response
+from httpx2 import Response
 from sqlalchemy import select
 
-from airflow.api_fastapi.core_api.routes.public.dag_sources import REDACTED_SOURCE
+from airflow.api_fastapi.core_api.security import REDACTED_FILE_CONTENT
 from airflow.models import DagModel
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagcode import DagCode
@@ -122,6 +122,7 @@ class TestGetDAGSource:
             "dag_id": TEST_DAG_ID,
             "version_number": 1,
             "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
         }
         assert response.headers["Content-Type"].startswith("application/json")
 
@@ -167,6 +168,7 @@ class TestGetDAGSource:
                 "dag_id": TEST_DAG_ID,
                 "version_number": 2,
                 "dag_display_name": TEST_DAG_DISPLAY_NAME,
+                "language": "python",
             }
 
     def test_should_respond_406_unsupport_mime_type(self, test_client, test_dag):
@@ -221,10 +223,11 @@ class TestGetDAGSource:
 
         assert response.status_code == 200
         assert response.json() == {
-            "content": REDACTED_SOURCE,
+            "content": REDACTED_FILE_CONTENT,
             "dag_id": TEST_DAG_ID,
             "version_number": 1,
             "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
         }
         mock_get_auth_manager.return_value.get_authorized_dag_ids.assert_called_once_with(user=mock.ANY)
 
@@ -248,4 +251,5 @@ class TestGetDAGSource:
             "dag_id": TEST_DAG_ID,
             "version_number": 1,
             "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
         }

@@ -23,7 +23,9 @@ import { foldArgName, resolveArgs, type BoundArgs } from "../../src/coordinator/
 import type { CoordinatorClient, XComEntry } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import type { ArgBindings } from "../../src/generated/supervisor.js";
+import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
+import { Dag } from "../../src/sdk/dag.js";
 
 function literal(name: string, value: unknown, extra: Record<string, unknown> = {}) {
   return { name, kind: "literal" as const, value, ...extra };
@@ -75,6 +77,23 @@ async function bind(
   });
   return { ...bound, warning, pulls };
 }
+
+describe("a native task's bound arguments", () => {
+  it("reach a named handler as the object it destructures", async () => {
+    const dag = new Dag("d");
+    const seen: unknown[] = [];
+    const store = dag.task("store", async ({ rows }: { rows: number }) => {
+      seen.push(rows);
+    });
+    store({ rows: 1 });
+    const handler = new Bundle(dag).getTaskHandler("d", "store")!;
+
+    const { args } = await bind([literal("rows", 7)]);
+    await handler(args as never);
+
+    expect(seen).toEqual([7]);
+  });
+});
 
 describe("foldArgName", () => {
   it.each([
@@ -195,6 +214,22 @@ describe("resolveArgs", () => {
     void (args as Record<symbol, unknown>)[Symbol.toPrimitive];
     void (args as Record<symbol, unknown>)[Symbol.iterator];
 
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("does not log awaiting or stringifying the arguments as an unbound argument", async () => {
+    const { args, warning } = await bind([literal("rows", 7)]);
+
+    expect(await Promise.resolve(args)).toBe(args);
+    expect(JSON.stringify(args)).toBe('{"rows":7}');
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("binds arguments named then and toJSON", async () => {
+    const { args, warning } = await bind([literal("then", 1), literal("to_json", 2)]);
+
+    const { then, toJSON } = args as { then: number; toJSON: number };
+    expect([then, toJSON]).toEqual([1, 2]);
     expect(warning).not.toHaveBeenCalled();
   });
 
@@ -423,7 +458,7 @@ describe("resolveArgs", () => {
     // destructures to `undefined` and corrupts the task's output.
     const unknownKind = [{ name: "totals", kind: "dataset" }] as unknown as ArgBindings;
     await expect(bind(unknownKind)).rejects.toThrowError(
-      /has binding kind "dataset", which this version of apache-airflow-ts-sdk cannot bind/,
+      /has binding kind "dataset", which this version of @apache-airflow\/ts-sdk cannot bind/,
     );
   });
 

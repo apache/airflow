@@ -24,10 +24,11 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.ai.utils.logging import log_run_summary
+from airflow.providers.common.ai.utils.prompt import describe_prompt
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 
@@ -96,7 +97,7 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
         set in the connection's extra field. ``None`` (default) reads the
@@ -107,8 +108,13 @@ class LLMSchemaCompareOperator(LLMOperator):
     :param system_prompt: Instructions included in the LLM system prompt. Defaults to
         ``DEFAULT_SYSTEM_PROMPT`` which contains cross-system type equivalences and
         severity definitions. Passing a value **replaces** the default system prompt
-    :param agent_params: Extra keyword arguments for the pydantic-ai ``Agent``.
-    :param data_sources: List of DataSourceConfig objects, one per system.
+    :param model_settings: Pydantic AI ``ModelSettings`` for the model call, such as
+        ``temperature`` or ``max_tokens``. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
+    :param output_retries: How many times the model is asked again when its output
+        fails validation. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
+    :param data_sources: List of DataSourceConfig objects, one per system. A
+        source whose connection is not a ``DbApiHook`` is read through DataFusion, which
+        ``common.sql`` pins below 52.
     :param db_conn_ids: Connection IDs for databases to compare (used with
         ``table_names``).
     :param table_names: Tables to introspect from each ``db_conn_id``.
@@ -122,7 +128,8 @@ class LLMSchemaCompareOperator(LLMOperator):
     Human-in-the-Loop approval parameters are inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`
     (``require_approval``, ``approval_timeout``, ``on_approval_timeout``,
-    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``).
+    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``,
+    ``fail_on_reject``, ``ignore_downstream_trigger_rules``).
     The task pauses after the comparison and only returns the result once a
     reviewer approves. The review body shows the compatibility verdict, a
     mismatch severity summary, and the full result JSON.
@@ -149,6 +156,10 @@ class LLMSchemaCompareOperator(LLMOperator):
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         **kwargs: Any,
     ) -> None:
+        if "output_type" in kwargs:
+            raise TypeError(
+                "LLMSchemaCompareOperator does not accept 'output_type'; it always returns SchemaCompareResult."
+            )
         kwargs["output_type"] = SchemaCompareResult
         # execute() always returns a dict, so the approval resume path must too
         kwargs["serialize_output"] = True
@@ -204,7 +215,7 @@ class LLMSchemaCompareOperator(LLMOperator):
             self.log.warning("Table %r returned no columns — it may not exist.", table_name)
             return ""
 
-        col_info = ", ".join(f"{c['name']} {c['type']}" for c in columns)
+        col_info = format_columns_for_prompt(columns)
         parts = [f"Columns: {col_info}"]
 
         if self.context_strategy == "full":
@@ -275,11 +286,17 @@ class LLMSchemaCompareOperator(LLMOperator):
         engine = DataFusionEngine()
         return engine
 
-    def _introspect_schema_from_datafusion(self, ds_config: DataSourceConfig):
+    def _introspect_schema_from_datafusion(self, ds_config: DataSourceConfig) -> str:
         self._df_engine.register_datasource(ds_config)
-        schema_text = self._df_engine.get_schema(ds_config.table_name)
+        columns = self._df_engine.get_table_schema(ds_config.table_name)
+        col_info = format_columns_for_prompt(columns)
 
-        return f"Source: {ds_config.conn_id} \nFormat: ({ds_config.format})\nTable: {ds_config.table_name}\nColumns: {schema_text}"
+        return (
+            f"Source: {ds_config.conn_id} \n"
+            f"Format: ({ds_config.format})\n"
+            f"Table: {ds_config.table_name}\n"
+            f"Columns: {col_info}"
+        )
 
     def _build_schema_context(self) -> str:
         """Collect schemas from all configured sources each clearly."""
@@ -334,14 +351,12 @@ class LLMSchemaCompareOperator(LLMOperator):
 
         full_system_prompt = self._build_system_prompt(schema_context)
 
-        agent = self.llm_hook.create_agent(
+        agent = self._create_agent(
             output_type=SchemaCompareResult,
             instructions=full_system_prompt,
-            **self.agent_params,
         )
         self.log.info("Running LLM schema comparison...")
-        result = self.run_agent_sync(agent, self.prompt, usage_limits=usage_limits)
-        log_run_summary(self.log, result)
+        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
 
         output_result = output.model_dump()
@@ -357,23 +372,9 @@ class LLMSchemaCompareOperator(LLMOperator):
             body = (
                 f"Compatible: {output.compatible}"
                 + (f" (mismatches: {summary})" if summary else "")
-                + f"\n\n```\nPrompt: {self.prompt}\n\n{output.model_dump_json(indent=2)}\n```"
+                + f"\n\n```\nPrompt: {describe_prompt(self.prompt)}\n\n{output.model_dump_json(indent=2)}\n```"
             )
             self.defer_for_approval(context, output, body=body)  # type: ignore[misc]
 
+        self._clear_usage_budget(context)
         return output_result
-
-    def execute_complete(
-        self,
-        context: Context,
-        generated_output: str,
-        event: dict[str, Any],
-        decision: dict[str, Any] | None = None,
-    ) -> Any:
-        output = super().execute_complete(context, generated_output, event, decision)
-        if isinstance(output, dict):
-            return output
-        try:
-            return SchemaCompareResult.model_validate_json(output).model_dump()
-        except ValidationError as e:
-            raise ValueError(f"Reviewed output is not a valid SchemaCompareResult: {e}") from e

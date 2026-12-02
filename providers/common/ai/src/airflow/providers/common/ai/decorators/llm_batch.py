@@ -29,13 +29,13 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from airflow.providers.common.ai.operators.llm_batch import LLMBatchOperator
 from airflow.providers.common.compat.sdk import (
+    SET_DURING_EXECUTION,
     DecoratedOperator,
     TaskDecorator,
     context_merge,
     determine_kwargs,
     task_decorator_factory,
 )
-from airflow.sdk.definitions._internal.types import SET_DURING_EXECUTION
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -119,7 +119,7 @@ def llm_batch_task(
 
         @task.llm_batch(
             llm_conn_id="pydanticai_default",
-            model_id="openai:gpt-5",
+            model_id="openai:gpt-6.1-sol",
             result_path="s3://bucket/prefix/{{ run_id }}",
         )
         def build_prompts(rows: list[str]) -> list[str]:
@@ -129,7 +129,7 @@ def llm_batch_task(
 
         @task.llm_batch(
             llm_conn_id="pydanticai_default",
-            model_id="openai:gpt-5",
+            model_id="openai:gpt-6.1-sol",
             result_path="s3://bucket/prefix/{{ run_id }}",
             output_type=Diagnosis,
         )

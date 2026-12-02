@@ -20,6 +20,11 @@
 LangChain models: ``LangChainHook``
 ===================================
 
+.. note::
+
+    Experimental: this can change or be removed in a minor release of this provider.
+    See :ref:`howto/stability`.
+
 .. toctree::
     :titlesonly:
     :hidden:
@@ -61,7 +66,7 @@ Any model identifier accepted by
 works when the provider's chat class accepts ``api_key`` and ``base_url``.
 Common identifiers:
 
-- ``openai:gpt-5``, ``openai:gpt-5-mini`` -- requires ``langchain-openai``
+- ``openai:gpt-6.1-sol``, ``openai:gpt-6.1-terra`` -- requires ``langchain-openai``
 - ``anthropic:claude-sonnet-5`` -- requires ``langchain-anthropic``
 - ``groq:llama-3.3-70b-versatile`` -- requires ``langchain-groq``
 - ``mistralai:mistral-large-latest`` -- requires ``langchain-mistralai``
@@ -128,7 +133,7 @@ The hook reads credentials from the Airflow connection of type ``langchain``:
   ``init_embeddings``).
 - **host** -- Optional base URL (passed as ``base_url``; useful for custom
   OpenAI-compatible endpoints, Ollama, vLLM).
-- **extra** JSON -- ``{"model": "openai:gpt-5", "embed_model": "openai:text-embedding-3-small"}``
+- **extra** JSON -- ``{"model": "openai:gpt-6.1-sol", "embed_model": "openai:text-embedding-3-small"}``
   to set default chat and embedding model identifiers on the connection.
 
 Parameters
@@ -151,13 +156,31 @@ Parameters
        common one-provider case, leave unset and the hook reuses ``llm_conn_id``.
    * - ``llm_model``
      - ``None`` (falls back to ``extra["model"]`` on the connection)
-     - Chat model identifier in ``provider:name`` form, e.g. ``openai:gpt-5``.
+     - Chat model identifier in ``provider:name`` form, e.g. ``openai:gpt-6.1-sol``.
        Only required when calling ``get_chat_model()``.
    * - ``embed_model``
      - ``None`` (falls back to ``extra["embed_model"]`` on the connection)
      - Embedding model identifier in ``provider:name`` form, e.g.
        ``openai:text-embedding-3-small``. Only required when calling
-       ``get_embedding_model()``.
+       ``get_embedding_model()``. When ``embedding_kwargs`` supplies
+       ``provider`` explicitly, use a model name without the provider prefix.
+   * - ``embedding_kwargs``
+     - ``None``
+     - Additional keyword arguments passed to the embedding model constructor,
+       for example ``{"dimensions": 128}``. Values are forwarded without
+       filtering and can override hook-provided settings, including the endpoint
+       and credentials. In particular, ``provider`` takes precedence over the
+       provider inferred from ``embed_model``. When ``provider`` is set,
+       LangChain treats the entire ``embed_model`` value as the model name rather
+       than parsing a ``provider:name`` identifier. The hook logs a warning when
+       both forms are supplied. Connection ``api_key`` and ``base_url`` values
+       take precedence over the same top-level keys, but the underlying integration
+       may accept alternative or nested options that take precedence. Only pass
+       trusted values.
+
+.. seealso::
+   `langchain.embeddings.init_embeddings <https://reference.langchain.com/python/langchain/embeddings/base/init_embeddings>`__
+   for valid ``embedding_kwargs`` keys.
 
 Dependencies
 ------------

@@ -272,6 +272,14 @@ class TestGetPools(TestPoolsEndpoint):
         assert pools["unlimited_pool"]["slots"] == -1
         assert pools["unlimited_pool"]["open_slots"] == -1
 
+    def test_should_not_query_on_event_loop(self, test_client, event_loop_queries):
+        """Regression for #74239: the slot counts of each pool must not be queried during serialization."""
+        self.create_pools()
+        response = test_client.get("/pools")
+        assert response.status_code == 200
+        assert response.json()["pools"][1]["open_slots"] == POOL1_SLOT
+        assert event_loop_queries == []
+
 
 class TestPatchPool(TestPoolsEndpoint):
     @pytest.mark.parametrize(
@@ -478,6 +486,20 @@ class TestPatchPool(TestPoolsEndpoint):
             in response.json()["detail"][0]["msg"]
         )
 
+    def test_patch_pool_rejects_blank_name_instead_of_renaming(self, test_client, session):
+        # The guard tested the body name for truthiness, so a blank one was read as "no name
+        # supplied", skipped the mismatch check and renamed the pool to "" instead.
+        self.create_pools()
+        response = test_client.patch(
+            f"/pools/{POOL1_NAME}",
+            json={"name": "", "slots": POOL1_SLOT, "include_deferred": POOL1_INCLUDE_DEFERRED},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"] == (
+            "Invalid body, pool name from request body doesn't match uri parameter"
+        )
+        assert session.scalar(select(Pool.pool).where(Pool.pool == POOL1_NAME)) == POOL1_NAME
+
 
 class TestPostPool(TestPoolsEndpoint):
     @conf_vars({("core", "multi_team"): "True"})
@@ -586,6 +608,16 @@ class TestPostPool(TestPoolsEndpoint):
             },
         )
         assert response.status_code == 422
+
+    @pytest.mark.parametrize("name", ["", " ", "   ", "\t", "\n"])
+    def test_post_pool_rejects_blank_name(self, test_client, session, name):
+        n_pools = session.scalar(select(func.count()).select_from(Pool))
+        response = test_client.post(
+            "/pools",
+            json={"name": name, "slots": 1, "include_deferred": False},
+        )
+        assert response.status_code == 422
+        assert session.scalar(select(func.count()).select_from(Pool)) == n_pools
 
     @conf_vars({("core", "multi_team"): "False"})
     def test_post_pool_rejects_team_name_when_multi_team_disabled(self, test_client):
@@ -1170,6 +1202,37 @@ class TestBulkPools(TestPoolsEndpoint):
         assert updated_pool.include_deferred is True  # unchanged
 
     @pytest.mark.parametrize(
+        ("entities", "action_on_non_existence"),
+        [
+            pytest.param(["default_pool"], "fail", id="default_pool_only"),
+            pytest.param(["default_pool"], "skip", id="default_pool_only_with_skip"),
+            pytest.param(["default_pool", POOL2_NAME], "fail", id="default_pool_with_other_pool"),
+        ],
+    )
+    def test_bulk_delete_rejects_default_pool(self, test_client, session, entities, action_on_non_existence):
+        self.create_pools()
+
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [
+                    {
+                        "action": "delete",
+                        "entities": entities,
+                        "action_on_non_existence": action_on_non_existence,
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["delete"] == {
+            "success": [],
+            "errors": [{"error": "Default Pool can't be deleted", "status_code": 400}],
+        }
+        assert sorted(session.scalars(select(Pool.pool).where(Pool.pool.in_(entities)))) == sorted(entities)
+
+    @pytest.mark.parametrize(
         ("pool_count"),
         [5, 10, 20],
     )
@@ -1316,6 +1379,30 @@ class TestBulkPools(TestPoolsEndpoint):
 
         expected_error_names = {err["input"]["name"] for err in detail}
         assert sorted(expected_error_names) == ["pool_2", "pool_3"]
+
+    @pytest.mark.parametrize("action", ["create", "update"])
+    @pytest.mark.parametrize("name", ["", " ", "\t"])
+    def test_bulk_rejects_blank_name(self, test_client, session, action, name):
+        # The bulk endpoint validates its entities as PoolBody, so it picks up the same
+        # constraint as POST. One bad entity rejects the whole request before any action runs.
+        self.create_pools()
+        n_pools = session.scalar(select(func.count()).select_from(Pool))
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [
+                    {
+                        "action": action,
+                        "entities": [
+                            {"name": POOL1_NAME, "slots": 1, "include_deferred": False},
+                            {"name": name, "slots": 1, "include_deferred": False},
+                        ],
+                    }
+                ]
+            },
+        )
+        assert response.status_code == 422
+        assert session.scalar(select(func.count()).select_from(Pool)) == n_pools
 
     @conf_vars({("core", "multi_team"): "True"})
     def test_bulk_create_overwrite_preserves_unset_team_name(self, test_client, session):
