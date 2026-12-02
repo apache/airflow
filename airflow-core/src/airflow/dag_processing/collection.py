@@ -807,9 +807,8 @@ def update_dag_parsing_results_in_db(
         dags = accepted
 
     dag_source_codes = dag_source_codes or {}
-    # Retry 'DAG.bulk_write_to_db' & 'SerializedDagModel.bulk_sync_to_db' in case
-    # of any Operational Errors
-    # In case of failures, provide_session handles rollback
+    # Retry 'DAG.bulk_write_to_db' & 'SerializedDagModel.bulk_sync_to_db' on database errors,
+    # rolling the session back before each retry
     try:
         duplicate_warnings = _build_duplicate_dag_id_warnings(dags, bundle_name, session)
     except Exception:
