@@ -2394,6 +2394,48 @@ class TestSQLToolsetAllowedColumns:
         assert entry in exc_info.value.message
         assert "does not name a table or subquery" not in exc_info.value.message
 
+    def test_a_column_that_resolves_to_no_single_table_is_refused_as_ambiguous(self):
+        ts = _make_column_toolset()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, "SELECT id FROM customers JOIN orders ON customers.id = orders.customer_id")
+
+        assert "cannot be resolved to exactly one table: id" in exc_info.value.message
+        assert "output alias" not in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("sql", "denied"),
+        [
+            ("SELECT email FROM customers", True),
+            ("SELECT email FROM public.customers", True),
+            ("SELECT id, name FROM customers", False),
+        ],
+        ids=["bare", "qualified_by_schema", "allowed_columns"],
+    )
+    def test_default_schema_applies_to_a_bare_restricted_table(self, sql, denied):
+        ts = _make_column_toolset(
+            schema="public",
+            allowed_tables=["customers", "orders"],
+            allowed_columns={"customers": ["id", "name", "region"]},
+        )
+
+        if denied:
+            with pytest.raises(ModelRetry, match="customers.email"):
+                _run_query(ts, sql)
+            ts._hook.run.assert_not_called()
+        else:
+            _run_query(ts, sql)
+            _assert_executed(ts._hook, sql)
+
+    def test_default_schema_narrows_get_schema_of_a_bare_restricted_table(self):
+        ts = _make_column_toolset(schema="public", allowed_tables=["customers", "orders"])
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+
+        assert [c["name"] for c in data["columns"]] == ["id", "name", "region"]
+        ts._hook.get_table_columns_with_comments.assert_called_with("customers", schema="public")
+
     def test_empty_column_list_is_count_only(self):
         ts = _make_column_toolset(allowed_columns={"customers": []})
 
@@ -2417,18 +2459,22 @@ class TestSQLToolsetAllowedColumns:
         _assert_executed(ts._hook, "DESCRIBE orders")
 
     @pytest.mark.parametrize(
-        "sql",
+        ("sql", "reason"),
         [
-            "UPDATE customers SET name = email",
-            "DELETE FROM customers WHERE email LIKE 'a%'",
-            "INSERT INTO orders (email) SELECT email FROM customers",
+            ("UPDATE customers SET name = email", ""),
+            ("DELETE FROM customers WHERE email LIKE 'a%'", ""),
+            ("INSERT INTO orders (email) SELECT email FROM customers", ""),
+            (
+                "WITH d AS (DELETE FROM customers WHERE email LIKE 'a%' RETURNING id) SELECT id FROM d",
+                "a Delete statement on customers",
+            ),
         ],
-        ids=["update_set", "delete_where", "insert_select"],
+        ids=["update_set", "delete_where", "insert_select", "delete_in_cte"],
     )
-    def test_writes_reading_denied_column_are_refused(self, sql):
+    def test_writes_reading_denied_column_are_refused(self, sql, reason):
         ts = _make_column_toolset(allow_writes=True)
 
-        with pytest.raises(ModelRetry, match="cannot be checked against allowed_columns"):
+        with pytest.raises(ModelRetry, match=f"cannot be checked against allowed_columns.*{reason}"):
             _run_query(ts, sql)
         ts._hook.run.assert_not_called()
 
@@ -2465,7 +2511,7 @@ class TestSQLToolsetAllowedColumns:
         assert rendered._table_column_names
         assert ts._table_column_names == {}
 
-    def test_copy_with_another_connection_reads_its_own_columns(self):
+    def test_column_cache_is_keyed_by_connection(self):
         ts = _make_column_toolset()
         _run_query(ts, "SELECT id FROM customers")
         rendered = copy.copy(ts)
