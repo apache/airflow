@@ -690,11 +690,11 @@ def requires_access_event_log(
                     ),
                 )
                 return
-            # A missing row keeps the Dag-level check so the route can answer 404 rather
-            # than turning an unknown id into a permission error.
 
         if dag_id is None:
             # The list route and a missing row: the Dag, if any, comes from the query string.
+            # A missing row keeps the Dag-level check, so the route can answer 404 rather
+            # than turning an unknown id into a permission error.
             dag_id = _get_dag_id_from_request(request)
             if dag_id:
                 async with create_session_async() as session:
