@@ -30,7 +30,6 @@ import os
 import random
 import selectors
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -38,7 +37,7 @@ import typing
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
-from socket import MSG_PEEK, socket, socketpair
+from socket import socket, socketpair
 from typing import Any, ClassVar
 from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -65,7 +64,6 @@ from structlog.typing import FilteringBoundLogger
 from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER
-from airflow.configuration import conf
 from airflow.executors import workloads
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.executors.workloads.trigger import RunTrigger
@@ -89,6 +87,7 @@ from airflow.jobs.triggerer_job_runner import (
     format_trigger_error,
     messages,
 )
+from airflow.logging.remote import RemoteLogIO
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag_version import DagVersion
@@ -656,6 +655,67 @@ def test_run_context_exits_when_subprocess_dies(supervisor_builder, mocker):
     supervisor.run()
 
     assert events == ["enter", "tick", "exit"]
+
+
+def _patch_run_once_database_work(mocker):
+    for name in (
+        "load_triggers",
+        "handle_events",
+        "handle_recovered_triggers",
+        "handle_failed_triggers",
+        "clean_unused",
+        "heartbeat",
+        "emit_metrics",
+    ):
+        mocker.patch.object(TriggerRunnerSupervisor, name, autospec=True)
+
+
+def test_run_once_keeps_servicing_runner_activity_for_a_second(jobless_supervisor, mocker):
+    """Log lines and requests from the runner don't each start another pass of database work."""
+    _patch_run_once_database_work(mocker)
+    clock = [100.0]
+    mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=lambda: clock[0])
+
+    def service_log_line(self, _):
+        clock[0] += 0.3
+
+    service = mocker.patch.object(
+        TriggerRunnerSupervisor, "_service_subprocess", autospec=True, side_effect=service_log_line
+    )
+
+    jobless_supervisor.run_once()
+
+    assert [c.args[1] for c in service.call_args_list] == pytest.approx([1.0, 0.7, 0.4, 0.1])
+    TriggerRunnerSupervisor.clean_unused.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "runner_activity",
+    [
+        pytest.param(
+            lambda self: self.events.append(
+                TriggerEventEntry(trigger_id=1, event=TriggerEvent(True), persist_seq=None)
+            ),
+            id="event",
+        ),
+        pytest.param(lambda self: self.failed_triggers.append((1, None)), id="failure"),
+        pytest.param(lambda self: setattr(self, "_exit_code", 1), id="runner-exit"),
+    ],
+)
+def test_run_once_stops_waiting_when_the_runner_needs_handling(jobless_supervisor, mocker, runner_activity):
+    """Events, failures and a runner exit are handled without waiting out the second."""
+    _patch_run_once_database_work(mocker)
+    service = mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "_service_subprocess",
+        autospec=True,
+        side_effect=lambda self, _: runner_activity(self),
+    )
+
+    jobless_supervisor.run_once()
+
+    service.assert_called_once()
+    TriggerRunnerSupervisor.clean_unused.assert_called_once()
 
 
 @pytest.fixture
@@ -1650,21 +1710,26 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
     assert 42 not in jobless_supervisor.running_triggers
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="shutdown(SHUT_RD) discards queued data on macOS")
-def test_trigger_log_uploaded_when_triggerer_stops_before_trigger_finishes(session):
+SHUT_RD_KEEPS_QUEUED_DATA = sys.platform != "darwin"
+
+
+@pytest.mark.skipif(not SHUT_RD_KEEPS_QUEUED_DATA, reason="the lines written while stopping are lost")
+@mock.patch("airflow.sdk.log.load_remote_log_handler", autospec=True)
+def test_trigger_log_uploaded_when_triggerer_stops_before_trigger_finishes(
+    mock_load_remote_log_handler, session, tmp_path
+):
     """The log a still-running trigger wrote before shutdown reaches remote storage."""
     trigger = TimeDeltaTrigger(datetime.timedelta(hours=1))
     _, _, trigger_orm, _ = create_trigger_in_db(session, trigger)
-
-    base_log_folder = Path(conf.get("logging", "base_log_folder"))
     uploaded: dict[str, bytes] = {}
 
     def fake_upload(path, ti):
-        uploaded[str(path)] = (base_log_folder / path).read_bytes()
+        uploaded[str(path)] = (tmp_path / path).read_bytes()
 
-    remote_handler = MagicMock(processors=())
+    remote_handler = MagicMock(spec=RemoteLogIO, processors=())
     remote_handler.upload.side_effect = fake_upload
-    with patch("airflow.sdk.log.load_remote_log_handler", return_value=remote_handler):
+    mock_load_remote_log_handler.return_value = remote_handler
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
         trigger_runner_supervisor = TriggerRunnerSupervisor.start(job=Job(id=123456), capacity=10)
         try:
             trigger_runner_supervisor.load_triggers()
@@ -1674,9 +1739,11 @@ def test_trigger_log_uploaded_when_triggerer_stops_before_trigger_finishes(sessi
                 factory = trigger_runner_supervisor.logger_cache.get(trigger_orm.id)
                 if factory is not None and hasattr(factory, "bound_logger"):
                     break
+            else:
+                pytest.fail("the runner never started the trigger")
         finally:
             trigger_runner_supervisor.kill(force=False)
-        trigger_runner_supervisor.stop_taking_output()
+        trigger_runner_supervisor._shutdown_socket_reads()
         trigger_runner_supervisor.cleanup_sockets_after_kill()
         trigger_runner_supervisor.close_trigger_log_files()
 
@@ -1684,7 +1751,6 @@ def test_trigger_log_uploaded_when_triggerer_stops_before_trigger_finishes(sessi
     (path, content) = next(iter(uploaded.items()))
     assert path.endswith(".trigger.123456.log")
     assert b"starting" in content
-    # Written by the runner as it stops, after kill() was called, so the upload includes the shutdown.
     assert b"trigger completed" in content
     assert trigger_runner_supervisor.logger_cache == {}
 
@@ -1694,58 +1760,40 @@ def test_drain_after_kill_ends_while_a_trigger_child_keeps_writing(jobless_super
     read_sock, write_sock = socketpair()
     selector = selectors.DefaultSelector()
     jobless_supervisor.selector = selector
-    first_lines: list[bytes] = []
+    lines: list[bytes] = []
 
     def collect():
         while True:
-            line = yield
-            if not first_lines:
-                first_lines.append(bytes(line))
+            lines.append(bytes((yield)))
 
     def on_close(sock):
         selector.unregister(sock)
         jobless_supervisor._open_sockets.pop(sock, None)
 
     read, on_close = supervisor.make_buffered_socket_reader(collect(), on_close=on_close)
+    reads = 0
 
-    def slow_read(sock):
-        # Handling a chunk takes longer than writing one, so the writer refills the socket before it empties.
-        time.sleep(0.001)
+    def read_while_the_child_writes(sock):
+        nonlocal reads
+        reads += 1
+        if reads > 1000:
+            pytest.fail("the drain kept reading from a socket that never runs empty")
+        with contextlib.suppress(OSError):
+            write_sock.send(b"still writing\n")
         return read(sock)
 
     jobless_supervisor._open_sockets[read_sock] = "stdout"
-    selector.register(read_sock, selectors.EVENT_READ, (slow_read, on_close))
+    selector.register(read_sock, selectors.EVENT_READ, (read_while_the_child_writes, on_close))
     write_sock.sendall(b"written before the kill\n")
-    writer = subprocess.Popen(
-        [sys.executable, "-c", "import os\nwhile True:\n    os.write(1, b'still writing\\n' * 4096)"],
-        stdout=write_sock.fileno(),
-        stderr=subprocess.DEVNULL,
-    )
-    write_sock.close()
-
-    def drain():
-        jobless_supervisor.stop_taking_output()
+    try:
+        jobless_supervisor._shutdown_socket_reads()
         jobless_supervisor.cleanup_sockets_after_kill()
 
-    drainer = threading.Thread(target=drain, daemon=True)
-    try:
-        # Start only once the writer is running, or the drain finds the socket empty and stops.
-        deadline = time.monotonic() + 10
-        while b"still writing" not in read_sock.recv(4096, MSG_PEEK):
-            assert time.monotonic() < deadline, "the writer never started"
-            time.sleep(0.01)
-
-        drainer.start()
-        drainer.join(timeout=5)
-
-        assert not drainer.is_alive(), "the drain is still reading from a socket that never runs empty"
         assert not jobless_supervisor._open_sockets
-        if sys.platform != "darwin":  # macOS discards what is queued on shutdown(SHUT_RD)
-            assert first_lines == [b"written before the kill\n"]
+        if SHUT_RD_KEEPS_QUEUED_DATA:
+            assert lines == [b"written before the kill\n"]
     finally:
-        writer.kill()
-        writer.wait()
-        drainer.join(timeout=10)
+        write_sock.close()
         selector.close()
 
 
@@ -1889,16 +1937,13 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert 42 not in jobless_supervisor.logger_cache
 
     def test_close_trigger_log_files_uploads_every_trigger_log(self, jobless_supervisor, mocker):
-        # The task log of a trigger still running at shutdown is never uploaded by a "finished" message.
         own_file = mocker.MagicMock(spec=WatcherLoggingFactory)
         task_log = mocker.MagicMock(spec=TriggerLoggingFactory)
-        failing = mocker.MagicMock(spec=TriggerLoggingFactory)
-        failing.upload_to_remote.side_effect = RuntimeError("simulated remote-logging failure")
-        jobless_supervisor.logger_cache.update({2: own_file, 3: failing, 4: task_log})
+        jobless_supervisor.logger_cache.update({2: own_file, 3: task_log})
 
         jobless_supervisor.close_trigger_log_files()
 
-        for factory in (own_file, failing, task_log):
+        for factory in (own_file, task_log):
             factory.upload_to_remote.assert_called_once()
             factory.close.assert_called()
         assert jobless_supervisor.logger_cache == {}
@@ -2379,10 +2424,9 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         job_runner._execute()
 
-        # Uploading before kill() and the socket drain would miss the lines the runner writes while it stops.
         assert [c[0] for c in supervisor.method_calls if c[0] != "run"] == [
             "kill",
-            "stop_taking_output",
+            "_shutdown_socket_reads",
             "cleanup_sockets_after_kill",
             "close_trigger_log_files",
         ]

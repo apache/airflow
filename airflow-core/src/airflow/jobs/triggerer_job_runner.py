@@ -348,7 +348,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner.kill(escalation_delay=10, force=True)
                 # kill() can return with log lines still unread, e.g. the "trigger completed" lines the
                 # runner writes as it cancels its triggers, so drain the sockets before uploading.
-                self.trigger_runner.stop_taking_output()
+                self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
             self.log.info("Exited trigger loop")
@@ -959,12 +959,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 error=str(error),
             )
 
-    def stop_taking_output(self) -> None:
+    def _shutdown_socket_reads(self) -> None:
         """
-        Shut the runner's sockets for reading, so a drain stops at what is already queued.
+        Shut the runner's sockets for reading; call before ``cleanup_sockets_after_kill()``.
 
         A trigger's child process can inherit the runner's stdout and outlive it. If it keeps writing, the
-        socket never runs empty and ``cleanup_sockets_after_kill()`` would never return.
+        drain would never see the socket run empty.
         """
         for sock in list(self._open_sockets):
             with suppress(OSError):
@@ -1003,8 +1003,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Wait for up to 1 second for activity
-        self._service_subprocess(1)
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        deadline = time.monotonic() + 1
+        while (remaining := deadline - time.monotonic()) > 0:
+            self._service_subprocess(remaining)
+            if self.events or self.failed_triggers or not self.is_alive():
+                break
 
         self.handle_events()
         self.handle_recovered_triggers()
