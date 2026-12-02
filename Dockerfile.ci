@@ -396,6 +396,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -421,9 +423,11 @@ function install_debian_dev_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -718,9 +722,11 @@ function install_debian_runtime_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
