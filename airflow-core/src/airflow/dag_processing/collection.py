@@ -130,20 +130,23 @@ def get_dag_ownership_conflict(dag: DagModel, bundle_name: str, *, session: Sess
     Return why ``bundle_name`` may not take over a locked Dag row, or None when it may.
 
     A Dag moves to another bundle once its old bundle stops publishing it: the row is stale, and the
-    old bundle is inactive or has no import error on the row's file, so a broken file does not hand
-    its Dags away. With multi-team on, the move also carries the Dag's run history, so the teams must
-    match.
+    old bundle is inactive or has no import error on the row's file or an archive holding it, so a
+    broken file does not hand its Dags away. With multi-team on, the move also carries the Dag's run
+    history, so the teams must match.
     """
     if dag.bundle_name == bundle_name:
         return None
-    previous_bundle = session.scalar(
-        select(DagBundleModel).where(DagBundleModel.name == dag.bundle_name).with_for_update(key_share=True)
-    )
     if not dag.is_stale:
         return (
             f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, which still publishes it. "
             f"Remove it from bundle {dag.bundle_name!r}; it moves here once that bundle is parsed again."
         )
+    # Lock only a row that may move: lock_publication_bundles usually holds this lock already, taken
+    # before any Dag row. Only a row that went stale or changed owner since that read is locked here,
+    # after its Dag row, against the order every publication takes these locks in.
+    previous_bundle = session.scalar(
+        select(DagBundleModel).where(DagBundleModel.name == dag.bundle_name).with_for_update(key_share=True)
+    )
     previous_active = previous_bundle is not None and previous_bundle.active
     if dag.relative_fileloc is None:
         has_version = session.scalar(select(DagVersion.id).where(DagVersion.dag_id == dag.dag_id).limit(1))
@@ -154,18 +157,20 @@ def get_dag_ownership_conflict(dag: DagModel, bundle_name: str, *, session: Sess
                 f"Delete the Dag to publish it from bundle {bundle_name!r}."
             )
     elif previous_active:
-        has_import_error = session.scalar(
-            select(ParseImportError.id)
+        # An archive that cannot be opened records its error on the archive, not on its members.
+        sources = [dag.relative_fileloc, *map(str, PurePosixPath(dag.relative_fileloc).parents)]
+        broken_source = session.scalar(
+            select(ParseImportError.filename)
             .where(
                 ParseImportError.bundle_name == dag.bundle_name,
-                ParseImportError.filename == dag.relative_fileloc,
+                ParseImportError.filename.in_(sources),
             )
             .limit(1)
         )
-        if has_import_error is not None:
+        if broken_source is not None:
             return (
-                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, where its file "
-                f"{dag.relative_fileloc!r} has an import error. Fix or remove that file in bundle "
+                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, where "
+                f"{broken_source!r} has an import error. Fix or remove it in bundle "
                 f"{dag.bundle_name!r}; the Dag moves here once that bundle is parsed again."
             )
     if conf.getboolean("core", "multi_team"):
@@ -188,6 +193,37 @@ def validate_dag_bundle_ownership(dags: Iterable[DagModel], bundle_name: str, *,
             raise DagBundleOwnershipError(conflict)
 
 
+def lock_publication_bundles(
+    bundle_name: str, dag_ids: Collection[str], *, session: Session
+) -> DagBundleModel | None:
+    """
+    Lock the publishing bundle's row with those of the bundles its stale Dags may move from.
+
+    A bundle's own publications and inventory refreshes lock its row before its Dag rows, so a move
+    from that bundle locks it before the moving Dag's row too. Locking all of them at once in name
+    order lets two publications moving Dags between the same bundles wait for each other instead of
+    deadlocking.
+
+    :return: The publishing bundle's row, or None when it has none.
+    """
+    previous_bundle_names = session.scalars(
+        select(DagModel.bundle_name)
+        .where(
+            DagModel.dag_id.in_(dag_ids),
+            DagModel.bundle_name != bundle_name,
+            DagModel.is_stale.is_(True),
+        )
+        .distinct()
+    ).all()
+    bundles = session.scalars(
+        select(DagBundleModel)
+        .where(DagBundleModel.name.in_([bundle_name, *previous_bundle_names]))
+        .order_by(DagBundleModel.name)
+        .with_for_update(key_share=True)
+    ).all()
+    return next((bundle for bundle in bundles if bundle.name == bundle_name), None)
+
+
 def reject_dags_owned_by_other_bundles(
     bundle_name: str,
     dags: Collection[LazyDeserializedDAG],
@@ -197,10 +233,13 @@ def reject_dags_owned_by_other_bundles(
     session: Session,
 ) -> list[LazyDeserializedDAG]:
     """Drop the Dags whose locked rows another bundle owns, recording an import error for each."""
+    # A Dag already dropped from the publication needs no check, which would lock its old bundle late.
+    published = {dag.dag_id for dag in dags}
     conflicts = {
         row.dag_id: conflict
         for row in existing
-        if (conflict := get_dag_ownership_conflict(row, bundle_name, session=session)) is not None
+        if row.dag_id in published
+        and (conflict := get_dag_ownership_conflict(row, bundle_name, session=session)) is not None
     }
     accepted: list[LazyDeserializedDAG] = []
     for dag in dags:

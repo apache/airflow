@@ -5603,6 +5603,7 @@ class TestDagRunHandleDagCallback:
         with dag_maker("test_dag", session=session) as dag:
             BashOperator(task_id="test_task", bash_command="echo 1")
         dr = dag_maker.create_dagrun()
+        dr.bundle_version = "v1"
         session.add(DagBundleModel(name="moved"))
         session.flush()
         dr.dag_model.bundle_name = "moved"

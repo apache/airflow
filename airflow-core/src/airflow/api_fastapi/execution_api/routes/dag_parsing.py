@@ -58,6 +58,7 @@ from airflow.dag_processing.collection import (
     DagPublicationValidationError,
     _reject_other_teams_plugin_classes,
     is_source_discovery_failed,
+    lock_publication_bundles,
     reject_dags_owned_by_other_bundles,
     reject_unpublishable_dags,
     update_dag_parsing_results_in_db,
@@ -195,9 +196,7 @@ def publish_parse_result(
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
 
-    bundle = session.scalar(
-        select(DagBundleModel).where(DagBundleModel.name == body.bundle_name).with_for_update(key_share=True)
-    )
+    bundle = lock_publication_bundles(body.bundle_name, [dag.dag_id for dag in dags], session=session)
     if bundle is None or not bundle.active:
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "bundle_inactive"})
     if body.bundle_revision != bundle.parse_revision or (

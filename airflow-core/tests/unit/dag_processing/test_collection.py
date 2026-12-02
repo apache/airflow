@@ -45,6 +45,8 @@ from airflow.dag_processing.collection import (
     _get_latest_runs_stmt_partitioned,
     _update_dag_tags,
     _update_import_errors,
+    lock_publication_bundles,
+    reject_dags_owned_by_other_bundles,
     update_dag_parsing_results_in_db,
 )
 from airflow.example_dags.plugins.business_day_window import BusinessDayWindow
@@ -100,6 +102,7 @@ from airflow.triggers.base import BaseEventTrigger
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
+from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -2440,3 +2443,70 @@ class TestRejectOtherTeamsPluginClasses:
 
         assert stored == set()
         assert "belonging to other_team" in errors[(bundle_name, "team_dag.py")]
+
+
+@pytest.fixture
+def clean_dags_and_bundles():
+    clear_db_dags()
+    clear_db_dag_bundles()
+    yield
+    clear_db_dags()
+    clear_db_dag_bundles()
+
+
+@pytest.mark.db_test
+@pytest.mark.usefixtures("clean_dags_and_bundles")
+class TestLockPublicationBundles:
+    def test_locks_only_the_bundles_its_stale_dags_may_move_from(self, session):
+        session.add_all(
+            [DagBundleModel(name=name) for name in ("new", "stale_owner", "live_owner", "unpublished_owner")]
+        )
+        session.flush()
+        session.add_all(
+            [
+                DagModel(dag_id="stale", bundle_name="stale_owner", relative_fileloc="a.py", is_stale=True),
+                DagModel(dag_id="live", bundle_name="live_owner", relative_fileloc="a.py", is_stale=False),
+                DagModel(
+                    dag_id="unpublished",
+                    bundle_name="unpublished_owner",
+                    relative_fileloc="a.py",
+                    is_stale=True,
+                ),
+            ]
+        )
+        session.flush()
+        bundle_queries = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if "FROM dag_bundle " in statement:
+                bundle_queries.append(
+                    set(parameters.values() if isinstance(parameters, dict) else parameters)
+                )
+
+        event.listen(session.get_bind(), "before_cursor_execute", capture)
+        try:
+            bundle = lock_publication_bundles("new", ["stale", "live"], session=session)
+        finally:
+            event.remove(session.get_bind(), "before_cursor_execute", capture)
+
+        assert bundle.name == "new"
+        assert bundle_queries == [{"new", "stale_owner"}]
+
+
+@pytest.mark.db_test
+@pytest.mark.usefixtures("clean_dags_and_bundles")
+class TestRejectDagsOwnedByOtherBundles:
+    def test_skips_rows_of_dags_already_dropped(self, session):
+        session.add_all([DagBundleModel(name="old"), DagBundleModel(name="new")])
+        session.flush()
+        stale = DagModel(
+            dag_id="dropped", bundle_name="old", fileloc="/dags/a.py", relative_fileloc="a.py", is_stale=True
+        )
+        session.add(stale)
+        session.flush()
+
+        # Checking the row would lock bundle "old" for a Dag this publication no longer stores.
+        with assert_queries_count(0):
+            accepted = reject_dags_owned_by_other_bundles("new", [], [stale], {}, session=session)
+
+        assert accepted == []

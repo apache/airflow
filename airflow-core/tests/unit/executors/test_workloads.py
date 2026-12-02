@@ -119,10 +119,11 @@ def test_execute_task_make_preserves_owner_for_lazy_bundle_loading(dag_maker, se
     assert object_session(ti) is session
 
 
-def _move_dag_to_another_bundle(dag_maker, session):
+def _move_dag_to_another_bundle(dag_maker, session, bundle_version="v1"):
     with dag_maker(session=session):
         EmptyOperator(task_id="task")
     dag_run = dag_maker.create_dagrun()
+    dag_run.bundle_version = bundle_version
     session.add(DagBundleModel(name="moved"))
     session.flush()
     dag_run.dag_model.bundle_name = "moved"
@@ -131,24 +132,44 @@ def _move_dag_to_another_bundle(dag_maker, session):
 
 
 @pytest.mark.db_test
-@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
-def test_execute_task_uses_the_bundle_of_the_runs_dag_version(is_bundle_configured, dag_maker, session):
-    dag_run = _move_dag_to_another_bundle(dag_maker, session)
+@pytest.mark.parametrize(
+    ("bundle_version", "old_bundle_configured", "expected"),
+    [
+        pytest.param("v1", True, "dag_maker", id="pinned"),
+        pytest.param(None, False, "moved", id="unpinned"),
+    ],
+)
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
+def test_execute_task_uses_the_bundle_of_the_runs_dag_version(
+    is_bundle_configured, dag_maker, session, bundle_version, old_bundle_configured, expected
+):
+    is_bundle_configured.return_value = old_bundle_configured
+    dag_run = _move_dag_to_another_bundle(dag_maker, session, bundle_version)
 
     workload = ExecuteTask.make(dag_run.task_instances[0])
 
-    assert workload.bundle_info.name == dag_run.created_dag_version.bundle_name != "moved"
+    assert workload.bundle_info.name == expected
 
 
 @pytest.mark.db_test
-@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
-def test_execute_callback_uses_the_bundle_of_the_runs_dag_version(is_bundle_configured, dag_maker, session):
+@pytest.mark.parametrize("old_bundle_configured", [True, False], ids=["configured", "not_configured"])
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
+def test_execute_callback_uses_the_bundle_of_the_runs_dag_version(
+    is_bundle_configured, dag_maker, session, old_bundle_configured
+):
+    is_bundle_configured.return_value = old_bundle_configured
     dag_run = _move_dag_to_another_bundle(dag_maker, session)
-    callback = mock.Mock(id=uuid4(), fetch_method=CallbackFetchMethod.IMPORT_PATH, data={"path": "a.b"})
+    callback = mock.create_autospec(
+        ExecutorCallback,
+        instance=True,
+        id=uuid4(),
+        fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        data={"path": "a.b"},
+    )
 
     workload = ExecuteCallback.make(callback=callback, dag_run=dag_run)
 
-    assert workload.bundle_info.name == dag_run.created_dag_version.bundle_name != "moved"
+    assert workload.bundle_info.name == "dag_maker"
 
 
 @pytest.mark.db_test

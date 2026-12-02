@@ -29,11 +29,12 @@ from sqlalchemy import delete, func, select, update
 from airflow._shared.timezones import timezone
 from airflow.exceptions import DagVersionNotFound
 from airflow.models.dag import DagModel
-from airflow.models.dag_version import DagVersion
+from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info, get_run_bundle_name
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
 from airflow.sdk.definitions.callback import AsyncCallback
@@ -299,6 +300,51 @@ class TestResolveVersionData:
         from airflow.models.dag_version import _resolve_version_data
 
         assert _resolve_version_data(dag_version, bundle_version) == expected
+
+
+def _make_dag_version(bundle_name: str | None) -> DagVersion:
+    return mock.create_autospec(
+        DagVersion, instance=True, bundle_name=bundle_name, bundle_version="v1", version_data={"ref": "v1"}
+    )
+
+
+def _make_dag_run(bundle_version: str | None, created_dag_version: DagVersion | None) -> DagRun:
+    return mock.create_autospec(
+        DagRun, instance=True, bundle_version=bundle_version, created_dag_version=created_dag_version
+    )
+
+
+class TestGetRunBundleName:
+    @pytest.mark.parametrize(
+        ("bundle_version", "created_dag_version"),
+        [
+            pytest.param(None, _make_dag_version("old"), id="unpinned"),
+            pytest.param("v1", None, id="pinned-without-created-version"),
+            pytest.param("v1", _make_dag_version(None), id="pinned-to-version-without-bundle"),
+            pytest.param("v1", _make_dag_version("current"), id="pinned-in-current-bundle"),
+        ],
+    )
+    def test_falls_back_to_the_dags_current_bundle(self, bundle_version, created_dag_version):
+        dag_model = mock.create_autospec(DagModel, instance=True, bundle_name="current")
+
+        assert get_run_bundle_name(_make_dag_run(bundle_version, created_dag_version), dag_model) == "current"
+
+
+class TestResolveTiCallbackBundleInfo:
+    @pytest.mark.parametrize(
+        ("bundle_version", "ti_bundle", "expected"),
+        [
+            pytest.param(None, "old", ("current", None, None), id="unpinned-run-on-old-version"),
+            pytest.param("v1", "current", ("old", "v1", {"ref": "v1"}), id="pinned-run-on-latest-version"),
+        ],
+    )
+    def test_takes_the_bundle_the_run_executes_from(self, bundle_version, ti_bundle, expected):
+        ti = mock.create_autospec(TaskInstance, instance=True)
+        ti.dag_version = _make_dag_version(ti_bundle)
+        ti.dag_run = _make_dag_run(bundle_version, _make_dag_version("old"))
+        ti.dag_model = mock.create_autospec(DagModel, instance=True, bundle_name="current")
+
+        assert _resolve_ti_callback_bundle_info(ti) == expected
 
 
 class TestDagVersionGetDiff:

@@ -1916,8 +1916,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # ti.dag_run.created_dag_version.version_data to ship the bundle manifest matching
             # the run's pinned bundle_version. Lazy loads on transient objects silently return
             # None instead of raising DetachedInstanceError. Scope the SELECT to version_data,
-            # bundle_version and bundle_name, the columns ExecuteTask.make() reads (the PK is auto-included), to
-            # avoid a lazy load after the commit, which fails once the Dag is deleted.
+            # bundle_version and bundle_name, the columns ExecuteTask.make() reads (the PK is
+            # auto-included), to avoid a lazy load after the commit, which fails once the Dag is deleted.
             .options(
                 joinedload(TI.dag_run)
                 .selectinload(DagRun.created_dag_version)
@@ -2109,7 +2109,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
             except DagRunBundleNotConfiguredError as error:
                 self.log.error("Failing %s: %s", ti, error)
-                ti.set_state(TaskInstanceState.FAILED, session=session)
+                self._fail_queued_task_instance(ti, session=session)
                 continue
             executor.queue_workload(workload, session=session)
             num_enqueued += 1
@@ -2313,6 +2313,28 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         return reset_ids
 
+    def _fail_queued_task_instance(self, ti: TI, *, session: Session) -> None:
+        """
+        Fail a TaskInstance this scheduler marked QUEUED, unless it changed since.
+
+        The row is no longer locked while its workload is built, so its Dag may have been deleted, or
+        its state changed by hand, in the meantime.
+        """
+        queued = session.scalar(
+            with_row_locks(
+                select(TI).where(
+                    TI.id == ti.id,
+                    TI.state == TaskInstanceState.QUEUED,
+                    TI.queued_by_job_id == self.job.id,
+                ),
+                of=TI,
+                session=session,
+                skip_locked=True,
+            )
+        )
+        if queued is not None:
+            queued.set_state(TaskInstanceState.FAILED, session=session)
+
     def _enqueue_executor_callbacks(self, session: Session) -> None:
         """
         Enqueue ExecutorCallback workloads to executors.
@@ -2372,17 +2394,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
                     continue
 
-                try:
-                    workload = workloads.ExecuteCallback.make(
-                        callback=callback,
-                        dag_run=dag_run,
-                        generator=executor.jwt_generator,
-                    )
-                except DagRunBundleNotConfiguredError as error:
-                    self.log.error("Failing callback %s: %s", callback.id, error)
-                    callback.state = CallbackState.FAILED
-                    session.add(callback)
-                    continue
+                workload = workloads.ExecuteCallback.make(
+                    callback=callback,
+                    dag_run=dag_run,
+                    generator=executor.jwt_generator,
+                )
 
                 executor.queue_workload(workload, session=session)
                 callback.state = CallbackState.QUEUED

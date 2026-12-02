@@ -126,7 +126,7 @@ class ExecuteCallback(BaseDagBundleWorkload):
 
             version_data = _resolve_version_data(dag_run.created_dag_version, dag_run.bundle_version)
             bundle_info = BundleInfo(
-                name=get_run_bundle_name(dag_run, dag_run.dag_model),
+                name=get_run_bundle_name(dag_run, dag_run.dag_model, require_configured=False),
                 version=dag_run.bundle_version,
                 version_data=version_data,
             )
