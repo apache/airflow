@@ -2000,7 +2000,20 @@ class ActivitySubprocess(WatchedSubprocess):
         """Handle termination of auxiliary processes if the task exceeds the configured overtime."""
         if self._task_end_time_monotonic is None:
             return
-        if (time.monotonic() - self._task_end_time_monotonic) > TASK_OVERTIME_THRESHOLD:
+        if (time.monotonic() - self._task_end_time_monotonic) <= TASK_OVERTIME_THRESHOLD:
+            return
+        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
+            self.process_log.warning(
+                "Task process was still running after the task stopped to wait for input; ending it. "
+                "The task is not affected and resumes once it is answered. "
+                "Modify `task_success_overtime` setting in [core] section of "
+                "Airflow configuration to change this limit.",
+                overtime_seconds=TASK_OVERTIME_THRESHOLD,
+            )
+            # Not SIGTERM: the task runner answers it by calling the task's on_kill(), which
+            # cancels what the task started before it parked, and then carries on running.
+            self.kill(signal.SIGKILL)
+        else:
             log.warning(
                 "Task success overtime reached; terminating process. "
                 "Modify `task_success_overtime` setting in [core] section of "
@@ -2114,6 +2127,13 @@ class ActivitySubprocess(WatchedSubprocess):
         """
         if self._terminal_state in (SERVER_TERMINATED, TaskInstanceState.UP_FOR_RETRY):
             return self._terminal_state
+        if (
+            self._terminal_state == TaskInstanceState.AWAITING_INPUT
+            and self._pending_terminal_state_msg is None
+        ):
+            # The server holds the park and an answer resumes the task, so how this process
+            # exits afterwards, including being stopped in overtime, cannot fail it.
+            return self._terminal_state
         if self._exit_code == 0:
             return self._terminal_state or TaskInstanceState.SUCCESS
 
@@ -2157,6 +2177,11 @@ class ActivitySubprocess(WatchedSubprocess):
     ) -> RequestResult:
         self._rendered_map_index = msg.rendered_map_index
         self._send_terminal_state_msg(msg)
+        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
+            # The server accepted the park. What still runs in the task process (listeners, extra
+            # links) gets the same overtime limit as after success, so a listener that hangs
+            # cannot hold the worker slot.
+            self._task_end_time_monotonic = time.monotonic()
         return None, {}
 
     def _handle_reschedule_task(
@@ -3214,7 +3239,8 @@ def supervise_task(
     :param client: Optional preconfigured client for communication with the server (Mostly for tests).
     :param sentry_integration: If the executor has a Sentry integration, import
         path to a callable to initialize it (empty means no integration).
-    :return: Exit code of the process.
+    :return: Exit code of the process, or 0 for a task that stopped to wait for input, whose
+        process may have been ended in overtime.
     :raises ValueError: If server URL is empty or invalid.
     :raises InvalidCoordinatorError: If the coordinator for the task is not
         configured correctly.
@@ -3308,6 +3334,10 @@ def supervise_task(
                 duration=end - start,
                 final_state=result.final_state,
             )
+            if result.final_state == TaskInstanceState.AWAITING_INPUT:
+                # A parked task did not fail, even when its process was stopped in overtime.
+                # Executors that read this exit code must not report the task as failed.
+                return 0
             return result.exit_code
         except TaskLaunchError as e:
             return _fail_task_before_runtime(
