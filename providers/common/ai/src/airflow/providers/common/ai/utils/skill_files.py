@@ -160,7 +160,10 @@ def _resolve_shebang_command(script: Path) -> list[str] | None:
     except ValueError:
         return None
     if parts and Path(parts[0]).name == "env":
-        parts = [part for part in parts[1:] if not part.startswith("-")]
+        rest = parts[1:]
+        while rest and (rest[0].startswith("-") or "=" in rest[0]):
+            rest = rest[1:]
+        parts = rest
     if not parts:
         return None
     interpreter = parts[0]
