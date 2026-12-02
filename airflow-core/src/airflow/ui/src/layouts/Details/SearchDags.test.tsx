@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useMatches, useNavigate } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DagService } from "openapi/requests/services.gen";
 import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
@@ -125,10 +125,6 @@ describe("SearchDags", () => {
         pathname: "/dags/old_dag/details",
       },
     ]);
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it("matches the start of the name by default", async () => {

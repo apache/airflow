@@ -18,7 +18,7 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DagRunService } from "openapi/requests/services.gen";
 import type { DAGRunResponse } from "openapi/requests/types.gen";
@@ -121,10 +121,6 @@ describe("SearchDagRuns", () => {
       dag_runs: [buildRun("run_2")],
       total_entries: 1,
     });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it("lists the runs it was handed, by run id and state, without asking for any", () => {
