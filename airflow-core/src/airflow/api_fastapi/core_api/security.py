@@ -200,6 +200,11 @@ def collect_request_tokens(
 GetUserDep = Annotated[BaseUser, Depends(get_user)]
 
 
+def _get_dag_id_from_request(request: Request) -> str | None:
+    dag_id = request.path_params.get("dag_id") or request.query_params.get("dag_id")
+    return dag_id if dag_id != "~" else None
+
+
 def requires_access_dag(
     method: ResourceMethod,
     access_entity: DagAccessEntity | None = None,
@@ -213,8 +218,7 @@ def requires_access_dag(
         # Prevent from using a nonlocal statement causing test failures.
         dag_id = param_dag_id
         if dag_id is None:
-            dag_id = request.path_params.get("dag_id") or request.query_params.get("dag_id")
-            dag_id = dag_id if dag_id != "~" else None
+            dag_id = _get_dag_id_from_request(request)
 
         team_name = DagModel.get_team_name(dag_id) if dag_id else None
 
@@ -550,14 +554,16 @@ _BACKFILL_ID_ADAPTER: TypeAdapter[NonNegativeInt] = TypeAdapter(NonNegativeInt)
 BACKFILL_NOT_FOUND = "Backfill not found"
 
 
-def _authorize_backfill_in_path(method: ResourceMethod, dag_id: str | None, user: BaseUser) -> None:
+def _authorize_backfill_in_path(
+    method: ResourceMethod, dag_id: str | None, team_name: str | None, user: BaseUser
+) -> None:
     """Authorize a backfill named by the request path against that backfill's Dag alone."""
     # ``dag_id`` is None when the id matched no row. Answering 404 there while a backfill on a Dag
     # the caller may not read answers 403 would tell them which backfill ids exist across Dags.
     if dag_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, BACKFILL_NOT_FOUND)
 
-    details = DagDetails(id=dag_id, team_name=DagModel.get_team_name(dag_id))
+    details = DagDetails(id=dag_id, team_name=team_name)
     auth_manager = get_auth_manager()
     if auth_manager.is_authorized_dag(
         method=method, access_entity=DagAccessEntity.RUN, details=details, user=user
@@ -574,13 +580,14 @@ def _authorize_backfill_in_path(method: ResourceMethod, dag_id: str | None, user
 
 def requires_access_backfill(
     method: ResourceMethod,
-) -> Callable[[Request, BaseUser, Session], Coroutine[Any, Any, None]]:
-    """Wrap ``requires_access_dag`` and extract the dag_id from the backfill_id."""
+) -> Callable[[Request, BaseUser], Coroutine[Any, Any, None]]:
+    """Authorize against the backfill's Dag, or the Dag the request names when there is no backfill_id."""
 
+    # Lookups use their own short session: a request-scoped one would hold its connection, idle,
+    # until the sync handler returns.
     async def inner(
         request: Request,
         user: GetUserDep,
-        session: SessionDep,
     ) -> None:
         backfill_id_raw = request.path_params.get("backfill_id")
         try:
@@ -597,30 +604,45 @@ def requires_access_backfill(
         if backfill_id is not None:
             # The path names the backfill, so its row is the only authorization subject: what the
             # caller supplies alongside must not decide a decision the path already scoped.
-            dag_id = session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
-            _authorize_backfill_in_path(method, dag_id, user)
+            async with create_session_async() as session:
+                dag_id = await session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
+                team_name = await DagModel.get_team_name_async(dag_id, session=session) if dag_id else None
+            _authorize_backfill_in_path(method, dag_id, team_name, user)
             return
 
         # Left: the routes naming their Dag in the body (create, dry run) or in the query string
-        # (list, read by ``requires_access_dag``), and ids the handler's own parser will reject.
+        # (list), and ids the handler's own parser will reject.
         dag_id = None
-        # An unreadable body names no Dag, the same state as no body, so it falls through to the
-        # authorization below. Broad because ``json.loads`` also raises UnicodeDecodeError, bare
-        # ValueError and RecursionError, none of them JSONDecodeError.
-        with suppress(Exception):
-            body = await request.json()
-            if isinstance(body, dict):
-                dag_id = body.get("dag_id")
+        # Only the POST routes take a body. A GET handler reads its Dag from the query string, so a
+        # body sent along must not decide the authorization.
+        if method == "POST":
+            # An unreadable body names no Dag, the same state as no body, so it falls through to
+            # the authorization below. Broad because ``json.loads`` also raises UnicodeDecodeError,
+            # bare ValueError and RecursionError, none of them JSONDecodeError.
+            with suppress(Exception):
+                body = await request.json()
+                if isinstance(body, dict):
+                    dag_id = body.get("dag_id")
         if dag_id is not None and not isinstance(dag_id, str):
             # Fail closed: reject non-string dag_id before authz decision.
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="'dag_id' must be a string",
             )
+        if dag_id is None:
+            dag_id = _get_dag_id_from_request(request)
 
-        requires_access_dag(method, DagAccessEntity.RUN, dag_id)(
-            request,
-            user,
+        team_name = None
+        if dag_id:
+            async with create_session_async() as session:
+                team_name = await DagModel.get_team_name_async(dag_id, session=session)
+        _requires_access(
+            is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
+                method=method,
+                access_entity=DagAccessEntity.RUN,
+                details=DagDetails(id=dag_id, team_name=team_name),
+                user=user,
+            )
         )
 
     return inner
@@ -628,15 +650,17 @@ def requires_access_backfill(
 
 def requires_access_event_log(
     method: ResourceMethod,
-) -> Callable[[Request, BaseUser, Session], Coroutine[Any, Any, None]]:
-    """Wrap ``requires_access_dag`` and extract the dag_id from the event_log_id."""
+) -> Callable[[Request, BaseUser], Coroutine[Any, Any, None]]:
+    """Authorize against the event log row's Dag, or the Dag the request names when there is none."""
 
+    # Lookups use their own short session: a request-scoped one would hold its connection, idle,
+    # until the sync handler returns.
     async def inner(
         request: Request,
         user: GetUserDep,
-        session: SessionDep,
     ) -> None:
         dag_id = None
+        team_name = None
 
         event_log_id_raw = request.path_params.get("event_log_id")
         if event_log_id_raw is not None:
@@ -649,7 +673,13 @@ def requires_access_event_log(
                 )
             # Select the id alongside dag_id: a NULL dag_id and a missing row both come back
             # as None from a bare ``Log.dag_id`` scalar, and they authorize differently.
-            row = session.execute(select(Log.id, Log.dag_id).where(Log.id == event_log_id)).one_or_none()
+            async with create_session_async() as session:
+                row = (
+                    await session.execute(select(Log.id, Log.dag_id).where(Log.id == event_log_id))
+                ).one_or_none()
+                if row is not None and row.dag_id is not None:
+                    dag_id = row.dag_id
+                    team_name = await DagModel.get_team_name_async(dag_id, session=session)
             if row is not None and row.dag_id is None:
                 # The row records an operation that is not tied to a Dag, so there is no
                 # per-Dag key to authorize on: gate it on ``AccessView.AUDIT_LOGS_ALL``,
@@ -660,13 +690,23 @@ def requires_access_event_log(
                     ),
                 )
                 return
-            # A missing row keeps the Dag-level check so the route can answer 404 rather
-            # than turning an unknown id into a permission error.
-            dag_id = row.dag_id if row is not None else None
 
-        requires_access_dag(method, DagAccessEntity.AUDIT_LOG, dag_id)(
-            request,
-            user,
+        if dag_id is None:
+            # The list route and a missing row: the Dag, if any, comes from the query string.
+            # A missing row keeps the Dag-level check, so the route can answer 404 rather
+            # than turning an unknown id into a permission error.
+            dag_id = _get_dag_id_from_request(request)
+            if dag_id:
+                async with create_session_async() as session:
+                    team_name = await DagModel.get_team_name_async(dag_id, session=session)
+
+        _requires_access(
+            is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
+                method=method,
+                access_entity=DagAccessEntity.AUDIT_LOG,
+                details=DagDetails(id=dag_id, team_name=team_name),
+                user=user,
+            )
         )
 
     return inner
@@ -1505,9 +1545,17 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
     # this leads to an inconsistency where python returns a target url with /// as a valid url
     # The same thing also happens with \ where under WHATWG \ are translated to /, including
     # after a scheme, so "https:\\host" is an authority for a browser but a path for urllib.
+    # Callers redirect to the URL as given, which is sent with "\\" quoted and which a browser does
+    # not unquote: in "https://host%5C@other" the authority is "other", so it is checked too.
+    given_url = target_url.strip()
     target_url = unquote(target_url).strip().replace("\\", "/")
-    if target_url.startswith("//"):
-        return False
+    for url in (given_url, target_url):
+        # A browser skips every slash after "http:" or "https:", so "http:///other" names "other",
+        # while urllib reads no authority and urljoin resolves it onto the base.
+        parsed_url = urlparse(url)
+        if url.startswith("//") or (parsed_url.scheme and not parsed_url.netloc):
+            return False
+    given_netloc = urlparse(given_url).netloc
     for base_url, parsed_base in parsed_bases:
         parsed_target = urlparse(urljoin(base_url, target_url))  # Resolves relative URLs
 
@@ -1523,7 +1571,11 @@ def is_safe_url(target_url: str, request: Request | None = None) -> bool:
             if norm_target != norm_base and not norm_target.startswith(norm_base_with_slash):
                 continue
 
-        if parsed_target.scheme in {"http", "https"} and parsed_target.netloc == parsed_base.netloc:
+        if (
+            parsed_target.scheme in {"http", "https"}
+            and parsed_target.netloc == parsed_base.netloc
+            and given_netloc in ("", parsed_base.netloc)
+        ):
             return True
     return False
 

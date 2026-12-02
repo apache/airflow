@@ -1199,6 +1199,17 @@ class TestFabAuthManager:
                 if hasattr(MenuItem, "DEADLINES")
                 else []
             ),
+            *(
+                [
+                    (
+                        [MenuItem.REQUIRED_ACTIONS],
+                        [(ACTION_CAN_ACCESS_MENU, RESOURCE_HITL_DETAIL), (ACTION_CAN_READ, RESOURCE_DAG)],
+                        [],
+                    )
+                ]
+                if hasattr(MenuItem, "REQUIRED_ACTIONS")
+                else []
+            ),
             # The menu entry follows the bundle resource where Airflow has the bundles view, and Dag
             # access on Airflow 3.4.0, which has only the menu item.
             *(

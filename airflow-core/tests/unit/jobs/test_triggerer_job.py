@@ -4301,6 +4301,33 @@ async def test_trigger_failing():
             info["task"].cancel()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_asset_watcher", "expected_failure"),
+    [pytest.param(False, False, id="deferred_task"), pytest.param(True, True, id="asset_watcher")],
+)
+async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
+    """A watcher failure after an event is recorded, but a deferred task failure is not."""
+
+    async def fail_after_event():
+        raise ValueError("Deliberate trigger failure")
+
+    runner = TriggerRunner()
+    task = asyncio.create_task(fail_after_event())
+    runner.triggers[1] = {
+        "task": task,
+        "is_watcher": True,
+        "is_asset_watcher": is_asset_watcher,
+        "name": "test_trigger",
+        "events": 1,
+    }
+
+    await asyncio.sleep(0)
+    await runner.cleanup_finished_triggers()
+
+    assert bool(runner.failed_triggers) is expected_failure
+
+
 def test_failed_trigger(session, dag_maker, supervisor_builder):
     """
     Checks that the triggerer will correctly fail task instances that depend on
