@@ -5065,11 +5065,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
             ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
         )
-        # Picking the ids first is what bounds the delete. MySQL cannot select from the table it
-        # deletes from, so this cannot be one statement, and the same predicates are reused below so
-        # the delete still stands on its own if a trigger picks up a reference in between.
+        # Picking the ids first is what bounds the delete, since MySQL cannot select from the table
+        # it deletes from. skip_locked lets a second scheduler's cleanup take a different batch
+        # rather than block on this one's row locks and then delete nothing, and the same predicates
+        # are reused in the DELETE so it still stands on its own if a trigger picks up a reference
+        # between the two statements.
         unreferenced_ids = session.scalars(
-            select(Trigger.id).where(*unreferenced).limit(_UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE)
+            with_row_locks(
+                select(Trigger.id).where(*unreferenced).limit(_UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE),
+                of=Trigger,
+                session=session,
+                skip_locked=True,
+            )
         ).all()
         if unreferenced_ids:
             session.execute(

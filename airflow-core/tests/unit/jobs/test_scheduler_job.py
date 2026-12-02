@@ -75,7 +75,6 @@ from airflow.executors.workloads import ExecuteTask, WorkloadType
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
-    _UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE,
     CANDIDATE_BATCHES,
     MAX_TI_REFILL_QUERIES_PER_LOOP,
     TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT,
@@ -12064,17 +12063,17 @@ class TestSchedulerJob:
         self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalar(select(func.count()).select_from(Trigger)) == 0
 
+    @mock.patch("airflow.jobs.scheduler_job_runner._UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE", 2)
     @pytest.mark.need_serialized_dag(False)
     def test_delete_unreferenced_triggers_is_bounded_per_run(self, session):
         """
-        One cleanup run deletes at most a bounded batch of triggers, and later runs take the rest.
+        One cleanup run deletes at most the chunk size, and the following runs take the rest.
 
         The cleanup is a ``call_regular_interval`` callback on the scheduler's main loop, so a run
         that took the whole backlog would hold locks on ``trigger`` for all of it while scheduling
         waits behind it.
         """
-        # Has to exceed the per-run bound for the batching to be observable at all.
-        trigger_count = _UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE + 1
+        trigger_count = 5
         session.add_all(
             Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
             for _ in range(trigger_count)
@@ -12086,19 +12085,57 @@ class TestSchedulerJob:
         def count_triggers() -> int:
             return session.scalar(select(func.count()).select_from(Trigger))
 
+        # Two per run against five rows, so the backlog has to step down 5, 3, 1, 0.
         assert count_triggers() == trigger_count
-
-        self.job_runner._remove_unreferenced_triggers(session=session)
-        remaining = count_triggers()
-        assert remaining > 0, "one run deleted the whole backlog instead of a bounded batch"
-        assert remaining < trigger_count, "the run made no progress"
-
-        # Draining the remainder takes no more runs than the backlog needs.
-        for _ in range(trigger_count):
-            if count_triggers() == 0:
-                break
+        for expected_remaining in (3, 1, 0):
             self.job_runner._remove_unreferenced_triggers(session=session)
-        assert count_triggers() == 0
+            assert count_triggers() == expected_remaining
+
+    @pytest.mark.need_serialized_dag(False)
+    def test_delete_unreferenced_triggers_skips_rows_another_scheduler_holds(self, session):
+        """
+        A cleanup run leaves behind the triggers another scheduler's run already holds.
+
+        Without ``skip_locked`` the second scheduler selects the same ids, blocks on the first's row
+        locks until it commits, and then deletes nothing, which is worse than taking another batch.
+        """
+        if session.get_bind().dialect.name == "sqlite":
+            pytest.skip("SQLite does not support row-level locking (SKIP LOCKED)")
+
+        held, other = (
+            Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}),
+            Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}),
+        )
+        session.add_all([held, other])
+        session.commit()
+        held_id, other_id = held.id, other.id
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        if session.get_bind().dialect.name == "postgresql":
+            # A run that stops skipping locked rows blocks on the lock below rather than returning
+            # the wrong answer, so without this the test hangs instead of failing.
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+
+        # scoped=False gives an independent connection, standing in for the other scheduler; locks
+        # held by this thread's own session would not block it.
+        with create_session(scoped=False) as competing_session:
+            locked = competing_session.scalars(
+                with_row_locks(
+                    select(Trigger.id).where(Trigger.id == held_id),
+                    of=Trigger,
+                    session=competing_session,
+                    skip_locked=True,
+                )
+            ).all()
+            assert locked == [held_id]
+
+            self.job_runner._remove_unreferenced_triggers(session=session)
+            session.commit()
+
+        surviving = set(session.scalars(select(Trigger.id)).all())
+        assert held_id in surviving, "the cleanup deleted a trigger another scheduler held"
+        assert other_id not in surviving
 
     @pytest.mark.need_serialized_dag(False)
     def test_delete_unreferenced_triggers_keeps_one_referenced_after_selection(self, dag_maker, session):
