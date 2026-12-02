@@ -633,15 +633,18 @@ class TestSerializedDagModel:
         db.clear_db_assets()
 
     @pytest.mark.parametrize(
-        ("provide_interval", "new_task", "should_write"),
+        ("provide_interval", "new_task", "bundle_name", "should_write"),
         [
-            (True, True, False),
-            (True, False, False),
-            (False, True, True),
-            (False, False, False),
+            (True, True, "dag_maker", False),
+            (True, False, "dag_maker", False),
+            (False, True, "dag_maker", True),
+            (False, False, "dag_maker", False),
+            (True, False, "moved", True),
         ],
     )
-    def test_min_update_interval_is_respected(self, provide_interval, new_task, should_write, dag_maker):
+    def test_min_update_interval_is_respected(
+        self, provide_interval, new_task, bundle_name, should_write, dag_maker
+    ):
         min_update_interval = 10 if provide_interval else 0
         with dag_maker("dag1") as dag:
             PythonOperator(task_id="task1", python_callable=lambda: None)
@@ -651,7 +654,7 @@ class TestSerializedDagModel:
 
         did_write = SDM.write_dag(
             LazyDeserializedDAG.from_dag(dag),
-            bundle_name="dag_maker",
+            bundle_name=bundle_name,
             min_update_interval=min_update_interval,
         )
         assert did_write is should_write
@@ -742,6 +745,28 @@ class TestSerializedDagModel:
 
         # There should now be two versions of the DAG
         assert session.scalar(select(func.count()).select_from(DagVersion)) == 2
+
+    @pytest.mark.parametrize(
+        ("with_run", "versions", "first_version_bundle"),
+        [
+            pytest.param(True, 2, "bundleA", id="kept-for-run"),
+            pytest.param(False, 1, "bundleB", id="rewritten-in-place"),
+        ],
+    )
+    def test_bundle_move_keeps_a_version_without_task_instances_only_for_its_runs(
+        self, dag_maker, session, with_run, versions, first_version_bundle
+    ):
+        with dag_maker("test_dag_without_tasks_moves", bundle_name="bundleA") as dag:
+            pass
+        first_version_id = DagVersion.get_latest_version(dag.dag_id, session=session).id
+        if with_run:
+            dag_maker.create_dagrun(run_id="test_run")
+
+        SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="bundleB")
+
+        session.expire_all()
+        assert session.scalar(select(func.count()).select_from(DagVersion)) == versions
+        assert session.get(DagVersion, first_version_id).bundle_name == first_version_bundle
 
     def test_bundle_version_refreshed_in_place_when_hash_unchanged(self, dag_maker, session):
         """When the bundle advances to a new version/commit but the DAG's serialized
