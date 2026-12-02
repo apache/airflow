@@ -61,6 +61,7 @@
   "history": "Cronologia",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copia stack trace",
     "dagImportError_many": "Errori di Importazione Dag",
     "dagImportError_one": "Errore di Importazione Dag",
     "dagImportError_other": "Errori di Importazione Dag",
