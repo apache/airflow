@@ -75,6 +75,7 @@ from airflow.executors.workloads import ExecuteTask, WorkloadType
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
+    _UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE,
     CANDIDATE_BATCHES,
     MAX_TI_REFILL_QUERIES_PER_LOOP,
     TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT,
@@ -12062,6 +12063,79 @@ class TestSchedulerJob:
 
         self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalar(select(func.count()).select_from(Trigger)) == 0
+
+    @pytest.mark.need_serialized_dag(False)
+    def test_delete_unreferenced_triggers_is_bounded_per_run(self, session):
+        """
+        One cleanup run deletes at most a bounded batch of triggers, and later runs take the rest.
+
+        The cleanup is a ``call_regular_interval`` callback on the scheduler's main loop, so a run
+        that took the whole backlog would hold locks on ``trigger`` for all of it while scheduling
+        waits behind it.
+        """
+        # Has to exceed the per-run bound for the batching to be observable at all.
+        trigger_count = _UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE + 1
+        session.add_all(
+            Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+            for _ in range(trigger_count)
+        )
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        def count_triggers() -> int:
+            return session.scalar(select(func.count()).select_from(Trigger))
+
+        assert count_triggers() == trigger_count
+
+        self.job_runner._remove_unreferenced_triggers(session=session)
+        remaining = count_triggers()
+        assert remaining > 0, "one run deleted the whole backlog instead of a bounded batch"
+        assert remaining < trigger_count, "the run made no progress"
+
+        # Draining the remainder takes no more runs than the backlog needs.
+        for _ in range(trigger_count):
+            if count_triggers() == 0:
+                break
+            self.job_runner._remove_unreferenced_triggers(session=session)
+        assert count_triggers() == 0
+
+    @pytest.mark.need_serialized_dag(False)
+    def test_delete_unreferenced_triggers_keeps_one_referenced_after_selection(self, dag_maker, session):
+        """
+        A trigger that gains a reference between the two queries is kept.
+
+        The cleanup reads the ids first and deletes second, so a task deferring onto a trigger in
+        that gap would have it deleted out from under it if the ``DELETE`` matched on id alone.
+        Reusing the predicates in the ``DELETE`` is what prevents that, and dropping them fails this.
+        """
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with dag_maker(dag_id="dag", session=session):
+            EmptyOperator(task_id="task")
+        ti = dag_maker.create_dagrun().get_task_instances(session=session)[0]
+
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        trigger_id = trigger.id
+
+        select_ids = session.scalars
+
+        def select_ids_then_defer_a_task_onto_the_trigger(*args, **kwargs):
+            selected = select_ids(*args, **kwargs).all()
+            ti.trigger_id = trigger_id
+            session.flush()
+
+            return mock.Mock(all=mock.Mock(return_value=selected))
+
+        # Patching the instance is the only way in between the two queries, since they sit in the
+        # same method with nothing else called between them.
+        with mock.patch.object(session, "scalars", side_effect=select_ids_then_defer_a_task_onto_the_trigger):
+            self.job_runner._remove_unreferenced_triggers(session=session)
+
+        surviving = session.scalar(select(func.count()).select_from(Trigger).where(Trigger.id == trigger_id))
+        assert surviving == 1
 
     @patch("airflow.serialization.serialized_objects.SerializedDAG.create_dagrun")
     def test_misconfigured_dags_doesnt_crash_scheduler(self, mock_create, session, dag_maker, caplog):
