@@ -22,6 +22,7 @@
     },
     "favoriteState": "État favori",
     "favoriteStatePlaceholder": "Sélectionner l'état favori…",
+    "hasImportErrors": "Avec erreurs d'import",
     "noTimetableTypesFound": "Aucun type de calendrier trouvé",
     "paused": {
       "active": "Actif",

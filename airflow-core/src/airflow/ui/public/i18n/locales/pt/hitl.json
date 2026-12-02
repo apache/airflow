@@ -28,6 +28,20 @@
     "success": "Resposta de {{taskId}} bem-sucedida",
     "title": "Instância de Tarefa Humana - {{taskId}}"
   },
+  "review": {
+    "detail": {
+      "selectRequiredAction": "Selecione uma ação necessária para ver os detalhes"
+    },
+    "list": {
+      "completedRequiredActions": "Ações necessárias concluídas ({{count, number}})",
+      "loadError": "Não foi possível carregar as ações necessárias",
+      "loadingActions": "Carregando ações necessárias...",
+      "pendingRequiredActions": "Ações necessárias pendentes ({{count, number}})"
+    },
+    "openReviewDrawer": "Abrir painel de revisão",
+    "pageLimitHint": "Apenas as primeiras ações são mostradas aqui. Use \"$t(review.viewAll)\" para ver todas.",
+    "viewAll": "Ver todas as ações necessárias"
+  },
   "state": {
     "approvalReceived": "Aprovação Recebida",
     "approvalRequired": "Aprovação Necessária",

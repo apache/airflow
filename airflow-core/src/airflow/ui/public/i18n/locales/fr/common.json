@@ -204,6 +204,7 @@
     },
     "save": "Enregistrer"
   },
+  "moreTabs": "Plus",
   "nav": {
     "admin": "Admin",
     "assets": "Assets",
@@ -266,6 +267,7 @@
     "asset_triggered": "Déclenché par Asset",
     "backfill": "Rattrapage",
     "manual": "Manuel",
+    "operator_triggered": "Déclenché par opérateur",
     "scheduled": "Planifié"
   },
   "scroll": {

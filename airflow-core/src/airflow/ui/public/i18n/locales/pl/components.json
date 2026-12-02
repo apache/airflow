@@ -7,6 +7,7 @@
     "affectedNone": "Brak wykonań spełniających wybrane kryteria.",
     "allRuns": "Wszystkie wykonania",
     "backwards": "Uruchom wstecz",
+    "completed": "Zakończone",
     "dateRange": "Zakres dat",
     "errorStartDateBeforeEndDate": "Data początkowa musi być wcześniejsza niż data końcowa",
     "exceptionReason": {
@@ -28,10 +29,12 @@
     "permissionDenied": "Próba nieudana: Użytkownik nie ma uprawnień do tworzenia wypełnień wstecznych.",
     "reprocessBehavior": "Zachowanie ponownego przetwarzania",
     "run": "Uruchom wypełnienie wsteczne",
+    "running": "Wykonywane",
     "scheduleNotBackfillable": "Harmonogram tego Daga nie obsługuje wypełnień wstecznych",
     "schedulerPriorityHint": "Uruchomienia wypełnienia wstecznego są szeregowane po uruchomieniach niebędących wypełnieniem wstecznym w każdym cyklu harmonogramu. Uruchomienia wypełnienia wstecznego mogą dłużej pozostawać w kolejce, jeśli obecne są inne uruchomienia niebędące wypełnieniem wstecznym.",
     "selectDescription": "Uruchom tego Daga dla zakresu dat",
     "selectLabel": "Wypełnienie wsteczne",
+    "status": "Stan",
     "title": "Uruchom wypełnienie wsteczne",
     "toaster": {
       "success": {

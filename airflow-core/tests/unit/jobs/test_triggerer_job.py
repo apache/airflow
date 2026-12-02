@@ -75,7 +75,7 @@ from airflow.jobs.triggerer_job_runner import (
     messages,
 )
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
-from airflow.models.asset import AssetModel, AssetWatcherModel
+from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -118,11 +118,13 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, TriggerEvent
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
+from airflow.utils.session import create_session
 from airflow.utils.state import State, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
+    clear_db_assets,
     clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
@@ -723,6 +725,76 @@ def test_heartbeat_watchdog_disabled_when_threshold_is_zero(supervisor_builder, 
 
     supervisor._last_runner_comms = time.monotonic() - 9999.0
 
+    supervisor.heartbeat()
+
+    perform_heartbeat_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("unread_socket", "heartbeat_expected"),
+    [
+        pytest.param("requests", True, id="unread-request"),
+        pytest.param("logs", False, id="unread-logs-only"),
+    ],
+)
+def test_heartbeat_watchdog_counts_unread_runner_request(
+    supervisor_builder, mocker, unread_socket, heartbeat_expected
+):
+    """A request the runner sent while the loop was busy with other work shows that the runner is alive."""
+    supervisor = supervisor_builder()
+    perform_heartbeat_mock = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True
+    )
+    runner_requests, requests = socketpair()
+    runner_logs, logs = socketpair()
+
+    with runner_requests, requests, runner_logs, logs, selectors.DefaultSelector() as selector:
+        selector.register(requests, selectors.EVENT_READ)
+        selector.register(logs, selectors.EVENT_READ)
+        supervisor.selector = selector
+        supervisor.stdin = requests
+        # The work after the last read of the sockets took longer than the threshold.
+        supervisor._last_runner_comms = time.monotonic() - 31.0
+        {"requests": runner_requests, "logs": runner_logs}[unread_socket].sendall(b"sent in that time")
+
+        supervisor.heartbeat()
+
+    assert perform_heartbeat_mock.called is heartbeat_expected
+
+
+@pytest.mark.parametrize("request_fails", [False, True], ids=["answered", "failed"])
+def test_heartbeat_watchdog_does_not_count_time_spent_on_runner_request(
+    supervisor_builder, mocker, request_fails
+):
+    """The runner waits for the reply to its request, so that time says nothing about its event loop."""
+    supervisor = supervisor_builder()
+    perform_heartbeat_mock = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True
+    )
+    monotonic = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "make_client", autospec=True)
+
+    def get_xcom_for_longer_than_threshold(client, msg):
+        monotonic.return_value += 31.0
+        if request_fails:
+            raise RuntimeError("API server did not answer")
+        return OKResponse(ok=True), {}
+
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.handle_get_xcom",
+        autospec=True,
+        side_effect=get_xcom_for_longer_than_threshold,
+    )
+    requests = supervisor.handle_requests(log=mocker.Mock(spec=FilteringBoundLogger))
+    next(requests)
+    # The runner's previous request was handled just before this one arrived.
+    supervisor._last_runner_comms = monotonic.return_value
+
+    requests.send(
+        _RequestFrame(id=1, body=GetXCom(key="k", dag_id="d", run_id="r", task_id="t").model_dump())
+    )
     supervisor.heartbeat()
 
     perform_heartbeat_mock.assert_called_once()
@@ -3754,6 +3826,56 @@ def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_superviso
             jobless_supervisor.handle_events()
 
     assert list(jobless_supervisor.persisted_event_seqs) == []
+
+
+@pytest.fixture
+def asset_watcher_trigger_id(session):
+    trigger_model = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger_model)
+    session.flush()
+    asset = AssetModel("listener-after-commit")
+    asset.add_trigger(trigger_model, "listener-after-commit-watcher")
+    session.add(asset)
+    session.commit()
+    yield trigger_model.id
+    clear_db_assets()
+
+
+def _count_committed_asset_events() -> int:
+    with create_session(scoped=False) as other_session:
+        return other_session.execute(select(func.count()).select_from(AssetEvent)).scalar_one()
+
+
+@mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.nofity_asset_event_emitted", autospec=True)
+def test_on_trigger_event_runs_asset_listeners_after_commit(
+    mock_event_emitted, mock_asset_changed, jobless_supervisor, asset_watcher_trigger_id
+):
+    committed_counts: list[int] = []
+    mock_asset_changed.side_effect = lambda **_: committed_counts.append(_count_committed_asset_events())
+    mock_event_emitted.side_effect = lambda **_: committed_counts.append(_count_committed_asset_events())
+
+    jobless_supervisor.on_trigger_event(trigger_id=asset_watcher_trigger_id, event=TriggerEvent("payload"))
+
+    assert committed_counts == [1, 1]
+
+
+@mock.patch("airflow.assets.manager.AssetManager._queue_dagruns", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
+@mock.patch("airflow.assets.manager.AssetManager.nofity_asset_event_emitted", autospec=True)
+def test_on_trigger_event_skips_asset_listeners_when_transaction_fails(
+    mock_event_emitted, mock_asset_changed, mock_queue_dagruns, jobless_supervisor, asset_watcher_trigger_id
+):
+    mock_queue_dagruns.side_effect = OperationalError("SELECT 1", {}, Exception("deadlock"))
+
+    with pytest.raises(OperationalError):
+        jobless_supervisor.on_trigger_event(
+            trigger_id=asset_watcher_trigger_id, event=TriggerEvent("payload")
+        )
+
+    mock_asset_changed.assert_not_called()
+    mock_event_emitted.assert_not_called()
+    assert _count_committed_asset_events() == 0
 
 
 @pytest.mark.parametrize(

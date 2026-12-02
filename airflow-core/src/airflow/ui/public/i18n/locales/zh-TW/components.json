@@ -63,6 +63,7 @@
     "errorAndWarning": "1 個錯誤與 {{warningText}}",
     "types": {
       "asset conflict": "資源衝突",
+      "asset partition pending": "待執行的分區 Dag 執行",
       "duplicate dag id": "重複的 Dag ID",
       "non-existent pool": "資源池不存在",
       "runtime varying value": "執行時變動的值",
@@ -98,7 +99,6 @@
     "placeholderArray": "請逐行輸入，每行輸入一個字串",
     "placeholderExamples": "開始輸入以查看選項",
     "placeholderMulti": "可選擇單一或多個值",
-    "validationErrorArrayElement": "無效的 {{type}} 值：{{values}}",
     "validationErrorArrayNotArray": "值必須是陣列格式。",
     "validationErrorArrayNotNumbers": "陣列中的所有元素都必須是數字。",
     "validationErrorArrayNotObject": "陣列中的所有元素都必須是物件。",
