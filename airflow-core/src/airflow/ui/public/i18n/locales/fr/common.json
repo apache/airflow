@@ -34,6 +34,7 @@
     "deadlines": "Échéances",
     "jobs": "Travaux",
     "requiredActions": "Actions requises",
+    "triggers": "Déclencheurs",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "Réduire tous les extra json",
@@ -205,6 +206,7 @@
     },
     "save": "Enregistrer"
   },
+  "moreTabs": "Plus",
   "nav": {
     "admin": "Admin",
     "assets": "Assets",
@@ -271,6 +273,7 @@
     "asset_triggered": "Déclenché par Asset",
     "backfill": "Rattrapage",
     "manual": "Manuel",
+    "operator_triggered": "Déclenché par opérateur",
     "scheduled": "Planifié"
   },
   "scroll": {
@@ -452,6 +455,7 @@
   "switchDag": "Changer de $t(dag_one)",
   "switchDagRun": "Changer d'$t(dagRun_one)",
   "switchMapIndex": "Changer de $t(mapIndex)",
+  "switchTask": "Changer de $t(task_one)",
   "table": {
     "completedAt": "Terminé à",
     "createdAt": "Créé à",
@@ -627,6 +631,9 @@
     "tokenShownOnce": "Ce jeton ne sera affiché qu'une seule fois. Copiez-le maintenant."
   },
   "total": "Total {{state}}",
+  "trigger_many": "Déclencheurs",
+  "trigger_one": "Déclencheur",
+  "trigger_other": "Déclencheurs",
   "triggered": "Déclenché",
   "tryNumber": "Numéro de l'essai",
   "unpause": "Reprendre",

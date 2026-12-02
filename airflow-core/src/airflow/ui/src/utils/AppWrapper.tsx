@@ -23,7 +23,8 @@ import { routerConfig } from "src/router";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 type Props = {
-  readonly initialEntries: Array<string>;
+  readonly initialEntries?: Array<string>;
+  readonly router?: ReturnType<typeof createAppRouter>;
 };
 
 const preloadedRoutes = new Set<unknown>();
@@ -55,25 +56,30 @@ export const preloadAppRoutes = async (initialEntries: Array<string>) => {
   routeLoaders.forEach((loadRoute) => preloadedRoutes.add(loadRoute));
 };
 
-export const AppWrapper = ({ initialEntries }: Props) => {
-  if ([...getRouteLoaders(initialEntries)].some((loadRoute) => !preloadedRoutes.has(loadRoute))) {
+export const createAppRouter = (initialEntries: Array<string>, initialIndex?: number) =>
+  createMemoryRouter(
+    // Strip the config loader from tests
+    routerConfig.map((route) => ({ ...route, loader: undefined })),
+    { basename: "/", initialEntries, initialIndex },
+  );
+
+const rootEntries = ["/"];
+
+export const AppWrapper = ({ initialEntries = rootEntries, router }: Props) => {
+  const entries = router
+    ? [`${router.state.location.pathname}${router.state.location.search}`]
+    : initialEntries;
+
+  if ([...getRouteLoaders(entries)].some((loadRoute) => !preloadedRoutes.has(loadRoute))) {
     throw new Error(
-      `Add \`await preloadAppRoutes(${JSON.stringify(initialEntries)});\` at the top of the test file.`,
+      `Add \`await preloadAppRoutes(${JSON.stringify(entries)});\` at the top of the test file.`,
     );
   }
-
-  // Strip the config loader from tests
-  const config = routerConfig.map((route) => ({
-    ...route,
-    loader: undefined,
-  }));
-
-  const router = createMemoryRouter(config, { basename: "/", initialEntries });
 
   return (
     <BaseWrapper>
       <TimezoneProvider>
-        <RouterProvider router={router} />
+        <RouterProvider router={router ?? createAppRouter(initialEntries)} />
       </TimezoneProvider>
     </BaseWrapper>
   );
