@@ -1299,6 +1299,7 @@ class TestKeycloakAuthManager:
         assert payload["grant_type"] == "urn:ietf:params:oauth:grant-type:uma-ticket"
         assert payload["audience"] == client_id
         assert payload["permission"] == permission
+        assert payload["response_mode"] == "decision"
 
         if attributes is None:
             # When no attributes, claim_token should not be present
