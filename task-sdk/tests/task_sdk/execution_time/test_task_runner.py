@@ -109,6 +109,7 @@ from airflow.sdk.exceptions import (
     AirflowTaskTimeout,
     DownstreamTasksSkipped,
     ErrorType,
+    TaskAwaitingInput,
     TaskDeferred,
 )
 from airflow.sdk.execution_time import context as context_module, task_runner
@@ -5754,6 +5755,7 @@ class TestTaskRunnerCallsListeners:
             self.component = None
             self.error = None
             self.end_date = None
+            self.awaiting_input_args = None
 
         @hookimpl
         def on_starting(self, component):
@@ -5776,6 +5778,11 @@ class TestTaskRunnerCallsListeners:
         def on_task_instance_skipped(self, previous_state, task_instance):
             self.state.append(TaskInstanceState.SKIPPED)
             self.end_date = task_instance.end_date
+
+        @hookimpl
+        def on_task_instance_awaiting_input(self, previous_state, task_instance):
+            self.state.append(TaskInstanceState.AWAITING_INPUT)
+            self.awaiting_input_args = (previous_state, task_instance)
 
         @hookimpl
         def before_stopping(self, component):
@@ -6001,6 +6008,71 @@ class TestTaskRunnerCallsListeners:
         assert listener.state == [TaskInstanceState.RUNNING, TaskInstanceState.SKIPPED]
         assert listener.end_date is not None
         assert listener.end_date == msg.end_date
+
+    class ParkingOperator(BaseOperator):
+        def execute(self, context):
+            raise TaskAwaitingInput(method_name="execute_complete", timeout=timedelta(hours=1))
+
+    def test_task_runner_calls_listeners_awaiting_input(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        listener = self.CustomListener()
+        listener_manager(listener)
+        runtime_ti = create_runtime_ti(task=self.ParkingOperator(task_id="asks_a_person"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        assert state == TaskInstanceState.AWAITING_INPUT
+        assert listener.state == [TaskInstanceState.RUNNING, TaskInstanceState.AWAITING_INPUT]
+        assert listener.awaiting_input_args == (TaskInstanceState.RUNNING, runtime_ti)
+
+    def test_finalize_logs_an_awaiting_input_listener_error_and_carries_on(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        class RaisingListener:
+            @hookimpl
+            def on_task_instance_awaiting_input(self, previous_state, task_instance):
+                raise RuntimeError("the ticket queue is down")
+
+        listener = self.CustomListener()
+        listener_manager(RaisingListener())
+        listener_manager(listener)
+        runtime_ti = create_runtime_ti(task=self.ParkingOperator(task_id="asks_a_person"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        log.exception.assert_called_once_with("error calling listener")
+        # The rest of finalize() still ran: before_stopping is its next listener call.
+        assert isinstance(listener.component, TaskRunnerMarker)
+
+    def test_a_deferred_task_does_not_call_the_awaiting_input_listener(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        """A deferred task waits on a trigger, not on a person."""
+        listener = self.CustomListener()
+        listener_manager(listener)
+
+        class DeferringOperator(BaseOperator):
+            def execute(self, context):
+                raise TaskDeferred(
+                    trigger=DateTimeTrigger(moment=timezone.datetime(2024, 11, 22)), method_name="next"
+                )
+
+        runtime_ti = create_runtime_ti(task=DeferringOperator(task_id="waits_on_a_trigger"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        assert state == TaskInstanceState.DEFERRED
+        assert listener.state == [TaskInstanceState.RUNNING]
 
     def test_listener_access_outlet_event_on_running_and_success(
         self, mocked_parse, mock_supervisor_comms, listener_manager
