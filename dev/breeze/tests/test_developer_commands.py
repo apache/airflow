@@ -139,9 +139,18 @@ def test_down_cleans_build_cache_only_on_request(runner, args, cleanup_build_cac
     run.assert_not_called()
 
 
-@pytest.mark.parametrize("cache_removal_confirmed", [False, True])
-def test_doctor_removes_build_cache_volumes_after_confirmation(runner, tmp_path, cache_removal_confirmed):
-    answers = [Answer.NO, Answer.YES if cache_removal_confirmed else Answer.NO, Answer.NO]
+@pytest.mark.parametrize(
+    ("cache_answer", "expected_teardown"),
+    [
+        (Answer.NO, [call(all_worktrees=True, cleanup_build_cache=False)]),
+        (Answer.YES, [call(all_worktrees=True, cleanup_build_cache=True)]),
+        (Answer.QUIT, []),
+    ],
+)
+def test_doctor_removes_build_cache_volumes_after_confirmation(
+    runner, tmp_path, cache_answer, expected_teardown
+):
+    answers = [Answer.NO, cache_answer, Answer.NO]
     with (
         patch("airflow_breeze.commands.developer_commands.ShellParams", autospec=True),
         patch("airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True),
@@ -159,7 +168,7 @@ def test_doctor_removes_build_cache_volumes_after_confirmation(runner, tmp_path,
     ):
         result = runner.invoke(doctor, catch_exceptions=False)
     assert result.exit_code == 0
-    assert teardown.call_args_list == [call(all_worktrees=True, cleanup_build_cache=cache_removal_confirmed)]
+    assert teardown.call_args_list == expected_teardown
 
 
 @pytest.fixture

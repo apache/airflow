@@ -1344,10 +1344,12 @@ def doctor(ctx):
     if not get_dry_run() and given_answer == Answer.YES:
         cleanup_python_generated_files()
 
-    cleanup_caches = (
-        user_confirm("Are you sure with the removal of mypy cache, build cache volumes and build cache dir?")
-        == Answer.YES
+    given_answer = user_confirm(
+        "Are you sure with the removal of mypy cache, build cache volumes and build cache dir?"
     )
+    if given_answer == Answer.QUIT:
+        sys.exit(0)
+    cleanup_caches = given_answer == Answer.YES
     bring_compose_projects_down(all_worktrees=True, cleanup_build_cache=cleanup_caches)
 
     if cleanup_caches:
