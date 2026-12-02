@@ -116,7 +116,10 @@
         "reconnected": "약 {{duration}} 걸리는 작업의 중복 실행을 피했습니다.",
         "reconnectedFailed": "작업을 중복 실행하지 않고 기존 작업을 기다렸지만, 해당 작업이 실패했습니다.",
         "reconnectedNoDuration": "작업을 중복 실행하지 않고 기존 작업을 사용했습니다.",
-        "reconnectedRunning": "작업을 다시 시작하지 않고 실행 중인 작업을 기다리고 있습니다."
+        "reconnectedRunning": "작업을 다시 시작하지 않고 실행 중인 작업을 기다리고 있습니다.",
+        "resumed": "작업을 처음부터 다시 실행하지 않고 실패한 부분만 다시 실행했습니다.",
+        "resumedFailed": "실패한 부분만 다시 실행했지만, 다시 실패했습니다.",
+        "resumedRunning": "작업을 처음부터 다시 실행하지 않고 실패한 부분만 다시 실행하고 있습니다."
       },
       "job": {
         "id": "작업 ID: {{id}}",
@@ -125,7 +128,8 @@
       },
       "title": {
         "already_succeeded": "이미 완료된 작업의 결과 사용",
-        "reconnected": "기존 작업에 다시 연결됨"
+        "reconnected": "기존 작업에 다시 연결됨",
+        "resumed": "실패한 작업 재개됨"
       }
     },
     "error": "오류",
