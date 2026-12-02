@@ -271,6 +271,29 @@ class TestPool:
             assert "FROM task_instance" in statements[0]
             assert "JOIN slot_pool" not in statements[0]
 
+    def test_slots_stats_without_scheduled(self, dag_maker, session):
+        set_default_pool_slots(5)
+        with dag_maker(dag_id="test_slots_stats_without_scheduled", session=session):
+            EmptyOperator(task_id="running")
+            EmptyOperator(task_id="queued", pool_slots=2)
+            EmptyOperator(task_id="scheduled")
+        dr = dag_maker.create_dagrun(session=session)
+        states = {"running": State.RUNNING, "queued": State.QUEUED, "scheduled": State.SCHEDULED}
+        for ti in dr.get_task_instances(session=session):
+            ti.state = states[ti.task_id]
+        session.flush()
+
+        assert Pool.slots_stats(include_scheduled=False, session=session) == {
+            "default_pool": {
+                "open": 2,
+                "queued": 2,
+                "total": 5,
+                "running": 1,
+                "scheduled": 0,
+                "deferred": 0,
+            }
+        }
+
     def test_get_pool(self):
         self.add_pools()
         pool = Pool.get_pool(pool_name=self.pools[0].pool)
