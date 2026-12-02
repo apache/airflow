@@ -105,6 +105,8 @@ class KubernetesJobOperator(KubernetesPodOperator):
         compatibility.
     """
 
+    _supports_openlineage_pod_tags = False
+
     template_fields: Sequence[str] = tuple({"job_template_file"} | set(KubernetesPodOperator.template_fields))
 
     def __init__(

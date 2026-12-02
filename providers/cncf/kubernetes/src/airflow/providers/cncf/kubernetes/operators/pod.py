@@ -299,6 +299,8 @@ class KubernetesPodOperator(BaseOperator):
     POST_TERMINATION_TIMEOUT = 120
     MAX_REDEFER_ATTEMPTS = 3
 
+    _supports_openlineage_pod_tags: ClassVar[bool] = True
+
     template_fields: Sequence[str] = (
         "image",
         "name",
@@ -813,7 +815,7 @@ class KubernetesPodOperator(BaseOperator):
 
         from airflow.providers.openlineage.extractors.base import OperatorLineage
 
-        if self._openlineage_pod_identity is None:
+        if not self._supports_openlineage_pod_tags or self._openlineage_pod_identity is None:
             return OperatorLineage()
 
         name, namespace = self._openlineage_pod_identity
@@ -822,12 +824,12 @@ class KubernetesPodOperator(BaseOperator):
                 "tags": tags_run.TagsRunFacet(
                     tags=[
                         tags_run.TagsRunFacetFields(
-                            key="airflow.workload.pod.name", value=name, source="KubernetesPodOperator"
+                            key="airflow.workload.pod.name", value=name, source=self.task_type
                         ),
                         tags_run.TagsRunFacetFields(
                             key="airflow.workload.pod.namespace",
                             value=namespace,
-                            source="KubernetesPodOperator",
+                            source=self.task_type,
                         ),
                     ],
                 )

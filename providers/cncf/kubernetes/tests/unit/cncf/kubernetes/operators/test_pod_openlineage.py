@@ -31,6 +31,7 @@ from airflow.models import TaskInstance
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
 from airflow.providers.cncf.kubernetes.operators import pod as pod_module
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
+from airflow.providers.cncf.kubernetes.operators.spark_kubernetes import SparkKubernetesOperator
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager, PodNotFoundException
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
@@ -139,15 +140,43 @@ def extract_facets(context):
     return extract
 
 
-def assert_workload_tags(facets, name="actual-pod", namespace="actual-namespace"):
+def assert_workload_tags(
+    facets, name="actual-pod", namespace="actual-namespace", source="KubernetesPodOperator"
+):
     assert set(facets) == {"tags"}
     assert facets["tags"]["tags"] == [
-        {"key": "airflow.workload.pod.name", "value": name, "source": "KubernetesPodOperator"},
-        {"key": "airflow.workload.pod.namespace", "value": namespace, "source": "KubernetesPodOperator"},
+        {"key": "airflow.workload.pod.name", "value": name, "source": source},
+        {"key": "airflow.workload.pod.namespace", "value": namespace, "source": source},
     ]
     assert facets["tags"]["_schemaURL"] == (
         "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
     )
+
+
+def test_pod_subclass_reports_its_own_source(make_operator, context, extract_facets):
+    class PodLaunchingOperator(KubernetesPodOperator):
+        pass
+
+    operator = make_operator(PodLaunchingOperator)
+    operator.execute(context)
+
+    assert_workload_tags(extract_facets(operator), source="PodLaunchingOperator")
+
+
+def test_deferred_spark_reentry_has_no_pod_tags(make_operator, context, extract_facets):
+    operator = make_operator(
+        SparkKubernetesOperator,
+        deferrable=True,
+        delete_on_termination=False,
+        template_spec={"spark": {"spec": {}}},
+    )
+    operator.trigger_reentry(
+        context, {"name": "actual-pod", "namespace": "actual-namespace", "status": "success"}
+    )
+
+    operator.hook.get_pod.assert_called_once_with("actual-pod", "actual-namespace")
+
+    assert extract_facets(operator) == {}
 
 
 @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
