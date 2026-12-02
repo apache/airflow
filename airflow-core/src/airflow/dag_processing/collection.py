@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm.exc import StaleDataError
 
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
@@ -854,7 +855,9 @@ def update_dag_parsing_results_in_db(
                             atomic=atomic,
                         )
                     )
-            except OperationalError:
+            except (DBAPIError, StaleDataError):
+                # Every error run_with_db_retries retries; after a failed flush the session rejects
+                # every statement until it is rolled back, so a retry without it cannot succeed.
                 if not atomic:
                     session.rollback()
                 raise
