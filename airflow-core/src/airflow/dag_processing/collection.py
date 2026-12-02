@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, joinedload, load_only
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -385,7 +385,8 @@ def _serialize_dag_capturing_errors(
                 sync_dag_perms(dag, session=session)
 
         return []
-    except OperationalError:
+    except (DBAPIError, StaleDataError):
+        # Left to the retry in update_dag_parsing_results_in_db, which rolls the session back.
         raise
     except Exception:
         if atomic:
@@ -856,9 +857,15 @@ def update_dag_parsing_results_in_db(
                         )
                     )
             except (DBAPIError, StaleDataError):
-                # Every error run_with_db_retries retries; after a failed flush the session rejects
-                # every statement until it is rolled back, so a retry without it cannot succeed.
+                # Mirrors the run_with_db_retries retry predicate: after a failed flush the session
+                # rejects every statement until it is rolled back, so a retry without it cannot succeed.
                 if not atomic:
+                    log.warning(
+                        "Rolling back the session to retry writing Dags of bundle %s; "
+                        "uncommitted changes made earlier in this session are discarded.",
+                        bundle_name,
+                        exc_info=True,
+                    )
                     session.rollback()
                 raise
             # Only now we are "complete" do we update import_errors - don't want to record errors from

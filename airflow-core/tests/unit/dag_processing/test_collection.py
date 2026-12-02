@@ -803,6 +803,19 @@ class TestAssetModelOperationSyncAssetActive:
         assert orm_assets["myasset", "file://myasset/"].active is None, "should not activate due to conflict"
 
 
+_find_orm_dags = DagModelOperation.find_orm_dags
+
+
+def _find_orm_dags_then_other_processor_inserts(self, *, session):
+    """Look up existing Dags, then commit the missing ones from another session like a concurrent processor."""
+    orm_dags = _find_orm_dags(self, session=session)
+    # Not the scoped session: that is the same session as the caller's, and committing it would detach its Dags.
+    with create_session(scoped=False) as other_session:
+        for dag_id in self.dags.keys() - orm_dags.keys():
+            other_session.add(DagModel(dag_id=dag_id, bundle_name=self.bundle_name))
+    return orm_dags
+
+
 @pytest.mark.need_serialized_dag
 @pytest.mark.db_test
 class TestUpdateDagParsingResults:
@@ -971,40 +984,65 @@ class TestUpdateDagParsingResults:
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert serialized_dags_count == 0
 
+    @pytest.mark.parametrize(
+        "op_error",
+        [
+            pytest.param(IntegrityError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY), id="integrity"),
+            pytest.param(StaleDataError(), id="stale-data"),
+        ],
+    )
+    @patch.object(SerializedDagModel, "write_dag", autospec=True)
+    @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db", autospec=True)
+    def test_serialized_dag_write_is_rolled_back_and_retried(
+        self, mock_bulk_write_to_db, mock_write_dag, op_error, caplog
+    ):
+        mock_write_dag.side_effect = [op_error, True]
+        mock_session = mock.MagicMock()
+        import_errors: dict[tuple[str, str], str] = {}
+
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[mock.MagicMock()],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=mock_session,
+        )
+
+        assert mock_write_dag.call_count == 2
+        mock_session.rollback.assert_called_once_with()
+        assert import_errors == {}
+        assert (
+            "Rolling back the session to retry writing Dags of bundle testing; "
+            "uncommitted changes made earlier in this session are discarded."
+        ) in caplog
+
     @pytest.mark.usefixtures("testing_dag_bundle", "clean_db")
-    def test_dag_another_processor_inserted_first_is_updated_on_retry(self):
+    @patch.object(
+        DagModelOperation,
+        "find_orm_dags",
+        autospec=True,
+        side_effect=_find_orm_dags_then_other_processor_inserts,
+    )
+    def test_dag_another_processor_inserted_first_is_updated_on_retry(self, mock_find_orm_dags):
         """Another Dag processor commits the same new Dag after this one looked for existing Dags."""
-        find_orm_dags = DagModelOperation.find_orm_dags
-        other_processor_ran = False
-
-        def _find_then_other_processor_commits(self, *, session):
-            nonlocal other_processor_ran
-            orm_dags = find_orm_dags(self, session=session)
-            if not other_processor_ran:
-                other_processor_ran = True
-                with create_session() as other_session:
-                    other_session.add(DagModel(dag_id="test", bundle_name="testing"))
-            return orm_dags
-
-        with patch.object(
-            DagModelOperation,
-            "find_orm_dags",
-            autospec=True,
-            side_effect=_find_then_other_processor_commits,
-        ):
-            with create_session() as session:
-                update_dag_parsing_results_in_db(
-                    bundle_name="testing",
-                    bundle_version=None,
-                    dags=[LazyDeserializedDAG.from_dag(DAG(dag_id="test"))],
-                    import_errors={},
-                    parse_duration=None,
-                    warnings=set(),
-                    session=session,
-                )
+        dag = DAG(dag_id="test")
+        with create_session() as session:
+            update_dag_parsing_results_in_db(
+                bundle_name="testing",
+                bundle_version=None,
+                dags=[LazyDeserializedDAG.from_dag(dag)],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
 
         with create_session() as session:
+            assert session.execute(select(DagModel.dag_id, DagModel.fileloc)).all() == [("test", dag.fileloc)]
             assert session.scalars(select(SerializedDagModel.dag_id)).all() == ["test"]
+            assert session.scalars(select(ParseImportError)).all() == []
 
     def test_serialized_dags_are_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test DAGs are Serialized and written to DB when parsing result is updated"""
