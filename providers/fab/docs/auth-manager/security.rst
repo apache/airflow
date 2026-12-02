@@ -64,13 +64,20 @@ certs and keys.
 Rate limiting
 -------------
 
-Airflow can be configured to limit the number of authentication requests in a given time window. We are using
-`Flask-Limiter <https://flask-limiter.readthedocs.io/en/stable/>`_ to achieve that and by default Airflow
-uses per-webserver default limit of 5 requests per 40 second fixed window. By default no common storage for
-rate limits is used between the gunicorn processes you run so rate-limit is applied separately for each process,
-so assuming random distribution of the requests by gunicorn with single webserver instance and default 4
-gunicorn workers, the effective rate limit is 5 x 4 = 20 requests per 40 second window (more or less).
-However you can configure the rate limit to be shared between the processes by using rate limit storage via
+The FAB auth manager limits the number of login attempts from one client address in a given time window,
+using `Flask-Limiter <https://flask-limiter.readthedocs.io/en/stable/>`_. ``[fab] auth_rate_limited`` turns
+it on or off (on by default), and ``[fab] auth_rate_limit`` sets the limit (by default 5 requests per 40 second
+fixed window). The limit applies to the ``POST`` requests of:
+
+* the login form, ``/auth/login/``;
+* the token endpoints, ``/auth/token`` and ``/auth/token/cli``, which share one counter;
+* the Flask-AppBuilder security API login, ``/auth/api/v1/security/login``.
+
+Each of these three has its own counter, so a client can make up to the limit in each of them.
+
+By default the counters are kept in the memory of each API server process, so with ``[api] workers`` set to 4
+and requests spread randomly across them, the effective limit is about 5 x 4 = 20 requests per 40 second
+window, and it grows again with each API server. You can share the counters between the processes by
 setting the ``RATELIMIT_*`` configuration settings in ``webserver_config.py``.
 For example, to use Redis as a rate limit storage you can use the following configuration (you need
 to set ``redis_host`` to your Redis instance)
@@ -81,3 +88,12 @@ to set ``redis_host`` to your Redis instance)
 
 You can also configure other rate limit settings in ``webserver_config.py`` - for more details, see the
 `Flask Limiter rate limit configuration <https://flask-limiter.readthedocs.io/en/stable/configuration.html>`_.
+The token endpoints use ``RATELIMIT_STORAGE_URI``, ``RATELIMIT_STORAGE_OPTIONS``, ``RATELIMIT_KEY_PREFIX`` and
+``RATELIMIT_SWALLOW_ERRORS``, but not ``RATELIMIT_KEY_FUNC``: they always count by the client address the API
+server sees. They fail when the storage is unreachable unless ``RATELIMIT_SWALLOW_ERRORS`` is set, and such an
+error does not switch them to the in-memory fallback storage. Behind a reverse proxy, run the API server with
+``--proxy-headers`` so that this is the address of the client rather than of the proxy.
+
+This limit makes password guessing slower, but it is not a replacement for the rate limiting that the
+Deployment Manager applies in front of Airflow, as described in
+:doc:`apache-airflow:security/security_model`.
