@@ -2290,6 +2290,32 @@ class TestPytestSnowflakeHook:
         assert conn_params["authenticator"] == expected
 
     @pytest.mark.parametrize(
+        ("argument", "extra", "expected"),
+        [
+            pytest.param("OAUTH", {}, "oauth", id="oauth-uppercase"),
+            pytest.param(
+                " Programmatic_Access_Token ", {}, "programmatic_access_token", id="pat-mixed-case-whitespace"
+            ),
+            pytest.param(
+                "WORKLOAD_IDENTITY",
+                {"authenticator": "OAuth"},
+                "workload_identity",
+                id="overrides-extra-with-different-casing",
+            ),
+        ],
+    )
+    def test_get_conn_params_authenticator_from_argument(self, argument, extra, expected):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
+            conn_params = SnowflakeHook(
+                snowflake_conn_id="test_conn", authenticator=argument
+            )._get_static_conn_params
+
+        assert conn_params["authenticator"] == expected
+
+    @pytest.mark.parametrize(
         ("field", "value"),
         [("token", "an-oidc-jwt"), ("token_file_path", "/var/run/secrets/oidc/token")],
     )
