@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 from sqlalchemy.orm import joinedload, subqueryload
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -452,27 +452,20 @@ def clear_dag_runs(
             total_entries=len(affected),
         )
 
-    # Runs are committed one at a time below, so reject a request naming a missing run before clearing any.
-    if runs_to_clear:
-        existing_runs = set(
-            session.execute(
-                select(DagRun.dag_id, DagRun.run_id).where(
-                    tuple_(DagRun.dag_id, DagRun.run_id).in_(list(runs_to_clear))
-                )
-            ).tuples()
+    # Runs are committed one at a time below, so resolve every run and its Dag before clearing any. A missing
+    # run or Dag then fails the request without changing anything.
+    resolved_runs = [
+        (
+            run_dag_id,
+            *get_dag_run_and_dag_for_clear(
+                session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
+            ),
         )
-        for run_dag_id, run_id in runs_to_clear:
-            if (run_dag_id, run_id) not in existing_runs:
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    f"The DagRun with dag_id: `{run_dag_id}` and run_id: `{run_id}` was not found",
-                )
+        for run_dag_id, run_id in runs_to_clear
+    ]
 
     cleared_runs: list[DagRun] = []
-    for run_dag_id, run_id in runs_to_clear:
-        dag_run, dag = get_dag_run_and_dag_for_clear(
-            session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
-        )
+    for run_dag_id, dag_run, dag in resolved_runs:
         cleared_runs.append(
             perform_clear_dag_run(
                 session=session,

@@ -2903,6 +2903,35 @@ class TestBulkClearDagRuns:
         assert dag_run.state == DAG1_RUN1_STATE
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_missing_dag_clears_nothing(self, session):
+        dag_bag = _dag_bag_from_serialized(session)
+        resolve_dag = dag_bag.get_dag_for_run.side_effect
+        dag_bag.get_dag_for_run.side_effect = lambda dag_run, session=session: (
+            None if dag_run.dag_id == DAG2_ID else resolve_dag(dag_run, session=session)
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            clear_dag_runs(
+                dag_id="~",
+                body=BulkDAGRunClearBody(
+                    dry_run=False,
+                    dag_runs=[
+                        BulkDAGRunBody(dag_id=DAG1_ID, dag_run_id=DAG1_RUN1_ID),
+                        BulkDAGRunBody(dag_id=DAG2_ID, dag_run_id=DAG2_RUN1_ID),
+                    ],
+                ),
+                dag_bag=dag_bag,
+                session=session,
+                user=SimpleAuthManagerUser(username="test", role="admin"),
+            )
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == f"Dag with id {DAG2_ID} was not found"
+        session.rollback()
+        dag_run = session.scalar(
+            select(DagRun).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN1_ID)
+        )
+        assert dag_run.state == DAG1_RUN1_STATE
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_rejects_only_new_with_only_failed(self, test_client):
         """``only_new`` and ``only_failed`` are mutually exclusive at the body validator level."""
         response = test_client.post(
