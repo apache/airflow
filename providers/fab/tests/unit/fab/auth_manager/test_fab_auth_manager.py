@@ -1247,11 +1247,22 @@ class TestFabAuthManager:
         result = auth_manager.filter_authorized_menu_items(menu_items, user=user)
         assert result == expected_result
 
-    def test_get_authorized_assets(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_ASSET)], {1, 2}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_ASSET)], {1, 2}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_ASSET)], set()),
+        ],
+    )
+    def test_get_authorized_assets(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = [1, 2]
-        result = auth_manager.get_authorized_assets(user=Mock(), method="GET", session=session)
-        assert result == {1, 2}
+        result = auth_manager.get_authorized_assets(user=user, method=method, session=session)
+        assert result == expected_result
 
     def test_get_authorized_connections(self, auth_manager):
         session = Mock()

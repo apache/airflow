@@ -695,12 +695,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get the ids of the assets the user has access to.
 
-        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids.
+        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids if
+        the user has access to assets for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_asset(method=method, user=user):
+            return set()
         rows = session.execute(select(AssetModel.id)).scalars().all()
         return set(rows)
 
