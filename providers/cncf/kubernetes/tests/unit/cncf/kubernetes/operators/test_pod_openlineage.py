@@ -148,9 +148,6 @@ def assert_workload_tags(facets, name="actual-pod", namespace="actual-namespace"
     assert facets["tags"]["_schemaURL"] == (
         "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
     )
-    assert facets["tags"]["_producer"].startswith(
-        "https://github.com/apache/airflow/tree/providers-openlineage/"
-    )
 
 
 @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])

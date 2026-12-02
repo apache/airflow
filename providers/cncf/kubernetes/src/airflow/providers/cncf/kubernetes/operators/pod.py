@@ -812,7 +812,6 @@ class KubernetesPodOperator(BaseOperator):
         from openlineage.client.facet_v2 import tags_run
 
         from airflow.providers.openlineage.extractors.base import OperatorLineage
-        from airflow.providers.openlineage.utils.utils import _PRODUCER
 
         if self._openlineage_pod_identity is None:
             return OperatorLineage()
@@ -831,7 +830,6 @@ class KubernetesPodOperator(BaseOperator):
                             source="KubernetesPodOperator",
                         ),
                     ],
-                    producer=_PRODUCER,
                 )
             }
         )
