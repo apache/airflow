@@ -307,8 +307,14 @@ class GitDagBundle(BaseDagBundle):
 
     @property
     def _staging_repo_path(self) -> Path:
-        """Where a working clone is assembled before it is moved onto ``repo_path``."""
-        return self.base_dir / f".staging-{self.repo_path.name}"
+        """
+        Where a working clone is assembled before it is moved onto ``repo_path``.
+
+        One path serves the tracking repo and every version. A killed clone skips its own cleanup,
+        so the next clone of any version has to find what it left. Sharing the path is safe because
+        every clone runs under ``lock()``, which is taken per bundle name.
+        """
+        return self.base_dir / ".staging"
 
     def _clone_working_repo(self) -> None:
         """

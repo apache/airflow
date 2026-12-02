@@ -2065,6 +2065,35 @@ class TestGitDagBundle:
         assert {f.name for f in bundle.repo_path.iterdir() if f.is_file()} == {"test_dag.py"}
 
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_staging_directory_left_by_one_version_is_discarded_by_another(self, mock_githook, git_repo):
+        """A version that is never cloned again must not keep the staging directory of its killed clone."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        first_commit = repo.head.commit.hexsha
+        second_file = repo_path / "second_dag.py"
+        second_file.write_text("second")
+        repo.index.add([second_file])
+        second_commit = repo.index.commit("Second commit").hexsha
+
+        killed = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=first_commit
+        )
+        # Get the bare mirror in place, then recreate what a SIGKILL part way through cloning
+        # first_commit leaves: its finally never runs, so the staging directory stays.
+        killed.initialize()
+        shutil.rmtree(killed.repo_path)
+        (killed._staging_repo_path / ".git").mkdir(parents=True)
+
+        bundle = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=second_commit
+        )
+        bundle.initialize()
+
+        assert not killed._staging_repo_path.exists()
+        assert not [p for p in bundle.base_dir.iterdir() if p.name.startswith(".staging")]
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py", "second_dag.py"}
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
     def test_interrupted_checkout_of_tracking_ref_leaves_no_working_repo(self, mock_githook, git_repo):
         """Checking out a tracking ref that is not the default branch must also finish before the rename."""
         repo_path, repo = git_repo
