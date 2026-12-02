@@ -997,6 +997,7 @@ class TestUpdateDagParsingResults:
     def test_serialized_dag_write_is_rolled_back_and_retried(
         self, mock_bulk_write_to_db, mock_write_dag, op_error, caplog
     ):
+        """A serialized Dag write that hits a concurrent change rolls the session back and is retried."""
         mock_write_dag.side_effect = [op_error, True]
         mock_session = mock.MagicMock(spec=Session)
         import_errors: dict[tuple[str, str], str] = {}

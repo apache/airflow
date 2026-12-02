@@ -387,8 +387,8 @@ def _serialize_dag_capturing_errors(
         return []
     except (OperationalError, IntegrityError, StaleDataError):
         # Left to the retry in update_dag_parsing_results_in_db, which rolls the session back. Other
-        # database errors, such as a value too long for its column, repeat on every attempt and stay
-        # an import error of this Dag.
+        # database errors, such as a value too long for its column, fail the same way on every
+        # attempt, so they are not retried.
         raise
     except Exception:
         if atomic:
@@ -868,7 +868,7 @@ def update_dag_parsing_results_in_db(
                         "Rolled back the session after a database error writing Dags; "
                         "changes not yet committed in this session are discarded",
                         bundle_name=bundle_name,
-                        error=str(getattr(error, "orig", error)),
+                        error=str(getattr(error, "orig", None) or error),
                     )
                     session.rollback()
                 raise
