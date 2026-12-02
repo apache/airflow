@@ -21,7 +21,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { useDagRunServiceGetDagRun } from "openapi/queries";
 
+import { useGraphLayout } from "src/components/Graph/useGraphLayout";
+
+import { useGroups } from "src/context/groups";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { Graph } from "./Graph";
@@ -59,12 +63,26 @@ vi.mock("src/queries/useGridTISummaries.ts", () => ({
   useGridTiSummariesStream: vi.fn(() => ({ summariesByRunId: new Map() })),
 }));
 
+vi.mock("src/queries/useMappedTaskInstances", () => ({
+  useMappedTaskInstances: vi.fn(() => []),
+}));
+
 vi.mock("src/hooks/useSelectedVersion", () => ({
   default: vi.fn(() => 1),
 }));
 
+const { collapsedGroups } = vi.hoisted(() => ({
+  collapsedGroups: {
+    allGroupIds: [],
+    mappedPages: {},
+    mappedTaskIds: [],
+    openGroupIds: [],
+    setAllGroupIds: vi.fn(),
+  },
+}));
+
 vi.mock("src/context/groups", () => ({
-  useGroups: vi.fn(() => ({ allGroupIds: [], openGroupIds: [], setAllGroupIds: vi.fn() })),
+  useGroups: vi.fn(() => collapsedGroups),
 }));
 
 vi.mock("@xyflow/react", async () => {
@@ -148,5 +166,36 @@ describe("Graph", () => {
         states: undefined,
       }),
     );
+  });
+
+  it("sizes an expanded mapped task's node for the map indexes of its page", () => {
+    mockParams = { dagId: "test_dag", runId: "run_1" };
+    vi.mocked(useGroups).mockReturnValue({
+      allGroupIds: [],
+      mappedPages: { load: 1 },
+      mappedTaskIds: ["load"],
+      openGroupIds: ["load"],
+      setAllGroupIds: vi.fn(),
+    } as unknown as ReturnType<typeof useGroups>);
+    vi.mocked(useMappedTaskInstances).mockReturnValue([
+      {
+        data: { task_instances: [{ map_index: 10 }, { map_index: 11 }], total_entries: 12 },
+        page: 1,
+        runId: "run_1",
+        taskId: "load",
+      },
+    ] as unknown as ReturnType<typeof useMappedTaskInstances>);
+
+    render(<Graph />, { wrapper: Wrapper });
+
+    expect(vi.mocked(useMappedTaskInstances)).toHaveBeenCalledWith({
+      dagId: "test_dag",
+      requests: [{ page: 1, runId: "run_1", taskId: "load" }],
+    });
+    expect(vi.mocked(useGraphLayout)).toHaveBeenCalledWith(
+      expect.objectContaining({ mappedRowCounts: { load: 2 } }),
+    );
+    vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
+    vi.mocked(useMappedTaskInstances).mockReturnValue([]);
   });
 });

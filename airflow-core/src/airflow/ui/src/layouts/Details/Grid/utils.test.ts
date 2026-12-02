@@ -18,7 +18,13 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { type GridTask, estimateTaskNameColumnWidthPx } from "./utils";
+import {
+  type GridTask,
+  estimateTaskNameColumnWidthPx,
+  flattenGraphNodes,
+  isMapRowListedFor,
+  isTaskRowSelected,
+} from "./utils";
 
 const baseNode = {
   id: "t1",
@@ -53,5 +59,60 @@ describe("estimateTaskNameColumnWidthPx", () => {
     expect(wDeep).toBeGreaterThan(wPlain);
     expect(wGroup).toBeGreaterThan(wPlain);
     expect(wMapped).toBeGreaterThan(wPlain);
+  });
+});
+
+describe("flattenGraphNodes", () => {
+  it("collects mapped tasks apart from mapped groups, at any depth", () => {
+    const { allGroupIds, allMappedTaskIds } = flattenGraphNodes([
+      {
+        children: [{ id: "grp.load", is_mapped: true, label: "load", type: "task" }],
+        id: "grp",
+        label: "grp",
+        type: "task",
+      },
+      { children: [], id: "mapped_grp", is_mapped: true, label: "mapped_grp", type: "task" },
+      { id: "load", is_mapped: true, label: "load", type: "task" },
+      { id: "plain", is_mapped: false, label: "plain", type: "task" },
+    ]);
+
+    expect(allGroupIds).toEqual(["grp", "mapped_grp"]);
+    expect(allMappedTaskIds).toEqual(["grp.load", "load"]);
+  });
+});
+
+describe("mapped task row selection", () => {
+  const parent: GridTask = {
+    ...baseNode,
+    depth: 0,
+    id: "load",
+    is_mapped: true,
+    isMappedOpen: true,
+    mapPage: 1,
+  };
+  const row: GridTask = { ...baseNode, depth: 1, id: "load::12", mapIndex: 12, mapParent: "load" };
+
+  it("hands the selection to the map index row while its page is listed", () => {
+    expect(isMapRowListedFor(parent, "12")).toBe(true);
+    expect(isTaskRowSelected(parent, { mapIndex: "12", taskId: "load" })).toBe(false);
+    expect(isTaskRowSelected(row, { mapIndex: "12", taskId: "load" })).toBe(true);
+  });
+
+  it.each([
+    { mapIndex: "3", name: "another page" },
+    { mapIndex: undefined, name: "no map index" },
+  ])("keeps the selection on the mapped task for $name", ({ mapIndex }) => {
+    expect(isMapRowListedFor(parent, mapIndex)).toBe(false);
+    expect(isTaskRowSelected(parent, { mapIndex, taskId: "load" })).toBe(true);
+    expect(isTaskRowSelected(row, { mapIndex, taskId: "load" })).toBe(false);
+  });
+
+  it("selects a collapsed mapped task and a group by their own ids", () => {
+    expect(
+      isTaskRowSelected({ ...parent, isMappedOpen: undefined }, { mapIndex: "12", taskId: "load" }),
+    ).toBe(true);
+    expect(isTaskRowSelected({ ...baseNode, depth: 0, id: "grp", isGroup: true }, { groupId: "grp" })).toBe(
+      true,
+    );
   });
 });

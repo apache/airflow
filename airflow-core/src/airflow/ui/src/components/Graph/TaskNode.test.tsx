@@ -32,7 +32,13 @@ import { readableTextForFill } from "./nodeColors";
 import type { CustomNodeProps } from "./reactflowUtils";
 
 vi.mock("src/context/groups", () => ({
-  useGroups: vi.fn(() => ({ toggleGroupId: vi.fn() })),
+  useGroups: vi.fn(() => ({
+    mappedPages: {},
+    mappedTaskIds: [],
+    openGroupIds: [],
+    setMappedPage: vi.fn(),
+    toggleGroupId: vi.fn(),
+  })),
 }));
 
 const TestWrapper = ({ children }: { readonly children: ReactNode }) => (

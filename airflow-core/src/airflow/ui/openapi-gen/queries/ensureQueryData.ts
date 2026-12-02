@@ -2630,6 +2630,9 @@ export const ensureUseGridServiceGetLoopHistoryData = (queryClient: QueryClient,
 * @param data The data for the request.
 * @param data.dagId
 * @param data.runId
+* @param data.mappedTaskIds Also return every try of these mapped tasks' instances, one row per map index.
+* @param data.mapIndexGte Lowest map index returned for `mapped_task_ids`.
+* @param data.mapIndexLte Highest map index returned for `mapped_task_ids`.
 * @param data.startDateGte
 * @param data.startDateGt
 * @param data.startDateLte
@@ -2641,18 +2644,21 @@ export const ensureUseGridServiceGetLoopHistoryData = (queryClient: QueryClient,
 * @returns GanttResponse Successful Response
 * @throws ApiError
 */
-export const ensureUseGanttServiceGetGanttDataData = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
+export const ensureUseGanttServiceGetGanttDataData = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
   endDateGt?: string;
   endDateGte?: string;
   endDateLt?: string;
   endDateLte?: string;
+  mapIndexGte?: number;
+  mapIndexLte?: number;
+  mappedTaskIds?: string[];
   runId: string;
   startDateGt?: string;
   startDateGte?: string;
   startDateLt?: string;
   startDateLte?: string;
-}) => queryClient.ensureQueryData({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }) });
+}) => queryClient.ensureQueryData({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }) });
 /**
 * Get Calendar
 * Get calendar data for a Dag including historical and planned Dag runs.

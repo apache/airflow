@@ -36,10 +36,12 @@ import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 import { SHOW_ALL_DEPENDENCIES_KEY, directionKey } from "src/constants/localStorage";
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
+import { useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
 import { FitViewOnLayout } from "./components/FitViewOnLayout";
@@ -116,9 +118,20 @@ export const Graph = () => {
     : graphData.nodes;
   const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
 
+  // A mapped task lists a page of its map indexes in its node, so the node is sized for the page.
+  const { expandedTaskIds, getPage } = useMappedExpansion();
+  const mappedResults = useMappedTaskInstances({
+    dagId,
+    requests: runId ? expandedTaskIds.map((id) => ({ page: getPage(id), runId, taskId: id })) : [],
+  });
+  const mappedRowCounts = Object.fromEntries(
+    mappedResults.map((result) => [result.taskId, result.data?.task_instances.length ?? 0]),
+  );
+
   const { data, isPending } = useGraphLayout({
     direction,
     edges: layoutEdges,
+    mappedRowCounts,
     nodes: layoutNodes,
     openGroupIds: layoutOpenGroupIds,
     versionNumber: selectedVersion,
@@ -147,6 +160,7 @@ export const Graph = () => {
       data: {
         ...node.data,
         isSelected: isNodeSelected(node.id),
+        mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
         taskInstance,
       },
     };

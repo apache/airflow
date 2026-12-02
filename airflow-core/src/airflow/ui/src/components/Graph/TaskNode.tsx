@@ -20,13 +20,19 @@ import { Box, Button, Flex, HStack, LinkOverlay, Text, useToken } from "@chakra-
 import type { NodeProps, Node as NodeType } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { AiOutlineGroup } from "react-icons/ai";
+import { useParams } from "react-router-dom";
 
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+
+import { MappedPager } from "src/components/MappedPager";
 import { StateBadge } from "src/components/StateBadge";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
 import { TaskIcon } from "src/assets/TaskIcon";
 import { useGroups } from "src/context/groups";
+import { useMappedExpansion } from "src/hooks/useMappedExpansion";
 
+import { MappedTaskList } from "./MappedTaskList";
 import { NodeWrapper } from "./NodeWrapper";
 import { SegmentedStateBar } from "./SegmentedStateBar";
 import { TaskLink } from "./TaskLink";
@@ -52,6 +58,7 @@ export const TaskNode = ({
     isSelected,
     label,
     loopMaxIterations,
+    mappedInstances,
     operator,
     setupTeardownType,
     taskInstance,
@@ -65,6 +72,8 @@ export const TaskNode = ({
 }: NodeProps<NodeType<CustomNodeProps, "task">>) => {
   const { t: translate } = useTranslation("components");
   const { toggleGroupId } = useGroups();
+  const { expandedTaskIds, getPage, setPage, toggle: toggleMappedTask } = useMappedExpansion();
+  const { dagId: routeDagId = "", runId } = useParams();
   // Resolve the fill through Chakra so any token (dotted like "blue.500" or bare like "bg") becomes a
   // valid CSS color for the group color-mix; raw hex/CSS names pass through unchanged.
   const [resolvedFill] = useToken("colors", [uiColor ?? "transparent"]);
@@ -98,6 +107,9 @@ export const TaskNode = ({
   const thisChildCount = Object.entries(taskInstance?.child_states ?? {})
     .map(([_state, count]) => count)
     .reduce((sum, val) => sum + val, 0);
+  const isMappedTask = Boolean(isMapped) && !isGroup;
+  const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
+  const mappedPageCount = Math.ceil(thisChildCount / MAPPED_PAGE_SIZE);
   const hasTaskInstance = isGroup
     ? true
     : taskInstance?.dag_version_number !== null && taskInstance?.dag_version_number !== undefined;
@@ -195,6 +207,9 @@ export const TaskNode = ({
                 </StateBadge>
               </HStack>
             )}
+            {isMappedOpen && mappedInstances !== undefined && runId !== undefined ? (
+              <MappedTaskList dagId={routeDagId} instances={mappedInstances} runId={runId} taskId={id} />
+            ) : undefined}
             {isGroup ? (
               <Button
                 height={8}
@@ -208,6 +223,27 @@ export const TaskNode = ({
                 {isOpen ? "- " : "+ "}
                 {translate("graph.taskCount", { count: childCount ?? 0 })}
               </Button>
+            ) : undefined}
+            {isMappedTask ? (
+              <HStack gap={0} position="absolute" right={0} top={0} zIndex={2}>
+                {isMappedOpen ? (
+                  <MappedPager
+                    onPageChange={(page) => setPage(id, page)}
+                    page={getPage(id)}
+                    pageCount={mappedPageCount}
+                  />
+                ) : undefined}
+                <Button
+                  className="nodrag"
+                  height={8}
+                  onClick={() => toggleMappedTask(id)}
+                  px={1}
+                  variant="plain"
+                >
+                  {isMappedOpen ? "- " : "+ "}
+                  {translate("graph.mappedCount", { count: thisChildCount })}
+                </Button>
+              </HStack>
             ) : undefined}
             {Boolean(isMapped) || Boolean(isGroup && !isOpen) ? (
               <SegmentedStateBar

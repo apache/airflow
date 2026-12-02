@@ -6090,6 +6090,9 @@ export class GanttService {
      * @param data The data for the request.
      * @param data.dagId
      * @param data.runId
+     * @param data.mappedTaskIds Also return every try of these mapped tasks' instances, one row per map index.
+     * @param data.mapIndexGte Lowest map index returned for `mapped_task_ids`.
+     * @param data.mapIndexLte Highest map index returned for `mapped_task_ids`.
      * @param data.startDateGte
      * @param data.startDateGt
      * @param data.startDateLte
@@ -6110,6 +6113,9 @@ export class GanttService {
                 run_id: data.runId
             },
             query: {
+                mapped_task_ids: data.mappedTaskIds,
+                map_index_gte: data.mapIndexGte,
+                map_index_lte: data.mapIndexLte,
                 start_date_gte: data.startDateGte,
                 start_date_gt: data.startDateGt,
                 start_date_lte: data.startDateLte,

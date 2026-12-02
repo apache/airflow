@@ -19,6 +19,8 @@
 
 // Grid layout constants - shared between Grid and Gantt for alignment
 export const ROW_HEIGHT = 20;
+/** Map indexes listed per page when a mapped task is expanded. */
+export const MAPPED_PAGE_SIZE = 10;
 /** Height of a task bar / badge within a row — matches the unmapped GridTI badge height. */
 export const TASK_BAR_HEIGHT_PX = 14;
 export const GRID_HEADER_PADDING_PX = 16; // pt={4} = 4 * 4 = 16px

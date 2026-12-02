@@ -57,6 +57,7 @@ import { useGridPagination } from "./useGridPagination";
 import { useGridRunsWithVersionFlags } from "./useGridRunsWithVersionFlags";
 import { useGridScrollRestore } from "./useGridScrollRestore";
 import { buildSelectableGroups, getCoveredCellKeys, useGridSelection } from "./useGridSelection";
+import { useMappedRows } from "./useMappedRows";
 import { estimateTaskNameColumnWidthPx, flattenNodes } from "./utils";
 
 dayjs.extend(dayjsDuration);
@@ -182,7 +183,9 @@ export const Grid = ({
   const { flatNodes } = useMemo(() => flattenNodes(dagStructure, openGroupIds), [dagStructure, openGroupIds]);
   const selectableGroups = useMemo(() => buildSelectableGroups(dagStructure), [dagStructure]);
 
-  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(flatNodes) : undefined;
+  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runIds });
+
+  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(rows) : undefined;
 
   const taskNameColumnStyles =
     showGantt && taskNameColumnWidthPx !== undefined
@@ -233,7 +236,7 @@ export const Grid = ({
   const headerPad = usesSharedScroll ? GANTT_ROW_OFFSET_PX : GRID_INNER_SCROLL_PADDING_START_PX;
 
   const rowVirtualizer = useVirtualizer({
-    count: flatNodes.length,
+    count: rows.length,
     estimateSize: () => ROW_HEIGHT,
     // @tanstack/react-virtual: pass element resolver inline; hook tracks scroll container via its own subscriptions.
     getScrollElement: () =>
@@ -244,7 +247,7 @@ export const Grid = ({
 
   useGridScrollRestore({
     dagId,
-    flatNodes,
+    flatNodes: rows,
     headerPad,
     isRtl: i18n.dir() === "rtl",
     reservedEndWidth,
@@ -348,7 +351,8 @@ export const Grid = ({
           {...taskNameColumnStyles}
         >
           <TaskNames
-            nodes={flatNodes}
+            defaultRunId={gridRuns?.[0]?.run_id}
+            nodes={rows}
             onRowClick={handleRowClick}
             tiSummaries={selectedRunId === undefined ? undefined : summariesByRunId.get(selectedRunId)}
             virtualItems={virtualItems}
@@ -359,7 +363,8 @@ export const Grid = ({
           {gridRuns?.map((dr: GridRunsResponse) => (
             <TaskInstancesColumn
               key={dr.run_id}
-              nodes={flatNodes}
+              mappedCells={mappedCells}
+              nodes={rows}
               onCellClick={handleCellClick}
               run={dr}
               selectedCellKeys={selectedCellKeys}
