@@ -26,7 +26,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.bundles.manager import (
@@ -42,7 +42,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.errors import ParseImportError
-from airflow.models.team import Team
+from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.utils.session import create_session
 
 from tests_common.test_utils.config import conf_vars
@@ -456,6 +456,98 @@ def test_sync_bundles_to_db_when_another_processor_inserts_the_bundle_first(clea
         assert session.execute(
             select(DagBundleModel.name, DagBundleModel.active, DagBundleModel.template_params)
         ).all() == [("my-test-bundle", True, {})]
+
+
+def _store_bundles_with_teams(bundle_teams: dict[str, str | None]) -> None:
+    with create_session() as session:
+        teams = {name: Team(name=name) for name in ("team-a", "team-b")}
+        session.add_all(teams.values())
+        for bundle_name, team_name in bundle_teams.items():
+            bundle = DagBundleModel(name=bundle_name)
+            bundle.teams = [teams[team_name]] if team_name else []
+            session.add(bundle)
+
+
+@contextlib.contextmanager
+def _change_team_after_session_loads_it(session, bundle_name: str, team_name: str | None):
+    """Once ``session`` has loaded the teams of ``bundle_name``, commit ``team_name`` from another session."""
+    changed = False
+
+    def _load_then_change_team(orm_execute_state):
+        nonlocal changed
+        if changed or not (orm_execute_state.is_select and orm_execute_state.is_relationship_load):
+            return None
+        loaded_from = orm_execute_state.lazy_loaded_from
+        if loaded_from is None or loaded_from.obj().name != bundle_name:
+            return None
+        changed = True
+        result = orm_execute_state.invoke_statement().freeze()
+        # Not the scoped session: that is this same session, and committing it would end its transaction.
+        with create_session(scoped=False) as other_session:
+            bundle = other_session.get(DagBundleModel, bundle_name)
+            bundle.teams = [other_session.get(Team, team_name)] if team_name else []
+        return result()
+
+    event.listen(session, "do_orm_execute", _load_then_change_team)
+    try:
+        yield
+    finally:
+        event.remove(session, "do_orm_execute", _load_then_change_team)
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize(
+    ("stored_team", "configured_team"),
+    [
+        pytest.param(None, "team-a", id="assign_team"),
+        pytest.param("team-a", "team-b", id="change_team"),
+        pytest.param("team-a", None, id="remove_team"),
+    ],
+)
+def test_sync_bundles_to_db_when_another_processor_changes_the_team_first(
+    clean_db_with_connection, stored_team, configured_team
+):
+    """Another Dag processor commits the same team change after this one read the bundle's team."""
+    _store_bundles_with_teams({"my-test-bundle": stored_team})
+
+    config = [{**BASIC_BUNDLE_CONFIG[0], "team_name": configured_team}]
+    with conf_vars(
+        {
+            ("core", "LOAD_EXAMPLES"): "False",
+            ("core", "multi_team"): "True",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(config),
+        }
+    ):
+        with create_session() as session:
+            with _change_team_after_session_loads_it(session, "my-test-bundle", configured_team):
+                DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(dag_bundle_team_association_table)).all() == (
+            [("my-test-bundle", configured_team)] if configured_team else []
+        )
+
+
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
+    }
+)
+def test_sync_bundles_to_db_when_another_processor_disables_the_removed_bundle_first(
+    clean_db_with_connection,
+):
+    """Another Dag processor removes the team of a bundle left out of the config after this one read it."""
+    _store_bundles_with_teams({"my-test-bundle": None, "removed-bundle": "team-a"})
+
+    with create_session() as session:
+        with _change_team_after_session_loads_it(session, "removed-bundle", None):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(dag_bundle_team_association_table)).all() == []
+        assert session.get(DagBundleModel, "removed-bundle").active is False
 
 
 @conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)})
