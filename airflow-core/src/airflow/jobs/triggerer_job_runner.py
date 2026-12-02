@@ -368,6 +368,12 @@ TRIGGER_ERROR_MAX_LENGTH = 1000
 # running a while is not counted as failing ever since its first crash.
 TRIGGER_RECOVERY_UPTIME = 120.0
 
+# A trigger that failed waits before it is re-created, so a trigger whose failure is permanent (an expired
+# credential, an unreachable endpoint) is not re-created a few times per second. The delay grows with the
+# trigger's consecutive failure count and is capped by ``[triggerer] failed_trigger_retry_max_delay``.
+FAILED_TRIGGER_RETRY_DELAY = 5.0
+FAILED_TRIGGER_RETRY_MAX_DELAY = 300.0
+
 
 def format_trigger_error(exc: list[str] | None) -> str:
     """
@@ -389,6 +395,8 @@ class _TriggerFailures:
     consecutive: int = 0
     # When the trigger was last (re-)created, on the monotonic clock; None until it is running again.
     started_at: float | None = None
+    # When the trigger may be re-created after failing; None until it has failed.
+    next_attempt_at: float | None = None
 
 
 @attrs.define
@@ -406,10 +414,45 @@ class TriggerFailureTracker:
     def consecutive(self, trigger_id: int) -> int:
         return state.consecutive if (state := self.failures.get(trigger_id)) is not None else 0
 
-    def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> None:
-        """Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before."""
+    @staticmethod
+    def _retry_delay(consecutive: int) -> float:
+        """Delay before re-creating a failing trigger; grows with the count, capped by the configured cap."""
+        base = conf.getfloat("triggerer", "failed_trigger_retry_delay", fallback=FAILED_TRIGGER_RETRY_DELAY)
+        cap = conf.getfloat(
+            "triggerer", "failed_trigger_retry_max_delay", fallback=FAILED_TRIGGER_RETRY_MAX_DELAY
+        )
+        if base < 0 or cap < 0:
+            raise ValueError(
+                "[triggerer] failed_trigger_retry_delay and failed_trigger_retry_max_delay must be at least 0"
+            )
+        return min(base * consecutive, cap)
+
+    def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> float | None:
+        """
+        Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before.
+
+        Return the delay it now waits, or None when it was already tracked.
+        """
         if consecutive_failures and trigger_id not in self.failures:
-            self.failures[trigger_id] = _TriggerFailures(consecutive=consecutive_failures)
+            delay = self._retry_delay(consecutive_failures)
+            self.failures[trigger_id] = _TriggerFailures(
+                consecutive=consecutive_failures,
+                next_attempt_at=time.monotonic() + delay,
+            )
+            return delay
+        return None
+
+    def attempt_ready(self, trigger_id: int, now: float) -> bool:
+        """Whether the trigger failed recently; False means it must wait before it may be re-created."""
+        state = self.failures.get(trigger_id)
+        return state is None or state.next_attempt_at is None or now >= state.next_attempt_at
+
+    def retry_in(self, trigger_id: int, now: float) -> float | None:
+        """Seconds before the trigger may be re-created, or None when it has not failed."""
+        state = self.failures.get(trigger_id)
+        if state is None or state.next_attempt_at is None:
+            return None
+        return state.next_attempt_at - now
 
     def record_failure(self, trigger_id: int, now: float) -> int:
         """Count a failure and return the trigger's consecutive failures."""
@@ -418,6 +461,7 @@ class TriggerFailureTracker:
             state.consecutive = 0
         state.consecutive += 1
         state.started_at = None
+        state.next_attempt_at = now + self._retry_delay(state.consecutive)
         return state.consecutive
 
     def record_success(self, trigger_id: int) -> int:
@@ -844,8 +888,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.failed_triggers.extend(msg.failures)
                 now = time.monotonic()
                 for trigger_id, _ in msg.failures:
-                    self.failure_tracker.record_failure(trigger_id, now)
+                    consecutive = self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
+                    if self.trigger_kinds.get(trigger_id) != TriggerKind.TASK.value:
+                        log.info(
+                            "Trigger failed, re-creating it once its backoff has passed",
+                            trigger_id=trigger_id,
+                            consecutive_failures=consecutive,
+                            retry_in=self.failure_tracker.retry_in(trigger_id, now),
+                        )
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
@@ -1283,7 +1334,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if trigger.assets
             else TriggerKind.CALLBACK
         ).value
-        self.failure_tracker.continue_from(trigger.id, trigger.consecutive_failures)
         if trigger.task_instance is None:
             watched_assets: dict[str, str] | None = None
 
@@ -1445,6 +1495,20 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
                 new_trigger_orm = new_triggers[new_trigger_id]
 
+                # A trigger handed over by another triggerer, or picked up again after a restart, carries the
+                # failures recorded on its row. Seed them before building, so the backoff also applies here.
+                if retry_in := self.failure_tracker.continue_from(
+                    new_trigger_id, new_trigger_orm.consecutive_failures
+                ):
+                    log.info(
+                        "Trigger failed on another triggerer, re-creating it once its backoff has passed",
+                        id=new_trigger_id,
+                        consecutive_failures=new_trigger_orm.consecutive_failures,
+                        retry_in=retry_in,
+                    )
+                if not self.failure_tracker.attempt_ready(new_trigger_id, time.monotonic()):
+                    continue
+
                 # If the trigger is not associated to a task, an asset, or a callback, this means the TaskInstance
                 # row was updated by either Trigger.submit_event or Trigger.submit_failure
                 # and can happen when a single trigger Job is being run on multiple TriggerRunners
@@ -1506,7 +1570,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         )
 
         if new_trigger_ids:
-            workloads_to_create = self.build_trigger_workloads(new_trigger_ids)
+            now = time.monotonic()
+            ready_ids = {tid for tid in new_trigger_ids if self.failure_tracker.attempt_ready(tid, now)}
+            new_trigger_ids = ready_ids
+            workloads_to_create = self.build_trigger_workloads(new_trigger_ids) if new_trigger_ids else []
 
             queued_at = time.monotonic()
 
