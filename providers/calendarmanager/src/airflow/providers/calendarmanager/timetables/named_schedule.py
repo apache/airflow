@@ -15,11 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-NamedScheduleTimetable: a Dag's schedule is the name of a schedule saved on the Timetable designer page of the Airflow UI.
+A timetable that follows a schedule saved on the Timetable designer page of the Airflow UI, by name.
+
+.. code-block:: python
 
     from airflow.providers.calendarmanager.timetables.named_schedule import NamedScheduleTimetable
 
-    with DAG("month_end_close", schedule=NamedScheduleTimetable("month_end_close"), start_date=..., catchup=False):
+    with DAG("month_end_close", schedule=NamedScheduleTimetable("month_end_close"), catchup=False):
+        ...
 
 Only the name is stored in the serialized Dag; the days, times, time zone and holiday handling are read from the saved
 definition (store.py) on every evaluation, so a schedule edited in the UI takes effect at the next Dag parse

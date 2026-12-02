@@ -17,15 +17,16 @@
 """
 The Timetable designer page: its React app and FastAPI app.
 
-The Timetable designer page of the Airflow UI: a React app (../www, built into www/dist/main.js) and the FastAPI app
-behind it. FASTAPI_APPS and REACT_APPS are the AirflowPlugin attributes that register them.
+The React app (``../www``, built into ``www/dist/main.js``) and the FastAPI app behind it. ``FASTAPI_APPS`` and
+``REACT_APPS`` are the AirflowPlugin attributes that register them.
 
 Paths work wherever the API server is reachable, not just on localhost:
-* Airflow mounts the FastAPI app at URL_PREFIX under its own root path, the path of `[api] base_url`
-  (e.g. https://airflow.example.com/airflow/), on every API server replica.
-* The UI loads the page's script with `import(bundle_url)` exactly as registered, so the bundle URL includes that root
-  path. It is a path, never a host, so it works behind any load balancer or proxy that serves Airflow.
-* The page calls its API relative to the document's <base href>, which Airflow sets to the same root path.
+
+* Airflow mounts the FastAPI app at ``URL_PREFIX`` under its own root path, the path of ``[api] base_url``
+  (for example ``https://airflow.example.com/airflow/``), on every API server replica.
+* The UI loads the page's script with ``import(bundle_url)`` exactly as registered, so the bundle URL includes that
+  root path. It is a path, never a host, so it works behind any load balancer or proxy that serves Airflow.
+* The page calls its API relative to the document's ``<base href>``, which Airflow sets to the same root path.
 """
 
 from urllib.parse import urlsplit

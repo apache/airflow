@@ -33,7 +33,7 @@ Where they are kept (``[calendarmanager] store``):
                           is not; every Airflow component must mount that directory.
 
 A Dag refers to a schedule by name (`NamedScheduleTimetable("month_end_close")`); the timetable reads the saved definition
-and holiday rules on every evaluation (a process re-reads the database at most every [calendarmanager] refresh_sECONDS,
+and holiday rules on every evaluation (a process re-reads the database at most every ``[calendarmanager] refresh_seconds``,
 5 by default), so a change made in the UI reaches the Dag without deploying code.
 """
 

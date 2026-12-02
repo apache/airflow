@@ -37,15 +37,17 @@ class ValidDayTimetable(HolidaysTimetable):
     """
     Timetable for chosen days of a period (month, quarter or year), at a time of day.
 
+    Holiday dates are read from ``holidays.json`` (in ``[calendarmanager] data_dir`` or the provider's bundled
+    data) or from the file given as ``holidays_filepath``, structured as
+    ``{"dag_id": {"year": ["2026-12-25", ...]}}``.
+
     This timetable determines a Dag run interval by:
-    - Holiday dates are configured in holidays.json (in ``[calendarmanager] data_dir`` or the provider's bundled data) or a
-      custom location specified by the argument "holidays_filepath"
-    - The holidays JSON file is structured as {"dag_id": {"year": ["yyyy-mm-dd", "yyyy-mm-dd", ...]}}
-    1. Create list of ordered non-holiday dates in the month. So if 2023-01-03 is a holiday you get:
-         2023-01-01, 2023-01-02, 2023-01-04, 2023-01-05, ...
-    2. Take the index of the given date + 1, so e.g. 2023-01-05 has index 3 + 1 = 4
-    3. If the index+1 is between [1-6] -> this is considered a "valid" date
-    4. Once a valid date is found, return an interval [last interval end - valid date 10:00 UTC]
+
+    1. Listing the non-holiday dates of the period in order. If 2023-01-03 is a holiday:
+       2023-01-01, 2023-01-02, 2023-01-04, 2023-01-05, ...
+    2. Taking the position of a date in that list, counted from 1: 2023-01-05 is the fourth.
+    3. Treating a date as valid when its position is one of ``valid_indices``.
+    4. Returning the interval from the last interval end to the next valid date at the configured time.
 
     Example usage:
 

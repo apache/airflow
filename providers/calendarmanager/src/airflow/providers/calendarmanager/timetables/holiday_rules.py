@@ -17,16 +17,23 @@
 """
 Holidays as rules, not as lists of dates.
 
-Holidays as rules, not as lists of dates. Each holiday says how its day is found, so the list never runs out:
+Each holiday says how its day is found, so the list never runs out:
 
-  fixed         the same calendar day every year (25 December), optionally moved when it falls on a weekend
-  nth_weekday   calculated: the Nth (or last) given weekday of a month (4th Thursday of November, last Monday of May)
-  easter        calculated from Easter Sunday: so many days before or after (Good Friday is -2, Easter Monday +1);
-                Western or Orthodox Easter
-  lunar         calculated from the East Asian lunisolar calendar: day D of lunar month M, plus or minus some days
-                (Chinese New Year is 1/1, its eve the day before; Mid-Autumn 8/15); Chinese, Korean or Vietnamese calendar
-  solar_term    calculated from the sun: the day of one of the 24 solar terms (Qingming; Japan's equinox days)
-  date          a one-time day (a closure, an event), tied to its year
+``fixed``
+    The same calendar day every year (25 December), optionally moved when it falls on a weekend.
+``nth_weekday``
+    Calculated: a given weekday of a month by its number, or the last one (the fourth Thursday of November,
+    the last Monday of May).
+``easter``
+    Calculated from Easter Sunday: so many days before or after (Good Friday is -2, Easter Monday +1);
+    Western or Orthodox Easter.
+``lunar``
+    Calculated from the East Asian lunisolar calendar: day D of lunar month M, plus or minus some days
+    (Chinese New Year is 1/1, its eve the day before; Mid-Autumn 8/15); Chinese, Korean or Vietnamese calendar.
+``solar_term``
+    Calculated from the sun: the day of one of the 24 solar terms (such as Qingming, or Japan's equinox days).
+``date``
+    A one-time day (a closure, an event), tied to its year.
 
 Nothing here is specific to a country or a business: the list a deployment uses is whatever its users add.
 Every rule may be limited to a range of years (`from_year`, `to_year`).
