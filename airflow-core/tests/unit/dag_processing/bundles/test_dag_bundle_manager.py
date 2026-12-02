@@ -442,7 +442,8 @@ def test_sync_bundles_to_db_when_another_processor_inserts_the_bundle_first(clea
             result = scalars(*args, **kwargs)
             if not other_processor_ran:
                 other_processor_ran = True
-                with create_session() as other_session:
+                # Not the scoped session: that is this same session, and committing it would end its transaction.
+                with create_session(scoped=False) as other_session:
                     other_session.add(DagBundleModel(name="my-test-bundle"))
             return result
 
