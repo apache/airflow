@@ -64,12 +64,15 @@ runs. They need `curl` and `python3` on the host.
 
    It runs `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
    `files/verify/<run>/standalone.log`. Docker picks the host ports of the instance, so two runs
-   never get the same one, and publishes them on `127.0.0.1` only. `airflow standalone` runs the API server, the scheduler, the
-   Dag processor and the triggerer with the `LocalExecutor`, with the example Dags off and every
-   user an administrator. Use the Python version and the backend the task names (`postgres`,
-   `mysql` or `sqlite`); pass both every time, because Breeze remembers the last ones used. The
-   script sets `ANSWER=no`, which answers the question Breeze asks when the CI image is older than
-   the checkout ("Do you want to build the image"): the start goes on with the image that exists.
+   never get the same one, and publishes them on `127.0.0.1` only. `airflow standalone` runs the
+   API server, the scheduler, the Dag processor and the triggerer with the `LocalExecutor`, with
+   the example Dags off and every user an administrator. Use the Python version and the backend
+   the task names (`postgres`, `mysql` or `sqlite`); without them the script uses `postgres` and
+   `3.11`. It stops with an error on a Python version that Breeze does not support. The start
+   does not change the backend and the Python version that Breeze saved for other Breeze commands
+   in this checkout. The script sets `ANSWER=no`, which answers the question Breeze asks when the
+   CI image is older than the checkout ("Do you want to build the image"): the start goes on with
+   the image that exists.
 
 3. **Wait until every component is healthy.** An open port is not enough.
 
@@ -135,12 +138,12 @@ runs. They need `curl` and `python3` on the host.
   checkout, including its database.
 - Because of `ANSWER=no`, an outdated CI image is not rebuilt. If the start then fails on an
   import, for example `ModuleNotFoundError` for a provider, rebase onto a recent `main` or rebuild
-  with `breeze ci-image build --python 3.11`.
+  with `SKIP_SAVING_CHOICES=true breeze ci-image build --python 3.11`.
 - In a worktree that never built the CI image for the Python version of the start, Breeze does not
   ask that question. It starts to build the image, unless the image on the machine was built from
   the same sources. This also applies to the worktree of the merge base in a before and after
-  check. Run `breeze ci-image build --python <version>` once in such a worktree, with the version
-  you pass to `start.sh`, before the first start there.
+  check. Run `SKIP_SAVING_CHOICES=true breeze ci-image build --python <version>` once in such a
+  worktree, with the version you pass to `start.sh`, before the first start there.
 - Every user is an administrator in this instance, so permissions are not exercised, and the
   recipes send no credentials. For a change about authentication or permissions, add
   `--require-login` to `start.sh`. A request without a token then gets `401`, and `trigger-dag.sh`

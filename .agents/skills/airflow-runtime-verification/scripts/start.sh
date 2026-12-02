@@ -47,6 +47,13 @@ case "${BACKEND}" in
 esac
 
 CHECKOUT="$(git rev-parse --show-toplevel)" || die "run this from inside the checkout under test"
+# Breeze runs its default Python instead of a version it does not support, and saves that choice.
+uv run -q --locked --project "${CHECKOUT}/dev/breeze" python -I -c '
+import sys
+from airflow_breeze.global_constants import ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS as allowed
+if sys.argv[1] not in allowed:
+    sys.exit("ERROR: Breeze supports Python " + ", ".join(allowed) + ", not " + sys.argv[1])
+' "${PYTHON}" || exit 1
 RUN_DIR="${CHECKOUT}/files/verify/${RUN}"
 [[ -e "${RUN_DIR}" ]] && die "${RUN_DIR} exists: use a new run name for every start"
 mkdir -p "${RUN_DIR}"
@@ -62,8 +69,8 @@ cat "${RUN_DIR}/instance.env"
 cd "${CHECKOUT}"
 # Host port 0 makes Docker pick a free port, so two runs never get the same one. The other
 # scripts read the port from the container.
-export ANSWER=no WEB_HOST_PORT=127.0.0.1:0 SSH_PORT=127.0.0.1:0 FLOWER_HOST_PORT=127.0.0.1:0 \
-    POSTGRES_HOST_PORT=127.0.0.1:0 MYSQL_HOST_PORT=127.0.0.1:0
-exec breeze shell --project-name "verify-${RUN}" --backend "${BACKEND}" --python "${PYTHON}" --quiet \
-    "${AIRFLOW_ENV} airflow standalone" \
+export ANSWER=no SKIP_SAVING_CHOICES=true WEB_HOST_PORT=127.0.0.1:0 SSH_PORT=127.0.0.1:0 \
+    FLOWER_HOST_PORT=127.0.0.1:0 POSTGRES_HOST_PORT=127.0.0.1:0 MYSQL_HOST_PORT=127.0.0.1:0
+exec breeze shell --project-name "verify-${RUN}" --backend "${BACKEND}" --python "${PYTHON}" \
+    --auth-manager SimpleAuthManager --quiet "${AIRFLOW_ENV} airflow standalone" \
     > "${RUN_DIR}/standalone.log" 2>&1 < /dev/null
