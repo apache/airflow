@@ -1596,7 +1596,7 @@ export type DagVersionResponse = {
  * This is the set of allowable values for the ``warning_type`` field
  * in the DagWarning model.
  */
-export type DagWarningType = 'asset conflict' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
+export type DagWarningType = 'asset conflict' | 'asset partition pending' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
 
 /**
  * How much of a component's work has a live instance covering it.
@@ -3447,7 +3447,7 @@ export type DurableExecutionResponse = {
  */
 export type DurableTryResponse = {
     try_number: number | null;
-    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
     external_id: JsonValue;
     status: TaskInstanceState | null;
     submitted_at?: string | null;
@@ -3455,7 +3455,7 @@ export type DurableTryResponse = {
     previous_external_id?: JsonValue;
 };
 
-export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
 
 /**
  * Duration statistics for a DAG across historical runs.
