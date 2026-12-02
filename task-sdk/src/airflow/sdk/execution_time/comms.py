@@ -330,7 +330,10 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
                     return None
                 # We need special handling here! The server can't send us the fd number, as the number on the
                 # supervisor will be different to in this process, so we have to mutate the message ourselves here.
-                frame, fds = self._read_frame(maxfds=1)
+                while True:
+                    frame, fds = self._read_frame(maxfds=1)
+                    if not self._discard_if_stale(frame, fds):
+                        break
                 try:
                     resp = self._from_frame(frame, request_id=request.id)
                 except BaseException:
@@ -441,8 +444,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     def _from_frame(self, frame, request_id: int | None = None) -> ReceiveMsgType | None:
         from airflow.sdk.exceptions import AirflowRuntimeError, AirflowSupervisorCommsOutOfSync
 
-        # A frame for a different request means the stream is out of step, and returning it would hand
-        # the caller another request's data.
+        # A frame for a request we never sent (the caller already skipped older ones) means the stream
+        # is out of step, and returning it would hand the caller another request's data.
         if request_id is not None and frame.id != request_id:
             raise AirflowSupervisorCommsOutOfSync(
                 f"Received a response for request {frame.id} while waiting for the response to request "
@@ -463,9 +466,32 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             self.log.exception("Unable to decode message")
             raise
 
+    def _discard_if_stale(self, frame, fds: list[int] | None = None) -> bool:
+        """
+        Drop a response to a request that is no longer being waited for.
+
+        Ids only grow, so a frame older than the pending request answers one that already finished or
+        was abandoned, e.g. a request a forked child wrote to the shared socket before it was killed.
+        Skipping it keeps that one orphan from failing every later call. A newer id cannot be skipped:
+        nothing this process sent can be answered by it, so the caller raises.
+        """
+        pending = self._pending_request_id
+        if pending is None or frame.id >= pending:
+            return False
+        self.log.warning(
+            "Discarding a response to an earlier request",
+            stale_request_id=frame.id,
+            pending_request_id=pending,
+        )
+        for fd in fds or ():
+            os.close(fd)
+        return True
+
     def _get_response(self) -> ReceiveMsgType | None:
-        frame = self._read_frame()
-        return self._from_frame(frame, request_id=self._pending_request_id)
+        while True:
+            frame = self._read_frame()
+            if not self._discard_if_stale(frame):
+                return self._from_frame(frame, request_id=self._pending_request_id)
 
 
 class StartupDetails(BaseModel):

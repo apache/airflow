@@ -20,6 +20,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
@@ -204,173 +205,110 @@ class TestOutOfSyncSupervisorComms:
         with pytest.raises(AirflowSupervisorCommsOutOfSync, match="out of sync"):
             await getattr(ExecutionAPISecretsBackend(), method)("some_key")
 
-    def test_get_connection_does_not_fall_through(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
 
-        from airflow.sdk.execution_time import context as ctx_module
+class TestDispatcherRefusesFallback:
+    """End-to-end: the secrets-backend dispatcher must NOT fall through to a later backend.
 
-        mock_supervisor_comms.send.side_effect = AirflowSupervisorCommsOutOfSync("out of sync")
-        later_backend = MagicMock(name="LaterBackend")
+    A backend-level raise is not enough on its own: the outer ``except Exception:`` in
+    ``context._get_connection`` / ``_get_variable`` and their async twins used to swallow the
+    error and silently call the next backend. These tests pin the dispatcher behaviour by
+    inserting a spy backend AFTER ``ExecutionAPISecretsBackend`` and asserting it is never called
+    once the first backend fails with an authoritative deny or with an out-of-sync supervisor
+    connection (where every later backend would only make the lookup look empty).
+    """
+
+    @pytest.fixture
+    def later_backend(self, monkeypatch):
+        backend = create_autospec(ExecutionAPISecretsBackend, instance=True)
         monkeypatch.setattr(
             "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
+            lambda: [ExecutionAPISecretsBackend(), backend],
         )
+        return backend
 
-        with pytest.raises(AirflowSupervisorCommsOutOfSync, match="out of sync"):
+    @staticmethod
+    def _failure(kind: str, **detail):
+        """Return ``(exception_type, match, outcome)``: what the supervisor connection yields."""
+        if kind == "denied":
+            name = next(iter(detail.values()))
+            reply = ErrorResponse(error=ErrorType.PERMISSION_DENIED, detail={**detail, "status_code": 403})
+            return AirflowSecretsBackendAccessDenied, f"'{name}'", reply
+        return AirflowSupervisorCommsOutOfSync, "out of sync", AirflowSupervisorCommsOutOfSync("out of sync")
+
+    @staticmethod
+    def _sync_reply(outcome):
+        def send(*_args, **_kwargs):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return send
+
+    @staticmethod
+    def _async_reply(outcome):
+        async def asend(*_args, **_kwargs):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return asend
+
+    @pytest.mark.parametrize("kind", ["denied", "out_of_sync"])
+    def test_get_connection_does_not_fall_through(self, mock_supervisor_comms, later_backend, kind):
+        from airflow.sdk.execution_time import context as ctx_module
+
+        exc, match, outcome = self._failure(kind, conn_id="some_conn")
+        mock_supervisor_comms.send.side_effect = self._sync_reply(outcome)
+        later_backend.get_connection.return_value = MagicMock(name="leaked_conn")
+
+        with pytest.raises(exc, match=match):
             ctx_module._get_connection("some_conn")
 
         later_backend.get_connection.assert_not_called()
 
-    def test_get_variable_does_not_fall_through(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
-
+    @pytest.mark.parametrize("kind", ["denied", "out_of_sync"])
+    def test_get_variable_does_not_fall_through(self, mock_supervisor_comms, later_backend, kind):
         from airflow.sdk.execution_time import context as ctx_module
 
-        mock_supervisor_comms.send.side_effect = AirflowSupervisorCommsOutOfSync("out of sync")
-        later_backend = MagicMock(name="LaterBackend")
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
+        exc, match, outcome = self._failure(kind, key="some_var")
+        mock_supervisor_comms.send.side_effect = self._sync_reply(outcome)
+        later_backend.get_variable.return_value = "leaked-value"
 
-        with pytest.raises(AirflowSupervisorCommsOutOfSync, match="out of sync"):
+        with pytest.raises(exc, match=match):
             ctx_module._get_variable("some_var", deserialize_json=False)
 
         later_backend.get_variable.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_async_get_connection_does_not_fall_through(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
-
+    @pytest.mark.parametrize("kind", ["denied", "out_of_sync"])
+    async def test_async_get_connection_does_not_fall_through(
+        self, mock_supervisor_comms, later_backend, kind
+    ):
         from airflow.sdk.execution_time import context as ctx_module
 
-        async def asend(*_args, **_kwargs):
-            raise AirflowSupervisorCommsOutOfSync("out of sync")
+        exc, match, outcome = self._failure(kind, conn_id="some_conn")
+        mock_supervisor_comms.asend = self._async_reply(outcome)
 
-        mock_supervisor_comms.asend = asend
-        later_backend = MagicMock(name="LaterBackend")
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
-
-        with pytest.raises(AirflowSupervisorCommsOutOfSync, match="out of sync"):
+        with pytest.raises(exc, match=match):
             await ctx_module._async_get_connection("some_conn")
 
+        # The dispatcher prefers aget_connection if present; neither may be reached.
         later_backend.aget_connection.assert_not_called()
         later_backend.get_connection.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_async_get_variable_does_not_fall_through(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
-
+    @pytest.mark.parametrize("kind", ["denied", "out_of_sync"])
+    async def test_async_get_variable_does_not_fall_through(self, mock_supervisor_comms, later_backend, kind):
         from airflow.sdk.execution_time import context as ctx_module
 
-        async def asend(*_args, **_kwargs):
-            raise AirflowSupervisorCommsOutOfSync("out of sync")
+        exc, match, outcome = self._failure(kind, key="some_var")
+        mock_supervisor_comms.asend = self._async_reply(outcome)
 
-        mock_supervisor_comms.asend = asend
-        later_backend = MagicMock(name="LaterBackend")
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
-
-        with pytest.raises(AirflowSupervisorCommsOutOfSync, match="out of sync"):
-            await ctx_module._async_get_variable("some_key", deserialize_json=False)
+        with pytest.raises(exc, match=match):
+            await ctx_module._async_get_variable("some_var", deserialize_json=False)
 
         later_backend.aget_variable.assert_not_called()
         later_backend.get_variable.assert_not_called()
-
-
-class TestDispatcherRefusesFallbackOnDeny:
-    """End-to-end: the secrets-backend dispatcher must NOT fall through on an authoritative deny.
-
-    A backend-level raise is not enough on its own — the outer ``except Exception:`` in
-    ``context._get_connection`` / ``_get_variable`` / ``_async_get_connection`` previously
-    swallowed ``PermissionError`` and silently called the next (less-restrictive) backend.
-    These tests pin the dispatcher behaviour by inserting a spy backend AFTER
-    ``ExecutionAPISecretsBackend`` and asserting it is never called once the first backend
-    raises ``AirflowSecretsBackendAccessDenied``.
-    """
-
-    def test_get_connection_does_not_fall_through_after_deny(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
-
-        from airflow.sdk.execution_time import context as ctx_module
-
-        mock_supervisor_comms.send.return_value = ErrorResponse(
-            error=ErrorType.PERMISSION_DENIED,
-            detail={"conn_id": "denied_conn", "status_code": 403},
-        )
-
-        later_backend = MagicMock(name="LaterBackend")
-        later_backend.get_connection.return_value = MagicMock(name="leaked_conn")
-
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
-
-        with pytest.raises(AirflowSecretsBackendAccessDenied, match="connection 'denied_conn'"):
-            ctx_module._get_connection("denied_conn")
-
-        later_backend.get_connection.assert_not_called()
-
-    def test_get_variable_does_not_fall_through_after_deny(self, mock_supervisor_comms, monkeypatch):
-        from unittest.mock import MagicMock
-
-        from airflow.sdk.execution_time import context as ctx_module
-
-        mock_supervisor_comms.send.return_value = ErrorResponse(
-            error=ErrorType.PERMISSION_DENIED,
-            detail={"key": "denied_var", "status_code": 403},
-        )
-
-        later_backend = MagicMock(name="LaterBackend")
-        later_backend.get_variable.return_value = "leaked-value"
-
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
-
-        with pytest.raises(AirflowSecretsBackendAccessDenied, match="variable 'denied_var'"):
-            ctx_module._get_variable("denied_var", deserialize_json=False)
-
-        later_backend.get_variable.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_async_get_connection_does_not_fall_through_after_deny(
-        self, mock_supervisor_comms, monkeypatch
-    ):
-        from unittest.mock import MagicMock
-
-        from airflow.sdk.execution_time import context as ctx_module
-
-        async def asend(*_args, **_kwargs):
-            return ErrorResponse(
-                error=ErrorType.PERMISSION_DENIED,
-                detail={"conn_id": "denied_conn", "status_code": 403},
-            )
-
-        mock_supervisor_comms.asend = asend
-
-        later_backend = MagicMock(name="LaterBackend")
-        # The dispatcher prefers aget_connection if present; mock both for safety.
-        later_backend.aget_connection = MagicMock(return_value=MagicMock(name="leaked_conn"))
-        later_backend.get_connection = MagicMock(return_value=MagicMock(name="leaked_conn"))
-
-        monkeypatch.setattr(
-            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
-            lambda: [ExecutionAPISecretsBackend(), later_backend],
-        )
-
-        with pytest.raises(AirflowSecretsBackendAccessDenied, match="connection 'denied_conn'"):
-            await ctx_module._async_get_connection("denied_conn")
-
-        later_backend.aget_connection.assert_not_called()
-        later_backend.get_connection.assert_not_called()
 
 
 class TestContextDetection:
