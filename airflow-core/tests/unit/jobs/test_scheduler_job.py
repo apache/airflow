@@ -13231,7 +13231,7 @@ class TestSchedulerJob:
 
         with (
             _loader_mock(mock_executors),
-            mock.patch("airflow.jobs.scheduler_job_runner.with_row_locks", side_effect=_lock),
+            mock.patch("airflow.jobs.scheduler_job_runner.with_row_locks", autospec=True, side_effect=_lock),
         ):
             scheduler._handle_tasks_stuck_in_queued()
 
