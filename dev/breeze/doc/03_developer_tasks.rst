@@ -340,7 +340,7 @@ Static checks are not listed either: ``prek`` already picks the hooks to run for
 so run it as usual. The exception is the ``mypy-providers`` and ``migration-round-trip`` hooks,
 which CI runs but a default ``prek install`` does not (they are ``pre-push`` or ``manual`` stage
 hooks). When the change triggers them, ``breeze verify`` prints the
-``prek run --stage manual <hook> --from-ref <base>`` command to run each one, and ``--json``
+``prek run --stage manual <hook> --all-files`` command to run each one, as CI does, and ``--json``
 lists them under ``manual_prek_hooks``.
 Use ``--json`` for machine-readable output with the same fields.
 
@@ -348,6 +348,8 @@ Use ``--json`` for machine-readable output with the same fields.
 prek hooks. A failure does not stop the rest. ``breeze verify`` ends with the commands that failed
 and exits non-zero if any did. Ctrl+C stops the run and still prints what failed and what did not
 finish. A change touching providers, core and docs can take hours, so look at the list first.
+The listed breeze commands pass the default Python and the backend, and ``--run`` does not save
+them as your breeze choices.
 
 When a change touches CI tooling or dependency files, selective checks make CI run the full suite.
 The default list leaves that expansion out and only shows what the changed files match themselves,

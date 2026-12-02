@@ -36,8 +36,12 @@ class VerificationItem:
 # Mirrors .github/workflows/ci-amd.yml and basic-tests.yml; "breeze" means the command needs
 # Docker and the CI image, "host" means only host tooling.
 FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "run_task_sdk_tests": (("unit", "breeze testing task-sdk-tests", "breeze"),),
-    "run_airflow_ctl_tests": (("unit", "breeze testing airflow-ctl-tests", "breeze"),),
+    "run_task_sdk_tests": (
+        ("unit", f"breeze testing task-sdk-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
+    ),
+    "run_airflow_ctl_tests": (
+        ("unit", f"breeze testing airflow-ctl-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
+    ),
     "run_scripts_tests": (("unit", "uv run --project scripts pytest scripts/tests/", "host"),),
     "run_ui_tests": (
         ("ui", "cd airflow-core/src/airflow/ui && pnpm install --frozen-lockfile && pnpm test", "host"),
@@ -50,11 +54,15 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "run_api_codegen": (
         (
             "schema",
-            f"UV_PYTHON={DEFAULT_PYTHON_MAJOR_MINOR_VERSION} breeze release-management prepare-python-client "
-            "--distribution-format both",
+            f"uv run --isolated --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --project dev/breeze --locked "
+            "breeze release-management prepare-python-client --distribution-format both",
             "breeze",
         ),
-        ("schema", "breeze testing python-api-client-tests --backend sqlite", "breeze"),
+        (
+            "schema",
+            f"breeze testing python-api-client-tests --backend sqlite --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}",
+            "breeze",
+        ),
     ),
     "run_go_sdk_tests": (
         ("unit", "cd go-sdk && go test ./...", "host"),
@@ -69,22 +77,22 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "run_agent_framework_tests": (
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh strands-agents"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh strands-agents"',
             "breeze",
         ),
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh google-adk"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh google-adk"',
             "breeze",
         ),
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh openai-agents"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh openai-agents"',
             "breeze",
         ),
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh llama-index"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh llama-index"',
             "breeze",
         ),
     ),
@@ -149,12 +157,12 @@ def build_unit_test_items(group: str, test_types_json: str | None) -> list[Verif
     return [
         VerificationItem(
             "unit",
-            f"{prefix} --run-in-parallel --run-db-tests-only --backend sqlite --parallel-test-types {shlex.quote(test_types)}",
+            f"{prefix} --run-in-parallel --run-db-tests-only --backend sqlite --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(test_types)}",
             "breeze",
         ),
         VerificationItem(
             "unit",
-            f"{prefix} --use-xdist --skip-db-tests --no-db-cleanup --backend none --parallel-test-types {shlex.quote(test_types)}",
+            f"{prefix} --use-xdist --skip-db-tests --no-db-cleanup --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(test_types)}",
             "breeze",
         ),
     ]

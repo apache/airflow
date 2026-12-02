@@ -20,7 +20,6 @@ import contextlib
 import io
 import json
 import re
-import shlex
 import sys
 from subprocess import CompletedProcess
 
@@ -219,8 +218,7 @@ def verify(ctx: click.Context, base_ref: str | None, full: bool, as_json: bool, 
         "\n[info]Static checks are not listed. Run prek as usual. It picks the hooks for the changed files.[/]"
     )
     manual_prek_commands = [
-        f"prek run --stage manual {hook} --from-ref {shlex.quote(base_ref)}"
-        for hook in result["manual_prek_hooks"]
+        f"prek run --stage manual {hook} --all-files" for hook in result["manual_prek_hooks"]
     ]
     if manual_prek_commands:
         console.print(
