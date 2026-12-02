@@ -125,27 +125,91 @@ def is_source_discovery_failed(relative_fileloc: str | None, failed_sources: Col
     )
 
 
+def get_dag_ownership_conflict(dag: DagModel, bundle_name: str, *, session: Session) -> str | None:
+    """
+    Return why ``bundle_name`` may not take over a locked Dag row, or None when it may.
+
+    A Dag moves to another bundle once its old bundle stops publishing it: the row is stale, and the
+    old bundle is inactive or has no import error on the row's file, so a broken file does not hand
+    its Dags away. With multi-team on, the move also carries the Dag's run history, so the teams must
+    match.
+    """
+    if dag.bundle_name == bundle_name:
+        return None
+    previous_bundle = session.scalar(
+        select(DagBundleModel).where(DagBundleModel.name == dag.bundle_name).with_for_update(key_share=True)
+    )
+    if not dag.is_stale:
+        return (
+            f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, which still publishes it. "
+            f"Remove it from bundle {dag.bundle_name!r}; it moves here once that bundle is parsed again."
+        )
+    previous_active = previous_bundle is not None and previous_bundle.active
+    if dag.relative_fileloc is None:
+        has_version = session.scalar(select(DagVersion.id).where(DagVersion.dag_id == dag.dag_id).limit(1))
+        # A legacy row has no file to check for an import error: only an inactive bundle frees it.
+        if previous_bundle is None or previous_active or has_version is not None:
+            return (
+                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}. "
+                f"Delete the Dag to publish it from bundle {bundle_name!r}."
+            )
+    elif previous_active:
+        has_import_error = session.scalar(
+            select(ParseImportError.id)
+            .where(
+                ParseImportError.bundle_name == dag.bundle_name,
+                ParseImportError.filename == dag.relative_fileloc,
+            )
+            .limit(1)
+        )
+        if has_import_error is not None:
+            return (
+                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, where its file "
+                f"{dag.relative_fileloc!r} has an import error. Fix or remove that file in bundle "
+                f"{dag.bundle_name!r}; the Dag moves here once that bundle is parsed again."
+            )
+    if conf.getboolean("core", "multi_team"):
+        previous_team = previous_bundle.team_name if previous_bundle is not None else None
+        team = DagBundleModel.get_team_name(bundle_name, session=session)
+        if previous_team != team:
+            return (
+                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r} of "
+                f"{f'team {previous_team!r}' if previous_team else 'no team'}, and moving it would move "
+                "its run history to another team. Delete the Dag first to publish it from bundle "
+                f"{bundle_name!r}."
+            )
+    return None
+
+
 def validate_dag_bundle_ownership(dags: Iterable[DagModel], bundle_name: str, *, session: Session) -> None:
-    """Check locked Dag rows, allowing recovery of orphaned, unversioned legacy rows."""
+    """Raise DagBundleOwnershipError when ``bundle_name`` may not take over one of the locked Dag rows."""
     for dag in dags:
-        if dag.bundle_name == bundle_name:
+        if (conflict := get_dag_ownership_conflict(dag, bundle_name, session=session)) is not None:
+            raise DagBundleOwnershipError(conflict)
+
+
+def reject_dags_owned_by_other_bundles(
+    bundle_name: str,
+    dags: Collection[LazyDeserializedDAG],
+    existing: Iterable[DagModel],
+    import_errors: dict[tuple[str, str], str],
+    *,
+    session: Session,
+) -> list[LazyDeserializedDAG]:
+    """Drop the Dags whose locked rows another bundle owns, recording an import error for each."""
+    conflicts = {
+        row.dag_id: conflict
+        for row in existing
+        if (conflict := get_dag_ownership_conflict(row, bundle_name, session=session)) is not None
+    }
+    accepted: list[LazyDeserializedDAG] = []
+    for dag in dags:
+        if (conflict := conflicts.get(dag.dag_id)) is None:
+            accepted.append(dag)
             continue
-        if dag.is_stale and dag.relative_fileloc is None:
-            previous_bundle = session.scalar(
-                select(DagBundleModel)
-                .where(DagBundleModel.name == dag.bundle_name)
-                .with_for_update(key_share=True)
-            )
-            has_version = session.scalar(
-                select(DagVersion.id).where(DagVersion.dag_id == dag.dag_id).limit(1)
-            )
-            if previous_bundle is not None and not previous_bundle.active and has_version is None:
-                # Adopting a row also adopts its run history, which must not cross a team boundary.
-                if not conf.getboolean("core", "multi_team") or previous_bundle.team_name == (
-                    DagBundleModel.get_team_name(bundle_name, session=session)
-                ):
-                    continue
-        raise DagBundleOwnershipError(f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}")
+        log.warning("Refusing Dag owned by another bundle", dag_id=dag.dag_id, bundle_name=bundle_name)
+        import_errors[(bundle_name, dag.relative_fileloc)] = conflict
+    return accepted
 
 
 def _create_orm_dags(

@@ -59,10 +59,12 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.db.dag_runs import attach_dag_versions_to_runs
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
 from airflow.callbacks.callback_requests import DagCallbackRequest, DagRunContext
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.dagbag import DagBag
 from airflow.models.dag import DagModel, infer_automated_data_interval
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import (
     DagRun,
     DagRunNote,
@@ -5593,6 +5595,28 @@ class TestDagRunHandleDagCallback:
         assert context_received["ti"].task_id == "test_task"
         assert context_received["ti"].dag_id == "test_dag"
         assert context_received["ti"].run_id == dr.run_id
+
+    @pytest.mark.parametrize("old_bundle_configured", [True, False])
+    def test_produce_dag_callback_uses_the_bundle_of_the_runs_dag_version(
+        self, dag_maker, session, old_bundle_configured
+    ):
+        with dag_maker("test_dag", session=session) as dag:
+            BashOperator(task_id="test_task", bash_command="echo 1")
+        dr = dag_maker.create_dagrun()
+        session.add(DagBundleModel(name="moved"))
+        session.flush()
+        dr.dag_model.bundle_name = "moved"
+        session.flush()
+
+        with mock.patch.object(
+            DagBundlesManager, "is_bundle_configured", autospec=True, return_value=old_bundle_configured
+        ):
+            callback = dr.produce_dag_callback(dag=dag, success=True, session=session)
+
+        if old_bundle_configured:
+            assert callback.bundle_name == "dag_maker"
+        else:
+            assert callback is None
 
     @pytest.mark.parametrize("run_keeps_version", [True, False])
     def test_produce_dag_callback_stands_in_version_for_versionless_last_ti(

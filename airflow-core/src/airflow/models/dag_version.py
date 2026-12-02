@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
 
 from airflow._shared.timezones import timezone
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.exceptions import DagVersionNotFound
+from airflow.exceptions import DagRunBundleNotConfiguredError, DagVersionNotFound
 from airflow.models.base import Base, StringID
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
+    from airflow.models.dag import DagModel
+    from airflow.models.dagrun import DagRun
     from airflow.models.serialized_dag import SerializedDagModel
     from airflow.models.taskinstance import TaskInstance
 
@@ -427,6 +429,26 @@ def _resolve_version_data(
     ):
         return dag_version.version_data
     return None
+
+
+def get_run_bundle_name(dag_run: DagRun, dag_model: DagModel) -> str:
+    """
+    Return the bundle a Dag run executes from: the bundle of the version it was created from.
+
+    A Dag that moved to another bundle keeps its runs on the bundle they were created from. When that
+    bundle is no longer configured, raise rather than run the old version's file from the new bundle.
+    """
+    current = dag_model.bundle_name
+    dag_version = dag_run.created_dag_version
+    if dag_version is None or dag_version.bundle_name is None or dag_version.bundle_name == current:
+        return current
+    if not DagBundlesManager.is_bundle_configured(dag_version.bundle_name):
+        raise DagRunBundleNotConfiguredError(
+            f"Dag run {dag_run.run_id!r} of Dag {dag_run.dag_id!r} was created from bundle "
+            f"{dag_version.bundle_name!r}, which is no longer configured. The Dag now belongs to bundle "
+            f"{current!r}: clear the run with 'run on latest version' to run it from there."
+        )
+    return dag_version.bundle_name
 
 
 def _resolve_ti_callback_bundle_info(

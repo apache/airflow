@@ -65,6 +65,7 @@ from airflow.callbacks.callback_requests import (
     TaskCallbackRequest,
 )
 from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
@@ -4912,6 +4913,31 @@ class TestSchedulerJob:
         ti.refresh_from_db(session=session)
         assert ti.state == State.NONE
         mock_queue_workload.assert_not_called()
+
+    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=False)
+    def test_enqueue_task_instances_fails_ti_whose_run_bundle_is_not_configured(
+        self, is_bundle_configured, dag_maker, session
+    ):
+        with dag_maker(dag_id="moved_dag", session=session):
+            EmptyOperator(task_id="dummy")
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        dag_run = dag_maker.create_dagrun()
+        session.add(DagBundleModel(name="moved"))
+        session.flush()
+        dag_run.dag_model.bundle_name = "moved"
+        ti = dag_run.get_task_instance("dummy", session=session)
+        ti.state = State.SCHEDULED
+        session.commit()
+
+        with patch.object(BaseExecutor, "queue_workload", autospec=True) as mock_queue_workload:
+            enqueued = self.job_runner._enqueue_task_instances_with_queued_state(
+                [ti], executor=self.job_runner.executor, session=session
+            )
+
+        assert enqueued == 0
+        mock_queue_workload.assert_not_called()
+        ti.refresh_from_db(session=session)
+        assert ti.state == State.FAILED
 
     def test_enqueue_task_instances_skips_ti_without_dag_version_id(self, dag_maker, session, caplog):
         """Task instances without dag_version_id are not enqueued and an error is logged."""

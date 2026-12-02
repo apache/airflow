@@ -77,7 +77,13 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
+from airflow.exceptions import (
+    DagNotFound,
+    DagRunBundleNotConfiguredError,
+    ParamValidationError,
+    TaskNotFound,
+    UnknownExecutorException,
+)
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
@@ -1909,13 +1915,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # transient (via make_transient) before ExecuteTask.make() reads
             # ti.dag_run.created_dag_version.version_data to ship the bundle manifest matching
             # the run's pinned bundle_version. Lazy loads on transient objects silently return
-            # None instead of raising DetachedInstanceError. Scope the SELECT to version_data and
-            # bundle_version, the columns ExecuteTask.make() reads (the PK is auto-included), to
+            # None instead of raising DetachedInstanceError. Scope the SELECT to version_data,
+            # bundle_version and bundle_name, the columns ExecuteTask.make() reads (the PK is auto-included), to
             # avoid a lazy load after the commit, which fails once the Dag is deleted.
             .options(
                 joinedload(TI.dag_run)
                 .selectinload(DagRun.created_dag_version)
-                .load_only(DagVersion.version_data, DagVersion.bundle_version)
+                .load_only(DagVersion.version_data, DagVersion.bundle_version, DagVersion.bundle_name)
             )
             .limit(max_tis)
         )
@@ -2094,12 +2100,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 self.job.id,
                 executor,
             )
-            workload = workloads.ExecuteTask.make(
-                ti,
-                generator=executor.jwt_generator,
-                sentry_integration=_get_sentry_integration(executor),
-                log_context=log_contexts[ti.id],
-            )
+            try:
+                workload = workloads.ExecuteTask.make(
+                    ti,
+                    generator=executor.jwt_generator,
+                    sentry_integration=_get_sentry_integration(executor),
+                    log_context=log_contexts[ti.id],
+                )
+            except DagRunBundleNotConfiguredError as error:
+                self.log.error("Failing %s: %s", ti, error)
+                ti.set_state(TaskInstanceState.FAILED, session=session)
+                continue
             executor.queue_workload(workload, session=session)
             num_enqueued += 1
         return num_enqueued
@@ -2361,11 +2372,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
                     continue
 
-                workload = workloads.ExecuteCallback.make(
-                    callback=callback,
-                    dag_run=dag_run,
-                    generator=executor.jwt_generator,
-                )
+                try:
+                    workload = workloads.ExecuteCallback.make(
+                        callback=callback,
+                        dag_run=dag_run,
+                        generator=executor.jwt_generator,
+                    )
+                except DagRunBundleNotConfiguredError as error:
+                    self.log.error("Failing callback %s: %s", callback.id, error)
+                    callback.state = CallbackState.FAILED
+                    session.add(callback)
+                    continue
 
                 executor.queue_workload(workload, session=session)
                 callback.state = CallbackState.QUEUED
