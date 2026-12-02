@@ -178,6 +178,9 @@ apache-airflow = "airflow.__main__:main"
 "atlassian.jira" = [
     "apache-airflow-providers-atlassian-jira>=2.7.1"
 ]
+"calendarmanager" = [
+    "apache-airflow-providers-calendarmanager>=0.1.0"
+]
 "celery" = [
     "apache-airflow-providers-celery>=3.8.3"
 ]
@@ -457,6 +460,7 @@ apache-airflow = "airflow.__main__:main"
     "apache-airflow-providers-arangodb>=2.7.0",
     "apache-airflow-providers-asana>=2.7.0",
     "apache-airflow-providers-atlassian-jira>=2.7.1",
+    "apache-airflow-providers-calendarmanager>=0.1.0",
     "apache-airflow-providers-celery>=3.8.3",
     "apache-airflow-providers-clickhousedb>=1.0.0",
     "apache-airflow-providers-cloudant>=4.0.1",
@@ -1197,6 +1201,8 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/asana/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/atlassian/jira/src",
     "$MYPY_CONFIG_FILE_DIR/providers/atlassian/jira/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/calendarmanager/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/calendarmanager/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/celery/src",
     "$MYPY_CONFIG_FILE_DIR/providers/celery/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/clickhousedb/src",
@@ -1545,6 +1551,7 @@ apache-airflow-providers-apprise = false
 apache-airflow-providers-arangodb = false
 apache-airflow-providers-asana = false
 apache-airflow-providers-atlassian-jira = false
+apache-airflow-providers-calendarmanager = false
 apache-airflow-providers-celery = false
 apache-airflow-providers-clickhousedb = false
 apache-airflow-providers-cloudant = false
@@ -1745,6 +1752,7 @@ apache-airflow-providers-apprise = false
 apache-airflow-providers-arangodb = false
 apache-airflow-providers-asana = false
 apache-airflow-providers-atlassian-jira = false
+apache-airflow-providers-calendarmanager = false
 apache-airflow-providers-celery = false
 apache-airflow-providers-clickhousedb = false
 apache-airflow-providers-cloudant = false
@@ -1920,6 +1928,7 @@ apache-airflow-providers-apprise = { workspace = true }
 apache-airflow-providers-arangodb = { workspace = true }
 apache-airflow-providers-asana = { workspace = true }
 apache-airflow-providers-atlassian-jira = { workspace = true }
+apache-airflow-providers-calendarmanager = { workspace = true }
 apache-airflow-providers-celery = { workspace = true }
 apache-airflow-providers-clickhousedb = { workspace = true }
 apache-airflow-providers-cloudant = { workspace = true }
@@ -2068,6 +2077,7 @@ members = [
     "providers/arangodb",
     "providers/asana",
     "providers/atlassian/jira",
+    "providers/calendarmanager",
     "providers/celery",
     "providers/clickhousedb",
     "providers/cloudant",

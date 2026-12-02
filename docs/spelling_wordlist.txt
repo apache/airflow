@@ -2041,6 +2041,7 @@ webViewLink
 Werkzeug
 werkzeug
 Wheeler
+whit
 whitespace
 whl
 wildcarded

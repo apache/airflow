@@ -66,6 +66,7 @@ services:
       - ../../../providers/arangodb/tests:/opt/airflow/providers/arangodb/tests
       - ../../../providers/asana/tests:/opt/airflow/providers/asana/tests
       - ../../../providers/atlassian/jira/tests:/opt/airflow/providers/atlassian/jira/tests
+      - ../../../providers/calendarmanager/tests:/opt/airflow/providers/calendarmanager/tests
       - ../../../providers/celery/tests:/opt/airflow/providers/celery/tests
       - ../../../providers/clickhousedb/tests:/opt/airflow/providers/clickhousedb/tests
       - ../../../providers/cloudant/tests:/opt/airflow/providers/cloudant/tests

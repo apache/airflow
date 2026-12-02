@@ -137,6 +137,7 @@ body:
         - arangodb
         - asana
         - atlassian-jira
+        - calendarmanager
         - celery
         - clickhousedb
         - cloudant
