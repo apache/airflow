@@ -25,7 +25,7 @@
 Changelog
 ---------
 
-2.0.0
+1.3.0
 .....
 
 .. warning::
@@ -161,9 +161,9 @@ Breaking changes
 ~~~~~~~~~~~~~~~~
 
 * ``Turn on durable execution by default for 'AgentOperator' and '@task.agent' tasks that can retry (#76917)``
-* ``Read human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
-* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
-* ``Run '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
+* ``Read experimental human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
+* ``Run experimental '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
+* ``Run experimental '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
 
 Features
 ~~~~~~~~
@@ -182,6 +182,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Refer to credentials instead of the token in Modal sandbox error messages (#77829)``
 * ``Build DataFusion table schema text in 'LLMSQLQueryOperator', 'LLMSchemaCompareOperator' and 'DataFusionToolset' from structured column metadata, and require the next common.sql release (#73466)``
 * ``Share the error-detail truncation and stream-closing helpers between the Claude Agent SDK and Codex tool adapters (#77681)``
 * ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
@@ -189,6 +190,8 @@ Misc
 Doc-only
 ~~~~~~~~
 
+* ``Rewrite the Google ADK framework guide around the toolset adapter and add an ADK data access example Dag (#77836)``
+* ``Rewrite the Modal sandbox backend page as a setup and usage guide and add a Modal example Dag (#77838)``
 * ``Rewrite the 'OpenSandbox' backend page as a setup and usage guide and add an OpenSandbox example Dag (#77832)``
 * ``Remove the links to sandbox backend pages from the SandboxToolset row of the supported services table (#77893)``
 * ``Give Common AI sandboxes their own docs section and a shorter overview (#77828)``

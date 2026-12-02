@@ -55,6 +55,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Bump eslint to 10.16.0 in the FAB web UI (#77903)``
 * ``Check existing Dag permissions with one query instead of one per permission when syncing Dag permissions (#77673)``
 * ``Bump @babel/core to 8.1.3 in the FAB web UI (#77601)``
 * ``Bump stylelint to 18.1.0, webpack to 5.113.0 (#77555)``

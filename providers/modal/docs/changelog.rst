@@ -33,6 +33,7 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Support Modal OAuth client credentials on the modal connection (#77829)``
 * ``Add '@task.modal' to run Python functions on Modal without Airflow in the image (#76502)``
 
 Doc-only

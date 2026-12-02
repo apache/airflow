@@ -39,6 +39,7 @@ Misc
 Doc-only
 ~~~~~~~~
 
+* ``Fix the connection parameter name in the 'SparkSubmitHook' docstring to 'conn_id' (#77181)``
 * ``Normalize the license header format in the provider documentation files (#75838)``
 * ``Document that clearing a task from the UI or REST API deletes the stored driver ID by default and how to keep it (#76968)``
 

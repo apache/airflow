@@ -4906,7 +4906,7 @@ docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "d
 
 [[package]]
 name = "apache-airflow-providers-common-ai"
-version = "2.0.0"
+version = "1.3.0"
 source = { editable = "providers/common/ai" }
 dependencies = [
     { name = "apache-airflow" },
