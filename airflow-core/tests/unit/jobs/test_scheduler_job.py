@@ -6452,11 +6452,10 @@ class TestSchedulerJob:
         session.flush()
 
         running_dagrun_count = session.scalar(
-                select(func.count()).select_from(DagRun).where(DagRun.state == DagRunState.RUNNING)
+            select(func.count()).select_from(DagRun).where(DagRun.state == DagRunState.RUNNING)
         )
 
         print(running_dagrun_count)
-
 
         assert running_dagrun_count == max_active_runs * len(dag_ids)
 
@@ -10254,7 +10253,7 @@ class TestSchedulerJob:
         dag1_non_b_running, dag1_b_running, total_running = _running_counts()
         assert dag1_non_b_running == 1
         assert dag1_b_running == 0
-        assert total_running == 21 # 20 from dag 2 + 1 from dag 1
+        assert total_running == 21  # 20 from dag 2 + 1 from dag 1
         assert session.scalar(select(func.count()).select_from(DagRun)) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
 
@@ -10276,7 +10275,7 @@ class TestSchedulerJob:
         assert session.scalar(select(func.count()).select_from(DagRun)) == 96
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 36
 
-#TODO: continue fixing tsts
+    # TODO: continue fixing tsts
     def test_backfill_runs_are_started_with_lower_priority_catchup_false(self, dag_maker, session):
         """
         Test that with catchup=False, backfill runs are still started with lower priority than regular DAG runs,
