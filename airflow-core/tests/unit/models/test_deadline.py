@@ -37,12 +37,13 @@ from airflow.sdk import serde, timezone
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import (
     DAGRUN_CREATED_TIMING,
+    DAGRUN_EXECUTION_STARTED_TIMING,
     DAGRUN_QUEUED_TIMING,
     AverageRuntimeDeadline,
     BaseDeadlineReference,
+    DagRunExecutionStartedDeadline,
     DagRunLogicalDateDeadline,
     DagRunQueuedAtDeadline,
-    DagRunStartDateDeadline,
     DeadlineReference,
     FixedDatetimeDeadline,
     deadline_reference,
@@ -506,7 +507,7 @@ class TestCalculatedDeadlineReferences:
             ),
             pytest.param(SerializedReferenceModels.DagRunQueuedAtDeadline(), "queued_at", id="queued_at"),
             pytest.param(
-                SerializedReferenceModels.DagRunStartDateDeadline(),
+                SerializedReferenceModels.DagRunExecutionStartedDeadline(),
                 "start_date",
                 id="start_date",
             ),
@@ -515,7 +516,7 @@ class TestCalculatedDeadlineReferences:
             ),
             pytest.param(ReferenceModels.DagRunQueuedAtDeadline(), "queued_at", id="legacy_queued_at"),
             pytest.param(
-                ReferenceModels.DagRunStartDateDeadline(),
+                ReferenceModels.DagRunExecutionStartedDeadline(),
                 "start_date",
                 id="legacy_start_date",
             ),
@@ -749,11 +750,11 @@ class TestCalculatedDeadlineReferences:
         "reference",
         [
             pytest.param(
-                SerializedReferenceModels.DagRunStartDateDeadline(),
+                SerializedReferenceModels.DagRunExecutionStartedDeadline(),
                 id="serialized",
             ),
             pytest.param(
-                ReferenceModels.DagRunStartDateDeadline(),
+                ReferenceModels.DagRunExecutionStartedDeadline(),
                 id="legacy",
             ),
         ],
@@ -787,7 +788,7 @@ class TestDeadlineReference:
         assert isinstance(queued_reference, DagRunQueuedAtDeadline)
 
         start_date_reference = DeadlineReference.DAGRUN_EXECUTION_STARTED
-        assert isinstance(start_date_reference, DagRunStartDateDeadline)
+        assert isinstance(start_date_reference, DagRunExecutionStartedDeadline)
 
         average_runtime_reference = DeadlineReference.AVERAGE_RUNTIME()
         assert isinstance(average_runtime_reference, AverageRuntimeDeadline)
@@ -831,12 +832,14 @@ class TestCustomDeadlineReference:
     def setup_method(self):
         self.original_dagrun_created = DeadlineReference.TYPES.DAGRUN_CREATED
         self.original_dagrun_queued = DeadlineReference.TYPES.DAGRUN_QUEUED
+        self.original_execution_started = DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED
         self.original_dagrun = DeadlineReference.TYPES.DAGRUN
         self.original_deadline_attrs = set(dir(DeadlineReference))
 
     def teardown_method(self):
         DeadlineReference.TYPES.DAGRUN_CREATED = self.original_dagrun_created
         DeadlineReference.TYPES.DAGRUN_QUEUED = self.original_dagrun_queued
+        DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED = self.original_execution_started
         DeadlineReference.TYPES.DAGRUN = self.original_dagrun
 
         DeadlineReference._custom_reference_name_map.clear()
@@ -859,6 +862,11 @@ class TestCustomDeadlineReference:
             pytest.param(None, DAGRUN_CREATED_TIMING, id="default_timing"),
             pytest.param(DeadlineReference.TYPES.DAGRUN_CREATED, DAGRUN_CREATED_TIMING, id="dagrun_created"),
             pytest.param(DeadlineReference.TYPES.DAGRUN_QUEUED, DAGRUN_QUEUED_TIMING, id="dagrun_queued"),
+            pytest.param(
+                DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED,
+                DAGRUN_EXECUTION_STARTED_TIMING,
+                id="dagrun_execution_started",
+            ),
         ],
     )
     def test_add_custom_reference_to_namespace(self, timing, expected_evaluation_timing, reference):
@@ -1096,6 +1104,15 @@ class TestDeadlineReferenceDecorator:
 
         return DecoratedCustomRefQueued
 
+    @staticmethod
+    def create_decorated_custom_ref_execution_started():
+        @deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)
+        class DecoratedCustomRefExecutionStarted(BaseDeadlineReference):
+            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                return timezone.datetime(DEFAULT_DATE)
+
+        return DecoratedCustomRefExecutionStarted
+
     @pytest.mark.parametrize(
         ("reference_factory", "expected_timing"),
         [
@@ -1113,6 +1130,11 @@ class TestDeadlineReferenceDecorator:
                 create_decorated_custom_ref_queued,
                 DeadlineReference.TYPES.DAGRUN_QUEUED,
                 id="decorated_ref_queued",
+            ),
+            pytest.param(
+                create_decorated_custom_ref_execution_started,
+                DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED,
+                id="decorated_ref_execution_started",
             ),
         ],
     )

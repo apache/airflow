@@ -706,6 +706,9 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line("markers", "want_activate_assets: mark tests that require assets to be activated")
     config.addinivalue_line(
+        "markers", "no_setup: skip the default setup in test modules that support this marker"
+    )
+    config.addinivalue_line(
         "markers",
         "db_test: mark tests that require database to be present",
     )
