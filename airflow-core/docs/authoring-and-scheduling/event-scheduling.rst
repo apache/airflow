@@ -505,7 +505,10 @@ watcher has no such log, so its lines go to a file of its own on the triggerer t
 restart of the watcher, and each line keeps the watcher's ``trigger_id``. With ``[logging] remote_logging``
 on, the remote log handler that uploads task and callback logs also uploads the file when the trigger leaves
 the triggerer (as its next rotated file, since it can come back) or the triggerer stops, and a triggerer that
-starts uploads the files left on its disk by triggerers that died.
+starts uploads the files left on its disk by triggerers that died. If a triggerer can be killed together with
+its local disk, as with a pod's local volume, set ``[triggerer] watcher_log_upload_interval``: with a handler
+that stores files, such as S3, the file is then also rotated and uploaded at that interval while the trigger
+stays on the triggerer, if lines were written to it since its last rotation.
 
 ``[triggerer] watcher_log_max_bytes`` sets a target size for the file, with one rotated file in a ``rotated``
 directory next to it (with remote logging on, each rotated file is uploaded, as its own
