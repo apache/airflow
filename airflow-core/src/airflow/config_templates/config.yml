@@ -3217,17 +3217,19 @@ triggerer:
       default: "500"
     failed_trigger_retry_delay:
       description: |
-        Base delay, in seconds, before a failed trigger is re-created. The actual delay grows with the
+        Base delay, in seconds, before a failed trigger is re-created. The delay doubles with the
         trigger's consecutive failure count and is capped by ``[triggerer] failed_trigger_retry_max_delay``.
         Deferred tasks' triggers still fail their task right away; this only delays re-creating the trigger.
+        This must be 0 or more.
       version_added: 3.5.0
       type: float
       example: ~
       default: "5.0"
     failed_trigger_retry_max_delay:
       description: |
-        Maximum delay, in seconds, before a failed trigger is re-created. The delay grows with the
+        Maximum delay, in seconds, before a failed trigger is re-created. The delay doubles with the
         trigger's consecutive failure count, starting from ``[triggerer] failed_trigger_retry_delay``.
+        This must be 0 or more.
       version_added: 3.5.0
       type: float
       example: ~

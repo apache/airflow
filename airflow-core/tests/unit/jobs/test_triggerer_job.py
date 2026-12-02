@@ -6177,7 +6177,7 @@ class TestTriggerFailureRecording:
             assert supervisor.failure_tracker.consecutive(1) == 4
             assert not supervisor.creating_triggers
 
-            clock.return_value += 20.0
+            clock.return_value += 30.0
             supervisor.update_triggers({1})
 
         assert [w.id for w in supervisor.creating_triggers] == [1]
@@ -6188,7 +6188,7 @@ class TestTriggerFailureRecording:
             == "Trigger failed on another triggerer, re-creating it once its backoff has passed"
         ]
         assert [(event["id"], event["consecutive_failures"], event["retry_in"]) for event in backoff] == [
-            (1, 4, 20.0)
+            (1, 4, 30.0)
         ]
 
     def test_a_trigger_no_longer_assigned_here_is_forgotten(self, supervisor):
@@ -6602,18 +6602,22 @@ class TestTriggerFailureBackoff:
         ("triggerer", "failed_trigger_retry_max_delay"): "30",
     }
 
-    def test_retry_delay_grows_with_consecutive_failures(self):
+    def test_retry_delay_doubles_with_consecutive_failures(self):
         with conf_vars(self.BACKOFF):
             tracker = TriggerFailureTracker(recovery_uptime=10)
             assert tracker._retry_delay(1) == 5
-            assert tracker._retry_delay(3) == 15
+            assert tracker._retry_delay(3) == 20
             assert tracker._retry_delay(7) == 30  # capped at the configured cap
 
     def test_retry_delay_rejects_negative_values(self):
         with conf_vars({("triggerer", "failed_trigger_retry_delay"): "-1"}):
-            tracker = TriggerFailureTracker(recovery_uptime=10)
             with pytest.raises(ValueError, match="failed_trigger_retry_delay"):
-                tracker._retry_delay(1)
+                TriggerFailureTracker(recovery_uptime=10)
+
+    def test_retry_max_delay_rejects_negative_values(self):
+        with conf_vars({("triggerer", "failed_trigger_retry_max_delay"): "-1"}):
+            with pytest.raises(ValueError, match="failed_trigger_retry_max_delay"):
+                TriggerFailureTracker(recovery_uptime=10)
 
     def test_record_failure_sets_next_attempt(self):
         with conf_vars(self.BACKOFF):
@@ -6632,9 +6636,9 @@ class TestTriggerFailureBackoff:
         with conf_vars(self.BACKOFF):
             tracker = TriggerFailureTracker(recovery_uptime=10)
 
-            assert tracker.continue_from(7, 3) == 15.0
+            assert tracker.continue_from(7, 3) == 20.0
             assert not tracker.attempt_ready(7, 100.0)
-            assert tracker.attempt_ready(7, 115.0)
+            assert tracker.attempt_ready(7, 120.0)
             assert tracker.continue_from(7, 3) is None
 
     @pytest.fixture

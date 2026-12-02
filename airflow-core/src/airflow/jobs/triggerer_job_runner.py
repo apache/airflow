@@ -369,7 +369,7 @@ TRIGGER_ERROR_MAX_LENGTH = 1000
 TRIGGER_RECOVERY_UPTIME = 120.0
 
 # A trigger that failed waits before it is re-created, so a trigger whose failure is permanent (an expired
-# credential, an unreachable endpoint) is not re-created a few times per second. The delay grows with the
+# credential, an unreachable endpoint) is not re-created a few times per second. The delay doubles with the
 # trigger's consecutive failure count and is capped by ``[triggerer] failed_trigger_retry_max_delay``.
 FAILED_TRIGGER_RETRY_DELAY = 5.0
 FAILED_TRIGGER_RETRY_MAX_DELAY = 300.0
@@ -399,6 +399,19 @@ class _TriggerFailures:
     next_attempt_at: float | None = None
 
 
+def _failed_trigger_retry_delays() -> tuple[float, float]:
+    """Return the configured base and maximum delay for re-creating a failed trigger."""
+    base = conf.getfloat("triggerer", "failed_trigger_retry_delay", fallback=FAILED_TRIGGER_RETRY_DELAY)
+    cap = conf.getfloat(
+        "triggerer", "failed_trigger_retry_max_delay", fallback=FAILED_TRIGGER_RETRY_MAX_DELAY
+    )
+    if base < 0 or cap < 0:
+        raise ValueError(
+            "[triggerer] failed_trigger_retry_delay and failed_trigger_retry_max_delay must be at least 0"
+        )
+    return base, cap
+
+
 @attrs.define
 class TriggerFailureTracker:
     """
@@ -411,21 +424,19 @@ class TriggerFailureTracker:
     recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
     failures: dict[int, _TriggerFailures] = attrs.field(factory=dict)
 
+    def __attrs_post_init__(self) -> None:
+        # Checked once when the triggerer starts, so a bad value cannot take the process down later from
+        # the failure path.
+        _failed_trigger_retry_delays()
+
     def consecutive(self, trigger_id: int) -> int:
         return state.consecutive if (state := self.failures.get(trigger_id)) is not None else 0
 
     @staticmethod
     def _retry_delay(consecutive: int) -> float:
-        """Delay before re-creating a failing trigger; grows with the count, capped by the configured cap."""
-        base = conf.getfloat("triggerer", "failed_trigger_retry_delay", fallback=FAILED_TRIGGER_RETRY_DELAY)
-        cap = conf.getfloat(
-            "triggerer", "failed_trigger_retry_max_delay", fallback=FAILED_TRIGGER_RETRY_MAX_DELAY
-        )
-        if base < 0 or cap < 0:
-            raise ValueError(
-                "[triggerer] failed_trigger_retry_delay and failed_trigger_retry_max_delay must be at least 0"
-            )
-        return min(base * consecutive, cap)
+        """Delay before re-creating a failing trigger; doubles with the count, up to the configured cap."""
+        base, cap = _failed_trigger_retry_delays()
+        return min(base * 2 ** min(consecutive - 1, 30), cap)
 
     def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> float | None:
         """
