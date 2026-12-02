@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastmcp.client.client import CallToolResult
 
 from airflow.models.connection import Connection
+from airflow.providers.common.ai.exceptions import MCPToolCallError
 from airflow.providers.common.ai.hooks.mcp import MCPHook
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
@@ -33,6 +36,7 @@ _MCP_TOOLSET = "pydantic_ai.mcp.MCPToolset"
 _HTTP_TRANSPORT = "fastmcp.client.transports.StreamableHttpTransport"
 _SSE_TRANSPORT = "fastmcp.client.transports.SSETransport"
 _STDIO_TRANSPORT = "fastmcp.client.transports.StdioTransport"
+_STDIO_SERVER = Path(__file__).parents[1] / "mcp_stdio_server.py"
 
 
 class TestMCPHookInit:
@@ -711,3 +715,110 @@ class TestMCPHookEnvProvider:
             hook.get_conn()
 
         provider.assert_not_called()
+
+
+class TestMCPHookGetClient:
+    @patch(_STDIO_TRANSPORT, autospec=True)
+    def test_stdio_client_stops_server_on_disconnect(self, mock_transport_cls):
+        hook = MCPHook(mcp_conn_id="test_conn")
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="mcp",
+            extra=json.dumps({"transport": "stdio", "command": "uvx", "args": ["mcp-run-python"]}),
+        )
+        with (
+            patch.object(hook, "get_connection", return_value=conn),
+            patch("fastmcp.Client", autospec=True) as mock_client_cls,
+        ):
+            client = hook.get_client(timeout=7)
+
+        mock_transport_cls.assert_called_once_with(
+            command="uvx", args=["mcp-run-python"], env=None, keep_alive=False
+        )
+        mock_client_cls.assert_called_once_with(mock_transport_cls.return_value, timeout=7, init_timeout=10)
+        assert client is mock_client_cls.return_value
+
+    @patch(_HTTP_TRANSPORT, autospec=True)
+    def test_http_client_bounds_the_handshake_with_the_timeout(self, mock_transport_cls):
+        hook = MCPHook(mcp_conn_id="test_conn")
+        conn = Connection(conn_id="test_conn", conn_type="mcp", host="http://localhost:3001/mcp")
+        with (
+            patch.object(hook, "get_connection", return_value=conn),
+            patch("fastmcp.Client", autospec=True) as mock_client_cls,
+        ):
+            hook.get_client(timeout=12)
+
+        mock_client_cls.assert_called_once_with(mock_transport_cls.return_value, timeout=12, init_timeout=12)
+
+    @patch(_HTTP_TRANSPORT, autospec=True)
+    def test_http_client_ignores_tool_prefix(self, mock_transport_cls):
+        hook = MCPHook(mcp_conn_id="test_conn", tool_prefix="weather")
+        conn = Connection(conn_id="test_conn", conn_type="mcp", host="http://localhost:3001/mcp")
+        with (
+            patch.object(hook, "get_connection", return_value=conn),
+            patch("fastmcp.Client", autospec=True) as mock_client_cls,
+        ):
+            client = hook.get_client()
+
+        mock_transport_cls.assert_called_once_with("http://localhost:3001/mcp", headers=None)
+        mock_client_cls.assert_called_once_with(
+            mock_transport_cls.return_value, timeout=None, init_timeout=None
+        )
+        assert client is mock_client_cls.return_value
+
+    @patch(_HTTP_TRANSPORT, autospec=True)
+    def test_mints_a_new_token_for_every_client(self, mock_transport_cls):
+        tokens = iter(["first", "second"])
+        hook = MCPHook(mcp_conn_id="test_conn", token_provider=lambda: next(tokens))
+        conn = Connection(conn_id="test_conn", conn_type="mcp", host="http://localhost:3001/mcp")
+        with patch.object(hook, "get_connection", return_value=conn), patch("fastmcp.Client", autospec=True):
+            hook.get_client()
+            hook.get_client()
+
+        assert [c.kwargs["headers"] for c in mock_transport_cls.call_args_list] == [
+            {"Authorization": "Bearer first"},
+            {"Authorization": "Bearer second"},
+        ]
+
+
+class TestMCPHookCallTool:
+    @pytest.fixture
+    def stdio_hook(self):
+        pytest.importorskip("mcp.server.mcpserver")
+        hook = MCPHook(mcp_conn_id="test_conn", env_provider=lambda: {"MINTED": "from-provider"})
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="mcp",
+            extra=json.dumps(
+                {"transport": "stdio", "command": sys.executable, "args": ["-I", str(_STDIO_SERVER)]}
+            ),
+        )
+        with patch.object(hook, "get_connection", return_value=conn):
+            yield hook
+
+    def test_returns_the_result_from_a_real_stdio_server(self, stdio_hook):
+        result = stdio_hook.call_tool("add", {"a": 2, "b": 3}, timeout=30)
+
+        assert result.is_error is False
+        assert result.structured_content == {"result": 5}
+
+    def test_passes_env_provider_values_to_the_server(self, stdio_hook):
+        result = stdio_hook.call_tool("read_env", {"name": "MINTED"}, timeout=30)
+
+        assert result.structured_content == {"result": "from-provider"}
+
+    def test_raises_when_the_tool_reports_an_error(self, stdio_hook):
+        with pytest.raises(
+            MCPToolCallError, match=r"MCP tool 'fail' on connection 'test_conn' returned an error"
+        ):
+            stdio_hook.call_tool("fail", timeout=30)
+
+    def test_error_without_text_says_so(self):
+        hook = MCPHook(mcp_conn_id="test_conn")
+        result = CallToolResult(content=[], structured_content=None, meta=None, is_error=True)
+        with (
+            patch.object(hook, "get_client"),
+            patch("airflow.providers.common.ai.hooks.mcp.run_coroutine_sync", return_value=result),
+        ):
+            with pytest.raises(MCPToolCallError, match=r"\(no message\)"):
+                hook.call_tool("fail")

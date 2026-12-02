@@ -69,8 +69,23 @@ name gets that prefix (e.g. ``"weather"`` yields ``weather_get_forecast``).
 The result is cached for the lifetime of the hook instance.
 
 ``test_connection()`` validates that the connection has the fields required
-for its configured transport, but does not connect to the server -- doing so
-requires the async context manager that ``MCPToolset`` drives.
+for its configured transport, but does not connect to the server. Connecting
+would start a ``stdio`` server's command on the API server whenever someone
+tests the connection.
+
+Two methods call the server without an agent:
+
+- ``call_tool(tool_name, arguments, timeout=...)`` opens a session, calls one
+  tool, closes the session, and returns FastMCP's ``CallToolResult``. It raises
+  :class:`~airflow.providers.common.ai.exceptions.MCPToolCallError` when the
+  server answers with ``isError: true``.
+  :class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator` uses it
+  (see :doc:`../operators/mcp`).
+- ``get_client(timeout=...)`` returns a new FastMCP ``Client`` for anything
+  else, such as listing tools or several calls in one session. Each call reads
+  the connection again and runs ``token_provider`` or ``env_provider`` again. A
+  ``stdio`` server stops when the client disconnects, and ``tool_prefix`` does
+  not apply.
 
 ``token_provider`` and ``env_provider`` replace a static token or a static
 ``Extra.env`` value with a zero-argument callable, invoked once the first time the

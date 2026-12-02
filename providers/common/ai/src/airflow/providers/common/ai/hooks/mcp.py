@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.common.ai.exceptions import MCPToolCallError
+from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseHook,
@@ -26,7 +28,26 @@ from airflow.providers.common.compat.sdk import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
+
+    from fastmcp import Client
+    from fastmcp.client.client import CallToolResult
+    from fastmcp.client.transports import ClientTransport
+    from mcp.types import ContentBlock
+
+_MCP_MISSING = 'MCP support requires the `mcp` package. Install it with: pip install "pydantic-ai-slim[mcp]"'
+
+
+def content_text(content: Sequence[ContentBlock]) -> str:
+    """Join the text blocks of an MCP result, one per line, skipping every other kind of block."""
+    from mcp.types import TextContent
+
+    return "\n".join(block.text for block in content if isinstance(block, TextContent))
+
+
+async def _call_tool(client: Client, tool_name: str, arguments: dict[str, Any] | None) -> CallToolResult:
+    async with client:
+        return await client.call_tool(tool_name, arguments, raise_on_error=False)
 
 
 class MCPHook(BaseHook):
@@ -51,8 +72,7 @@ class MCPHook(BaseHook):
     a freshly minted or short-lived token (e.g. a Snowflake managed MCP server
     authenticated with a key-pair JWT, OAuth/refresh tokens, Workload Identity
     Federation, or GitHub App installation tokens) can pass a ``token_provider``
-    callable instead. It is invoked once, the first time this hook establishes a
-    connection, and its return value is used as the bearer token, so a fresh token
+    callable instead. Its return value is used as the bearer token, so a fresh token
     is minted without storing a long-lived secret in the connection.
 
     For the ``stdio`` transport, the subprocess environment is, by default, the
@@ -61,23 +81,23 @@ class MCPHook(BaseHook):
     store here at all -- it lives in a different connection (e.g. a Splunk
     credential a Splunk connection already manages), or is minted fresh per call
     (e.g. a Vault lease) -- pass an ``env_provider`` callable instead. Its return
-    value is merged over ``Extra.env`` (``env_provider`` keys win on conflicts),
-    invoked once, the first time this hook establishes a connection.
+    value is merged over ``Extra.env`` (``env_provider`` keys win on conflicts).
+
+    Both callables run each time the hook builds a transport: once for
+    :meth:`get_conn`, whose toolset is cached for the hook's lifetime, and again on
+    every :meth:`get_client` or :meth:`call_tool` call.
 
     :param mcp_conn_id: Airflow connection ID for the MCP server.
     :param tool_prefix: Optional prefix prepended to tool names
         (e.g. ``"weather"`` → ``"weather_get_forecast"``). Defaults to ``""`` (no prefix).
     :param token_provider: Optional zero-argument callable returning a bearer
         token string. When set, it overrides the connection ``password`` for the
-        ``Authorization`` header on HTTP/SSE transports. Called once, the first
-        time this hook establishes a connection (the result is then cached for
-        the hook's lifetime). Ignored for the ``stdio`` transport.
+        ``Authorization`` header on HTTP/SSE transports. Ignored for the ``stdio``
+        transport.
     :param env_provider: Optional zero-argument callable returning a
         ``dict[str, str]`` of environment variables for the ``stdio`` subprocess.
-        Merged over ``Extra.env`` (``env_provider`` wins on key conflicts). Called
-        once, the first time this hook establishes a connection (the result is
-        then cached for the hook's lifetime). Ignored for the ``http``/``sse``
-        transports.
+        Merged over ``Extra.env`` (``env_provider`` wins on key conflicts). Ignored
+        for the ``http``/``sse`` transports.
     """
 
     conn_name_attr = "mcp_conn_id"
@@ -206,12 +226,87 @@ class MCPHook(BaseHook):
             return self._server
 
         try:
-            from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
             from pydantic_ai.mcp import MCPToolset
         except ImportError as e:
-            raise AirflowOptionalProviderFeatureException(
-                'MCP support requires the `mcp` package. Install it with: pip install "pydantic-ai-slim[mcp]"'
-            ) from e
+            raise AirflowOptionalProviderFeatureException(_MCP_MISSING) from e
+
+        transport, init_timeout = self._build_transport(keep_alive=None)
+        toolset = (
+            MCPToolset(transport)
+            if init_timeout is None
+            else MCPToolset(transport, init_timeout=init_timeout)
+        )
+        self._server = toolset.prefixed(self.tool_prefix) if self.tool_prefix else toolset
+        return self._server
+
+    def get_client(self, *, timeout: float | None = None) -> Client:
+        """
+        Return a new FastMCP ``Client`` for calling the server directly, without an agent.
+
+        Build the client before entering the event loop that uses it, since reading the
+        connection is a blocking call. Then use it as an async context manager, which connects
+        on entry and disconnects on exit::
+
+            client = MCPHook("weather_mcp").get_client(timeout=30)
+
+
+            async def list_tool_names() -> list[str]:
+                async with client:
+                    return [tool.name for tool in await client.list_tools()]
+
+        Every call reads the connection again and builds a new client, so ``token_provider``
+        and ``env_provider`` run again too. A ``stdio`` server process stops when the client
+        disconnects. ``tool_prefix`` does not apply: it only renames tools for an agent.
+
+        :param timeout: Seconds to wait for each response from the server. For HTTP and SSE it
+            also bounds the ``initialize`` handshake; a ``stdio`` server's startup is bounded by
+            the connection's ``Extra.timeout`` instead. ``None`` sets no limit.
+        """
+        transport, stdio_init_timeout = self._build_transport(keep_alive=False)
+
+        from fastmcp import Client
+
+        init_timeout = timeout if stdio_init_timeout is None else stdio_init_timeout
+        return Client(transport, timeout=timeout, init_timeout=init_timeout)
+
+    def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> CallToolResult:
+        """
+        Call one tool on the server and return FastMCP's ``CallToolResult``.
+
+        Opens a session, calls the tool, and closes the session, all on a new event loop.
+
+        :param tool_name: The name of the tool, as the server lists it.
+        :param arguments: The tool's arguments. The server validates them against the
+            tool's input schema.
+        :param timeout: Seconds to wait for each response from the server.
+        :raises MCPToolCallError: If the server reports the call as an error (``isError``).
+        """
+        client = self.get_client(timeout=timeout)
+        result = run_coroutine_sync(_call_tool(client, tool_name, arguments))
+        if result.is_error:
+            raise MCPToolCallError(
+                f"MCP tool {tool_name!r} on connection {self.mcp_conn_id!r} returned an error: "
+                f"{content_text(result.content) or '(no message)'}"
+            )
+        return result
+
+    def _build_transport(self, *, keep_alive: bool | None) -> tuple[ClientTransport, float | None]:
+        """
+        Build the FastMCP transport for the connection, and the stdio init timeout.
+
+        The timeout is ``None`` for the HTTP and SSE transports, which do not read
+        ``Extra.timeout``.
+        """
+        try:
+            from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
+        except ImportError as e:
+            raise AirflowOptionalProviderFeatureException(_MCP_MISSING) from e
 
         conn = self.get_connection(self.mcp_conn_id)
         extra = conn.extra_dejson
@@ -220,42 +315,18 @@ class MCPHook(BaseHook):
         if transport == "http":
             if not conn.host:
                 raise ValueError(f"Connection {self.mcp_conn_id!r} requires a host URL for HTTP transport.")
-            toolset = MCPToolset(StreamableHttpTransport(conn.host, headers=self._auth_headers(conn)))
-        elif transport == "sse":
+            return StreamableHttpTransport(conn.host, headers=self._auth_headers(conn)), None
+        if transport == "sse":
             if not conn.host:
                 raise ValueError(f"Connection {self.mcp_conn_id!r} requires a host URL for SSE transport.")
-            toolset = MCPToolset(SSETransport(conn.host, headers=self._auth_headers(conn)))
-        elif transport == "stdio":
+            return SSETransport(conn.host, headers=self._auth_headers(conn)), None
+        if transport == "stdio":
             command = extra.get("command")
             if not command:
                 raise ValueError(
                     f"Connection {self.mcp_conn_id!r} requires 'command' in extra for stdio transport."
                 )
-            args = extra.get("args")
-            if args is None:
-                args = []
-            elif isinstance(args, str):
-                if args.strip().startswith("["):
-                    try:
-                        args = json.loads(args)
-                    except ValueError as e:
-                        raise ValueError(
-                            f"'args' in extra for connection {self.mcp_conn_id!r} looks like a JSON array "
-                            "but is not valid JSON."
-                        ) from e
-                else:
-                    args = [args]
-            if not isinstance(args, list):
-                raise ValueError(
-                    f"'args' in extra for connection {self.mcp_conn_id!r} must be a string, a JSON "
-                    f"array of strings or a list of strings, got {type(args).__name__}."
-                )
-            for index, arg in enumerate(args):
-                if not isinstance(arg, str):
-                    raise ValueError(
-                        f"'args' in extra for connection {self.mcp_conn_id!r} must contain only strings, "
-                        f"got {type(arg).__name__} at index {index}."
-                    )
+            args = self._stdio_args(extra)
             timeout = extra.get("timeout", 10)
             # ``None`` and ``0`` are both valid "no timeout" values, but fastmcp replaces
             # ``init_timeout=None`` with its global ``client_init_timeout`` setting, so ``None``
@@ -269,26 +340,50 @@ class MCPHook(BaseHook):
                     f"'timeout' in extra for connection {self.mcp_conn_id!r} must be a non-negative "
                     f"finite number of seconds, got {timeout!r}."
                 )
-            toolset = MCPToolset(
-                StdioTransport(command=command, args=args, env=self._stdio_env(extra)),
-                init_timeout=0 if timeout is None else timeout,
-            )
-        else:
-            raise ValueError(
-                f"Unknown transport {transport!r} in connection {self.mcp_conn_id!r}. "
-                "Supported: 'http', 'sse', 'stdio'."
-            )
+            stdio_kwargs: dict[str, Any] = {"command": command, "args": args, "env": self._stdio_env(extra)}
+            if keep_alive is not None:
+                stdio_kwargs["keep_alive"] = keep_alive
+            return StdioTransport(**stdio_kwargs), 0 if timeout is None else timeout
+        raise ValueError(
+            f"Unknown transport {transport!r} in connection {self.mcp_conn_id!r}. "
+            "Supported: 'http', 'sse', 'stdio'."
+        )
 
-        self._server = toolset.prefixed(self.tool_prefix) if self.tool_prefix else toolset
-        return self._server
+    def _stdio_args(self, extra: dict[str, Any]) -> list[str]:
+        args = extra.get("args")
+        if args is None:
+            return []
+        if isinstance(args, str):
+            if args.strip().startswith("["):
+                try:
+                    args = json.loads(args)
+                except ValueError as e:
+                    raise ValueError(
+                        f"'args' in extra for connection {self.mcp_conn_id!r} looks like a JSON array "
+                        "but is not valid JSON."
+                    ) from e
+            else:
+                args = [args]
+        if not isinstance(args, list):
+            raise ValueError(
+                f"'args' in extra for connection {self.mcp_conn_id!r} must be a string, a JSON "
+                f"array of strings or a list of strings, got {type(args).__name__}."
+            )
+        for index, arg in enumerate(args):
+            if not isinstance(arg, str):
+                raise ValueError(
+                    f"'args' in extra for connection {self.mcp_conn_id!r} must contain only strings, "
+                    f"got {type(arg).__name__} at index {index}."
+                )
+        return args
 
     def test_connection(self) -> tuple[bool, str]:
         """
         Test connection by verifying configuration is valid.
 
         Validates that the connection has the required fields for the
-        configured transport type. Does NOT connect to the MCP server —
-        that requires an async context manager.
+        configured transport type. Does NOT connect to the MCP server: for
+        ``stdio`` that would run the connection's command on the API server.
         """
         try:
             self.get_conn()
