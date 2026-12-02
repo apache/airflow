@@ -32,9 +32,7 @@ class WatcherStateStoreModel(Base):
 
     __tablename__ = "watcher_state_store"
 
-    fingerprint: Mapped[str] = mapped_column(
-        String(64), nullable=False, primary_key=True
-    )
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, primary_key=True)
     key: Mapped[str] = mapped_column(
         String(512, **COLLATION_ARGS),
         nullable=False,
@@ -44,13 +42,12 @@ class WatcherStateStoreModel(Base):
         Text().with_variant(MEDIUMTEXT, "mysql"),
         nullable=False,
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        UtcDateTime, default=timezone.utcnow, nullable=False
-    )
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
 
     __table_args__ = (
         PrimaryKeyConstraint(
-            "fingerprint", "key",
+            "fingerprint",
+            "key",
             name="watcher_state_store_pkey",
         ),
     )

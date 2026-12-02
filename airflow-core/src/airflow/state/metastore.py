@@ -464,9 +464,7 @@ class MetastoreBackend(BaseStoreBackend):
         session.execute(stmt)
 
     @provide_session
-    def delete_watcher_state(
-        self, scope: WatcherScope, key: str, *, session: Session = NEW_SESSION
-    ) -> None:
+    def delete_watcher_state(self, scope: WatcherScope, key: str, *, session: Session = NEW_SESSION) -> None:
         """Delete one watcher-owned state entry."""
         session.execute(
             delete(WatcherStateStoreModel).where(
@@ -476,9 +474,7 @@ class MetastoreBackend(BaseStoreBackend):
         )
 
     @provide_session
-    def clear_watcher_state(
-        self, scope: WatcherScope, *, session: Session = NEW_SESSION
-    ) -> None:
+    def clear_watcher_state(self, scope: WatcherScope, *, session: Session = NEW_SESSION) -> None:
         """Delete all state owned by one watcher."""
         session.execute(
             delete(WatcherStateStoreModel).where(
@@ -535,9 +531,7 @@ class MetastoreBackend(BaseStoreBackend):
                 )
             )
 
-    async def aclear_watcher_state(
-        self, scope: WatcherScope, *, session: AsyncSession | None = None
-    ) -> None:
+    async def aclear_watcher_state(self, scope: WatcherScope, *, session: AsyncSession | None = None) -> None:
         """Delete all state owned by one watcher asynchronously."""
         async with _async_session(session) as s:
             await s.execute(

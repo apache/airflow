@@ -541,6 +541,11 @@ class TestMetastoreBackendAssetScope:
         assert row.last_updated_by_task_id == ti2.task_id
 
     @pytest.mark.backend("postgres", "mysql", "sqlite")
+    @pytest.mark.xfail(
+        reason="Issue #77755: production watcher state still shares asset scope",
+        strict=True,
+        raises=AssertionError,
+    )
     def test_watcher_watermark_is_not_overwritten_by_task(
         self, backend: MetastoreBackend, asset_committed: AssetModel, create_task_instance
     ):

@@ -105,9 +105,7 @@ class WatcherScope:
     __slots__ = ("fingerprint",)
 
     def __init__(self, fingerprint: str) -> None:
-        if len(fingerprint) != 64 or any(
-            char not in "0123456789abcdef" for char in fingerprint
-        ):
+        if len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
             raise ValueError("Invalid watcher state fingerprint")
 
         self.fingerprint = fingerprint
