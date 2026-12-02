@@ -396,7 +396,7 @@ class ArgBindingsFailed(BaseModel):
 `skip` comes from a Python `map()` callable that raised `AirflowSkipException`, `fail_without_retry` from a mismatch with the stored bindings, and `fail` from any other error.
 The supervisor acts on it for a Python Dag with stub TaskHandler, and forwards it to a Dag definition's runtime, which ends the task the same way.
 The supervisor waits for the answer inside its usual loop, so heartbeats keep running while the sidecar imports and resolves.
-The 60 s limit on a backend call the supervisor makes before the task starts does not apply, because a Dag-file import can take longer. The task's `execution_timeout` bounds resolution instead, and a sidecar that exits before it answers fails the task, with retries, as `fail` does.
+The Dag-file import is bounded by the file's import timeout, `[core] dagbag_import_timeout` or the `get_dagbag_import_timeout` policy, as a Python task's own parse is, since `execution_timeout` does not cover Dag parsing. The rest of the resolution is bounded by the 60 s limit on a backend call the supervisor makes before the task starts. Passing either limit stops the sidecar and fails the task, with retries, as `fail` does, and so does a sidecar that exits before it answers.
 
 Resolution reads key order from the Dag the worker runs, never from storage, where MySQL may sort JSON keys.
 So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes them in declaration or insertion order, the same on every serialization.
@@ -538,7 +538,7 @@ Its `arg_binding` definition widens too: `kind` allows `sequence`, `param` and `
 
 Each change ships behind an Execution API version with a mirrored supervisor wire-schema version.
 An older client gets no `arg_bindings` for a mapped stub, which keeps ignoring its arguments as before, and no `needs_mapped_length`.
-An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` answers 422 with the reason `arg_bindings_need_newer_client`.
+An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` marks the task instance failed, without retry, and answers 422 with the reason `arg_bindings_need_newer_client`. The instance therefore does not wait in queued until `[scheduler] task_queued_timeout`.
 
 ## Write path
 
@@ -609,7 +609,7 @@ What the sidecar reads for each authoring form, and what the runtime receives.
 
 An element of a dict expanded directly is its `(key, value)` pair in the stored value's order, the pair a Python task reading the same XCom gets.
 A runtime receives it as a two-item array, such as `["uk", 3]`.
-A mapped producer's null result gives the consumer no instance, so instance `i` reads the producer's `i`-th non-null row in map-index order rather than producer map index `i`, as Python's lazy sequence does. A Python producer writes no row for `None`. A Lang-SDK producer can store a null row ([#77281](https://github.com/apache/airflow/pull/77281)), so the map length the server counts and the sequence reads both have to leave such rows out. Neither does yet: the count is `count(map_index)` over every row, and the reads filter only SQL `NULL`, not a JSON `null` value.
+A mapped producer's null result gives the consumer no instance, so instance `i` reads the producer's `i`-th non-null row in map-index order rather than producer map index `i`, as Python's lazy sequence does. A Python producer writes no row for `None`. A Lang-SDK producer can store a null row ([#77281](https://github.com/apache/airflow/pull/77281)), so the map length the server counts and the sequence reads both leave out a JSON `null` row, as they leave out SQL `NULL`. Today the count is `count(map_index)` over every row and the reads filter only SQL `NULL`, so this ADR changes both.
 With `.expandKwargs(…)`, each key of this index's dict follows *Which signature a call is checked against*.
 
 ### Acting on `expanded_ti_count`
@@ -752,11 +752,13 @@ What every SDK implements, in order. Nothing here is language-specific.
 
 - **A mapped stub task in a Python Dag with stub TaskHandler costs a Dag-file import per instance.** Every instance of a stub task that is mapped or in a mapped task group pays it, whether or not it consumes a `map()`. Any other stub TaskHandler keeps the no-parse path that bindings give it. The sidecar executes Dag-file Python on the worker for a task whose body is not Python: the same trust boundary as any Python task there, but a new one for a stub TaskHandler. The user docs will ask authors to keep top-level work in such a Dag file light.
 - **A worker running a mapped stub task of a Python Dag with stub TaskHandler needs the Dag file's Python dependencies.** The sidecar imports the Dag file, so every provider and library it imports must be installed on the workers serving that queue, which a Lang-SDK worker image did not need before. A missing one fails those instances at run time.
+- **The sidecar needs a new Task SDK deserializer for the serialized Dag.** Core's `deserialize_dag` builds scheduler objects, which have no `resolve`, so rebuilding a Dag definition's task needs its own deserializer. It must read every serialized field resolution uses, and the conformance test above covers it.
 - **A Dag definition's mapped task serializes its Dag once per instance**, in memory and with no extra process, and sends it to the sidecar.
 - **The sidecar resolves the Dag the worker runs.** The scheduler counts from the serialized Dag, and the sidecar resolves from the bundle version the task runs, the pairing a Python task already has. In either mode, a task whose parameters disagree with the stored bindings fails without retry.
 - **`map()` callables are serialized as source text for display only.** Core deliberately does not deserialize them ([`SchedulerMapXComArg`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L105-L113)), so an SDK emits its own source the same way and no language has to read another's.
 - **One resolution module serves Python and Lang-SDK tasks.** A Python task process and the sidecar call the same code, so a fix to it reaches every SDK, and a Python task gains no process or Dag-file import. A conformance test resolves every authoring form from a Python Dag with stub TaskHandler and from its serialized form, as a Dag definition sends it, and compares what each instance receives.
 - **The sidecar starts for every Lang-SDK instance with a map index of 0 or more and `_arg_bindings`**, with the default XCom backend too. A stub that is neither mapped nor in a mapped task group does not start it.
+- **The extra Dag-file import costs what the Dag file's import costs.** A prototype that imports the Dag file once more outside the task process, before it starts, as the sidecar does, measured each mapped instance ([numbers](https://github.com/jason810496/airflow/blob/exp/python-full-supervisor-path/files/mapped_resolution_bench/12ffdd92ee6-summary.md)). A light Dag file added about 5 ms to the median. A heavy one, whose import takes about 1 s, added about 1.05 s and 200 MB of peak memory. Unmapped instances did not change. Runs that stalled more than 4.5 s above the median rose from 29 to 44 of 800, not yet explained. The runs used 8 mapping shapes, 5 repetitions each, on 10 CPUs with Python 3.12 and the default XCom backend with small values, so a custom backend or large values are not covered.
 
 ## Rejected alternatives
 
