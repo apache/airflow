@@ -6195,7 +6195,8 @@ def test_cleanup_sockets_after_kill_ends_while_a_child_keeps_writing(mocker):
         drain.join(timeout=5)
 
         assert not drain.is_alive(), "the drain is still reading from a socket that never closes"
-        assert first_lines == [b"written before the kill\n"]
+        if sys.platform != "darwin":  # macOS discards what is queued on shutdown(SHUT_RD)
+            assert first_lines == [b"written before the kill\n"]
         assert not proc._open_sockets
     finally:
         writer.kill()
