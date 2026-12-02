@@ -112,9 +112,10 @@ runs. They need `curl` and `python3` on the host.
    .agents/skills/airflow-runtime-verification/scripts/stop.sh <run>
    ```
 
-   It runs `breeze down --project-name verify-<run>`. The background command from step 2 then
-   exits with code 143; that is expected. Delete the Dag files this run added to `files/dags/`. The
-   evidence stays.
+   It runs `breeze down --project-name verify-<run> --cleanup-build-cache`, which removes the
+   containers, the network and the volumes of `verify-<run>`, the build cache volume included: no
+   later run uses this project. The background command from step 2 then exits with code 143; that
+   is expected. Delete the Dag files this run added to `files/dags/`. The evidence stays.
 
 ## What counts as proof
 

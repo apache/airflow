@@ -25,5 +25,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
 
 cd "${CHECKOUT}"
-breeze down --project-name "${PROJECT}"
+breeze down --project-name "${PROJECT}" --cleanup-build-cache
 echo "removed ${PROJECT}; evidence stays in ${RUN_DIR}"
