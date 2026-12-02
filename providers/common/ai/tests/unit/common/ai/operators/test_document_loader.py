@@ -416,8 +416,19 @@ _ELEMENTS_REASON = "it has more than 15 elements, such as paragraphs, runs, tabl
 _ONE_COLUMN = "<w:tblGrid><w:gridCol/></w:tblGrid>"
 _GRID_BEFORE_3_ROW = '<w:tr><w:trPr><w:gridBefore w:val="3"/></w:trPr></w:tr>'
 _GRID_SPAN_3_ROW = '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/></w:tcPr></w:tc></w:tr>'
+# 21 elements: the table, 5 rows and 5 cells, then 2 more columns for the span in each row.
+_GRID_SPAN_TABLE = f"<w:tbl><w:tblGrid>{'<w:gridCol/>' * 3}</w:tblGrid>{_GRID_SPAN_3_ROW * 5}</w:tbl>"
 _LATE = "<w:p><w:r><w:t>late</w:t></w:r></w:p>"
 _PAGE_BREAK = '<w:br w:type="page"/>'
+
+
+def _build_merged_table_docx_bytes() -> bytes:
+    """Build a DOCX of 14 characters: 4 + 2 + 3, then the merge repeats "ab" on the second row: + 2 + 3."""
+    doc = _create_docx()
+    doc.add_paragraph("keep")
+    merged = doc.add_table(rows=2, cols=1)
+    merged.cell(0, 0).merge(merged.cell(1, 0)).text = "ab"
+    return _get_docx_bytes(doc)
 
 
 class TestDocxParser:
@@ -682,17 +693,23 @@ class TestDocxParser:
         ) in caplog.messages
 
     def test_docx_paragraph_text_read_like_python_docx(self):
-        # The run elements that python-docx turns into text, a hyperlink, and elements it skips.
+        # The run elements that python-docx turns into text, a hyperlink, and elements it skips,
+        # including deleted text and a run inside a tracked insertion.
         raw = _build_docx_bytes_from_xml(
             "<w:p><w:pPr/><w:proofErr/>"
             "<w:r><w:rPr/><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t>"
             f"{_PAGE_BREAK}<w:cr/><w:t>d</w:t><w:noBreakHyphen/><w:t>e</w:t>"
             '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/><w:lastRenderedPageBreak/></w:r>'
+            "<w:r><w:delText>deleted</w:delText></w:r>"
             "<w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink>"
+            '<w:ins w:id="1" w:author="a"><w:r><w:t>inserted</w:t></w:r></w:ins>'
             '<w:r><w:t xml:space="preserve"> z </w:t></w:r></w:p>'
         )
+        docx = pytest.importorskip("docx", reason="needs the 'docx' extra")
+        (paragraph,) = docx.Document(io.BytesIO(raw)).paragraphs
 
-        assert _load_docx_text(raw) == "a\tb\nc\nd-e\tlink z "
+        # The literal keeps the comparison from passing on two empty strings.
+        assert _load_docx_text(raw) == paragraph.text == "a\tb\nc\nd-e\tlink z "
 
     @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 12)
     @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_ELEMENTS", 15)
@@ -758,11 +775,8 @@ class TestDocxParser:
                 _ELEMENTS_REASON,
                 id="grid-before-padding",
             ),
-            # The table, 5 rows and 5 cells, then 2 more columns for the span in each row.
             pytest.param(
-                lambda: _build_docx_bytes_from_xml(
-                    f"<w:tbl><w:tblGrid>{'<w:gridCol/>' * 3}</w:tblGrid>{_GRID_SPAN_3_ROW * 5}</w:tbl>{_LATE}"
-                ),
+                lambda: _build_docx_bytes_from_xml(_GRID_SPAN_TABLE + _LATE),
                 "",
                 _ELEMENTS_REASON,
                 id="grid-span-columns",
@@ -804,30 +818,51 @@ class TestDocxParser:
         assert f"Stopped reading <bytes:.docx> because {reason}; the rest is left out." in caplog.messages
 
     @pytest.mark.parametrize(
-        ("limit", "value"),
+        ("limit", "value", "build", "expected"),
         [
-            pytest.param("_DOCX_MAX_CHARS", 12, id="text"),
-            pytest.param("_DOCX_MAX_ELEMENTS", 9, id="elements"),
+            # 12 characters, and 9 elements: each paragraph, its run and the run's w:t.
+            pytest.param(
+                "_DOCX_MAX_CHARS",
+                12,
+                lambda: _build_docx_bytes("aaaa", "bbbb", "cccc"),
+                "aaaa\n\nbbbb\n\ncccc",
+                id="text",
+            ),
+            pytest.param(
+                "_DOCX_MAX_ELEMENTS",
+                9,
+                lambda: _build_docx_bytes("aaaa", "bbbb", "cccc"),
+                "aaaa\n\nbbbb\n\ncccc",
+                id="elements",
+            ),
+            pytest.param(
+                "_DOCX_MAX_CHARS",
+                14,
+                _build_merged_table_docx_bytes,
+                "keep\n\n| ab |\n| ab |",
+                id="text-with-repeated-merge",
+            ),
+            # The 21 elements of the table, then 3 for the paragraph after it.
+            pytest.param(
+                "_DOCX_MAX_ELEMENTS",
+                24,
+                lambda: _build_docx_bytes_from_xml(_GRID_SPAN_TABLE + _LATE),
+                "late",
+                id="elements-with-grid-span-columns",
+            ),
         ],
     )
-    def test_docx_document_at_limit_read_in_full(self, limit, value, caplog):
-        # 12 characters, and 9 elements: each paragraph, its run and the run's w:t.
-        raw = _build_docx_bytes("aaaa", "bbbb", "cccc")
+    def test_docx_document_at_limit_read_in_full(self, limit, value, build, expected, caplog):
+        raw = build()
         with patch(f"airflow.providers.common.ai.operators.document_loader.{limit}", value):
             document = _load_docx(raw)
 
-        assert document == {"text": "aaaa\n\nbbbb\n\ncccc", "metadata": {}}
+        assert document == {"text": expected, "metadata": {}}
         assert not [message for message in caplog.messages if message.startswith("Stopped reading")]
 
     @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 12)
     def test_docx_repeated_merge_text_counts_toward_document_limit(self):
-        doc = _create_docx()
-        doc.add_paragraph("keep")
-        # 4 + 2 + 3, then the merge repeats "ab" on the second row: + 2 + 3.
-        merged = doc.add_table(rows=2, cols=1)
-        merged.cell(0, 0).merge(merged.cell(1, 0)).text = "ab"
-
-        assert _load_docx_text(_get_docx_bytes(doc)) == "keep"
+        assert _load_docx_text(_build_merged_table_docx_bytes()) == "keep"
 
     @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 10)
     @patch.object(
