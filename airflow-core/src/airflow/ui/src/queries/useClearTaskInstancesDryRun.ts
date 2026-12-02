@@ -72,8 +72,8 @@ export const useClearTaskInstancesDryRuns = ({
       const merged = new Map<string, TaskInstanceResponse>();
 
       for (const result of results) {
-        for (const ti of result.data?.task_instances ?? []) {
-          merged.set(ti.id, ti);
+        for (const taskInstance of result.data?.task_instances ?? []) {
+          merged.set(taskInstance.id, taskInstance);
         }
       }
 

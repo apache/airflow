@@ -222,11 +222,11 @@ describe("nested route prefetch", () => {
       "/dags/example/runs/run_1/tasks/task_1/mapped/1",
       { dagId: "example", dagRunId: "run_1", mapIndex: 1, taskId: "task_1" },
     ],
-  ])("prefetches new page data when navigating from %s to %s", async (from, to, expected) => {
+  ])("prefetches new page data when navigating from %s to %s", async (from, destination, expected) => {
     const pageRouter = await loadPage(from);
 
     vi.clearAllMocks();
-    await pageRouter.navigate(to);
+    await pageRouter.navigate(destination);
     await vi.waitFor(() => expect(client.isFetching()).toBe(0));
 
     const request =

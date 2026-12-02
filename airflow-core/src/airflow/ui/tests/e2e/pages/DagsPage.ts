@@ -355,7 +355,7 @@ export class DagsPage extends BasePage {
         const url = response.url();
         const method = response.request().method();
 
-        return method === "POST" && Boolean(url.includes("dagRuns")) && Boolean(!url.includes("hitlDetails"));
+        return method === "POST" && url.includes("dagRuns") && !url.includes("hitlDetails");
       },
       { timeout: 30_000 },
     );
@@ -368,7 +368,7 @@ export class DagsPage extends BasePage {
       const responseBody = await apiResponse.text();
       const responseJson = JSON.parse(responseBody) as DAGRunResponse;
 
-      if (Boolean(responseJson.dag_run_id)) {
+      if (responseJson.dag_run_id) {
         return responseJson.dag_run_id;
       }
     } catch {

@@ -57,7 +57,9 @@ export const computePaginationState = ({
   hasNewerRuns: offset > 0,
   hasOlderRuns: (gridRuns?.length ?? 0) > limit,
   latestNotVisible:
-    latestRunId !== undefined && gridRuns !== undefined && !gridRuns.some((dr) => dr.run_id === latestRunId),
+    latestRunId !== undefined &&
+    gridRuns !== undefined &&
+    !gridRuns.some((dagRun) => dagRun.run_id === latestRunId),
 });
 
 /**

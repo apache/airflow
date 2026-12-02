@@ -181,7 +181,7 @@ export const XComEntry = ({
     xcomKey,
   });
 
-  if (Boolean(error)) {
+  if (error) {
     return <XComError error={error} />;
   }
 

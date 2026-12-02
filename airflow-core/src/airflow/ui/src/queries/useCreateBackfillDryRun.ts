@@ -38,7 +38,7 @@ const validateHeaderName = (requestBody: CreateBackfillDryRunData) => {
   if (dataIntervalStart > dataIntervalEnd) {
     return false;
   }
-  if (Number(requestBody.requestBody.max_active_runs ?? 0) < 1) {
+  if ((requestBody.requestBody.max_active_runs ?? 0) < 1) {
     return false;
   }
 
