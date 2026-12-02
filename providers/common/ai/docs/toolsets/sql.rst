@@ -79,9 +79,10 @@ The read-only check inspects statement types, not what a function does. By defau
 ``SELECT nextval('seq')``, ``SELECT pg_terminate_backend(pid)`` or
 ``SELECT dblink_exec(...)`` pass validation and run with the connection's
 privileges. Setting ``allowed_tables`` turns on the function check: every function
-sqlglot cannot type is rejected unless it is listed in ``allowed_functions``. The
-check rejects only functions sqlglot cannot type; typed syntax such as T-SQL
-``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so
+sqlglot cannot type is rejected unless it is listed in ``allowed_functions``, and a
+listed function is still rejected when it is used as a table source, in ``FROM`` or
+under ``LATERAL``. The check rejects only functions sqlglot cannot type; typed syntax
+such as T-SQL ``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so
 ``allowed_tables`` is not a guarantee against side-effecting functions. Either way,
 point the connection at a least-privilege role and, where the database supports it,
 a read-only default for that role or session (for example
@@ -308,7 +309,9 @@ Parameters
   allow-all: ``None`` and an empty list both raise ``ValueError``, so an allow-list
   built at runtime that resolves to nothing fails at import instead of silently
   exposing every table. Entries may be schema-qualified
-  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Matching is
+  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Any other entry shape,
+  such as the three-part ``"db.public.orders"``, raises ``ValueError``, and a single
+  string instead of a list raises ``TypeError``. Matching is
   case-insensitive. When set, the list is enforced on ``query`` and
   ``check_query`` as well as discovery -- every table a query references must be
   on it. See :ref:`allowed-tables-enforcement` for what this does and does not
@@ -317,7 +320,8 @@ Parameters
   builtins but are safe to run while ``allowed_tables`` is active (e.g.
   ``["json_build_object"]`` or a project UDF). ``None`` (default) rejects every
   unrecognized function. Matching is case-insensitive. Only consulted when
-  ``allowed_tables`` is set.
+  ``allowed_tables`` is set. A listed function used as a table source, in ``FROM`` or
+  under ``LATERAL``, is still rejected.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
 - ``allow_writes``: Allow data-modifying SQL (INSERT, UPDATE, DELETE, etc.).

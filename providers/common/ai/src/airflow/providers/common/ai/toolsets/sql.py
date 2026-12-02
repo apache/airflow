@@ -268,7 +268,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         schema and returns the matching tables fully qualified, and ``get_schema``
         routes to the table's own schema. Unqualified entries use ``schema``.
         Matching is case-insensitive, since databases reflect identifiers in their
-        own case.
+        own case. Each entry must be ``TABLE`` or ``SCHEMA.TABLE``: anything else, such
+        as the three-part ``"db.public.orders"``, raises ``ValueError``, and a single
+        string instead of a list raises ``TypeError``.
 
         When set, the list is enforced on the ``query`` and ``check_query`` tools as
         well as on discovery: every table a query reaches -- through subqueries, CTEs,
@@ -277,7 +279,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         database/catalog, or the query is rejected before it runs. CTE references are
         excluded by lexical scope (a same-named CTE in another scope never hides a real
         table). Constructs the list cannot describe are rejected outright while it is
-        active: table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
+        active: table-valued functions (``dblink``), including one under ``LATERAL``
+        other than a subquery or a column generator such as ``UNNEST``, ``x IN <name>``
+        sources (on SQLite they read a table), ``TABLE('name')`` row sources, the
         ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL, ``COPY`` (file/program I/O),
         **inline comments** (where parser-vs-engine differences such as MySQL
         ``/*! ... */`` executable comments hide), and **any function the parser cannot
@@ -286,7 +290,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         database) reach data with no table node for the walk to catch. Ordinary builtins
         (``count``, ``lower``) are recognized and pass; a legitimate function sqlglot does
         not recognize (``json_build_object``, a bespoke UDF) is rejected unless named in
-        ``allowed_functions``.
+        ``allowed_functions``. Naming it there only permits calling it on values: a
+        table-valued function, in ``FROM`` or under ``LATERAL``, is refused even when
+        listed.
 
         .. note::
             This is an application-level guardrail, enforced by parsing the SQL with
@@ -300,7 +306,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         builtins but that are safe to run while ``allowed_tables`` is active -- e.g.
         ``["json_build_object"]`` or a project UDF. Matching is case-insensitive. Only
         consulted when ``allowed_tables`` is set; ``None`` (default) rejects every
-        unrecognized function.
+        unrecognized function. A listed function is still refused when it is used as a
+        table source, in ``FROM`` or under ``LATERAL``, since the tables it reads cannot
+        be checked.
 
     :param schema: Default schema/namespace for table listing and introspection,
         used for unqualified ``allowed_tables`` entries and unqualified
@@ -794,8 +802,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
 
         No-op when ``allowed_tables`` is unset (allow-all). Otherwise every table the
         query references (resolved scope-correctly, including catalog) must be on the
-        list, and any construct the list cannot describe -- a table-valued function,
-        ``SHOW``, dynamic SQL, an inline comment, the ``TABLE <name>`` shorthand,
+        list, and any construct the list cannot describe -- a table-valued function
+        (including one under ``LATERAL``, even if it is in ``allowed_functions``), an
+        ``x IN <name>`` source, ``SHOW``, dynamic SQL, an inline comment, the
+        ``TABLE <name>`` shorthand,
         ``COPY``, or any function the parser cannot verify (``pg_read_file``,
         ``query_to_xml``, ``dblink``, or any UDF not in ``allowed_functions``) -- is
         refused. Raises :class:`SQLSafetyError` -- ``call_tool`` turns it into a
