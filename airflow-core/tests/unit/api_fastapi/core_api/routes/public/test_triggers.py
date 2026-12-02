@@ -1127,10 +1127,32 @@ class TestGetTriggerLogs:
         assert self._events(first) == ["sensor 4", "live 0"]
         assert second.json()["content"] == [{"timestamp": "2026-10-21T12:00:01Z", "event": "live 1"}]
         # From the line before the offset, which the read checks is still there.
-        end = len(first_line) + trigger_log_reader.READ_MAX_BYTES
+        end = len(first_line) + trigger_log_reader.CURSOR_READ_MAX_BYTES
         assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes=0-{end}"}
         remote.assert_not_called()
         assert second.json()["continuation_token"] not in (None, token)
+        assert second.json()["has_more"] is False
+
+    @pytest.mark.parametrize("has_more", [True, False])
+    @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
+    @mock.patch.object(triggers_route, "read_trigger_logs_since", autospec=True)
+    def test_a_token_read_that_stops_at_its_most_says_there_is_more(
+        self, read_since, test_client, triggers, accept, has_more
+    ):
+        read_since.return_value = ([], {"offset": 1}, has_more)
+        token = URLSafeSerializer(test_client.app.state.secret_key).dumps(
+            {"trigger_id": triggers["sensor"].id}
+        )
+
+        response = test_client.get(
+            f"/triggers/{triggers['sensor'].id}/logs", params={"token": token}, headers={"Accept": accept}
+        )
+
+        if accept == "application/json":
+            assert response.json()["has_more"] is has_more
+        else:
+            assert response.headers["Airflow-Has-More"] == str(has_more).lower()
+            assert response.headers["Airflow-Continuation-Token"]
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
@@ -1143,7 +1165,7 @@ class TestGetTriggerLogs:
 
         response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": token})
 
-        assert response.json() == {"content": [], "continuation_token": None}
+        assert response.json() == {"content": [], "continuation_token": None, "has_more": False}
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
