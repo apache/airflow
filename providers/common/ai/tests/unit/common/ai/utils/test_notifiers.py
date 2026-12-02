@@ -39,7 +39,8 @@ from unit.common.ai.notifiers import CallbackNotifier, RecordingNotifier
 
 def _render(notifiers, *, context: Any = None, **task_attributes: Any) -> list[RenderedNotifier]:
     """Render as an operator with ``task_attributes`` does when the context's ``task`` is another object."""
-    stale_context: Any = {"task": SimpleNamespace()} if context is None else context
+    # A task's context always has its Dag, and Airflow before 3.1 reads it without a default.
+    stale_context: Any = {"dag": DAG("d"), "task": SimpleNamespace(), **(context or {})}
     return render_notifiers(notifiers, stale_context, task=SimpleNamespace(**task_attributes))
 
 
