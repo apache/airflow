@@ -130,7 +130,7 @@ from airflowctl.api.operations import (
     _build_query_params,
     _tolerant_model,
 )
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from pydantic import NonNegativeInt
@@ -1204,9 +1204,7 @@ class TestConnectionsOperations:
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
-        response = client.connections.test(
-            connection=ConnectionTestBody(connection_id=self.connection_id, conn_type=self.conn_type)
-        )
+        response = client.connections.test(connection=ConnectionTestBody(connection_id=self.connection_id))
         assert response == connection_test_response
 
     @pytest.mark.parametrize(
@@ -1254,6 +1252,21 @@ class TestConnectionsOperations:
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = client.connections.test(connection=connection)
         assert response == connection_test_response
+
+    @pytest.mark.parametrize("team_name", [None, TeamName("team_a")], ids=["no-team", "team"])
+    def test_test_rejects_conn_type_without_the_rest_of_the_connection(self, team_name):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("No request should be sent")
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        with pytest.raises(
+            AirflowCtlException, match="Send only connection_id to test the stored connection"
+        ):
+            client.connections.test(
+                connection=ConnectionTestBody(
+                    connection_id=self.connection_id, conn_type=self.conn_type, team_name=team_name
+                )
+            )
 
 
 class TestDagOperations:
