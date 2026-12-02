@@ -194,11 +194,19 @@ _ADRQ_DELETE_CHUNK_SIZE = 500
 # others (TaskInstance._reset_orphaned_attempts), each task instance binding one parameter in the IN list.
 _ADOPTED_TI_UPDATE_CHUNK_SIZE = 250
 
-# Max number of timed-out deferred task instances failed per tick, matching the bound
-# check_awaiting_input_timeouts puts on its own sweep. A triggerer outage expires every deferred task
-# at once, so without a bound one tick would lock that whole backlog in a single transaction while the
-# scheduler's main loop waits on it. The remainder follows on later ticks.
-_TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE = 100
+# Max number of timed-out deferred task instances failed per tick. trigger_timeout is fixed when the
+# task defers, so a backlog large enough to matter means either no sweep ran while the deadlines
+# passed (the schedulers themselves were down) or many deadlines landed in one interval, as a wide
+# mapped task deferring at once with start_from_trigger does. Without a bound, one tick would lock
+# that whole backlog in a single transaction while the scheduler's main loop waits on it.
+#
+# Sized well above check_awaiting_input_timeouts' 100: that sweep loads each row and does Python work
+# per row, while this is one primary-key-keyed UPDATE. The bound also cannot be tight. A row waiting
+# its turn still holds its trigger_id, and Trigger.submit_event resumes on trigger_id and state
+# without looking at the deadline, so every tick a row waits is a tick in which a late event resumes
+# a task that should have timed out. At this size a backlog of tens of thousands clears in a tick or
+# two, keeping that window close to the single tick it was before.
+_TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE = 5000
 
 # Caps how many dag_ids the cap log lists and how many per-Dag audit rows
 # are written per callback run. The backlog's distinct dag_id count is unbounded, so
@@ -4680,16 +4688,24 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         for attempt in run_with_db_retries(max_retries, logger=self.log):
             with attempt:
                 now = timezone.utcnow()
-                # Picking the ids first is what bounds the write. MySQL cannot select from the table
-                # it updates, so this cannot be one statement, and the predicates are repeated below
-                # so the update still stands on its own if a row moves on in between.
+                # Picking the ids first is what bounds the write, since MySQL cannot select from the
+                # table it updates. skip_locked mirrors check_awaiting_input_timeouts: without it a
+                # second scheduler's sweep selects the same ids, blocks on this one's row locks, and
+                # then updates nothing, instead of taking a different batch. The predicates are
+                # repeated in the UPDATE so the write still stands on its own if a row moves on
+                # between the two statements.
                 timed_out_ids = session.scalars(
-                    select(TI.id)
-                    .where(
-                        TI.state == TaskInstanceState.DEFERRED,
-                        TI.trigger_timeout < now,
+                    with_row_locks(
+                        select(TI.id)
+                        .where(
+                            TI.state == TaskInstanceState.DEFERRED,
+                            TI.trigger_timeout < now,
+                        )
+                        .limit(_TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE),
+                        of=TI,
+                        session=session,
+                        skip_locked=True,
                     )
-                    .limit(_TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE)
                 ).all()
                 if timed_out_ids:
                     result = session.execute(

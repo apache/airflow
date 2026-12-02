@@ -11009,16 +11009,17 @@ class TestSchedulerJob:
         assert ti1.next_method == "__fail__"
         assert ti2.state == State.DEFERRED
 
+    @mock.patch("airflow.jobs.scheduler_job_runner._TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE", 2)
     def test_timeout_triggers_is_bounded_per_tick(self, dag_maker):
         """
-        One tick fails at most a bounded batch of timed-out tasks, and later ticks take the rest.
+        One tick fails at most the chunk size, and the following ticks take the rest.
 
-        A triggerer outage expires every deferred task at once, and the sweep runs in the
-        scheduler's main loop, so a tick that took the whole backlog would hold row locks on
-        ``task_instance`` for all of it while scheduling waits.
+        ``trigger_timeout`` is fixed when a task defers, so a backlog big enough to matter means no
+        sweep ran while those deadlines passed, or many of them landed in one interval. The sweep
+        runs in the scheduler's main loop, so a tick that took the whole backlog would hold row
+        locks on ``task_instance`` for all of it while scheduling waits.
         """
-        # Has to exceed the per-tick bound for the batching to be observable at all.
-        task_count = 101
+        task_count = 5
         session = settings.Session()
         with dag_maker(
             dag_id="test_timeout_triggers_bounded",
@@ -11042,17 +11043,66 @@ class TestSchedulerJob:
 
             return sum(ti.state == State.DEFERRED for ti in dr.get_task_instances(session=session))
 
-        self.job_runner.check_trigger_timeouts(session=session)
-        remaining = count_deferred()
-        assert remaining > 0, "one tick failed the whole backlog instead of a bounded batch"
-        assert remaining < task_count, "the tick made no progress"
-
-        # Draining the remainder takes no more ticks than the backlog needs.
-        for _ in range(task_count):
-            if count_deferred() == 0:
-                break
+        # Two per tick against five rows, so the backlog has to step down 5, 3, 1, 0.
+        assert count_deferred() == task_count
+        for expected_remaining in (3, 1, 0):
             self.job_runner.check_trigger_timeouts(session=session)
-        assert count_deferred() == 0
+            assert count_deferred() == expected_remaining
+
+    def test_timeout_triggers_skips_rows_another_scheduler_holds(self, dag_maker, session):
+        """
+        A sweep leaves behind the rows another scheduler's sweep already holds.
+
+        Without ``skip_locked`` the second scheduler selects the same ids, blocks on the first's row
+        locks until it commits, and then updates nothing, which is worse than taking a different
+        batch.
+        """
+        if session.get_bind().dialect.name == "sqlite":
+            pytest.skip("SQLite does not support row-level locking (SKIP LOCKED)")
+
+        with dag_maker(
+            dag_id="test_timeout_triggers_skip_locked",
+            start_date=DEFAULT_DATE,
+            schedule="@once",
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy0")
+            EmptyOperator(task_id="dummy1")
+
+        dr = dag_maker.create_dagrun()
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.DEFERRED
+            ti.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
+        session.commit()
+
+        held_id = dr.get_task_instance("dummy0", session=session).id
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        if session.get_bind().dialect.name == "postgresql":
+            # A sweep that stops skipping locked rows blocks on the lock below rather than
+            # returning the wrong answer, so without this the test hangs instead of failing.
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+
+        # scoped=False gives an independent connection, standing in for the other scheduler; locks
+        # held by this thread's own session would not block it.
+        with create_session(scoped=False) as competing_session:
+            locked = competing_session.scalars(
+                with_row_locks(
+                    select(TaskInstance.id).where(TaskInstance.id == held_id),
+                    of=TaskInstance,
+                    session=competing_session,
+                    skip_locked=True,
+                )
+            ).all()
+            assert locked == [held_id]
+
+            self.job_runner.check_trigger_timeouts(session=session)
+            session.commit()
+
+        session.expire_all()
+        states = {ti.id: ti.state for ti in dr.get_task_instances(session=session)}
+        assert states.pop(held_id) == State.DEFERRED, "the sweep took a row another scheduler held"
+        assert set(states.values()) == {State.SCHEDULED}
 
     @pytest.mark.parametrize(
         ("change_mid_sweep", "expected"),
