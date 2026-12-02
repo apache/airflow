@@ -21,6 +21,7 @@ import asyncio
 import gc
 import os
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -944,6 +945,46 @@ class TestCommsDecoder:
         assert result.key == "second"
         # Both responses have been consumed, nothing is left for a later request to misread.
         assert sock.pos == len(sock.inbound)
+
+    def test_fds_of_a_discarded_response_are_closed_when_the_next_request_asks_for_none(self, socket_pair):
+        """
+        A request that asked for fds can be interrupted after they arrived with the start of its
+        response. If the next request asks for no fds, finishing that stale frame must close them.
+        """
+        r, w = socket_pair
+
+        class _InterruptedOnce(socket.socket):
+            interrupt = True
+
+            def recv_into(self, *args, **kwargs):
+                if self.interrupt:
+                    self.interrupt = False
+                    raise TestCommsDecoder._Interrupted()
+                return super().recv_into(*args, **kwargs)
+
+        reader = _InterruptedOnce(fileno=r.detach())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            decoder = CommsDecoder(socket=reader, log=structlog.get_logger())
+            stale = _ResponseFrame(id=0).as_bytes()
+            socket.send_fds(w, [stale[:4]], [pipe_r])
+            w.sendall(stale[4:])
+
+            with pytest.raises(self._Interrupted):
+                decoder._read_frame(maxfds=1)
+            [received] = decoder._rx_fds
+
+            w.sendall(_ResponseFrame(id=1).as_bytes())
+            frame, fds = decoder._read_response(1)
+
+            assert frame.id == 1
+            assert fds is None
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(received)
+        finally:
+            reader.close()
+            os.close(pipe_r)
+            os.close(pipe_w)
 
     def test_response_for_a_newer_request_raises(self, socket_pair):
         r, w = socket_pair

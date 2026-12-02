@@ -446,10 +446,19 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         self._rx_pos = 0
         self._rx_fds = []
 
-        resp = self.resp_decoder.decode(body)
-        if maxfds:
-            return resp, fds
-        return resp
+        if not maxfds:
+            # Only a frame of an interrupted request that asked for fds can carry them here. No caller
+            # will take ownership of them, so close them instead of leaking them.
+            for fd in fds:
+                os.close(fd)
+            return self.resp_decoder.decode(body)
+        try:
+            resp = self.resp_decoder.decode(body)
+        except BaseException:
+            for fd in fds:
+                os.close(fd)
+            raise
+        return resp, fds
 
     @overload
     def _read_response(self, request_id: int, maxfds: None = None) -> tuple[_ResponseFrame, None]: ...
