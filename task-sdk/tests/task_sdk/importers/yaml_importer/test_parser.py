@@ -824,7 +824,7 @@ def test_unmapped_task_is_not_mapped():
         ),
         pytest.param(
             "- {id: t, uses: X, with: {p: {$: expand}, $expand: [{}]}}",
-            r"only valid in a 'run:' task, not on \['p'\]",
+            r"\{\$: expand\} is only valid as an argument's whole value in a 'run:' task",
             id="placeholder-on-operator",
         ),
         pytest.param(

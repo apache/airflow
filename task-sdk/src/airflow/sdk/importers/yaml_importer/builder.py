@@ -67,8 +67,8 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions._internal.templater import LiteralValue
     from airflow.sdk.importers.base import DagDefinition
     from airflow.sdk.importers.yaml_importer.models import (
-        ArgumentValue,
         DagDocument,
+        HandlerArgumentValue,
         KwargsSource,
         Task,
         Value,
@@ -92,13 +92,12 @@ log = structlog.get_logger(__name__)
 
 def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBundle) -> DAG:
     """Build a validated document into a :class:`DAG`."""
-    tasks = {t.id_: t for t in doc.tasks}
     _reject_reserved_extra_keys(doc.model_extra or {})
     extras = coerce_temporal(doc.model_extra or {}, DAG)
     with DAG(dag_id=doc.dag_id, schedule=_build_schedule(doc.schedule), **extras) as dag:
         builder = _TaskBuilder(dag=dag, definition=definition)
-        for task_id in _topological_order(doc.tasks):
-            builder.build(tasks[task_id])
+        for task in _topological_order(doc.tasks):
+            builder.build(task)
 
         for task in doc.tasks:
             for upstream in sorted(task.get_dependency_ids()):
@@ -108,6 +107,24 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
     dag.fileloc = repr(definition)
     dag.relative_fileloc = definition.get_relative_loc(bundle.path)
     return dag
+
+
+def _build_schedule(schedule: Any) -> Any:
+    """Build *schedule* into a schedule construct for :class:`DAG`."""
+    if isinstance(schedule, TimetableSchedule):
+        timetable_cls = import_string(schedule.uses)
+        return timetable_cls(**coerce_temporal(schedule.with_, timetable_cls))
+    return schedule
+
+
+def _topological_order(tasks: list[Task]) -> list[Task]:
+    """Return *tasks* ordered so every task follows the tasks it depends on."""
+    by_id = {task.id_: task for task in tasks}
+    graph = {task.id_: task.get_dependency_ids() for task in tasks}
+    try:
+        return [by_id[task_id] for task_id in graphlib.TopologicalSorter(graph).static_order()]
+    except graphlib.CycleError as exc:
+        raise YamlDagBuildError(f"dependency cycle among tasks: {exc.args[1]}") from exc
 
 
 def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle) -> None:
@@ -129,11 +146,11 @@ def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle
     """
     if not (stub_tasks := [task for task in doc.tasks if dag.get_task(task.id_).is_stub]):
         return
-    if problems := "; ".join(_iter_stub_handler_collect_problems(doc, stub_tasks, dag=dag, bundle=bundle)):
+    if problems := "; ".join(_iter_stub_handler_problems(doc, stub_tasks, dag=dag, bundle=bundle)):
         raise YamlDagBuildError(problems)
 
 
-def _iter_stub_handler_collect_problems(
+def _iter_stub_handler_problems(
     doc: DagDocument,
     stub_tasks: list[Task],
     *,
@@ -208,16 +225,7 @@ class _TaskBuilder:
 
     def build(self, task: Task) -> None:
         """Build *task* into the Dag; the operator registers itself with it."""
-        if reserved := sorted(_UNSUPPORTED_TASK_ARGS & {*task.with_, *(task.model_extra or {})}):
-            raise YamlDagBuildError(
-                f"task {task.id_!r}: {reserved} are set by the importer; the task id comes from 'id'"
-            )
-        if misplaced := sorted(k for k in task.with_ if k in _BASE_TASK_ARGS):
-            raise YamlDagBuildError(f"task {task.id_!r}: {misplaced} go at task level, not under 'with'")
-        if unknown := sorted(k for k in (task.model_extra or {}) if k not in _BASE_TASK_ARGS):
-            raise YamlDagBuildError(f"task {task.id_!r}: {unknown} are not task-level; put them under 'with'")
-        _reject_reserved_extra_keys(task.model_extra or {})
-
+        _check_task_level_args(task)
         if (args := task.run) is not None:
             self._build_run_task(task, args)
         else:
@@ -242,10 +250,7 @@ class _TaskBuilder:
                 expanded[name] = value.as_expand_argument(self, functools.partial(coercer.coerce, name))
                 continue
             flags = value.build_marker_flags()
-            op_arg = value.as_operator_argument(self, rendered=flags.needs_render)
-            if not flags.has_marker:
-                op_arg = coercer.coerce(name, op_arg)
-            kwargs[name] = op_arg
+            kwargs[name] = self._build_field_value(name, value, coercer, renders=flags.needs_render)
             if flags.has_marker and name not in template_fields:
                 off_template.append(name)
             if flags.needs_render:
@@ -270,7 +275,7 @@ class _TaskBuilder:
         keep = {*render_fields, *(f for f in template_fields if f not in task.with_)}
         _restrict_template_fields(operator, keep=keep)
 
-    def _build_run_task(self, task: Task, args: dict[str, ArgumentValue]) -> None:
+    def _build_run_task(self, task: Task, args: dict[str, HandlerArgumentValue]) -> None:
         """
         Build a stub from a "run:" task.
 
@@ -345,18 +350,27 @@ class _TaskBuilder:
         """
 
         def build_row_value(key: str, value: Value) -> Any:
-            if not value.build_marker_flags().has_marker:
-                arg = coercer.coerce(key, value.as_operator_argument(self, rendered=False))
-                return self.ensure_literal(arg, rendered=key in template_fields)
-            if key not in template_fields:
+            if value.build_marker_flags().has_marker and key not in template_fields:
                 raise YamlDagBuildError(
                     f"task {task_id!r}: markers are only allowed on templated fields, "
                     f"not {[key]} in an $expand row"
                 )
-            return value.as_operator_argument(self, rendered=True)
+            return self._build_field_value(key, value, coercer, renders=key in template_fields)
 
         ctx = _LiteralRowContext(self, self._dag, template_fields) if template_fields else self
         return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
+
+    def _build_field_value(self, name: str, value: Value, coercer: FieldCoercer, *, renders: bool) -> Any:
+        """
+        Build *value* for operator field *name*; *renders* is whether the field is rendered.
+
+        A value without a marker is coerced to the field's type and, if the
+        field renders, kept literal. A marked value is built as it says.
+        """
+        if value.build_marker_flags().has_marker:
+            return value.as_operator_argument(self, rendered=renders)
+        arg = coercer.coerce(name, value.as_operator_argument(self, rendered=False))
+        return self.ensure_literal(arg, rendered=renders)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         """
@@ -450,6 +464,19 @@ def _restrict_template_fields(op: Operator, *, keep: set[str]) -> None:
     op.template_ext = ()
 
 
+def _check_task_level_args(task: Task) -> None:
+    """Check *task* puts task-level (``BaseOperator``) arguments at task level, and others under ``with:``."""
+    if reserved := sorted(_UNSUPPORTED_TASK_ARGS & {*task.with_, *(task.model_extra or {})}):
+        raise YamlDagBuildError(
+            f"task {task.id_!r}: {reserved} are set by the importer; the task id comes from 'id'"
+        )
+    if misplaced := sorted(k for k in task.with_ if k in _BASE_TASK_ARGS):
+        raise YamlDagBuildError(f"task {task.id_!r}: {misplaced} go at task level, not under 'with'")
+    if unknown := sorted(k for k in (task.model_extra or {}) if k not in _BASE_TASK_ARGS):
+        raise YamlDagBuildError(f"task {task.id_!r}: {unknown} are not task-level; put them under 'with'")
+    _reject_reserved_extra_keys(task.model_extra or {})
+
+
 def _reject_reserved_extra_keys(extras: Any) -> None:
     """
     Reject a marker key ($x/$t/$f/$const) nested in Dag- or task-level arguments.
@@ -468,20 +495,3 @@ def _reject_reserved_extra_keys(extras: Any) -> None:
     elif isinstance(extras, list):
         for item in extras:
             _reject_reserved_extra_keys(item)
-
-
-def _build_schedule(schedule: Any) -> Any:
-    """Build *schedule* into a schedule construct for :class:`DAG`."""
-    if isinstance(schedule, TimetableSchedule):
-        timetable_cls = import_string(schedule.uses)
-        return timetable_cls(**coerce_temporal(schedule.with_, timetable_cls))
-    return schedule
-
-
-def _topological_order(tasks: list[Task]) -> list[str]:
-    """Return task ids ordered so every task follows the tasks it depends on."""
-    graph = {task.id_: task.get_dependency_ids() for task in tasks}
-    try:
-        return list(graphlib.TopologicalSorter(graph).static_order())
-    except graphlib.CycleError as exc:
-        raise YamlDagBuildError(f"dependency cycle among tasks: {exc.args[1]}") from exc
