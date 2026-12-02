@@ -35,6 +35,7 @@ import type { DataTableFeatures } from "src/components/DataTable/features";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { FilterBar } from "src/components/FilterBar";
+import { MatchAnywhereHint } from "src/components/MatchAnywhereHint";
 import { SearchBar } from "src/components/SearchBar";
 import Time from "src/components/Time";
 
@@ -224,6 +225,11 @@ export const AssetsList = () => {
       initialState={tableURLState}
       isLoading={isLoading}
       modelName="common:asset"
+      noRowsMessage={
+        <MatchAnywhereHint advancedSearch={advancedSearch} search={namePattern}>
+          {translate("common:noItemsFound", { modelName: translate("common:asset", { count: 0 }) })}
+        </MatchAnywhereHint>
+      }
       onStateChange={setTableURLState}
       total={totalEntries}
     />
