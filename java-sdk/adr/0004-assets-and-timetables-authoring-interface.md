@@ -433,5 +433,6 @@ public class CronReport { /* ... */ }
   `KeyError`.
 - `add` with a ref makes a round trip to fetch it, and with an asset whose URI is not declared, a
   round trip to normalize it.
-- The builders must change whenever a Python built-in's `serialize()` changes; the golden fixtures
-  from core ADR-0019 catch that in CI.
+- The builders send constructor arguments, so a change to a built-in's `serialize()` needs no SDK
+  change. A new constructor parameter fails the parameter coverage test from core ADR-0019 until the
+  builder has it. `events` sorts its dates.
