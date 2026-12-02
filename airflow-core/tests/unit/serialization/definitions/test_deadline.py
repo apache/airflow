@@ -23,10 +23,12 @@ import pytest
 
 from airflow.models.variable import Variable
 from airflow.sdk.definitions.deadline import DeadlineReference
+from airflow.serialization.decoders import decode_deadline_reference
 from airflow.serialization.definitions.deadline import (
     SerializedReferenceModels,
     SerializedVariableInterval,
 )
+from airflow.serialization.encoders import encode_deadline_reference
 
 
 class TestVariableInterval:
@@ -84,14 +86,34 @@ class TestVariableInterval:
             interval.resolve()
 
 
-class TestDagRunStartDateDeadline:
-    def test_serialization_round_trip(self):
-        reference_data = DeadlineReference.DAGRUN_EXECUTION_STARTED.serialize_reference()
+class TestDeadlineReferenceSerialization:
+    @pytest.mark.parametrize(
+        ("reference", "expected_class", "expected_timing"),
+        [
+            pytest.param(
+                DeadlineReference.DAGRUN_QUEUED_AT,
+                SerializedReferenceModels.DagRunQueuedAtDeadline,
+                "DAGRUN_QUEUED",
+                id="queued",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                SerializedReferenceModels.DagRunExecutionStartedDeadline,
+                "DAGRUN_EXECUTION_STARTED",
+                id="execution_started",
+            ),
+        ],
+    )
+    def test_serialization_round_trip_preserves_evaluation_timing(
+        self, reference, expected_class, expected_timing
+    ):
+        encoded = encode_deadline_reference(reference)
 
-        assert reference_data == {"reference_type": "DagRunStartDateDeadline"}
+        assert encoded["reference_type"] == expected_class.__name__
+        assert encoded["evaluation_timing"] == expected_timing
 
-        reference_class = SerializedReferenceModels.get_reference_class(reference_data["reference_type"])
-        reference = reference_class.deserialize_reference(reference_data)
+        decoded = decode_deadline_reference(encoded)
 
-        assert isinstance(reference, SerializedReferenceModels.DagRunStartDateDeadline)
-        assert reference.serialize_reference() == reference_data
+        assert isinstance(decoded, expected_class)
+        assert decoded.evaluation_timing == expected_timing
+        assert encode_deadline_reference(decoded) == encoded

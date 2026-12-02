@@ -9428,10 +9428,11 @@ class TestSchedulerJob:
             )
 
     @pytest.mark.need_serialized_dag
-    def test_start_queued_dagruns_creates_start_date_deadline(self, testing_dag_bundle, session):
+    def test_start_queued_dagruns_creates_start_date_deadline(self, testing_dag_bundle, session, mocker):
         queued_at = DEFAULT_DATE
         started_at = queued_at + timedelta(minutes=10)
         interval = timedelta(minutes=30)
+        decode_alert = mocker.spy(serialized_dag_definitions, "decode_deadline_alert")
 
         with time_machine.travel(queued_at, tick=False):
             with DAG(
@@ -9477,6 +9478,10 @@ class TestSchedulerJob:
         assert queued_deadline.deadline_time == queued_at + interval
         queued_deadline_id = queued_deadline.id
 
+        decode_alert.assert_called_once()
+        assert decode_alert.call_args.args[0]["reference"]["reference_type"] == "DagRunQueuedAtDeadline"
+        decode_alert.reset_mock()
+
         self.job_runner = SchedulerJobRunner(
             job=Job(),
             executors=[self.null_exec],
@@ -9489,6 +9494,12 @@ class TestSchedulerJob:
         session.refresh(dag_run)
         assert dag_run.state == DagRunState.RUNNING
         assert dag_run.start_date == started_at
+
+        decode_alert.assert_called_once()
+        assert (
+            decode_alert.call_args.args[0]["reference"]["reference_type"] == "DagRunExecutionStartedDeadline"
+        )
+        decode_alert.reset_mock()
 
         deadlines = session.scalars(deadline_query).all()
         assert len(deadlines) == 2
@@ -9505,6 +9516,8 @@ class TestSchedulerJob:
             session.flush()
 
         assert {deadline.id for deadline in session.scalars(deadline_query)} == deadline_ids
+
+        decode_alert.assert_not_called()
 
     def test_start_queued_dagruns_does_not_crash_on_dag_deserialization_error(
         self, dag_maker, caplog, session

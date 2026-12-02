@@ -63,7 +63,6 @@ from airflow.models.dag import (
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
-from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.hitl import HITLDetail
@@ -2838,64 +2837,6 @@ my_postgres_conn:
         deadline_times.sort()
         expected_times.sort()
         assert deadline_times == expected_times
-
-    @pytest.mark.need_serialized_dag
-    def test_start_date_deadline_created_only_when_run_starts(self, testing_dag_bundle, session):
-        interval = datetime.timedelta(minutes=30)
-        dag = DAG(
-            dag_id="test_start_date_deadline",
-            schedule=None,
-            deadline=[
-                DeadlineAlert(
-                    reference=reference,
-                    interval=interval,
-                    callback=AsyncCallback(empty_callback_for_deadline),
-                )
-                for reference in (
-                    DeadlineReference.DAGRUN_QUEUED_AT,
-                    DeadlineReference.DAGRUN_EXECUTION_STARTED,
-                )
-            ],
-        )
-        scheduler_dag = sync_dag_to_db(dag, session=session)
-
-        dr = scheduler_dag.create_dagrun(
-            run_id="test_start_date_deadline",
-            run_type=DagRunType.MANUAL,
-            state=DagRunState.QUEUED,
-            logical_date=TEST_DATE,
-            run_after=TEST_DATE,
-            triggered_by=DagRunTriggeredByType.TEST,
-            session=session,
-        )
-        session.flush()
-
-        deadline_query = select(Deadline).where(Deadline.dagrun_id == dr.id)
-        queued_deadline = session.scalars(deadline_query).one()
-
-        assert dr.start_date is None
-        assert queued_deadline.deadline_time == dr.queued_at + interval
-
-        queued_deadline_id = queued_deadline.id
-        started_at = dr.queued_at + timedelta(minutes=10)
-        dr.state = DagRunState.RUNNING
-        dr.start_date = started_at
-
-        scheduler_dag._process_dagrun_deadline_alerts(
-            dr,
-            session,
-            run_started=True,
-        )
-        session.flush()
-
-        deadlines = session.scalars(deadline_query).all()
-
-        assert len(deadlines) == 2
-        assert {deadline.deadline_time for deadline in deadlines} == {
-            dr.queued_at + interval,
-            started_at + interval,
-        }
-        assert queued_deadline_id in {deadline.id for deadline in deadlines}
 
 
 class TestDagModel:
