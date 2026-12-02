@@ -31,7 +31,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import requests
-from flask import current_app, flash, g, has_app_context, has_request_context, session
+from flask import current_app, flash, g, has_app_context, has_request_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -117,6 +117,7 @@ from airflow.providers.fab.www.session import AirflowDatabaseSessionInterface
 
 if TYPE_CHECKING:
     from authlib.integrations.flask_client import OAuth
+    from flask_appbuilder.baseviews import AbstractViewApi
 
     from airflow.providers.fab.www.security.permissions import (
         RESOURCE_ASSET,
@@ -502,7 +503,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             return
 
         # Security APIs
-        self.appbuilder.add_api(self.security_api)
+        security_api = self.appbuilder.add_api(self.security_api)
+        self._rate_limit_logins(security_api, only_endpoint="login")
 
         if self.auth_user_registration:
             if self.auth_type == AUTH_DB:
@@ -533,8 +535,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # this needs to be done after the view is added, otherwise the blueprint
         # is not initialized
-        if self.is_auth_limited and self.auth_view:
-            self.limiter.limit(self.auth_rate_limit, methods=["POST"])(self.auth_view.blueprint)
+        if self.auth_view:
+            self._rate_limit_logins(self.auth_view)
 
         self.user_view = self.appbuilder.add_view(
             self.user_view,
@@ -700,6 +702,21 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     def auth_rate_limit(self) -> str:
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
+
+    def _rate_limit_logins(self, view: AbstractViewApi, only_endpoint: str | None = None) -> None:
+        """
+        Apply ``[fab] auth_rate_limit`` to the POST requests of a view that logs users in.
+
+        Each endpoint of the view gets its own counter. With ``only_endpoint``, the other endpoints of the
+        view are not limited.
+        """
+        if not self.is_auth_limited:
+            return
+        exempt_when = None
+        if only_endpoint:
+            limited_endpoint = f"{view.blueprint.name}.{only_endpoint}"
+            exempt_when = lambda: request.endpoint != limited_endpoint
+        self.limiter.limit(self.auth_rate_limit, methods=["POST"], exempt_when=exempt_when)(view.blueprint)
 
     def check_api_login_rate_limit(self, client: str) -> bool:
         """

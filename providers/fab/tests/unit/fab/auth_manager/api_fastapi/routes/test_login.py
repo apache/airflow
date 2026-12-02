@@ -206,3 +206,18 @@ class TestLoginRateLimit:
             pytest.raises(ConnectionError, match="storage is down"),
         ):
             client.post("/token", json=self.wrong_login_body)
+
+    def test_security_api_login_is_rate_limited(self, real_app_client):
+        _, client = real_app_client
+        body = {**self.wrong_login_body, "provider": "db"}
+
+        statuses = [client.post("/api/v1/security/login", json=body).status_code for _ in range(6)]
+
+        assert statuses == [401] * 5 + [429]
+
+    def test_security_api_refresh_is_not_rate_limited(self, real_app_client):
+        _, client = real_app_client
+
+        statuses = [client.post("/api/v1/security/refresh").status_code for _ in range(6)]
+
+        assert 429 not in statuses
