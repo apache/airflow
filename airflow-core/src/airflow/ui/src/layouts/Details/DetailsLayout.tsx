@@ -106,7 +106,7 @@ export const DetailsLayout = ({ error }: Props) => {
   );
   const { limit: storedLimit, setLimit } = useDagRunsLimit(dagId);
   const [dagView, setDagView] = useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
-  const effectiveDagView = !Boolean(runId) && dagView === "gantt" ? "grid" : dagView;
+  const effectiveDagView = !runId && dagView === "gantt" ? "grid" : dagView;
   const panelButtonsRef = useRef<HTMLDivElement>(null);
   const panelButtonsWidth = useContainerWidth(panelButtonsRef);
   const limit = getEffectiveLimit(storedLimit, panelButtonsWidth, effectiveDagView === "gantt");
