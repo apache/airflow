@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from subprocess import CompletedProcess
-from unittest.mock import create_autospec, patch
+from unittest.mock import PropertyMock, create_autospec, patch
 
 import click
 import pytest
@@ -28,7 +28,7 @@ from click.testing import CliRunner
 from airflow_breeze.commands import developer_commands
 from airflow_breeze.commands.developer_commands import build_docs, down, run
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
-from airflow_breeze.utils.shared_options import _SharedOptions
+from airflow_breeze.params.shell_params import ShellParams
 
 
 @pytest.fixture
@@ -131,9 +131,10 @@ def test_exec_selects_the_project_and_allocates_a_terminal_only_when_attached(
 ):
     with (
         patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
-        patch("airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True),
         patch("airflow_breeze.commands.developer_commands.run_command", autospec=True) as run_command,
-        patch("airflow_breeze.params.shell_params.get_host_id", autospec=True, return_value="this-host"),
+        patch.object(
+            ShellParams, "env_variables_for_docker_commands", new_callable=PropertyMock, return_value={}
+        ),
         patch("sys.stdin", autospec=True) as stdin,
         patch("sys.stdout", autospec=True) as stdout,
     ):
@@ -172,8 +173,9 @@ def test_exec_selects_the_project_and_allocates_a_terminal_only_when_attached(
     ]
 
 
-def test_exec_reports_a_project_without_a_running_container(runner, monkeypatch):
-    monkeypatch.setattr(_SharedOptions, "verbose_value", False)
+def test_exec_prints_its_own_messages_to_stderr(runner, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     with (
         patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
         patch(
@@ -184,15 +186,18 @@ def test_exec_reports_a_project_without_a_running_container(runner, monkeypatch)
             autospec=True,
             return_value=CompletedProcess(args=[], returncode=0, stdout=""),
         ) as run_command,
-        patch("airflow_breeze.params.shell_params.get_host_id", autospec=True, return_value="this-host"),
+        patch.object(
+            ShellParams, "env_variables_for_docker_commands", new_callable=PropertyMock, return_value={}
+        ),
     ):
         result = runner.invoke(developer_commands.exec, ["--project-name", "foobar", "--verbose"])
     assert result.exit_code == 1
     run_command.assert_called_once()
     check_docker_resources.assert_not_called()
-    output = " ".join(click.unstyle(result.output).split())
-    assert "No airflow container is running in the foobar compose project" in output
-    assert "Docker Image:" not in output
+    assert result.stdout == ""
+    stderr = " ".join(click.unstyle(result.stderr).split())
+    assert "No airflow container is running in the foobar compose project" in stderr
+    assert "Docker Image:" not in stderr
 
 
 @pytest.fixture

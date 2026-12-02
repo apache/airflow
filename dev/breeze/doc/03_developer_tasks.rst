@@ -565,7 +565,8 @@ the shell. ``breeze exec`` exits with the exit code of the command:
     breeze exec --project-name my-project -- -c "airflow dags list"
 
 When its input or its output is not a terminal, for example in a pipe or in CI, ``breeze exec`` does not
-allocate one. Breeze prints its own checks before the output of the command.
+allocate one. Breeze and the setup scripts in the container print their messages to standard error, so the
+standard output holds only the output of the command.
 
 These are all available flags of ``exec`` command:
 
