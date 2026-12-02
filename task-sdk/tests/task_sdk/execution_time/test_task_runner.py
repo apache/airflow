@@ -116,7 +116,6 @@ from airflow.sdk.exceptions import (
     AirflowSkipException,
     AirflowTaskTerminated,
     AirflowTaskTimeout,
-    ConflictingOutletError,
     DownstreamTasksSkipped,
     ErrorType,
     TaskDeferred,
@@ -2795,7 +2794,7 @@ def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_s
         runner.run()
 
 
-def test_executable_runner_rejects_conflicting_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
+def test_executable_runner_accepts_conflicting_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
     from airflow.providers.standard.operators.bash import BashOperator
 
     task = BashOperator(
@@ -2807,11 +2806,21 @@ def test_executable_runner_rejects_conflicting_asset_through_alias(create_runtim
     outlet_events = ti.get_template_context()["outlet_events"]
 
     def produce():
-        yield Metadata(Asset(name="a", uri="s3://bucket/other"), alias=AssetAlias("declared-alias"))
+        yield Metadata(
+            Asset(name="a", uri="s3://bucket/other"), extra={"k": "v"}, alias=AssetAlias("declared-alias")
+        )
 
-    runner = create_executable_runner(produce, outlet_events, logger=structlog.get_logger())
-    with pytest.raises(ConflictingOutletError):
-        runner.run()
+    create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
+
+    assert list(outlet_events) == [AssetAlias("declared-alias")]
+    assert outlet_events[AssetAlias("declared-alias")].asset_alias_events == [
+        AssetAliasEvent(
+            source_alias_name="declared-alias",
+            dest_asset_key=AssetUniqueKey(name="a", uri="s3://bucket/other"),
+            dest_asset_extra={},
+            extra={"k": "v"},
+        )
+    ]
 
 
 def test_executable_runner_accepts_undeclared_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
