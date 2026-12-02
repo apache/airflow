@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -385,8 +385,10 @@ def _serialize_dag_capturing_errors(
                 sync_dag_perms(dag, session=session)
 
         return []
-    except (DBAPIError, StaleDataError):
-        # Left to the retry in update_dag_parsing_results_in_db, which rolls the session back.
+    except (OperationalError, IntegrityError, StaleDataError):
+        # Left to the retry in update_dag_parsing_results_in_db, which rolls the session back. Other
+        # database errors, such as a value too long for its column, repeat on every attempt and stay
+        # an import error of this Dag.
         raise
     except Exception:
         if atomic:
