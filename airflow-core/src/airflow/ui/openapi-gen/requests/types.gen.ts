@@ -2855,6 +2855,15 @@ export type TriggerDetailResponse = {
 export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 
 /**
+ * A trigger's log lines, and whether its continuation token has more to read at once.
+ */
+export type TriggerLogsResponse = {
+    content: Array<StructuredLogMessage> | Array<(string)>;
+    continuation_token: string | null;
+    has_more?: boolean;
+};
+
+/**
  * Trigger serializer for responses.
  */
 export type TriggerResponse = {
@@ -5959,7 +5968,7 @@ export type GetTriggerLogsData = {
     triggerId: number;
 };
 
-export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+export type GetTriggerLogsResponse = TriggerLogsResponse;
 
 export type DeleteVariableData = {
     variableKey: string;
@@ -10203,7 +10212,7 @@ export type $OpenApiTs = {
                 /**
                  * Successful Response
                  */
-                200: TaskInstancesLogResponse;
+                200: TriggerLogsResponse;
                 /**
                  * Bad Request
                  */

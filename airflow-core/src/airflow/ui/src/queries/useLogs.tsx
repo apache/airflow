@@ -431,6 +431,8 @@ const MIN_INTERVAL_MS = 1000;
 // Without a token each refresh reads every source again: while the lines stay the same, refresh 10x less often, as
 // useAutoRefresh does when no run is pending.
 const UNCHANGED_FACTOR = 10;
+// A token read that stopped at the most one request reads: ask for the rest at once.
+const CATCH_UP_MS = 1;
 
 const getToken = ({ continuation_token: token }: TaskInstancesLogResponse) => token ?? undefined;
 
@@ -518,7 +520,9 @@ export const useTriggerLogs = ({ triggerId, ...displayOptions }: TriggerLogsProp
         lastChange.current = { data: state.data, updateCount: state.dataUpdateCount };
       }
       if (tokens.current.has(triggerId)) {
-        return Math.max(refetchInterval, MIN_INTERVAL_MS);
+        return state.data?.has_more === true && state.fetchStatus === "idle"
+          ? CATCH_UP_MS
+          : Math.max(refetchInterval, MIN_INTERVAL_MS);
       }
 
       return state.dataUpdateCount > lastChange.current.updateCount

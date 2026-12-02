@@ -2160,7 +2160,8 @@ export const prefetchUseTriggerServiceGetTrigger = (queryClient: QueryClient, { 
 *
 * A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
 * lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
-* way any more, as when the trigger moved to another triggerer: ask again without one.
+* way any more, as when the trigger moved to another triggerer: ask again without one. ``has_more`` says the
+* read stopped at the most one request reads: ask again with the token at once for the rest.
 *
 * An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
 * same token.
@@ -2169,7 +2170,7 @@ export const prefetchUseTriggerServiceGetTrigger = (queryClient: QueryClient, { 
 * @param data.tailLines Number of most recent log lines to return.
 * @param data.token The continuation token of an earlier response, to get only the lines logged since.
 * @param data.accept
-* @returns TaskInstancesLogResponse Successful Response
+* @returns TriggerLogsResponse Successful Response
 * @throws ApiError
 */
 export const prefetchUseTriggerServiceGetTriggerLogs = (queryClient: QueryClient, { accept, tailLines, token, triggerId }: {

@@ -269,6 +269,51 @@ def test_a_short_live_file_is_completed_from_the_owners_held_and_rotated_files(f
     ]
 
 
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_full_read_asks_the_owner_for_the_parts_still_uploading(fetch, no_remote):
+    no_remote.return_value = ([f"s3://b/{_dir(3)}/rotated/trigger.000004.log"], [iter([_line(1, "part 4")])])
+    on_owner = {
+        f"{_dir(3)}/trigger.log": _live(_line(3, "live")),
+        f"{_dir(3)}/rotated/trigger.000005.log": _live(_line(2, "part 5, uploading")),
+    }
+    fetch.side_effect = lambda url, path, **_: on_owner.get(path, _response(404, ""))
+
+    messages = _read((3, "trig-a"), 10)
+
+    assert _events(messages) == ["part 4", "part 5, uploading", "live"]
+    assert [c.args[1].removeprefix(f"{_dir(3)}/") for c in fetch.call_args_list] == [
+        "trigger.log",
+        "trigger.held.log",
+        "rotated/trigger.log",
+        "rotated/trigger.000005.log",
+        "rotated/trigger.000006.log",
+    ]
+    # A part was on the owner: the store is not listed again.
+    assert no_remote.call_count == 1
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_short_full_read_lists_the_store_again_for_a_part_that_finished_uploading_meanwhile(
+    fetch, no_remote
+):
+    part_4, part_5 = (
+        f"s3://b/{_dir(3)}/rotated/trigger.000004.log",
+        f"s3://b/{_dir(3)}/rotated/trigger.000005.log",
+    )
+    no_remote.side_effect = [
+        ([part_4], [iter([_line(1, "part 4")])]),
+        ([part_4, part_5], [iter([_line(1, "part 4")]), iter([_line(2, "part 5, stored meanwhile")])]),
+    ]
+    fetch.side_effect = lambda url, path, **_: (
+        _live(_line(3, "live")) if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+    )
+
+    messages = _read((3, "trig-a"), 10)
+
+    assert _events(messages) == ["part 4", "part 5, stored meanwhile", "live"]
+    assert no_remote.call_count == 2
+
+
 @pytest.mark.usefixtures("no_remote", "base_log_folder")
 def test_no_rotated_file_on_the_owner_is_not_reported(fetch):
     fetch.side_effect = [_live(_line(5, "new")), _response(404, ""), _response(404, "")]
@@ -381,7 +426,8 @@ def test_only_a_few_reads_wait_at_once_for_a_late_triggerer_that_does_not_answer
     assert all(_events(messages)[-1].endswith("Read timed out") for messages in timed_out)
     fetch.side_effect = lambda *args, **kwargs: _response(404, "")
     assert _events(_read(trigger=frozen)) == ["No logs found."]
-    assert asked_trig_a() == waiting + 3
+    # The live, held and rotated files, and the next two part names.
+    assert asked_trig_a() == waiting + 5
 
 
 @pytest.mark.usefixtures("base_log_folder")
@@ -1439,37 +1485,86 @@ def test_a_cursor_read_asks_only_the_live_file_from_its_offset(fetch, no_remote)
         206, f"{before}{_line(4, 'new')}\n{{still being wri", f"bytes {start}-199/200"
     )
 
-    messages, cursor = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before))
+    messages, cursor, more = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before))
 
     fetch.assert_called_once_with(
         _url(f"{_dir(3)}/trigger.log"),
         f"{_dir(3)}/trigger.log",
-        headers={"Range": f"bytes={start}-{100 + trigger_log_reader.READ_MAX_BYTES - 1}"},
+        headers={"Range": f"bytes={start}-{100 + trigger_log_reader.CURSOR_READ_MAX_BYTES - 1}"},
     )
     no_remote.assert_not_called()
     assert [m.event for m in messages] == ["new"]
     assert cursor == _cursor(100 + len(_line(4, "new")) + 1, before=f"{_line(4, 'new')}\n")
+    assert not more
 
 
-@pytest.mark.parametrize(
-    ("size", "expected"),
-    [
-        pytest.param(1100, ["new"], id="as-much-as-a-request-keeps"),
-        pytest.param(1101, None, id="more"),
-    ],
-)
-def test_a_cursor_read_of_more_than_a_request_keeps_says_to_read_everything_again(fetch, size, expected):
-    before = f"{_line(3, 'old')}\n"
-    start = 100 - len(before)
-    fetch.return_value = _response(206, f"{before}{_line(4, 'new')}\n", f"bytes {start}-{size - 1}/{size}")
+def _log_server(data: bytes):
+    """Answer a Range request for the bytes ``data`` as a log server does."""
 
-    with mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 1000):
-        read = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before))
+    def answer(url, path, headers):
+        first, _, last = headers["Range"].removeprefix("bytes=").partition("-")
+        if int(first) >= len(data):
+            return _response(416, "", f"bytes */{len(data)}")
+        end = min(int(last), len(data) - 1)
+        return _response(206, "", f"bytes {first}-{end}/{len(data)}", data[int(first) : end + 1])
 
-    assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes={start}-1099"}
-    assert (read and _events(read[0])) == expected
-    assert fetch.return_value.close.called
-    assert fetch.return_value.iter_content.called == (expected is not None)
+    return answer
+
+
+def _read_on(cursor, max_reads=100):
+    """Read with ``cursor`` again at once while there is more; return each read's lines, cursor and more."""
+    reads = []
+    for _ in range(max_reads):
+        read = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+        assert read is not None
+        reads.append(read)
+        cursor = read[1]
+        if not read[2]:
+            return reads
+    raise AssertionError(f"still more after {max_reads} reads")
+
+
+@mock.patch.object(trigger_log_reader, "CURSOR_READ_MAX_BYTES", 1000)
+def test_a_cursor_read_of_more_than_a_request_reads_on_from_its_last_whole_line(fetch):
+    old = f"{_line(0, 'old')}\n"
+    # Not a whole number of lines per read, and characters of more than one byte that a read can end inside.
+    new = [
+        json.dumps({"timestamp": f"2026-10-21T12:{i // 60:02d}:{i % 60:02d}Z", "event": f"é {i}"})
+        for i in range(300)
+    ]
+    data = (old + "".join(f"{line}\n" for line in new)).encode()
+    fetch.side_effect = _log_server(data)
+
+    reads = _read_on(_cursor(len(old), before=old))
+
+    assert sum(len(lines) for lines, _, _ in reads) == len(new)
+    assert [m.event for lines, _, _ in reads for m in lines] == [f"é {i}" for i in range(300)]
+    assert len(reads) > (len(data) - len(old)) // 1000
+    assert [more for _, _, more in reads] == [True] * (len(reads) - 1) + [False]
+    assert reads[-1][1]["offset"] == len(data)
+    for call in fetch.call_args_list:
+        first, last = map(int, call.kwargs["headers"]["Range"].removeprefix("bytes=").split("-"))
+        assert last - first < 1000 + trigger_log_reader._MARK_MAX_BYTES
+
+
+@pytest.mark.parametrize("written", [True, False], ids=["then-lines", "still-being-written"])
+@mock.patch.object(trigger_log_reader, "CURSOR_READ_MAX_BYTES", 1000)
+def test_a_line_longer_than_a_cursor_read_is_not_shown_and_the_lines_after_it_are(fetch, written):
+    old, before, after = (f"{_line(s, e)}\n" for s, e in ((0, "old"), (1, "before"), (3, "after")))
+    long = json.dumps({"timestamp": "2026-10-21T12:00:02Z", "event": "x" * 3500})
+    data = (old + before + long + ("\n" + after if written else "")).encode()
+    fetch.side_effect = _log_server(data)
+
+    reads = _read_on(_cursor(len(old), before=old))
+
+    shown = [m.event for lines, _, _ in reads for m in lines]
+    if written:
+        assert shown == ["before", trigger_log_reader._LINE_PAST_CURSOR_READ, "after"]
+        assert reads[-1][1] == _cursor(len(data), before=after)
+    else:
+        assert shown == ["before", trigger_log_reader._LINE_PAST_CURSOR_READ]
+        # It waits at the end of the file for the rest of the line, and reads nothing it read before.
+        assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), reads[-1][1]) == ([], reads[-1][1], False)
 
 
 @pytest.mark.usefixtures("no_remote", "base_log_folder")
@@ -1483,7 +1578,7 @@ def test_a_line_still_being_written_is_shown_once_whole_on_the_next_read(fetch):
     fetch.side_effect = None
     size = len(one) + len(two) + 2
     fetch.return_value = _response(206, f"{one}\n{two}\n", f"bytes 0-{size - 1}/{size}")
-    since, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    since, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
 
     assert (_events(lines), _events(since)) == (["one"], ["two"])
 
@@ -1492,20 +1587,24 @@ def test_a_cursor_read_of_a_file_replaced_by_a_longer_one_says_to_read_everythin
     # A rotation started a new file that has grown past the offset: the line before it is another one.
     before = f"{_line(3, 'old')}\n"
     fetch.return_value = _response(206, f"{_line(8, 'other')}\n{_line(9, 'newer')}\n", "bytes 50-199/400")
+    trigger = _trigger(7, (3, "trig-a"), kind=TriggerKind.CALLBACK)
 
-    assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before)) is None
+    assert read_trigger_logs_since(trigger, _cursor(100, before=before)) is None
 
 
 @pytest.mark.parametrize(
     ("response", "offset", "expected"),
     [
         pytest.param(
-            _response(206, "x\n", "bytes 98-99/100"), 100, ([], _cursor(100, before="x\n")), id="nothing-new"
+            _response(206, "x\n", "bytes 98-99/100"),
+            100,
+            ([], _cursor(100, before="x\n"), False),
+            id="nothing-new",
         ),
         pytest.param(
             _response(416, "", "bytes */100"), 100, None, id="file-replaced-by-one-as-long-as-the-offset"
         ),
-        pytest.param(_response(404, ""), 0, ([], _cursor(0)), id="waits-for-a-file-not-created-yet"),
+        pytest.param(_response(404, ""), 0, ([], _cursor(0), False), id="waits-for-a-file-not-created-yet"),
         pytest.param(_response(404, ""), 100, None, id="file-gone"),
         pytest.param(_response(416, "", "bytes */40"), 100, None, id="file-replaced-by-a-shorter-one"),
         pytest.param(_response(200, "everything"), 100, None, id="range-not-served"),
@@ -1515,8 +1614,9 @@ def test_a_cursor_read_of_a_file_replaced_by_a_longer_one_says_to_read_everythin
 def test_a_cursor_read_says_when_to_read_everything_again(fetch, response, offset, expected):
     fetch.side_effect = [response]
     before = "x\n" if offset else ""
+    trigger = _trigger(7, (3, "trig-a"), kind=TriggerKind.CALLBACK)
 
-    assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(offset, before=before)) == expected
+    assert read_trigger_logs_since(trigger, _cursor(offset, before=before)) == expected
 
 
 @pytest.mark.parametrize(
@@ -1628,7 +1728,7 @@ def test_a_cursor_counts_the_bytes_of_lines_that_are_not_utf_8(fetch, token):
     text = line.decode(errors="replace")
     if token:
         fetch.return_value = _response(206, text, f"bytes 0-{len(line) - 1}/{len(line)}", line)
-        _, cursor = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0))
+        _, cursor, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0))
     else:
         fetch.side_effect = lambda url, path, **_: (
             _response(200, text, body=line) if path == f"{_dir(3)}/trigger.log" else _response(404, "")
@@ -1682,3 +1782,453 @@ def test_a_remote_file_that_fails_while_read_loses_only_itself(get_remote_task_l
     get_remote_task_log.return_value = remote_io
 
     assert _events(_read(None, 3)) == ["job 9", "Could not read remote logs: 403 GET newest"]
+
+
+_LIVE, _ROTATED = f"{_dir(3)}/trigger.log", f"{_dir(3)}/rotated/trigger.log"
+
+
+def _part(number):
+    return f"{_dir(3)}/rotated/trigger.{number:06d}.log"
+
+
+def _lines(*events, second=0):
+    return [_line(second + i, event) for i, event in enumerate(events)]
+
+
+def _bytes(lines):
+    return "".join(f"{line}\n" for line in lines).encode()
+
+
+def _log_server_files(files):
+    """Answer a Range request for any of ``files`` (path: lines) as a log server does; 404 for any other."""
+
+    def answer(url, path, headers):
+        if path not in files:
+            return _response(404, "")
+        return _log_server(_bytes(files[path]))(url, path, headers)
+
+    return answer
+
+
+_OLD, _MIDDLE, _NEW = (
+    _lines("o0", "o1", "o2", "o3"),
+    _lines("m0", "m1", second=10),
+    _lines("n0", "n1", second=20),
+)
+# The tab last read up to and with o1.
+_AFTER_O1 = _cursor(len(_bytes(_OLD[:2])), before=f"{_OLD[1]}\n")
+
+
+@pytest.mark.parametrize(
+    ("served", "listings", "shown"),
+    [
+        pytest.param({_ROTATED: _OLD}, [{}], ["o2", "o3"], id="rotated-file-on-the-triggerer"),
+        pytest.param({_part(1): _OLD}, [{}], ["o2", "o3"], id="rotated-file-being-uploaded"),
+        pytest.param({}, [{_part(1): _OLD}], ["o2", "o3"], id="rotated-file-stored"),
+        pytest.param(
+            {}, [{_part(1): _OLD, _part(2): _MIDDLE}], ["o2", "o3", "m0", "m1"], id="rotated-twice-stored"
+        ),
+        pytest.param(
+            {_part(2): _MIDDLE},
+            [{_part(1): _OLD}],
+            ["o2", "o3", "m0", "m1"],
+            id="rotated-twice-newest-uploading",
+        ),
+        pytest.param(
+            {},
+            [{_part(1): _OLD}, {_part(1): _OLD, _part(2): _MIDDLE}],
+            ["o2", "o3", "m0", "m1"],
+            id="next-part-stored-between-the-listing-and-its-read",
+        ),
+        pytest.param(
+            {},
+            [
+                {_part(1): _OLD, _part(2): _MIDDLE},
+                {_part(1): _OLD, _part(2): _MIDDLE, _part(3): _lines("x0", second=15)},
+            ],
+            ["o2", "o3", "m0", "m1", "x0"],
+            id="next-part-stored-between-the-listing-and-its-read-after-older-parts",
+        ),
+        pytest.param(
+            {_ROTATED: [*_NEW, _line(30, "n2")]},
+            [{_part(1): _OLD}],
+            ["o2", "o3"],
+            id="live-file-rotated-again-after-its-read",
+        ),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_reads_on_in_the_files_it_was_rotated_to(
+    _, fetch, no_remote, served, listings, shown
+):
+    fetch.side_effect = _log_server_files({_LIVE: _NEW, **served})
+    answers = iter([_remote(listing) for listing in listings])
+    no_remote.side_effect = lambda prefix, tail_lines: next(answers, _remote(listings[-1]))(
+        prefix, tail_lines
+    )
+
+    lines, cursor, more = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+
+    assert [m.event for m in lines] == [*shown, "n0", "n1"]
+    assert cursor == _cursor(len(_bytes(_NEW)), before=f"{_NEW[-1]}\n")
+    assert not more
+
+
+def test_a_cursor_after_a_full_read_during_a_rotation_reads_on_after_the_rotated_lines_it_showed(
+    fetch, no_remote
+):
+    # The live read sees o0 o1, then the file grows to o0..o3 and is rotated to part 1 before the read asks for it.
+    on_owner = {_LIVE: _OLD[:2], _part(1): _OLD}
+
+    def answer(url, path, headers, **_):
+        if path not in on_owner:
+            return _response(404, "")
+        if headers["Range"].startswith("bytes=-"):
+            return _live(*on_owner[path])
+        return _log_server(_bytes(on_owner[path]))(url, path, headers)
+
+    fetch.side_effect = answer
+    messages, cursor = read_trigger_logs_with_cursor(
+        _trigger(7, (3, "trig-a")), tail_lines=10, session=mock.Mock(spec=Session)
+    )
+    fetch.side_effect = _log_server_files({_LIVE: _NEW, _part(1): _OLD})
+    no_remote.side_effect = _remote({_part(1): _OLD})
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+
+    assert _events(messages) == ["o0", "o1", "o2", "o3"]
+    assert [m.event for m in lines] == ["n0", "n1"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        pytest.param({_part(2): _MIDDLE}, ["m0", "m1"], id="older-file-gone"),
+        pytest.param({}, [], id="nothing-stored"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_says_lines_may_be_missing_when_it_finds_no_line_it_showed(
+    _, fetch, no_remote, stored, shown
+):
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = _remote(stored)
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+
+    assert [m.event for m in lines] == [trigger_log_reader._ROTATED_LINES_NOT_FOUND, *shown, "n0", "n1"]
+
+
+@pytest.mark.parametrize("live", [pytest.param([], id="emptied"), pytest.param(None, id="removed")])
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_during_its_triggerers_stop_reads_on_in_the_stored_live_file(
+    _, fetch, no_remote, live
+):
+    # The stopping triggerer stored the live file, then emptied or removed it.
+    fetch.side_effect = _log_server_files({} if live is None else {_LIVE: live})
+    no_remote.side_effect = _remote({_LIVE: _OLD})
+
+    lines, cursor, more = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+    # Then lines are logged to the live file again.
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    newer, cursor, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    again, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+
+    assert [m.event for m in lines] == ["o2", "o3"]
+    assert not more
+    assert [m.event for m in newer] == ["n0", "n1"]
+    assert again == []
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_says_lines_may_be_missing_when_the_store_fails(
+    _, fetch, no_remote
+):
+    def failing():
+        raise OSError("refused")
+        yield
+
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = lambda prefix, tail_lines: ([f"s3://b/{_part(1)}"], [failing()])
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+
+    assert [m.event for m in lines] == [trigger_log_reader._ROTATED_LINES_NOT_FOUND, "n0", "n1"]
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_to_a_file_with_no_line_yet_follows_the_next_rotation(
+    _, fetch, no_remote
+):
+    fetch.side_effect = _log_server_files({})
+    no_remote.side_effect = _remote({_part(1): _OLD})
+    first = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+    # That file filled up and was rotated too before the next read.
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = _remote({_part(1): _OLD, _part(2): _MIDDLE})
+    second = read_trigger_logs_since(_trigger(7, (3, "trig-a")), first[1])
+
+    assert [m.event for m in first[0]] == ["o2", "o3"]
+    assert [m.event for m in second[0]] == ["m0", "m1", "n0", "n1"]
+
+
+_BIG = _lines(*(f"b{i}" for i in range(40)))
+# Room for about five lines of _BIG a read.
+_READ = 500
+
+
+def _events_read_on(cursor):
+    reads = _read_on(cursor)
+    return reads, [m.event for read in reads for m in read[0]]
+
+
+@pytest.mark.parametrize("shown", [2, 30], ids=["near-its-start", "past-the-most-a-request-keeps"])
+@pytest.mark.parametrize("where", ["rotated", "uploading", "stored"])
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 2000)
+@mock.patch.object(trigger_log_reader, "CURSOR_READ_MAX_BYTES", _READ)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_pages_through_a_rotated_file_longer_than_a_read(
+    _, fetch, no_remote, where, shown
+):
+    served = {"rotated": {_ROTATED: _BIG}, "uploading": {_part(1): _BIG}, "stored": {}}[where]
+    fetch.side_effect = _log_server_files({_LIVE: _NEW, **served})
+    no_remote.side_effect = _remote({_part(1): _BIG} if where == "stored" else {})
+
+    reads, events = _events_read_on(_cursor(len(_bytes(_BIG[:shown])), before=f"{_BIG[shown - 1]}\n"))
+
+    assert events == [f"b{i}" for i in range(shown, 40)] + ["n0", "n1"]
+    assert max(len(read[0]) for read in reads) <= _READ // len(_bytes(_BIG[:1]))
+    assert reads[-1][1] == _cursor(len(_bytes(_NEW)), before=f"{_NEW[-1]}\n")
+
+
+@mock.patch.object(trigger_log_reader, "CURSOR_READ_MAX_BYTES", _READ)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_in_a_rotated_file_reads_on_in_it_once_it_is_numbered_and_stored(
+    _, fetch, no_remote
+):
+    served = {_LIVE: _NEW, _ROTATED: _BIG}
+    fetch.side_effect = _log_server_files(served)
+    first = read_trigger_logs_since(
+        _trigger(7, (3, "trig-a")), _cursor(len(_bytes(_BIG[:2])), before=f"{_BIG[1]}\n")
+    )
+    # Uploaded as part 1 and removed from the triggerer before the next read.
+    del served[_ROTATED]
+    no_remote.side_effect = _remote({_part(1): _BIG})
+
+    reads, events = _events_read_on(first[1])
+
+    assert first[2]
+    assert [m.event for m in first[0]] + events == [f"b{i}" for i in range(2, 40)] + ["n0", "n1"]
+
+
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 100)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_many_rotations_looks_for_its_file_over_several_answers(
+    _, fetch, no_remote
+):
+    newer = {_part(n): _lines(f"p{n}", second=10 * n) for n in range(2, 6)}
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = _remote({_part(1): _OLD, **newer})
+
+    reads, events = _events_read_on(_AFTER_O1)
+
+    assert events == ["o2", "o3", "p2", "p3", "p4", "p5", "n0", "n1"]
+    assert not reads[0][0]
+    assert reads[0][2]
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_says_lines_may_be_missing_when_the_next_rotated_file_is_gone(
+    _, fetch, no_remote
+):
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = _remote({_part(1): _OLD, _part(3): _MIDDLE})
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), {**_AFTER_O1, "part": 1})
+
+    assert [m.event for m in lines] == [
+        "o2",
+        "o3",
+        trigger_log_reader._ROTATED_LINES_NOT_FOUND,
+        "m0",
+        "m1",
+        "n0",
+        "n1",
+    ]
+
+
+@mock.patch.object(trigger_log_reader, "CURSOR_READ_MAX_BYTES", _READ)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_skips_a_rotated_line_longer_than_a_read_and_says_so_once(_, fetch, no_remote):
+    long = json.dumps({"timestamp": "2026-10-21T12:00:02Z", "event": "x" * 1200})
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = _remote({_part(1): [*_OLD[:2], long, _OLD[3]]})
+
+    _, events = _events_read_on(_AFTER_O1)
+
+    assert events == [trigger_log_reader._LINE_PAST_CURSOR_READ, "o3", "n0", "n1"]
+
+
+def test_a_watcher_cursor_read_in_a_rotated_file_reads_from_there_again_when_the_log_server_fails(fetch):
+    fetch.side_effect = requests.ConnectionError("refused")
+    cursor = {**_AFTER_O1, "part": 1}
+
+    assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor) == ([], cursor, False)
+
+
+@mock.patch.object(trigger_log_reader, "time", autospec=True)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_a_rotation_reads_the_store_for_at_most_the_remote_read_deadline(
+    _, time_mock, fetch, no_remote
+):
+    clock = [0]
+    time_mock.monotonic.side_effect = lambda: clock[0]
+
+    def still_sending():
+        yield _OLD[0]
+        clock[0] += 40
+        yield from _OLD[1:]
+
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = lambda prefix, tail_lines: ([f"s3://b/{_part(1)}"], [still_sending()])
+    stopped = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+    stopped_again = read_trigger_logs_since(_trigger(7, (3, "trig-a")), stopped[1])
+    no_remote.side_effect = _remote({_part(1): _OLD})
+    lines, cursor, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), stopped_again[1])
+
+    assert [m.event for m in stopped[0]] == [trigger_log_reader._ROTATED_READ_TIMED_OUT]
+    assert stopped[1:] == ({**_AFTER_O1, "search": 1, "slow": True}, False)
+    assert stopped_again == ([], stopped[1], False)
+    assert [m.event for m in lines] == ["o2", "o3", "n0", "n1"]
+    assert cursor == _cursor(len(_bytes(_NEW)), before=f"{_NEW[-1]}\n")
+
+
+@mock.patch.object(trigger_log_reader, "time", autospec=True)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_across_many_rotations_looks_on_from_where_the_remote_read_deadline_stopped_it(
+    _, time_mock, fetch, no_remote
+):
+    # Each stored part takes 8 s to start: finding the tab's part, the oldest, takes several answers.
+    clock = [0]
+    time_mock.monotonic.side_effect = lambda: clock[0]
+    stored = {_part(1): _OLD, **{_part(n): _lines(f"p{n}", second=5 + n) for n in range(2, 11)}}
+
+    def slow(path):
+        clock[0] += 8
+        yield from stored[path]
+
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = lambda prefix, tail_lines: (
+        [f"s3://b/{path}" for path in stored if path.startswith(prefix)],
+        [slow(path) for path in stored if path.startswith(prefix)],
+    )
+    cursor, events = _AFTER_O1, []
+    for _ in range(10):
+        lines, cursor, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+        events += [m.event for m in lines]
+        if "n1" in events:
+            break
+
+    assert events == [
+        trigger_log_reader._ROTATED_READ_TIMED_OUT,
+        "o2",
+        "o3",
+        *(f"p{n}" for n in range(2, 11)),
+        "n0",
+        "n1",
+    ]
+
+
+def _refused():
+    raise OSError("503 SlowDown")
+    yield
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_stops_asking_the_store_for_older_files_once_it_could_not_read_a_few(
+    _, fetch, no_remote
+):
+    # As S3 answers a file it may not read: a line saying so, not an error.
+    asked = []
+
+    def refused(path):
+        asked.append(path)
+        yield f"Could not read logs from s3://b/{path} with error: An error occurred (403) when calling GetObject"
+
+    parts = [_part(n) for n in range(1, 11)]
+    fetch.side_effect = _log_server_files({_LIVE: _NEW})
+    no_remote.side_effect = lambda prefix, tail_lines: (
+        [f"s3://b/{path}" for path in parts if path.startswith(prefix)],
+        [refused(path) for path in parts if path.startswith(prefix)],
+    )
+
+    lines, cursor, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _AFTER_O1)
+
+    assert [m.event for m in lines] == [trigger_log_reader._ROTATED_LINES_NOT_FOUND, "n0", "n1"]
+    assert len(asked) <= trigger_log_reader.READ_MAX_UNREADABLE_FILES + 1
+    assert cursor == _cursor(len(_bytes(_NEW)), before=f"{_NEW[-1]}\n")
+
+
+@pytest.mark.parametrize("refused", ["part", "listing"])
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_says_lines_may_be_missing_when_the_store_fails_to_give_the_next_rotated_file(
+    _, fetch, no_remote, refused
+):
+    if refused == "part":
+        # Part 2 is listed, but the store does not give it.
+        fetch.side_effect = _log_server_files({_LIVE: _NEW})
+        no_remote.side_effect = lambda prefix, tail_lines: (
+            [f"s3://b/{_part(1)}", f"s3://b/{_part(2)}"][-2 if prefix.endswith("/") else -1 :],
+            [(line for line in _OLD), _refused()][-2 if prefix.endswith("/") else -1 :],
+        )
+    else:
+        # The triggerer still serves part 1 until part 2 is stored; the store does not list them.
+        fetch.side_effect = _log_server_files({_LIVE: _NEW, _part(1): _OLD})
+        no_remote.side_effect = OSError("503 SlowDown")
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), {**_AFTER_O1, "part": 1})
+
+    assert [m.event for m in lines] == ["o2", "o3", trigger_log_reader._ROTATED_LINES_NOT_FOUND, "n0", "n1"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "missing"),
+    [
+        (["No logs found on hdfs for ti=None"], False),
+        ([f"{_dir(3)}/"], False),
+        ([], False),
+        (["Could not list OSS objects under the prefix: 403"], True),
+        (["tried listing blobs with prefix=the prefix", "could not list blobs 403"], True),
+    ],
+    ids=["hdfs-nothing", "oss-nothing", "nothing", "oss-refused", "wasb-refused"],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_says_lines_may_be_missing_only_when_the_store_could_not_list(
+    _, fetch, no_remote, answer, missing
+):
+    # The tab is in part 1, still on the triggerer; nothing is stored yet, or the store could not say.
+    fetch.side_effect = _log_server_files({_part(1): _OLD, _ROTATED: _MIDDLE, _LIVE: _NEW})
+    no_remote.return_value = (answer, [])
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), {**_AFTER_O1, "part": 1})
+
+    notice = [trigger_log_reader._ROTATED_LINES_NOT_FOUND] if missing else []
+    assert [m.event for m in lines] == ["o2", "o3", *notice, "m0", "m1", "n0", "n1"]
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_reads_a_part_stored_after_its_listing_from_a_store_that_names_no_file(
+    _, fetch, no_remote
+):
+    # Part 2 was stored, and its triggerer copy removed, after the answer listed the store. HDFS reads a file at
+    # its exact path without naming it.
+    fetch.side_effect = _log_server_files({_part(1): _OLD, _ROTATED: _lines("r0", second=15), _LIVE: _NEW})
+    no_remote.side_effect = lambda prefix, tail_lines: (
+        ([f"hdfs://b/{_part(1)}"], [(line for line in _OLD)])
+        if prefix.endswith("/")
+        else ([], [(line for line in _MIDDLE)] if prefix == _part(2) else [])
+    )
+
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), {**_AFTER_O1, "part": 1})
+
+    assert [m.event for m in lines] == ["o2", "o3", "m0", "m1", "r0", "n0", "n1"]
