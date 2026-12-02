@@ -1065,6 +1065,36 @@ class TestDag:
             (dag_id, DagSchedulingState.ACTIVE, DagSchedulingState.PAUSED)
         ]
 
+    def test_dag_paused_after_limit_keeps_unflushed_dag_model_changes(self, testing_dag_bundle, session):
+        dag_id = "dag_paused_after_limit_keeps_unflushed_changes"
+        dag = DAG(dag_id, schedule=None, is_paused_upon_creation=False, max_consecutive_failed_dag_runs=2)
+        op1 = BashOperator(task_id="task", bash_command="exit 1;")
+        dag.add_task(op1)
+        session.add(DagModel(dag_id=dag.dag_id, bundle_name="testing", is_stale=False))
+        session.flush()
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        session.commit()
+        for run_number in (1, 2):
+            dag_run = self._add_dag_run(
+                scheduler_dag,
+                op1,
+                session,
+                run_id=f"run_fail_{run_number}",
+                logical_date=TEST_DATE + timedelta(days=run_number),
+                run_after=TEST_DATE + timedelta(days=run_number),
+                ti_state=TaskInstanceState.FAILED,
+                run_state=State.FAILED,
+            )
+        dag_model = session.get(DagModel, dag_id)
+        dag_model.set_scheduling_state(DagSchedulingState.ACTIVE)
+        session.commit()
+
+        dag_model.exceeds_max_non_backfill = True
+        dag_run._check_last_n_dagruns_failed(dag_id, 2, session)
+
+        assert dag_model.is_paused is True
+        assert dag_model.exceeds_max_non_backfill is True
+
     def test_dag_paused_after_limit_orders_by_run_after(self, testing_dag_bundle):
         """Verify _check_last_n_dagruns_failed orders by run_after, not logical_date.
 
@@ -3410,16 +3440,54 @@ class TestDagModel:
     def test_set_scheduling_state_is_not_notified_when_the_session_closes_uncommitted(
         self, session, testing_dag_bundle, dag_scheduling_state_changes
     ):
-        (dag_model,) = self._create_dag_models(session, "test_notify_close")
+        closed, committed = self._create_dag_models(session, "test_notify_closed", "test_notify_committed")
 
-        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        # The session has no transaction here, so closing it fires no transaction event.
+        closed.set_scheduling_state(DagSchedulingState.PAUSED)
         session.close()
-        session.get(DagModel, "test_notify_close").set_scheduling_state(DagSchedulingState.DRAINING)
+        session.get(DagModel, "test_notify_committed").set_scheduling_state(DagSchedulingState.DRAINING)
         session.commit()
 
         assert dag_scheduling_state_changes == [
-            ("test_notify_close", DagSchedulingState.ACTIVE, DagSchedulingState.DRAINING)
+            ("test_notify_committed", DagSchedulingState.ACTIVE, DagSchedulingState.DRAINING)
         ]
+
+    def test_assigning_the_flags_directly_is_notified(
+        self, session, testing_dag_bundle, dag_scheduling_state_changes
+    ):
+        (dag_model,) = self._create_dag_models(session, "test_notify_direct_assignment")
+
+        dag_model.is_paused = True
+        session.commit()
+
+        assert dag_scheduling_state_changes == [
+            ("test_notify_direct_assignment", DagSchedulingState.ACTIVE, DagSchedulingState.PAUSED)
+        ]
+
+    def test_listener_using_create_session_leaves_the_committing_scoped_session_intact(
+        self, session, testing_dag_bundle, listener_manager
+    ):
+        seen_is_paused = []
+
+        class ReadingListener:
+            @hookimpl
+            def on_dag_scheduling_state_change(self, dag_id, old_state, new_state):
+                with create_session() as listener_session:
+                    seen_is_paused.append(
+                        listener_session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == dag_id))
+                    )
+
+        listener_manager(ReadingListener())
+        assert settings.Session() is session
+        (dag_model,) = self._create_dag_models(session, "test_notify_scoped_session")
+
+        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        session.commit()
+
+        assert seen_is_paused == [True]
+        assert settings.Session() is session
+        assert inspect(dag_model).session is session
+        assert session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == dag_model.dag_id)) is True
 
     def test_set_scheduling_state_in_a_released_savepoint_is_notified_once_the_outer_commit_happens(
         self, session, testing_dag_bundle, dag_scheduling_state_changes

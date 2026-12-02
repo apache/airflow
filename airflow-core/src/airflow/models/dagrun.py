@@ -1142,6 +1142,8 @@ class DagRun(Base, LoggingMixin):
                 self.dag_id,
                 max_consecutive_failed_dag_runs,
             )
+            # Sessions do not autoflush, and populate_existing would overwrite pending DagModel changes.
+            session.flush()
             dag_model = session.scalars(
                 with_row_locks(
                     select(DagModel).where(DagModel.dag_id == self.dag_id), of=DagModel, session=session

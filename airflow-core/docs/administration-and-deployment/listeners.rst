@@ -49,9 +49,10 @@ paused automatically after too many consecutive failed runs.
 The listener receives the ``dag_id`` and the old and new :class:`~airflow.utils.state.DagSchedulingState`. It is
 called by the process that makes the change (API server, scheduler or CLI) once the change is committed, so a
 change that is rolled back is never reported. A Dag that changes state more than once in one transaction is
-reported once, and a Dag whose state stays the same is not reported. The listener runs while the committing
-session finishes its commit, so it must not use that session, for example through the default scoped
-``create_session()``.
+reported once, and a Dag whose state stays the same is not reported. The listener runs after the transaction has
+ended and gets a scoped session of its own, so it can read the Dag with ``create_session()`` or
+``@provide_session`` without affecting the session that made the change. Changes written with a bulk
+``UPDATE`` that bypasses the ORM are not reported.
 
 .. exampleinclude:: /../src/airflow/example_dags/plugins/event_listener.py
     :language: python

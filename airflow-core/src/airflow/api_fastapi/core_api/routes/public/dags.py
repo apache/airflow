@@ -445,10 +445,12 @@ def patch_dags(
     scheduling_state = get_scheduling_state(patch_body)
     for dag in session.scalars(
         with_row_locks(
-            select(DagModel).where(DagModel.dag_id.in_(select(filtered_dag_ids.c.dag_id))),
+            select(DagModel)
+            .where(DagModel.dag_id.in_(select(filtered_dag_ids.c.dag_id)))
+            .order_by(DagModel.dag_id),
             of=DagModel,
             session=session,
-        )
+        ).execution_options(populate_existing=True)
     ):
         dag.set_scheduling_state(scheduling_state)
 

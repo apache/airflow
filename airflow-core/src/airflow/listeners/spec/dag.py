@@ -32,7 +32,8 @@ def on_dag_scheduling_state_change(dag_id: str, old_state: DagSchedulingState, n
     """
     Execute when a Dag's scheduling state changes.
 
-    Called after the transaction that changed the state has been committed, outside of it, so only the
-    ``dag_id`` is passed. A Dag that changes state more than once in one transaction is reported once,
-    from its first old state to its last new state.
+    Called after the transaction that changed the state has committed and ended, so only the ``dag_id``
+    is passed; a listener that needs more can read it with ``create_session()``, which gives it a
+    session separate from the one that made the change. A Dag that changes state more than once in one
+    transaction is reported once, from its first old state to its last new state.
     """

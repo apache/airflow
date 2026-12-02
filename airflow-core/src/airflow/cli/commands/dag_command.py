@@ -58,6 +58,7 @@ from airflow.utils.helpers import ask_yesno, chunks
 from airflow.utils.platform import getuser
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
+from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
@@ -299,6 +300,15 @@ def set_is_paused(is_paused: bool, args, dag: DAG | None = None, *, session: Ses
         if not ask_yesno(question):
             print("Operation cancelled by user")
             return
+
+    # Lock only after the prompt, and re-read under the lock so a concurrent change is not reported twice.
+    matched_dags = list(
+        session.scalars(
+            with_row_locks(query.order_by(DagModel.dag_id), of=DagModel, session=session).execution_options(
+                populate_existing=True
+            )
+        )
+    )
 
     def _update_is_paused(dag_model: DagModel) -> bool:
         old_is_paused = dag_model.is_paused
