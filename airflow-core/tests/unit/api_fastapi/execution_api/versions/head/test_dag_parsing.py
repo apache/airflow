@@ -295,18 +295,78 @@ def test_newer_result_supersedes_old_attempt(client, session, job, body):
     assert len(session.scalars(select(DagProcessorPublicationReceipt)).all()) == 1
 
 
+def _get_import_error(session, bundle_name="bundle", filename="a.py") -> str | None:
+    return session.scalar(
+        select(ParseImportError.stacktrace).where(
+            ParseImportError.bundle_name == bundle_name, ParseImportError.filename == filename
+        )
+    )
+
+
+def _add_dag(dag_id, relative_fileloc="a.py"):
+    dag = DAG(dag_id, schedule=None)
+    dag.fileloc = f"/worker-only/dags/{relative_fileloc}"
+    dag.relative_fileloc = relative_fileloc
+    return LazyDeserializedDAG.from_dag(dag).data
+
+
 @pytest.mark.parametrize("same_bundle", [True, False])
 def test_allows_file_relocation_but_not_cross_bundle_takeover(client, session, job, body, same_bundle):
     session.add(
         DagModel(
-            dag_id="published", bundle_name="bundle" if same_bundle else "other", relative_fileloc="old.py"
+            dag_id="published",
+            bundle_name="bundle" if same_bundle else "other",
+            relative_fileloc="old.py",
+            is_stale=False,
         )
     )
     session.commit()
     response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
-    assert response.status_code == (200 if same_bundle else 409), response.json()
+    assert response.status_code == 200, response.json()
     session.expire_all()
     assert session.get(DagModel, "published").relative_fileloc == ("a.py" if same_bundle else "old.py")
+    assert (_get_import_error(session) is None) == same_bundle
+
+
+@pytest.mark.parametrize(
+    ("is_stale", "old_bundle_active", "old_file_broken", "moves"),
+    [
+        pytest.param(False, True, False, False, id="live"),
+        pytest.param(True, True, True, False, id="stale_but_broken"),
+        pytest.param(True, True, False, True, id="stale"),
+        pytest.param(True, False, True, True, id="stale_in_removed_bundle"),
+    ],
+)
+def test_dag_moves_to_another_bundle_only_once_the_old_one_drops_it(
+    client, session, job, body, is_stale, old_bundle_active, old_file_broken, moves
+):
+    session.get(DagBundleModel, "other").active = old_bundle_active
+    session.add(
+        DagModel(dag_id="published", bundle_name="other", relative_fileloc="old.py", is_stale=is_stale)
+    )
+    session.flush()
+    session.add(DagVersion(dag_id="published", bundle_name="other"))
+    if old_file_broken:
+        session.add(
+            ParseImportError(
+                filename="old.py", bundle_name="other", timestamp=timezone.utcnow(), stacktrace="broken"
+            )
+        )
+    body["serialized_dags"].append(_add_dag("neighbour"))
+    body["dag_source_indexes"]["neighbour"] = 0
+    session.commit()
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 200, response.json()
+    session.expire_all()
+    assert session.get(DagModel, "published").bundle_name == ("bundle" if moves else "other")
+    assert session.get(DagModel, "neighbour").bundle_name == "bundle"
+    import_error = _get_import_error(session)
+    if moves:
+        assert import_error is None
+    else:
+        assert "Dag 'published' belongs to bundle 'other'" in import_error
 
 
 @pytest.mark.parametrize(
@@ -1005,7 +1065,7 @@ def test_transient_permission_failure_remains_server_error(client, session, job,
     assert session.scalar(select(ParseImportError)) is None
 
 
-@pytest.mark.parametrize("ineligible", [None, "active_bundle", "active_dag", "file_location", "version"])
+@pytest.mark.parametrize("ineligible", [None, "active_bundle", "active_dag", "version"])
 def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligible):
     previous_bundle = session.get(DagBundleModel, "other")
     previous_bundle.active = ineligible == "active_bundle"
@@ -1013,7 +1073,7 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
         DagModel(
             dag_id="published",
             bundle_name="other",
-            relative_fileloc="old.py" if ineligible == "file_location" else None,
+            relative_fileloc=None,
             fileloc="/old-host/dags/a.py",
             is_stale=ineligible != "active_dag",
         )
@@ -1023,10 +1083,11 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
         session.add(DagVersion(dag_id="published", bundle_name="other"))
     session.commit()
     response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
-    assert response.status_code == (409 if ineligible else 200), response.json()
+    assert response.status_code == 200, response.json()
     session.expire_all()
     dag = session.get(DagModel, "published")
     assert dag.bundle_name == ("other" if ineligible else "bundle")
+    assert (_get_import_error(session) is not None) == bool(ineligible)
     if ineligible is None:
         assert dag.relative_fileloc == "a.py"
         assert not dag.is_stale
@@ -1034,7 +1095,8 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
 
 @conf_vars({("core", "multi_team"): "True"})
 @pytest.mark.parametrize("same_team", [True, False])
-def test_legacy_dag_recovery_stays_within_a_team(client, session, job, body, same_team):
+@pytest.mark.parametrize("relative_fileloc", [None, "old.py"], ids=["legacy", "versioned"])
+def test_dag_move_stays_within_a_team(client, session, job, body, same_team, relative_fileloc):
     publishing_team, other_team = Team(name=f"team_{uuid7().hex}"), Team(name=f"team_{uuid7().hex}")
     session.get(DagBundleModel, "bundle").teams = [publishing_team]
     previous_bundle = session.get(DagBundleModel, "other")
@@ -1042,16 +1104,25 @@ def test_legacy_dag_recovery_stays_within_a_team(client, session, job, body, sam
     previous_bundle.teams = [publishing_team if same_team else other_team]
     session.add(
         DagModel(
-            dag_id="published", bundle_name="other", relative_fileloc=None, fileloc="/old/a.py", is_stale=True
+            dag_id="published",
+            bundle_name="other",
+            relative_fileloc=relative_fileloc,
+            fileloc="/old/a.py",
+            is_stale=True,
         )
     )
+    session.flush()
+    if relative_fileloc is not None:
+        session.add(DagVersion(dag_id="published", bundle_name="other"))
     session.commit()
     try:
         response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
 
-        assert response.status_code == (200 if same_team else 409), response.json()
+        assert response.status_code == 200, response.json()
         session.expire_all()
         assert session.get(DagModel, "published").bundle_name == ("bundle" if same_team else "other")
+        if not same_team:
+            assert "Delete the Dag first" in _get_import_error(session)
     finally:
         session.rollback()
         for name in ("bundle", "other"):
