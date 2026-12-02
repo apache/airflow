@@ -1641,10 +1641,6 @@ class TestWatchedSubprocess:
         monkeypatch,
     ):
         """Test handling of overtime under various conditions."""
-        # Mocking logger since we are only interested that it is called with the expected message
-        # and not the actual log output
-        mock_logger = mocker.patch("airflow.sdk.execution_time.supervisor.log")
-
         # Mock the kill method at the class level so we can assert it was called with the correct signal
         mock_kill = mocker.patch("airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill")
 
@@ -1676,15 +1672,16 @@ class TestWatchedSubprocess:
         # Validate process kill behavior and log messages
         if expected_kill:
             mock_kill.assert_called_once_with(signal.SIGTERM, force=True)
-            mock_logger.warning.assert_called_once_with(
+            mock_watched_subprocess.process_log.warning.assert_called_once_with(
                 "Task success overtime reached; terminating process. "
+                "The exit code from this kill does not change a state the task already reported. "
                 "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
-                ti_id=TI_ID,
+                reported_state=terminal_state,
             )
         else:
             mock_kill.assert_not_called()
-            mock_logger.warning.assert_not_called()
+            mock_watched_subprocess.process_log.warning.assert_not_called()
 
     def test_server_terminated_task_gets_killed_task_cleanup_time(self, mocker):
         mocker.patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 42.0)
@@ -4378,6 +4375,45 @@ class TestHandleRequest:
         assert process.final_state == TaskInstanceState.SUCCESS
         process.client.task_instances.succeed.assert_called_once()
         process.client.task_instances.finish.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("exit_code", "msg", "expect_warning"),
+        [
+            pytest.param(
+                -signal.SIGTERM, SucceedTask(end_date=timezone.utcnow()), True, id="killed-after-success"
+            ),
+            pytest.param(0, SucceedTask(end_date=timezone.utcnow()), False, id="clean-exit"),
+            pytest.param(1, None, False, id="no-reported-state"),
+        ],
+    )
+    def test_wait_warns_on_nonzero_exit_after_report(
+        self, watched_subprocess, mocker, exit_code, msg, expect_warning
+    ):
+        process, _ = watched_subprocess
+        mocker.patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True)
+        mocker.patch.object(ActivitySubprocess, "_upload_logs", autospec=True)
+        if msg is not None:
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+        process._exit_code = exit_code
+
+        process.wait()
+
+        warnings = [
+            c
+            for c in process.process_log.warning.call_args_list
+            if c.args and c.args[0].startswith("Task process exited with a non-zero code")
+        ]
+        if expect_warning:
+            assert warnings == [
+                mocker.call(
+                    "Task process exited with a non-zero code after reporting its state; "
+                    "the exit code does not change the reported state",
+                    exit_code=exit_code,
+                    reported_state=TaskInstanceState.SUCCESS,
+                )
+            ]
+        else:
+            assert warnings == []
 
     @pytest.mark.parametrize("state", [TaskInstanceState.SKIPPED, TaskInstanceState.FAILED])
     def test_pending_report_wins_over_nonzero_exit(self, watched_subprocess, state):
