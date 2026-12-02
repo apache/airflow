@@ -6045,6 +6045,82 @@ def test_monitor_interval_is_the_monitor_workflow_cadence():
     assert crons == [f"*/{MONITOR_INTERVAL // timedelta(minutes=1)} * * * *"]
 
 
+
+
+
+@pytest.mark.parametrize(
+    ("error", "release"),
+    [
+        pytest.param(None, True, id="success"),
+        pytest.param("HTTP 404: Not Found", True, id="missing-run"),
+        pytest.param("HTTP 410: Gone", True, id="expired-run"),
+        pytest.param("HTTP 502: Bad Gateway", False, id="server-error"),
+        pytest.param("HTTP 429: Too Many Requests", False, id="rate-limit"),
+        pytest.param("request timed out", False, id="timeout"),
+        pytest.param("rerun rejected", False, id="unknown-error"),
+        pytest.param("HTTP 403: Forbidden", True, id="forbidden"),
+        pytest.param(
+            "HTTP 403: secondary rate limit", False, id="secondary-rate-limit"
+        ),
+        pytest.param(
+            "HTTP 422: Workflow run is older than 30 days", True, id="expired-422"
+        ),
+        pytest.param("HTTP 422: Unprocessable Entity", False, id="unclassified-422"),
+    ],
+)
+def test_apply_plan_reruns_before_removing_fork_ci_label(client, error, release):
+    pr = _pr(is_draft=False, labels=("fork ci required", "use project ci"))
+    plan = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
+    calls = []
+
+    def rerun(number, run_id):
+        calls.append(("rerun", number, run_id))
+        if error:
+            raise GitHubError(error)
+
+    client.rerun_run.side_effect = rerun
+    client.remove_label.side_effect = lambda number, label: calls.append(("remove", number, label))
+
+    if release:
+        apply_plan(client, pr, plan, rerun_run_id=77)
+        assert calls == [("rerun", 42, 77), ("remove", 42, "fork ci required")]
+        if error:
+            assert plan.attention == [
+                "Workflow run 77 is unavailable; project CI requires a new run"
+            ]
+        else:
+            assert not plan.attention
+    else:
+        with pytest.raises(GitHubError):
+            apply_plan(client, pr, plan, rerun_run_id=77)
+        client.remove_label.assert_not_called()
+        assert calls == [("rerun", 42, 77)]
+
+
+@pytest.mark.parametrize(
+    ("run_attempt", "should_rerun"),
+    [
+        pytest.param(1, True, id="never-rerun"),
+        pytest.param(2, False, id="already-rerun"),
+    ],
+)
+def test_find_latest_gated_run_uses_head_commit_beyond_tamper_window(client, run_attempt, should_rerun):
+    run = _run(77, sha="abc123", age_hours=48, minutes=1, run_attempt=run_attempt)
+    finder = _finder(client, [], jobs=GATED_JOBS, compare_files=("README.md",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, paginate=False, items_key=None):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [run]}
+        return original_rest_get(path, paginate=paginate, items_key=items_key)
+
+    client.rest_get.side_effect = rest_get
+    result = finder.find_latest_gated_run(_pr())
+    assert (result is not None) is should_rerun
+    if result is not None:
+        assert result.id == 77
+
+
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
 def test_run_reconcile_compares_the_merge_the_fork_run_tested(mock_classify, mock_reporter, client, tmp_path):
@@ -6099,47 +6175,25 @@ def test_describe_error(error, expected):
     assert describe_error(error) == expected
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_apply_plan_reruns_before_removing_fork_ci_label(client, fails):
-    pr = _pr(is_draft=False, labels=("fork ci required", "use project ci"))
-    plan = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
-    calls = []
-
-    def rerun(number, run_id):
-        calls.append(("rerun", number, run_id))
-        if fails:
-            raise GitHubError("rerun rejected")
-
-    client.rerun_run.side_effect = rerun
-    client.remove_label.side_effect = lambda number, label: calls.append(("remove", number, label))
-    if fails:
-        with pytest.raises(GitHubError, match="rerun rejected"):
-            apply_plan(client, pr, plan, rerun_run_id=77)
-        client.remove_label.assert_not_called()
-    else:
-        apply_plan(client, pr, plan, rerun_run_id=77)
-        assert calls == [("rerun", 42, 77), ("remove", 42, "fork ci required")]
 
 
-@pytest.mark.parametrize(
-    ("run_attempt", "should_rerun"),
-    [
-        pytest.param(1, True, id="never-rerun"),
-        pytest.param(2, False, id="already-rerun"),
-    ],
-)
-def test_find_latest_gated_run_uses_head_commit_beyond_tamper_window(client, run_attempt, should_rerun):
-    run = _run(77, sha="abc123", age_hours=48, minutes=1, run_attempt=run_attempt)
-    finder = _finder(client, [], jobs=GATED_JOBS, compare_files=("README.md",))
+
+
+@pytest.mark.parametrize("closed_at", [None, "2099-01-01T00:00:00Z"])
+def test_find_latest_gated_run_rejects_ambiguous_pull_request(client, closed_at):
+    pr = _pr()
+    finder = _finder(
+        client, [], jobs=GATED_JOBS, compare_files=("README.md",)
+    )
     original_rest_get = client.rest_get.side_effect
 
-    def rest_get(path, paginate=False, items_key=None):
+    def rest_get(path, *args, **kwargs):
+        if "/pulls?head=" in path and "state=all" in path:
+            return [{"number": pr.number + 1, "closed_at": closed_at}]
         if "/actions/workflows/ci-amd.yml/runs?" in path:
-            return {"workflow_runs": [run]}
-        return original_rest_get(path, paginate=paginate, items_key=items_key)
+            pytest.fail("Ambiguous pull request must not select a workflow")
+        return original_rest_get(path, *args, **kwargs)
 
     client.rest_get.side_effect = rest_get
-    result = finder.find_latest_gated_run(_pr())
-    assert (result is not None) is should_rerun
-    if result is not None:
-        assert result.id == 77
+
+    assert finder.find_latest_gated_run(pr) is None

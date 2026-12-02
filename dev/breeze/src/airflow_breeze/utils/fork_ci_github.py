@@ -59,6 +59,33 @@ GH_TIMEOUT_SECONDS = 120
 class GitHubError(RuntimeError):
     """A GitHub API call failed for a reason other than a rate limit."""
 
+    @property
+    def http_status(self) -> int | None:
+        """Return the HTTP status reported by gh, when available."""
+        match = re.search(r"\bHTTP (\d{3})\b", str(self))
+        return int(match.group(1)) if match else None
+
+    @property
+    def is_permanent_rerun_refusal(self) -> bool:
+        """Whether a refused rerun should fall back to a new workflow run."""
+        message = str(self).lower()
+        if any(marker in message for marker in RATE_LIMIT_MARKERS):
+            return False
+        if self.http_status in (403, 404, 410):
+            return True
+        if self.http_status == 422:
+            return any(
+                marker in message
+                for marker in (
+                    "30 days",
+                    "too old",
+                    "expired",
+                    "rerun window",
+                    "re-run window",
+                )
+            )
+        return False
+
 
 class GitHubClient:
     def __init__(self, repo: str = "apache/airflow", *, dry_run: bool = False):

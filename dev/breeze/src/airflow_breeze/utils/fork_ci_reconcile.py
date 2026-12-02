@@ -2433,6 +2433,20 @@ class BypassFinder:
         """Find the current commit's original gated run, even after the tampering window."""
         if not pr.head_repo or not pr.head_ref:
             return None
+        # Fork workflow runs do not reliably identify their pull request.
+        # Do not rerun a workflow when its ownership is ambiguous.
+        owner = pr.head_repo.split("/", 1)[0]
+        pulls = self._client.rest_get(
+            f"repos/{self._repo}/pulls?head={quote(owner, safe='')}:{quote(pr.head_ref, safe='')}"
+            "&state=all&per_page=100",
+            paginate=True,
+        )
+        for pull in pulls:
+            if pull["number"] == pr.number:
+                continue
+            closed_at = parse_github_datetime(pull.get("closed_at"))
+            if closed_at is None or closed_at >= pr.created_at:
+                return None
         path = (
             f"repos/{self._repo}/actions/workflows/{CI_WORKFLOW_FILE}/runs?event=pull_request"
             f"&branch={quote(pr.head_ref, safe='')}&head_sha={pr.head_sha}&per_page=100"
@@ -2445,6 +2459,11 @@ class BypassFinder:
             and run.head_sha == pr.head_sha
             and run.event == "pull_request"
             and run.workflow_file == CI_WORKFLOW_FILE
+            and run.created_at >= pr.created_at
+            and (
+                pr.last_base_change_at is None
+                or run.created_at >= pr.last_base_change_at
+            )
         ]
         latest = max(runs, key=lambda run: (run.created_at, run.id), default=None)
         if (
@@ -2960,9 +2979,18 @@ def apply_plan(
     # They carry no marker, so the state comment stays the earliest bot comment with one.
     for comment in plan.new_comments:
         client.create_comment(pr.number, comment)
-    # A failed or rejected rerun leaves `fork ci required` and the old marker in place for retry.
+    # Retry transient failures, but do not block release indefinitely
+    # when the original workflow run is no longer available.
     if rerun_run_id is not None:
-        client.rerun_run(pr.number, rerun_run_id)
+        try:
+            client.rerun_run(pr.number, rerun_run_id)
+        except GitHubError as e:
+            if not e.is_permanent_rerun_refusal:
+                raise
+            plan.attention.append(
+                f"Workflow run {rerun_run_id} is unavailable; "
+                "project CI requires a new run"
+            )
     if plan.marker_comment is not None:
         if pr.marker_comment_id is not None:
             client.update_comment(pr.number, pr.marker_comment_id, plan.marker_comment)
@@ -3365,6 +3393,22 @@ def run_reconcile(
                 and LABEL_FORK_CI_REQUIRED in pr.labels
                 else None
             )
+            if release_run is not None:
+                live = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
+                if live["head"]["sha"] != pr.head_sha:
+                    raise PullRequestChangedError(
+                        "head changed before the project CI rerun"
+                    )
+                if live["base"]["ref"] != pr.base_ref:
+                    raise PullRequestChangedError(
+                        "base changed before the project CI rerun"
+                    )
+                if LABEL_USE_PROJECT_CI not in {
+                    label["name"] for label in live["labels"]
+                }:
+                    raise PullRequestChangedError(
+                        "use project ci was removed before the rerun"
+                    )
             draft_change = apply_plan(
                 client, pr, plan, rerun_run_id=release_run.id if release_run is not None else None
             )
@@ -3379,7 +3423,12 @@ def run_reconcile(
                 # gate-only runs are still removed to avoid cluttering the check list.
                 retained = (
                     max(
-                        (run for run in gated_runs if run.head_sha == pr.head_sha),
+                        (
+                            run
+                            for run in gated_runs
+                            if run.head_sha == pr.head_sha
+                            and is_gated_skip_run(bypass_finder._get_jobs(run), now)
+                        ),
                         key=lambda run: (run.created_at, run.id),
                         default=None,
                     )
