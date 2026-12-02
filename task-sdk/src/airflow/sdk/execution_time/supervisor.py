@@ -2103,19 +2103,17 @@ class ActivitySubprocess(WatchedSubprocess):
         """
         The final state of the TaskInstance.
 
-        By default, this will be derived from the exit code of the task
-        (0=success, failed otherwise) but can be changed by the subprocess
-        sending a TaskState message, as long as the process exits with 0.
-
-        A nonzero exit code can override the worker outcome here. Deliver reports
-        using the message state, not this inferred state.
+        If the task reported a state, or the server stopped the task, that state is
+        returned whatever the exit code, even if its delivery to the server failed.
+        Otherwise it is derived from the exit code: 0 is success, anything else is
+        failed or up for retry.
 
         Not valid before the process has finished.
         """
-        if self._terminal_state in (SERVER_TERMINATED, TaskInstanceState.UP_FOR_RETRY):
+        if self._terminal_state is not None:
             return self._terminal_state
         if self._exit_code == 0:
-            return self._terminal_state or TaskInstanceState.SUCCESS
+            return TaskInstanceState.SUCCESS
 
         # Any non zero exit code indicates a failure
         # If retries are configured, mark as UP_FOR_RETRY
