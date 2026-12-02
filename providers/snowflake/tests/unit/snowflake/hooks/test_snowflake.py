@@ -688,10 +688,11 @@ class TestPytestSnowflakeHook:
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
+    @pytest.mark.parametrize("bad_value", ["abc", "1.5", 1.5, True])
     @pytest.mark.parametrize("timeout_field", ["login_timeout", "network_timeout", "socket_timeout"])
-    def test_get_conn_params_should_fail_on_invalid_timeout(self, timeout_field):
+    def test_get_conn_params_should_fail_on_invalid_timeout(self, timeout_field, bad_value):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"][timeout_field] = "abc"
+        connection_kwargs["extra"][timeout_field] = bad_value
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
             pytest.raises(ValueError, match=f"`{timeout_field}` must be a whole number of seconds"),
