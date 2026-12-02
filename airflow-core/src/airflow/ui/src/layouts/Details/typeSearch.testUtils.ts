@@ -17,15 +17,18 @@
  * under the License.
  */
 import { act, fireEvent, screen } from "@testing-library/react";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 
 /**
  * Types into the "Search" input and moves a fake clock past the 300ms debounce the search panels
  * share, rather than waiting in real time, which a busy runner stretches. The clock otherwise keeps
- * running for the requests; call `vi.useRealTimers()` after each test.
+ * running for the requests, and goes back to real time when the test ends.
  */
 export const typeSearch = (value: string) => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   fireEvent.change(screen.getByLabelText("Search"), { target: { value } });
   act(() => {
     vi.advanceTimersByTime(300);

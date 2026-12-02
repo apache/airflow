@@ -18,7 +18,7 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { TaskInstanceService } from "openapi/requests/services.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
@@ -103,10 +103,6 @@ const renderSearch = (initialEntry: string, route: string) =>
 const MAPPED_ROUTE = "/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex";
 
 describe("SearchMapIndexes", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("names each instance by its rendered map index, with its state", () => {
     renderSearch("/dags/my_dag/runs/run_1/tasks/task_1/mapped/2", MAPPED_ROUTE);
 
