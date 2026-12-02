@@ -34,11 +34,11 @@ R = TypeVar("R")
 
 
 def _record_metadata(outlet_events: OutletEventAccessorsProtocol, metadata: Metadata) -> None:
-    from airflow.sdk.exceptions import UndeclaredOutletError
+    from airflow.sdk.exceptions import InvalidOutletError
 
     try:
         outlet_events[metadata.asset].extra.update(metadata.extra)
-    except UndeclaredOutletError:
+    except InvalidOutletError:
         # An alias exists to name assets only known at runtime, so its asset need not be declared.
         if not metadata.alias:
             raise
