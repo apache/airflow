@@ -21,6 +21,8 @@ import { useTranslation } from "react-i18next";
 import { FiChevronLeft, FiChevronRight } from "react-icons/fi";
 
 type Props = {
+  /** Text color, for a pager on a filled background such as a Graph node. */
+  readonly color?: string;
   readonly onPageChange: (page: number) => void;
   /** Zero-based. */
   readonly page: number;
@@ -28,7 +30,7 @@ type Props = {
 };
 
 /** Compact "‹ 2/5 ›" paging for the map indexes of an expanded mapped task; one page needs none. */
-export const MappedPager = ({ onPageChange, page, pageCount }: Props) => {
+export const MappedPager = ({ color = "fg.muted", onPageChange, page, pageCount }: Props) => {
   const { t: translate } = useTranslation("common");
 
   if (pageCount <= 1) {
@@ -39,13 +41,14 @@ export const MappedPager = ({ onPageChange, page, pageCount }: Props) => {
     // Sits in rows and nodes that navigate or drag on click.
     <HStack
       className="nodrag"
-      color="fg.muted"
+      color={color}
       gap={0}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <IconButton
         aria-label={translate("pagination.previousPage")}
+        color="inherit"
         disabled={page <= 0}
         onClick={() => onPageChange(page - 1)}
         size="2xs"
@@ -58,6 +61,7 @@ export const MappedPager = ({ onPageChange, page, pageCount }: Props) => {
       </Text>
       <IconButton
         aria-label={translate("pagination.nextPage")}
+        color="inherit"
         disabled={page >= pageCount - 1}
         onClick={() => onPageChange(page + 1)}
         size="2xs"

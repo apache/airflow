@@ -17,6 +17,7 @@
  * under the License.
  */
 import { fireEvent, render, screen } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 
 import { Wrapper } from "src/utils/Wrapper";
@@ -51,6 +52,15 @@ describe("MappedPager", () => {
     });
 
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("takes a text color for filled backgrounds, arrows included", () => {
+    render(<MappedPager color="#111111" onPageChange={vi.fn()} page={0} pageCount={3} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByText("1/3")).toHaveStyle({ color: "#111111" });
+    expect(screen.getByRole("button", { name: /nextPage/u })).toHaveStyle({ color: "#111111" });
   });
 
   it("does not pass clicks on to the row or node it sits in", () => {

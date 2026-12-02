@@ -228,6 +228,7 @@ export const TaskNode = ({
               <HStack gap={0} position="absolute" right={0} top={0} zIndex={2}>
                 {isMappedOpen ? (
                   <MappedPager
+                    color={readableFgColor}
                     onPageChange={(page) => setPage(id, page)}
                     page={getPage(id)}
                     pageCount={mappedPageCount}
@@ -235,6 +236,7 @@ export const TaskNode = ({
                 ) : undefined}
                 <Button
                   className="nodrag"
+                  color={readableFgColor}
                   height={8}
                   onClick={() => toggleMappedTask(id)}
                   px={1}

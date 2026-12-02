@@ -18,6 +18,7 @@
  */
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import "@testing-library/jest-dom/vitest";
 import { describe, expect, it } from "vitest";
 
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
