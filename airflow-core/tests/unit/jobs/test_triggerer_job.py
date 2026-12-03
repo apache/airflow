@@ -6698,6 +6698,49 @@ async def test_start_from_trigger_task_records_its_rendered_fields(session, supe
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("testing_dag_bundle")
+async def test_a_trigger_of_an_attempt_a_worker_started_records_nothing(session, supervisor_builder, mocker):
+    """A trigger a worker deferred to must not replace the fields that worker recorded.
+
+    Every trigger of a ``start_from_trigger`` task is built with the serialized Dag, so one the
+    worker defers to from ``next_method`` is rendered here as well. Its values are its own — the
+    next page's link for an operator that re-defers per page — and the row the worker wrote holds
+    the task's own fields, so this one stays out of it.
+    """
+
+    target_time = "{{ data_interval_end }}"
+    sensor = DateTimeSensorAsync(
+        task_id="test_ti",
+        target_time=target_time,
+        start_from_trigger=True,
+    )
+    _, _, trigger_orm, ti = create_trigger_in_db(
+        session,
+        DateTimeTrigger(target_time=target_time),
+        operator=sensor,
+    )
+    # What a worker writes when it starts the attempt, before deferring again.
+    ti.hostname = "worker-1"
+    session.commit()
+
+    supervisor = supervisor_builder()
+    runner = TriggerRunner()
+    runner.comms_decoder = InProcessTriggerComms(supervisor)
+    set_rtif = mocker.patch.object(
+        TaskInstanceOperations, "set_rtif", autospec=True, return_value=OKResponse(ok=True)
+    )
+
+    supervisor.load_triggers()
+    await runner.sync_state_to_supervisor(finished_ids=[])
+    await runner.create_triggers()
+    await asyncio.wait([runner.triggers[trigger_orm.id]["task"]], timeout=10)
+
+    set_rtif.assert_not_called()
+    assert not runner.failed_triggers
+    assert [entry.trigger_id for entry in runner.events] == [trigger_orm.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("testing_dag_bundle")
 async def test_a_rejected_rendered_fields_write_does_not_end_the_trigger(
     session, supervisor_builder, mocker, cap_structlog
 ):

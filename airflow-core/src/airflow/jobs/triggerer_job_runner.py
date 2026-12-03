@@ -1917,9 +1917,21 @@ class TriggerRunner:
         the ones ``BaseTrigger`` renders, so those are what this records. Rendering the rest would
         need the Dag file, which the triggerer deliberately does not load.
 
+        An attempt a worker has already started records nothing: the worker wrote the task's own
+        fields when it started, and the triggerer's subset must not replace them.
+
         Call this after ``trigger.render_template_fields()``, so the values are the rendered ones.
         """
         if not trigger.template_fields:
+            return
+
+        # A worker sets ``hostname`` when it starts the attempt, and records the task's full set of
+        # rendered fields as it does. Every trigger of a ``start_from_trigger`` task is built with
+        # the Dag, not only the first, so one the worker deferred to from ``next_method`` gets here
+        # too, carrying values of its own — the link to the next page for ``MSGraphAsyncOperator``,
+        # which re-defers per page. Writing those would swap the task's fields for the trigger's.
+        ti = trigger.task_instance
+        if ti is not None and ti.hostname:
             return
 
         try:
