@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.sqlite.dml import Insert as SQLiteInsert
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import TextClause
     from sqlalchemy.types import TypeEngine
 
     from airflow.typing_compat import Self, TypeAlias
@@ -76,6 +77,26 @@ def get_dialect_name(session: Session) -> str | None:
     return getattr(bind.dialect, "name", None)
 
 
+_REGEX_TIMEOUT_READ_STMTS = {
+    "postgresql": "SELECT current_setting('statement_timeout')",
+    "mysql": "SELECT @@SESSION.max_execution_time",
+}
+
+
+def _regex_timeout_stmts(dialect_name: str, timeout_ms: int, previous: Any) -> tuple[TextClause, TextClause]:
+    """Build the statements that set the regexp timeout and put the previous value back."""
+    if dialect_name == "postgresql":
+        stmt = text("SELECT set_config('statement_timeout', :timeout, true)")
+        return (
+            stmt.bindparams(timeout=str(timeout_ms)),
+            stmt.bindparams(timeout=str(previous) if previous is not None else "0"),
+        )
+    return (
+        text(f"SET SESSION max_execution_time = {timeout_ms}"),
+        text(f"SET SESSION max_execution_time = {int(previous or 0)}"),
+    )
+
+
 @contextlib.contextmanager
 def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     """
@@ -93,39 +114,43 @@ def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     malicious pattern is aborted instead of pinning a database backend. No-op on other backends
     (e.g. SQLite) and when the configured timeout is ``0`` (which also means regexp filtering is
     disabled).
+
+    If the block raised, that error is the one the caller sees, even when putting the previous value
+    back fails too (PostgreSQL aborts the transaction on a failed query). A restore that fails on
+    MySQL invalidates the connection: ``SET SESSION`` survives a rollback, so the pooled connection
+    would otherwise hand the leftover timeout to its next user.
     """
     timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
     if timeout_seconds <= 0:
         yield
         return
-    # ``timeout_ms`` is derived from the (operator-controlled) config, not from user input.
-    timeout_ms = int(timeout_seconds * 1000)
     dialect_name = get_dialect_name(session)
-    if dialect_name == "postgresql":
-        previous = session.execute(text("SELECT current_setting('statement_timeout')")).scalar()
-        session.execute(
-            text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=str(timeout_ms))
-        )
-        try:
-            yield
-        finally:
-            # Restore the previous value (e.g. a global statement_timeout) instead of clearing it, so
-            # the bound only applies to the regexp query and not later statements in the transaction.
-            session.execute(
-                text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(
-                    timeout=str(previous) if previous is not None else "0"
-                )
-            )
-    elif dialect_name == "mysql":
-        previous = session.execute(text("SELECT @@SESSION.max_execution_time")).scalar()
-        session.execute(text(f"SET SESSION max_execution_time = {timeout_ms}"))
-        try:
-            yield
-        finally:
-            # Restore the previous value so a global max_execution_time is preserved.
-            session.execute(text(f"SET SESSION max_execution_time = {int(previous or 0)}"))
-    else:
+    if dialect_name not in _REGEX_TIMEOUT_READ_STMTS:
         yield
+        return
+    # ``timeout_ms`` is derived from the (operator-controlled) config, not from user input. At least
+    # 1 ms, because 0 would switch the timeout off.
+    timeout_ms = max(1, int(timeout_seconds * 1000))
+    previous = session.execute(text(_REGEX_TIMEOUT_READ_STMTS[dialect_name])).scalar()
+    set_stmt, restore_stmt = _regex_timeout_stmts(dialect_name, timeout_ms, previous)
+    session.execute(set_stmt)
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _restore_regex_timeout(dialect_name, restore_stmt, session=session)
+        raise
+    _restore_regex_timeout(dialect_name, restore_stmt, session=session)
+
+
+def _restore_regex_timeout(dialect_name: str, restore_stmt: TextClause, *, session: Session) -> None:
+    try:
+        session.execute(restore_stmt)
+    except Exception:
+        if dialect_name == "mysql":
+            with contextlib.suppress(Exception):
+                session.connection().invalidate()
+        raise
 
 
 def build_upsert_stmt(

@@ -24,9 +24,10 @@ from uuid import UUID
 
 import pytest
 from kubernetes.client import Configuration, models as k8s
-from sqlalchemy import Column, MetaData, Table, select, text, update
+from sqlalchemy import Column, MetaData, Table, create_engine, event as sa_event, select, text, update
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.exc import InternalError, OperationalError, StatementError
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateTable
 
 from airflow import settings
@@ -423,6 +424,127 @@ class TestApplyRegexQueryTimeout:
                 set_stmt = session.execute.call_args_list[1].args[0]
                 # 0.5 seconds -> 500 ms.
                 assert set_stmt.compile().params == {"timeout": "500"}
+
+    def test_sub_millisecond_timeout_is_not_rounded_down_to_zero(self):
+        session = self._mock_session("postgresql")
+        session.execute.return_value.scalar.return_value = "0"
+        with conf_vars({("api", "regexp_query_timeout"): "0.0004"}):
+            with apply_regex_query_timeout(session):
+                # 0 would disable the timeout entirely, so it is clamped to 1 ms.
+                set_stmt = session.execute.call_args_list[1].args[0]
+                assert set_stmt.compile().params == {"timeout": "1"}
+
+    @pytest.mark.parametrize("dialect_name", ["postgresql", "mysql"])
+    def test_failed_restore_does_not_hide_the_query_error(self, dialect_name):
+        session = self._mock_session(dialect_name)
+        session.execute.return_value.scalar.return_value = "0"
+        query_error = OperationalError(
+            "SELECT ...", {}, Exception("canceling statement due to statement timeout")
+        )
+
+        def run_failing_query():
+            with apply_regex_query_timeout(session):
+                # The failed query aborted the transaction, so the restore fails too.
+                session.execute.side_effect = InternalError(
+                    "SELECT set_config(...)", {}, Exception("current transaction is aborted")
+                )
+                raise query_error
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                run_failing_query()
+        assert exc.value is query_error
+        assert session.execute.call_count == 3
+
+    @staticmethod
+    def _fail_restore_after_query_error(session, query_error):
+        def run_failing_query():
+            with apply_regex_query_timeout(session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+                raise query_error
+
+        run_failing_query()
+
+    @staticmethod
+    def _fail_restore_on_success(session):
+        def run_query():
+            with apply_regex_query_timeout(session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+
+        run_query()
+
+    def test_mysql_connection_is_invalidated_when_the_restore_fails(self):
+        session = self._mock_session("mysql")
+        session.execute.return_value.scalar.return_value = 0
+        query_error = OperationalError("SELECT ...", {}, Exception("max_execution_time exceeded"))
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                self._fail_restore_after_query_error(session, query_error)
+        # SET SESSION survives a rollback, so the pooled connection must not be reused.
+        assert exc.value is query_error
+        session.connection.return_value.invalidate.assert_called_once_with()
+
+    def test_mysql_connection_is_invalidated_when_the_restore_fails_after_success(self):
+        session = self._mock_session("mysql")
+        session.execute.return_value.scalar.return_value = 0
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(InternalError, match="connection lost"):
+                self._fail_restore_on_success(session)
+        session.connection.return_value.invalidate.assert_called_once_with()
+
+    def test_postgresql_connection_is_not_invalidated_when_the_restore_fails(self):
+        # The setting is transaction-local there, so the rollback already undid it.
+        session = self._mock_session("postgresql")
+        session.execute.return_value.scalar.return_value = "0"
+        query_error = OperationalError("SELECT ...", {}, Exception("statement timeout"))
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError):
+                self._fail_restore_after_query_error(session, query_error)
+        session.connection.assert_not_called()
+
+    def test_failed_invalidation_does_not_hide_the_query_error(self):
+        session = self._mock_session("mysql")
+        session.execute.return_value.scalar.return_value = 0
+        session.connection.side_effect = RuntimeError("no connection")
+        query_error = OperationalError("SELECT ...", {}, Exception("max_execution_time exceeded"))
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                self._fail_restore_after_query_error(session, query_error)
+        assert exc.value is query_error
+
+    @staticmethod
+    def _run_query_with_failing_restore(session):
+        with apply_regex_query_timeout(session):
+            pass
+
+    @pytest.mark.db_test
+    @pytest.mark.backend("mysql")
+    def test_mysql_next_checkout_does_not_inherit_the_timeout_after_a_failed_restore(self):
+        # One pooled connection, so the next checkout would get the same one back if it were kept.
+        engine = create_engine(settings.engine.url, pool_size=1, max_overflow=0)
+
+        def fail_restore(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("SET SESSION max_execution_time") and not statement.endswith("30000"):
+                raise OperationalError(statement, {}, Exception("injected restore failure"))
+
+        sa_event.listen(engine, "before_cursor_execute", fail_restore)
+        try:
+            with conf_vars({("api", "regexp_query_timeout"): "30"}):
+                with sessionmaker(bind=engine)() as session:
+                    with pytest.raises(OperationalError, match="injected restore failure"):
+                        self._run_query_with_failing_restore(session)
+        finally:
+            sa_event.remove(engine, "before_cursor_execute", fail_restore)
+
+        try:
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT @@SESSION.max_execution_time")).scalar() == 0
+        finally:
+            engine.dispose()
 
     def test_noop_on_sqlite(self):
         session = self._mock_session("sqlite")
