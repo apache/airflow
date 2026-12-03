@@ -757,26 +757,15 @@ class TestSchedulerJob:
     @pytest.mark.parametrize(
         ("multi_team", "expected_team_tags"),
         [
-            pytest.param("true", {"team_name": "failure_team"}, id="with_team"),
+            pytest.param("true", {"team_name": "testing"}, id="with_team"),
             pytest.param("false", {}, id="without_team"),
         ],
     )
     @mock.patch("airflow._shared.observability.metrics.stats.incr")
     def test_process_executor_events_failure_metrics_team_name(
-        self, mock_incr, multi_team, expected_team_tags, dag_maker, session
+        self, mock_incr, multi_team, expected_team_tags, dag_maker, session, team_bundle
     ):
-        clear_db_teams()
-        team = Team(name="failure_team")
-        session.add(team)
-        session.flush()
-
-        clear_db_dag_bundles()
-        bundle = DagBundleModel(name="failure_bundle")
-        bundle.teams.append(team)
-        session.add(bundle)
-        session.flush()
-
-        with dag_maker("failure_dag", bundle_name="failure_bundle", session=session):
+        with dag_maker("failure_dag", bundle_name="testing", session=session):
             EmptyOperator(task_id="task")
         ti = dag_maker.create_dagrun(run_id="test_run").get_task_instance("task", session=session)
         ti.state = State.QUEUED
