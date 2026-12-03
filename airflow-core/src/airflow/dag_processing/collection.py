@@ -1484,6 +1484,10 @@ class AssetModelOperation(NamedTuple):
             for watcher in asset_model.watchers:
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
                 trigger_hash_from_asset_model.add(trigger_hash)
+                # Finished when nothing used it, then this watcher attached to it again: a finishing UPDATE
+                # that raced the new reference may have left it finished, so the next parse revives it.
+                if watcher.trigger.finished_at is not None:
+                    watcher.trigger.finished_at = None
                 # Record what a watcher's trigger is used by while the watcher still exists; the trigger
                 # outlives it when it failed, and the API needs the asset to keep showing it.
                 if watcher.trigger.used_by_ref is None:
