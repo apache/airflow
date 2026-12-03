@@ -2031,20 +2031,11 @@ class TestDagRunOperations:
         assert result == ErrorResponse(error=ErrorType.DAGRUN_ALREADY_EXISTS)
 
     def test_trigger_conflict_reset_dag_run(self):
-        """Test that if Dag run already exists and reset_dag_run=True, the client clears the Dag run"""
+        """The server handles an existing Dag run when reset is requested."""
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id":
-                return httpx2.Response(
-                    status_code=409,
-                    json={
-                        "detail": {
-                            "reason": "already_exists",
-                            "message": "A Dag Run already exists for Dag test_trigger_conflict with run id test_run_id",
-                        }
-                    },
-                )
-            if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id/clear":
+                assert json.loads(request.read())["reset_dag_run"] is True
                 return httpx2.Response(status_code=204)
             return httpx2.Response(status_code=422)
 
@@ -2063,21 +2054,14 @@ class TestDagRunOperations:
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id":
                 return httpx2.Response(
-                    status_code=409,
-                    json={
-                        "detail": {
-                            "reason": "already_exists",
-                            "message": "A Dag Run already exists for Dag test_trigger_conflict",
-                        }
-                    },
-                )
-            if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id/clear":
-                return httpx2.Response(
                     status_code=404,
                     json={
                         "detail": {
-                            "reason": "not_found",
-                            "message": "Dag run with run_id: 'test_run_id' not found",
+                            "reason": "dag_run_clear_failed",
+                            "server_detail": {
+                                "reason": "not_found",
+                                "message": "Dag run with run_id: 'test_run_id' not found",
+                            },
                         }
                     },
                 )
@@ -2102,6 +2086,33 @@ class TestDagRunOperations:
                 },
             },
         )
+
+    def test_trigger_retry_reuses_operation_id(self):
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(json.loads(request.read())["operation_id"])
+            if len(requests) == 1:
+                raise httpx2.ReadError("response lost", request=request)
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        assert client.dag_runs.trigger(dag_id="test_dag", run_id="test_run") == OKResponse(ok=True)
+        assert len(requests) == 2
+        assert requests[0] == requests[1]
+
+    def test_separate_trigger_calls_use_different_operation_ids(self):
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(json.loads(request.read())["operation_id"])
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        client.dag_runs.trigger(dag_id="test_dag", run_id="test_run")
+        client.dag_runs.trigger(dag_id="test_dag", run_id="test_run")
+        assert len(requests) == 2
+        assert requests[0] != requests[1]
 
     def test_clear(self):
         """Test that the client can clear a Dag run"""

@@ -1089,6 +1089,7 @@ class DagRunOperations:
             reset_dag_run=reset_dag_run,
             note=note,
             run_after=run_after,
+            operation_id=uuid7(),
         )
 
         try:
@@ -1097,11 +1098,21 @@ class DagRunOperations:
                 content=body.model_dump_json(exclude_defaults=True),
             )
         except ServerResponseError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT:
-                if reset_dag_run:
-                    log.info("Dag Run already exists; Resetting Dag Run.", dag_id=dag_id, run_id=run_id)
-                    return self.clear(run_id=run_id, dag_id=dag_id)
-
+            if isinstance(e.detail, dict) and e.detail.get("reason") == "dag_run_clear_failed":
+                return ErrorResponse(
+                    error=ErrorType.DAGRUN_CLEAR_FAILED,
+                    detail={
+                        "dag_id": dag_id,
+                        "run_id": run_id,
+                        "status_code": e.response.status_code,
+                        "server_detail": e.detail.get("server_detail"),
+                    },
+                )
+            if (
+                e.response.status_code == HTTPStatus.CONFLICT
+                and isinstance(e.detail, dict)
+                and e.detail.get("reason") == "already_exists"
+            ):
                 log.info("Dag Run already exists!", detail=e.detail, dag_id=dag_id, run_id=run_id)
                 return ErrorResponse(error=ErrorType.DAGRUN_ALREADY_EXISTS)
             raise
