@@ -35,7 +35,10 @@ or
 
 The options of the auth manager are set in the ``[adfs_auth_manager]`` section, or with environment
 variables named ``AIRFLOW__ADFS_AUTH_MANAGER__<OPTION_NAME>``. All options are described in the
-:doc:`configuration reference <../configurations-ref>`.
+:doc:`configuration reference <../configurations-ref>`. The AD FS auth manager is the
+:doc:`OpenID Connect auth manager <oidc>` with AD FS defaults: it has the same options, read from
+``[adfs_auth_manager]`` instead of ``[oidc_auth_manager]``, plus ``resource``,
+``access_token_issuers`` and ``strip_domain_prefix``.
 
 Required options
 ----------------
@@ -83,9 +86,9 @@ Other options
 * ``roles_claims``: claims holding the values matched against ``role_mapping``, ``team_role_mapping``
   and ``resource_role_mapping``.
 * ``resource_role_mapping``: a JSON object mapping group or role claim values to roles on some Dags,
-  connections, variables or pools, see :ref:`resource grants <adfs-resource-grants>`.
+  connections, variables or pools, see :ref:`resource grants <auth-manager-resource-grants>`.
 * ``team_role_mapping``: in multi-team mode, a JSON object mapping group or role claim values to a
-  role in a team, see :ref:`multi-team <adfs-multi-team>`.
+  role in a team, see :ref:`multi-team <auth-manager-multi-team>`.
 * ``default_role``: role given to users matching no entry of ``role_mapping``. When empty, they are
   denied access.
 * ``leeway_seconds``: clock skew tolerated when validating token timestamps. Defaults to 30 seconds.
@@ -94,4 +97,4 @@ Other options
 * ``request_timeout_seconds`` and ``jwks_cache_ttl_seconds``: timeout of the requests to AD FS and
   cache duration of the AD FS signing keys. Keys are fetched again as soon as a token is signed with an
   unknown key, so automatic certificate rollover in AD FS needs no action.
-* ``logout_from_adfs``: whether logging out of Airflow also logs the user out of AD FS.
+* ``logout_from_idp``: whether logging out of Airflow also logs the user out of AD FS.
