@@ -35,7 +35,7 @@ import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { useConfig } from "src/queries/useConfig";
 import { useDocumentTitle } from "src/utils";
@@ -293,6 +293,7 @@ export const Events = () => {
         modelName="common:event"
         nextCursor={data?.next_cursor}
         onStateChange={setTableURLState}
+        prefixSearch={[dagIdArg, eventArg, ownerArg, runIdArg, taskIdArg].some(isPrefixSearch)}
         presentationActions={
           eventLogs.length > 0 ? (
             <ExpandCollapseButtons
