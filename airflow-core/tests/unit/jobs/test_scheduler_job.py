@@ -5739,6 +5739,20 @@ class TestSchedulerJob:
             mock.ANY, 60.0, self.job_runner._report_partition_cap_backlog, non_fatal=True
         )
 
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_paused_dag_sweep_registered_non_fatal(self, call_regular_interval):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(
+            mock.ANY, 60.0, self.job_runner._update_dag_run_state_for_paused_dags, non_fatal=True
+        )
+
     def test_adopt_or_reset_orphaned_tasks(self, dag_maker, session):
         with dag_maker("test_execute_helper_reset_orphaned_tasks", session=session):
             op1 = EmptyOperator(task_id="op1")

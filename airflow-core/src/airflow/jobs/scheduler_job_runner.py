@@ -2588,7 +2588,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         self._send_dag_callbacks_to_processor(dag, callback_to_run)
         except Exception as e:  # should not fail the scheduler
             # A failed flush leaves the session unusable, and the commit @provide_session runs on return
-            # would raise PendingRollbackError past this handler and end the scheduler loop.
+            # would raise PendingRollbackError.
             session.rollback()
             self.log.exception("Failed to update dag run state for paused dags due to %s", e)
 
@@ -2694,7 +2694,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._find_and_purge_task_instances_without_heartbeats,
         )
 
-        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags)
+        # DagRun.update_state does not flush the run itself, so a run deleted mid-sweep fails the
+        # commit that @provide_session runs after the sweep's own exception handler.
+        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags, non_fatal=True)
         timers.call_regular_interval(5.0, self._finalize_draining_dags)
         timers.call_regular_interval(60.0, self._asset_partition_wait_monitor.check, non_fatal=True)
         timers.call_regular_interval(60.0, self._report_partition_cap_backlog, non_fatal=True)
