@@ -20,6 +20,8 @@ import json
 
 import pytest
 
+from airflow._shared.secrets_masker import DEFAULT_SENSITIVE_FIELD_NAMES, DEFAULT_SENSITIVE_FIELDS
+
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 
@@ -69,6 +71,9 @@ expected_config_response = {
     "external_log_name": None,
     "theme": THEME,
     "multi_team": False,
+    # ``[core] hide_sensitive_var_conn_fields`` defaults to True, so the UI receives the names.
+    "sensitive_field_names": sorted(DEFAULT_SENSITIVE_FIELDS),
+    "sensitive_whole_field_names": sorted(DEFAULT_SENSITIVE_FIELD_NAMES),
     "rerun_with_latest_version": None,
 }
 
@@ -195,3 +200,37 @@ class TestGetConfig:
         assert theme["globalCss"] == {"button": {"text-transform": "uppercase"}}
         assert "icon" not in theme
         assert "icon_dark_mode" not in theme
+
+
+class TestSensitiveFieldNames:
+    """The UI needs the sensitive *names* so it can mask fields while the value is being typed."""
+
+    def test_names_are_published_by_default(self, mock_config_data, test_client):
+        response = test_client.get("/config")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert "private_key" in body["sensitive_field_names"]
+        assert "certificate" in body["sensitive_whole_field_names"]
+        # Names only — the payload must never carry a value.
+        assert all(isinstance(name, str) for name in body["sensitive_field_names"])
+
+    @conf_vars({("core", "hide_sensitive_var_conn_fields"): "False"})
+    def test_names_are_empty_when_masking_is_disabled(self, mock_config_data, test_client):
+        response = test_client.get("/config")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["sensitive_field_names"] == []
+        assert body["sensitive_whole_field_names"] == []
+
+    @conf_vars({("core", "sensitive_var_conn_names"): "private_key_passphrase,custom_secret"})
+    def test_configured_names_are_added(self, mock_config_data, test_client):
+        response = test_client.get("/config")
+
+        assert response.status_code == 200
+        names = response.json()["sensitive_field_names"]
+        assert "private_key_passphrase" in names
+        assert "custom_secret" in names
+        # The defaults stay, so custom names extend rather than replace them.
+        assert "private_key" in names

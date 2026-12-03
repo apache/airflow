@@ -12489,6 +12489,22 @@ export const $ConfigResponse = {
             type: 'boolean',
             title: 'Multi Team'
         },
+        sensitive_field_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sensitive Field Names',
+            description: 'Field names whose value is a secret, substring-matched against the normalized name. Covers Connection extra keys, Variable keys and Dag params, mirroring the server-side secrets masker. Empty unless `[core] hide_sensitive_var_conn_fields` is enabled.'
+        },
+        sensitive_whole_field_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sensitive Whole Field Names',
+            description: 'Field names that are secret only as a whole name (`certificate`, `oauth`...). Matched against the last `__`-separated segment or either camelCase-split form.'
+        },
         rerun_with_latest_version: {
             anyOf: [
                 {
@@ -12502,7 +12518,7 @@ export const $ConfigResponse = {
         }
     },
     type: 'object',
-    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
+    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team', 'sensitive_field_names', 'sensitive_whole_field_names'],
     title: 'ConfigResponse',
     description: 'configuration serializer.'
 } as const;
