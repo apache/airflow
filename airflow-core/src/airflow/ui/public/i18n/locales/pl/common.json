@@ -212,6 +212,7 @@
     },
     "save": "Zapisz"
   },
+  "moreTabs": "Więcej",
   "nav": {
     "admin": "Admin",
     "assets": "Zasoby",
@@ -277,6 +278,7 @@
     "asset_triggered": "Uruchomiony przez zasób",
     "backfill": "Wypełnienie wsteczne",
     "manual": "Ręcznie",
+    "operator_triggered": "Uruchomiony przez operator",
     "scheduled": "Według harmonogramu"
   },
   "scroll": {
@@ -526,12 +528,12 @@
       "failed": "Zatrzymano przy próbie {{tryNumber}} z {{totalTries}}",
       "upForRetry": "Ponawianie po próbie {{tryNumber}} z {{totalTries}}"
     },
-    "trigger": "Wyzwalacz",
+    "trigger": "Powód uruchomienia",
     "triggerer": {
       "assigned": "Przypisany wyzwalacz",
-      "class": "Klasa wyzwalacza",
-      "createdAt": "Czas utworzenia wyzwalacza",
-      "id": "Identyfikator wyzwalacza",
+      "class": "Klasa powodu uruchomienia",
+      "createdAt": "Czas utworzenia powodu uruchomienia",
+      "id": "Identyfikator powodu uruchomienia",
       "job": "Zadanie wyzwalacza",
       "latestHeartbeat": "Ostatni heartbeat wyzwalacza",
       "title": "Informacje o wyzwalaczu"

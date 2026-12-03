@@ -28,6 +28,10 @@
         "lastParsed": "Ostatnia analiza",
         "parseDuration": "Czas parsowania"
       },
+      "file_few": "Pliki",
+      "file_many": "Plików",
+      "file_one": "Plik",
+      "file_other": "Pliki",
       "importErrorForbidden": "Nie masz uprawnień do odczytu tego błędu importu.",
       "importErrorGone": "Ten błąd importu nie jest już rejestrowany. Prawdopodobnie został naprawiony przez ponowne przetworzenie.",
       "neverParsed": "Nigdy",
