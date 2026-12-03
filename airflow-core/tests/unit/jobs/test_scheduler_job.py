@@ -4967,6 +4967,46 @@ class TestSchedulerJob:
         assert self.job_runner._do_scheduling(session) == 1
         assert committed_states == [TaskInstanceState.QUEUED]
 
+    @pytest.mark.parametrize("fails", [False, True], ids=["sent", "sending-fails"])
+    @mock.patch.object(TaskInstance, "emit_state_change_metric", autospec=True)
+    def test_queued_metrics_are_emitted_after_the_queued_state_is_committed(
+        self, mock_emit, fails, dag_maker, session
+    ):
+        with dag_maker(dag_id="metrics_after_commit", session=session):
+            EmptyOperator(task_id="t1")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        (ti,) = dr.get_task_instances(session=session)
+        ti.state = TaskInstanceState.SCHEDULED
+        job = Job()
+        session.add(job)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=job, executors=[self.null_exec])
+        committed_states = []
+
+        def read_committed_state(ti, new_state):
+            # A separate connection only sees committed rows, and the same commit releases the lock.
+            with create_session(scoped=False) as other_session:
+                committed_states.append(
+                    other_session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti.id))
+                )
+            if fails:
+                raise RuntimeError("metrics backend down")
+
+        mock_emit.side_effect = read_committed_state
+
+        if fails:
+            with pytest.raises(RuntimeError, match="metrics backend down"):
+                self.job_runner._do_scheduling(session)
+            session.rollback()
+        else:
+            assert self.job_runner._do_scheduling(session) == 1
+
+        mock_emit.assert_called_once_with(mock.ANY, TaskInstanceState.QUEUED)
+        assert committed_states == [TaskInstanceState.QUEUED]
+        expected_state = TaskInstanceState.SCHEDULED if fails else TaskInstanceState.QUEUED
+        assert dr.get_task_instance("t1", session=session).state == expected_state
+        assert len(self.null_exec.executor_queues[WorkloadType.EXECUTE_TASK]) == (0 if fails else 1)
+
     @pytest.mark.parametrize(
         ("error", "raised"),
         [
@@ -14288,7 +14328,8 @@ class TestSchedulerJob:
     @mock.patch("airflow._shared.observability.metrics.stats.timing")
     def test_multi_team_sets_team_name_on_task_instances(self, mock_timing, dag_maker, session):
         """The scheduling loop resolves the bundle's team onto the dag run, so the QUEUED
-        state-change metric (emitted via TaskInstance.stats_tags) carries team_name."""
+        state-change metric (emitted via TaskInstance.stats_tags when the workloads are enqueued)
+        carries team_name."""
         clear_db_teams()
         clear_db_dag_bundles()
 
@@ -14317,6 +14358,7 @@ class TestSchedulerJob:
         queued_tis = self.job_runner._select_task_instances_to_queue(
             32, make_pool_stats(), set(), session=session
         )
+        self.job_runner._enqueue_workloads(queued_tis, session=session)
 
         assert {t.key for t in queued_tis} == {ti.key}
         scheduled_calls = [
