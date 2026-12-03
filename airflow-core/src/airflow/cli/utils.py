@@ -75,9 +75,9 @@ def is_stdout(fileio: IOBase) -> bool:
     """
     Check whether a file IO is stdout.
 
-    The intended use case for this helper is to check whether an argument parsed
-    with argparse.FileType points to stdout (by setting the path to ``-``). This
-    is why there is no equivalent for stderr; argparse does not allow using it.
+    The intended use case for this helper is to check whether a file argument
+    (such as one parsed with ``cli_config.writable_text_file``) points to stdout
+    (by setting the path to ``-``). This is why there is no equivalent for stderr.
 
     """
     return fileio is sys.stdout

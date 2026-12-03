@@ -3240,6 +3240,27 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         for factory in factories.values():
             factory.close.assert_called_once()
 
+    def test_recovery_is_written_to_the_watchers_file(self, jobless_supervisor, tmp_path, cap_structlog):
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            jobless_supervisor.logger_cache[5] = WatcherLoggingFactory(
+                log_path=get_trigger_log_relative_path(5, 1), trigger_id=5, to_stdout=True
+            )
+            jobless_supervisor.trigger_kinds[5] = "asset_watcher"
+
+            jobless_supervisor.failure_tracker.record_failure(5, now=0)
+            jobless_supervisor.record_trigger_success(5)
+            jobless_supervisor.close_trigger_log_files()
+
+        line = json.loads((tmp_path / get_trigger_log_relative_path(5, 1)).read_text())
+        assert {k: line[k] for k in ("event", "trigger_id", "trigger_kind", "after_failures")} == {
+            "event": "Trigger recovered",
+            "trigger_id": 5,
+            "trigger_kind": "asset_watcher",
+            "after_failures": 1,
+        }
+        # Once on stdout, from the triggerer's own logger.
+        assert [e["event"] for e in cap_structlog].count("Trigger recovered") == 1
+
 
 class TestTriggerRunner:
     @pytest.mark.asyncio
@@ -3580,7 +3601,9 @@ class TestTriggerRunner:
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
 
-    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(self, session) -> None:
+    def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
+        self, session, cap_structlog, mocker
+    ) -> None:
         """CancelledError propagates even if on_kill() raises."""
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
@@ -3593,11 +3616,52 @@ class TestTriggerRunner:
         mock_trigger.on_kill = AsyncMock(side_effect=RuntimeError("external API down"))
         mock_trigger.cleanup = AsyncMock()
 
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
         mock_trigger.on_kill.assert_awaited_once()
         mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "on_kill() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("on_kill() raised an exception",)
+        assert spy_awarning.call_args.kwargs["name"] == "mock_name"
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
+        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "external API down"
+
+    def test_run_trigger_cleanup_exception_logged_and_not_reraised(
+        self, session, cap_structlog, mocker
+    ) -> None:
+        """cleanup() exceptions are logged as a warning with traceback and not re-raised."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.cleanup = AsyncMock(side_effect=RuntimeError("cleanup boom"))
+
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "cleanup() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("cleanup() raised an exception",)
+        assert spy_awarning.call_args.kwargs["name"] == "mock_name"
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
+        assert str(spy_awarning.call_args.kwargs["exc_info"]) == "cleanup boom"
 
     def test_run_trigger_routes_shared_stream_trigger_through_manager(self, session) -> None:
         """A BaseEventTrigger that opts into a shared stream consumes filter_shared_stream()."""
