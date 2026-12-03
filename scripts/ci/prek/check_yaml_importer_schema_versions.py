@@ -37,10 +37,11 @@ of these holds, checked in order:
    ``--from-ref`` when one is given, else ``HEAD`` while a commit is being made.
 3. The snapshot matches the one on the target branch.
 4. The head (newest) version is unreleased: it is dated after the newest final
-   release in ``RELEASE_NOTES.rst``. A version in progress has an
-   ``(unreleased)`` header there until its final release, so alphas, betas and
-   release candidates do not count. If no dated header is found, the check
-   fails.
+   release in ``RELEASE_NOTES.rst`` on the target branch, which is read there so
+   a branch that is not rebased still sees newer releases. A version in progress
+   has an ``(unreleased)`` header there until its final release, so alphas,
+   betas and release candidates do not count. If no dated header is found, the
+   check fails.
 
 The paired ``generate-yaml-importer-schema-snapshot`` hook guarantees the
 snapshot tracks the models, so the committed file is the source of truth here.
@@ -119,10 +120,10 @@ def _base_ref() -> str | None:
     return "HEAD" if staged.returncode == 1 else None
 
 
-def _snapshot_at(ref: str) -> str | None:
-    """Return the committed ``schema.json`` at *ref*, or ``None`` if it does not exist there."""
+def _file_at(ref: str, path: Path) -> str | None:
+    """Return the content of *path* at *ref*, or ``None`` if it does not exist there."""
     result = subprocess.run(
-        ["git", "show", f"{ref}:{SNAPSHOT_PATH.as_posix()}"],
+        ["git", "show", f"{ref}:{path.as_posix()}"],
         capture_output=True,
         text=True,
         check=False,
@@ -161,12 +162,12 @@ def main() -> int:
         return 0
 
     snapshot = SNAPSHOT_PATH.read_text()
-    if (base := _base_ref()) is not None and snapshot == _snapshot_at(base):
+    if (base := _base_ref()) is not None and snapshot == _file_at(base, SNAPSHOT_PATH):
         console.print(f"[green]Snapshot unchanged since {base}:[/] this commit does not change the schema.")
         return 0
 
     ref = _target_ref()
-    target_snapshot = _snapshot_at(ref)
+    target_snapshot = _file_at(ref, SNAPSHOT_PATH)
     if target_snapshot is None:
         # The snapshot is being introduced in this PR -- nothing on the target
         # branch to compare against. The check activates once it merges.
@@ -180,7 +181,7 @@ def main() -> int:
         return 0
 
     head = head_version(VERSIONS_INIT_PATH.read_text())
-    release = latest_release(RELEASE_NOTES_PATH.read_text())
+    release = latest_release(_file_at(ref, RELEASE_NOTES_PATH) or "")
     if head is not None and release is not None and head > release.date:
         console.print(
             f"[green]Head version {head} is unreleased[/] (newest release is {release.version} "
@@ -198,7 +199,7 @@ def main() -> int:
         reason = f"No ``Version(...)`` entry was found in [cyan]{VERSIONS_INIT_PATH}[/]."
     elif release is None:
         reason = (
-            f"No dated ``Airflow X.Y.Z (YYYY-MM-DD)`` header was found in [cyan]{RELEASE_NOTES_PATH}[/],\n"
+            f"No dated ``Airflow X.Y.Z (YYYY-MM-DD)`` header was found in [cyan]{RELEASE_NOTES_PATH}[/] on [cyan]{ref}[/],\n"
             f"so whether head version {head} is released cannot be told."
         )
     else:

@@ -155,6 +155,11 @@ class TestReleasedHeadVersion:
         _change_schema(repo)
         assert _run(monkeypatch, *SCHEMA_FILES) == 1
 
+    def test_release_notes_are_read_from_target(self, repo, monkeypatch):
+        repo.write(hook.RELEASE_NOTES_PATH, "Airflow 3.3.2 (2026-09-17)\n")
+        _change_schema(repo)
+        assert _run(monkeypatch, *SCHEMA_FILES) == 1
+
 
 class TestUnreleasedHeadVersion:
     @pytest.fixture(autouse=True)
@@ -169,6 +174,8 @@ class TestUnreleasedHeadVersion:
 
     def test_without_dated_release_header_fails_closed(self, repo, monkeypatch, capsys):
         repo.write(hook.RELEASE_NOTES_PATH, "Airflow 3.5.0 (unreleased)\n")
+        repo.commit("Drop release headers")
+        repo.push_main()
         _change_schema(repo)
         assert _run(monkeypatch, *SCHEMA_FILES) == 1
         assert "No dated" in _output(capsys)
