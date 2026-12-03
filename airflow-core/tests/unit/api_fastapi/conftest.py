@@ -211,14 +211,17 @@ def deny_dag_edit_access():
 @pytest.fixture
 def event_loop_queries():
     """
-    Collect the SQL statements executed on the event loop thread.
+    Collect the sync SQL statements executed on the event loop thread.
 
     FastAPI serializes responses on the event loop, so a statement collected here blocks the whole
-    API server while it waits for a database connection.
+    API server while it waits for a database connection. ``AsyncSession`` statements are skipped:
+    they run on the loop thread too, but through the async driver, which yields instead of blocking.
     """
     statements: list[str] = []
 
     def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        if conn.dialect.is_async:
+            return
         # Only the event loop thread has a running loop; threadpool workers raise here.
         try:
             asyncio.get_running_loop()
