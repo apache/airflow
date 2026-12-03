@@ -3379,6 +3379,46 @@ dag_processor:
          - how often to refresh DAGs from those sources
          - how many files to parse concurrently
   options:
+    use_execution_api:
+      description: |
+        When enabled,
+        ``airflow dag-processor`` uses the authenticated Execution API for its Job lifecycle,
+        bundle metadata and secrets, parse-time requests, result publication, and callback
+        and priority-request delivery. The API URL comes from
+        ``[core] execution_api_server_url``. Configure credentials separately using
+        ``[dag_processor] execution_api_token_file``.
+
+        Provision the bundle catalog on a trusted host before starting the processor.
+        The processor does not need metadata database credentials, the Fernet key, or
+        API signing keys. Remove those credentials from its deployment and block database
+        network access to enforce isolation; enabling this option does not remove them.
+        When disabled, use the in-process API and database-backed Job lifecycle.
+      version_added: 3.5.0
+      type: boolean
+      default: "False"
+      example: ~
+    execution_api_token_file:
+      description: |
+        Path to a session token written by ``airflow dag-processor-token``. Each processor
+        needs its own session token. This is the credential source for processors with
+        ``[dag_processor] use_execution_api`` enabled; setting a token file does not enable
+        API mode. The file is reread periodically to detect externally rotated session tokens
+        and when renewing the separate Job credential.
+      version_added: 3.5.0
+      type: string
+      default: ~
+      example: "/run/airflow/dag-processor.jwt"
+    health_check_file:
+      description: |
+        Local heartbeat file written by a Dag processor using the Execution API.
+        Processors that share an ``AIRFLOW_HOME`` must each use a distinct writable path, and each
+        probe must use the same path as its processor. With the shared default, a healthy processor
+        can mask another processor's failure. ``airflow dag-processor --check-health``
+        checks its loop heartbeat; ``--check-ready`` also checks the last successful API heartbeat.
+      version_added: 3.5.0
+      type: string
+      default: "{AIRFLOW_HOME}/dag_processor_health.json"
+      example: ~
     dag_bundle_storage_path:
       description: |
         String path to folder where Airflow bundles can store files locally. Not templated.
@@ -3496,6 +3536,11 @@ dag_processor:
     max_callbacks_per_loop:
       description: |
         The maximum number of callbacks that are fetched during a single loop.
+        With ``[dag_processor] use_execution_api`` enabled, this instead caps how many new callbacks a
+        processor claims while it holds others: claimed callbacks that are queued, running, or awaiting
+        acknowledgment count toward it. Callbacks waiting to retry do not count, so a callback that
+        resumes after its retry wait can run alongside a full batch. A bundle stops claiming new
+        callbacks while this many of its callbacks wait to retry.
       version_added: ~
       type: integer
       example: ~
@@ -3517,6 +3562,10 @@ dag_processor:
         DAG is loaded. The absolute maximum that this could take is
         ``[dag_processor] dag_file_processor_timeout``, but when you have a long timeout configured,
         it results in a significant delay in the deactivation of stale dags.
+        When ``[dag_processor] use_execution_api`` is enabled, the API server reads this value when it
+        accepts a parse result, so set it for the API server; the processor does not read it. Dags missing
+        from an accepted parse are marked stale at once; the threshold applies only to the Dags of a file
+        whose container import failed or whose parse left no result the processor could publish.
       version_added: ~
       type: integer
       example: ~
@@ -3545,6 +3594,10 @@ dag_processor:
         For processors using the Execution API, a new registration with the same session
         credential can replace an unhealthy Job after this threshold, releasing its claimed
         work. This can happen before ``[dag_processor] job_heartbeat_timeout`` expires.
+        The API server reads this value to decide whether a session's previous Job is still
+        alive, and the processor reads it for its local
+        ``--check-health`` and ``--check-ready`` probes and to bound how long registration waits for
+        a previous Job to expire. Set the same value for the API server and the processor.
       version_added: 3.2.0
       type: integer
       example: ~
@@ -3553,12 +3606,26 @@ dag_processor:
       description: |
         Seconds a Dag processor using the Execution API may go without a recorded Job heartbeat.
         After this, the scheduler's next cleanup (every ``[scheduler] parsing_cleanup_interval``)
-        ends the Job and releases the callbacks and parse requests it claimed.
+        ends the Job and releases the callbacks and parse requests it claimed, and a processor that
+        could not reach the API stops.
         This must be at least ``[dag_processor] health_check_threshold``. That shorter health
         threshold also allows a new registration with the same session credential to replace
         an unhealthy Job, without waiting for this timeout or scheduler cleanup.
+        Processors heartbeat at most once every ``[scheduler] job_heartbeat_sec``, checking whether one
+        is due before constructing all configured bundles at startup, before warming each bundle's
+        importers, before initializing, refreshing and listing each bundle, and before preparing each
+        callback's bundle version. Set this above ``job_heartbeat_sec`` plus the longest of those
+        stretches; the local health check must also tolerate that time, through
+        ``health_check_threshold`` and the probe's failure budget.
+        A processor retries a callback that could not start for up to this interval. If retries
+        expire, the claim stays with the Job. Another processor can reclaim it once the Job ends.
+        Once the child receives permission to start the callback, the manager acknowledges the
+        claim even if the child is interrupted, since the callback may have produced side effects.
         A callback that ran before its acknowledgment was recorded can run again after the Job
         times out or is replaced, repeating its side effects. Callbacks should tolerate repeated execution.
+        The API server validates this value against ``health_check_threshold``, the scheduler reads
+        it to end Jobs, and the processor reads it to stop. Set the same value for all three;
+        changing it only in the processor's configuration has no effect on when the scheduler ends the Job.
       version_added: 3.5.0
       type: integer
       example: ~

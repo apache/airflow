@@ -771,6 +771,9 @@ export const useConfigServiceGetConfigsSuspense = <TData = Common.ConfigServiceG
 /**
 * List Dag Warnings
 * Get a list of Dag warnings.
+*
+* Some warnings are computed for a whole Dag file rather than for a single Dag.
+* Their message is replaced with a placeholder when the file also defines Dags the user cannot read.
 * @param data The data for the request.
 * @param data.dagId
 * @param data.warningType

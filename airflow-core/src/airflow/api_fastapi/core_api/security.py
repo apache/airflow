@@ -29,6 +29,7 @@ from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 from sqlalchemy import and_, exists, false, or_, select
 from sqlalchemy.orm import Session
+from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import (
@@ -122,6 +123,10 @@ MAP_BULK_ACTION_TO_AUTH_METHOD: dict[BulkAction, ResourceMethod] = {
     BulkAction.UPDATE: "PUT",
 }
 
+# Returned in place of content produced for a whole source file when the caller cannot read every
+# Dag the file defines.
+REDACTED_FILE_CONTENT = "REDACTED - you do not have read permission on all Dags in the file"
+
 
 async def resolve_user_from_token(token_str: str | None) -> BaseUser:
     if not token_str:
@@ -145,6 +150,8 @@ async def resolve_user_from_token(token_str: str | None) -> BaseUser:
 # plugins are trusted code in Airflow's security model — the goal is to keep an
 # accidental write from silently bypassing JWT validation.
 USER_INJECTED_BY_TRUSTED_MIDDLEWARE = object()
+
+MAX_TOKENS_REVOKED_PER_LOGOUT = 5
 
 
 async def get_user(
@@ -188,13 +195,21 @@ def collect_request_tokens(
     candidates: list[str | None] = []
     if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
         candidates.append(bearer_credentials.credentials)
-    candidates.append(request.cookies.get(COOKIE_NAME_JWT_TOKEN))
+    # A browser holding ``_token`` cookies for several paths sends them all. We can't use
+    # ``request.cookies`` because Starlette only keeps the last one.
+    for header in request.headers.getlist("cookie"):
+        for chunk in header.split(";"):
+            candidates.extend(
+                value for name, value in cookie_parser(chunk).items() if name == COOKIE_NAME_JWT_TOKEN
+            )
 
     tokens: list[str] = []
     for candidate in candidates:
         if candidate and candidate not in tokens:
             tokens.append(candidate)
-    return tokens
+    # Logout needs no authentication, so a crafted Cookie header could otherwise make it validate
+    # hundreds of tokens. A browser sends one ``_token`` per cookie path, a handful at most.
+    return tokens[:MAX_TOKENS_REVOKED_PER_LOGOUT]
 
 
 GetUserDep = Annotated[BaseUser, Depends(get_user)]
