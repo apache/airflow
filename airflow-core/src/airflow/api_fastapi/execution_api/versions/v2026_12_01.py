@@ -17,7 +17,13 @@
 
 from __future__ import annotations
 
-from cadwyn import RequestInfo, VersionChange, convert_request_to_next_version_for, schema
+from cadwyn import (
+    RequestInfo,
+    VersionChange,
+    VersionChangeWithSideEffects,
+    convert_request_to_next_version_for,
+    schema,
+)
 from fastapi import HTTPException
 from pydantic import JsonValue
 
@@ -46,3 +52,16 @@ class RemoveStringTriggerKwargs(VersionChange):
                     "message": "trigger_kwargs must be a serialized dict, not a string",
                 },
             )
+
+
+class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
+    """
+    Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
+
+    The callback was previously treated as teamless: it could not access its own team's
+    resources, and could write and delete global XComs. This is an authorization fix, so it
+    is deliberately not gated on the client's requested API version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
