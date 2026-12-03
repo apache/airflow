@@ -22,7 +22,10 @@ import time
 from typing import Any
 
 from airflow.providers.databricks.hooks.databricks import DatabricksHook, WarehouseState
-from airflow.providers.databricks.utils.databricks import extract_failed_task_errors_async
+from airflow.providers.databricks.utils.databricks import (
+    extract_failed_task_errors_async,
+    sort_tasks_by_attempt,
+)
 from airflow.providers.databricks.utils.retry import validate_deferrable_databricks_retry_args
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -106,6 +109,13 @@ class DatabricksExecutionTrigger(BaseTrigger):
             },
         )
 
+    async def _get_latest_task_attempt(self, workflow_run_id: int) -> dict[str, Any] | None:
+        """Fetch the latest attempt of ``databricks_task_key`` in the workflow run, if it is listed."""
+        from asgiref.sync import sync_to_async
+
+        tasks = await sync_to_async(self.hook.get_run_tasks)(workflow_run_id)
+        return {task["task_key"]: task for task in sort_tasks_by_attempt(tasks)}.get(self.databricks_task_key)
+
     async def on_kill(self) -> None:
         """Cancel the Databricks run when the trigger is cancelled by a user action."""
         from asgiref.sync import sync_to_async
@@ -114,10 +124,7 @@ class DatabricksExecutionTrigger(BaseTrigger):
         if self.workflow_run_id is not None and self.databricks_task_key is not None:
             # self.run_id may be an earlier, now-terminal attempt; cancel the task's latest attempt
             # so a retry/repair launched under the same task_key is not left running.
-            tasks = await sync_to_async(self.hook.get_run_tasks)(self.workflow_run_id)
-            attempt = {
-                task["task_key"]: task for task in sorted(tasks, key=lambda task: task["start_time"])
-            }.get(self.databricks_task_key)
+            attempt = await self._get_latest_task_attempt(self.workflow_run_id)
             if attempt:
                 run_id = attempt["run_id"]
         if run_id:
@@ -161,12 +168,9 @@ class DatabricksExecutionTrigger(BaseTrigger):
 
     async def _run_workflow_task(self):
         """Monitor one task in a workflow run, tolerating in-flight retries/repairs."""
-        from asgiref.sync import sync_to_async
-
+        unconfirmed_failed_run_id = None
         while True:
-            tasks = await sync_to_async(self.hook.get_run_tasks)(self.workflow_run_id)
-            sorted_task_runs = sorted(tasks, key=lambda task: task["start_time"])
-            attempt = {task["task_key"]: task for task in sorted_task_runs}.get(self.databricks_task_key)
+            attempt = await self._get_latest_task_attempt(self.workflow_run_id)
 
             if attempt is not None:
                 attempt_run_id = attempt["run_id"]
@@ -193,10 +197,18 @@ class DatabricksExecutionTrigger(BaseTrigger):
                         and attempt_number is not None
                         and attempt_number >= self.max_retries
                     )
-                    if (
-                        retries_exhausted
-                        or (await self.hook.a_get_run_state(self.workflow_run_id)).is_terminal
-                    ):
+                    if not retries_exhausted:
+                        is_final = (await self.hook.a_get_run_state(self.workflow_run_id)).is_terminal
+                    elif (self.max_retries or 0) > 0:
+                        is_final = True
+                    else:
+                        # Without native retries Databricks can still start an attempt on its own
+                        # (serverless compute retries a failed task by default). It lists that
+                        # attempt shortly after the failure, but not always at once, so the failure
+                        # is final only when this is still the latest attempt on the next poll.
+                        is_final = attempt_run_id == unconfirmed_failed_run_id
+                        unconfirmed_failed_run_id = attempt_run_id
+                    if is_final:
                         run_info = await self.hook.a_get_run(attempt_run_id)
                         failed_tasks = await extract_failed_task_errors_async(
                             self.hook, run_info, attempt_state

@@ -50,6 +50,10 @@ TASK_RUN_ID2 = 22
 TASK_RUN_ID2_KEY = "second_task"
 TASK_RUN_ID3 = 33
 TASK_RUN_ID3_KEY = "third_task"
+# A failed first attempt of a task and the retry Databricks queued for it. Until the retry starts,
+# Databricks lists it with start_time 0.
+FAILED_ATTEMPT = {"run_id": TASK_RUN_ID1, "task_key": TASK_RUN_ID1_KEY, "start_time": 1, "attempt_number": 0}
+QUEUED_RETRY = {"run_id": TASK_RUN_ID2, "task_key": TASK_RUN_ID1_KEY, "start_time": 0, "attempt_number": 1}
 JOB_ID = 42
 RUN_PAGE_URL = "https://XX.cloud.databricks.com/#jobs/1/runs/1"
 CALLER = "DatabricksSubmitRunOperator"
@@ -447,6 +451,14 @@ class TestDatabricksExecutionTrigger:
         ]
         mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
+    @pytest.mark.parametrize(
+        ("max_retries", "attempt_number", "polls"),
+        [
+            pytest.param(1, 1, 1, id="native-retries-exhausted"),
+            # Databricks may still start an attempt on its own, so the failure waits for the next poll.
+            pytest.param(0, 0, 2, id="no-native-retries"),
+        ],
+    )
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_output")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run")
@@ -454,10 +466,23 @@ class TestDatabricksExecutionTrigger:
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state")
     async def test_run_workflow_task_reports_failure_once_retries_exhausted(
-        self, mock_get_run_state, mock_get_run_tasks, mock_sleep, mock_get_run, mock_get_run_output
+        self,
+        mock_get_run_state,
+        mock_get_run_tasks,
+        mock_sleep,
+        mock_get_run,
+        mock_get_run_output,
+        max_retries,
+        attempt_number,
+        polls,
     ):
         mock_get_run_tasks.return_value = [
-            {"run_id": TASK_RUN_ID1, "task_key": TASK_RUN_ID1_KEY, "start_time": 1, "attempt_number": 1}
+            {
+                "run_id": TASK_RUN_ID1,
+                "task_key": TASK_RUN_ID1_KEY,
+                "start_time": 1,
+                "attempt_number": attempt_number,
+            }
         ]
         mock_get_run_state.return_value = RunState(
             life_cycle_state=LIFE_CYCLE_STATE_TERMINATED, state_message="", result_state="FAILED"
@@ -472,7 +497,7 @@ class TestDatabricksExecutionTrigger:
             run_page_url=RUN_PAGE_URL,
             workflow_run_id=RUN_ID,
             databricks_task_key=TASK_RUN_ID1_KEY,
-            max_retries=1,
+            max_retries=max_retries,
         )
 
         events = [event async for event in trigger.run()]
@@ -492,8 +517,75 @@ class TestDatabricksExecutionTrigger:
                 }
             )
         ]
-        mock_sleep.assert_not_called()
-        mock_get_run_state.assert_called_once_with(TASK_RUN_ID1)
+        assert mock_sleep.call_count == polls - 1
+        assert mock_get_run_state.call_args_list == [mock.call(TASK_RUN_ID1)] * polls
+
+    @pytest.mark.parametrize(
+        ("task_listings", "retry_states"),
+        [
+            pytest.param(
+                [[FAILED_ATTEMPT, QUEUED_RETRY]] * 2,
+                ["WAITING_FOR_RETRY", LIFE_CYCLE_STATE_TERMINATED],
+                id="retry-already-queued",
+            ),
+            pytest.param(
+                [[FAILED_ATTEMPT], [FAILED_ATTEMPT, QUEUED_RETRY]],
+                [LIFE_CYCLE_STATE_TERMINATED],
+                id="retry-listed-a-poll-later",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_run_state", autospec=True)
+    async def test_run_workflow_task_follows_attempt_started_by_databricks(
+        self, mock_get_run_state, mock_get_run_tasks, mock_sleep, task_listings, retry_states
+    ):
+        # Without native retries (max_retries=0) Databricks can still retry a failed task on its own,
+        # as serverless compute does. The first attempt failed; the retry decides the result.
+        mock_get_run_tasks.side_effect = task_listings
+        failed = RunState(
+            life_cycle_state=LIFE_CYCLE_STATE_TERMINATED, state_message="", result_state="FAILED"
+        )
+        run_states = {
+            TASK_RUN_ID1: iter([failed]),
+            TASK_RUN_ID2: iter(
+                RunState(
+                    life_cycle_state=life_cycle_state,
+                    state_message="",
+                    result_state="SUCCESS" if life_cycle_state == LIFE_CYCLE_STATE_TERMINATED else "",
+                )
+                for life_cycle_state in retry_states
+            ),
+        }
+        mock_get_run_state.side_effect = lambda hook, run_id: next(run_states[run_id])
+
+        trigger = DatabricksExecutionTrigger(
+            run_id=TASK_RUN_ID1,
+            databricks_conn_id=DEFAULT_CONN_ID,
+            polling_period_seconds=POLLING_INTERVAL_SECONDS,
+            run_page_url=RUN_PAGE_URL,
+            workflow_run_id=RUN_ID,
+            databricks_task_key=TASK_RUN_ID1_KEY,
+            max_retries=0,
+        )
+
+        events = [event async for event in trigger.run()]
+        assert events == [
+            TriggerEvent(
+                {
+                    "run_id": TASK_RUN_ID2,
+                    "run_page_url": RUN_PAGE_URL,
+                    "run_state": RunState(
+                        life_cycle_state=LIFE_CYCLE_STATE_TERMINATED, state_message="", result_state="SUCCESS"
+                    ).to_json(),
+                    "repair_run": False,
+                    "errors": [],
+                }
+            )
+        ]
+        mock_sleep.assert_called_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run")
@@ -501,16 +593,28 @@ class TestDatabricksExecutionTrigger:
         await self.trigger.on_kill()
         mock_cancel_run.assert_called_once_with(RUN_ID)
 
+    @pytest.mark.parametrize(
+        "tasks",
+        [
+            pytest.param(
+                [
+                    {"run_id": TASK_RUN_ID1, "task_key": TASK_RUN_ID1_KEY, "start_time": 1},
+                    {"run_id": TASK_RUN_ID2, "task_key": TASK_RUN_ID1_KEY, "start_time": 2},
+                ],
+                id="later-start-time",
+            ),
+            pytest.param([FAILED_ATTEMPT, QUEUED_RETRY], id="queued-retry"),
+        ],
+    )
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.get_run_tasks")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.cancel_run")
-    async def test_on_kill_workflow_task_cancels_latest_attempt(self, mock_cancel_run, mock_get_run_tasks):
+    async def test_on_kill_workflow_task_cancels_latest_attempt(
+        self, mock_cancel_run, mock_get_run_tasks, tasks
+    ):
         # The original attempt may be terminal after a retry; on_kill must cancel the latest attempt
         # (under the same task_key) instead of the now-stale run_id the trigger was created with.
-        mock_get_run_tasks.return_value = [
-            {"run_id": TASK_RUN_ID1, "task_key": TASK_RUN_ID1_KEY, "start_time": 1},
-            {"run_id": TASK_RUN_ID2, "task_key": TASK_RUN_ID1_KEY, "start_time": 2},
-        ]
+        mock_get_run_tasks.return_value = tasks
         trigger = DatabricksExecutionTrigger(
             run_id=TASK_RUN_ID1,
             databricks_conn_id=DEFAULT_CONN_ID,
