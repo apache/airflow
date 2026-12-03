@@ -19,14 +19,18 @@
 Permissions
 ===========
 
-Each user has a global Airflow role and, in :ref:`multi-team <adfs-multi-team>` mode, a role per team,
+Each user has a global Airflow role and, in :ref:`multi-team <auth-manager-multi-team>` mode, a role per team,
 and optionally roles on some Dags, connections, variables and pools, resolved at login from the group
-or role claims issued by AD FS.
+or role claims issued by the identity provider.
+
+This page applies to the :doc:`OpenID Connect auth manager <oidc>` and to the AD FS auth manager. The
+options are set in their own section: ``[oidc_auth_manager]`` or ``[adfs_auth_manager]``, written
+``[<section>]`` below.
 
 Role mapping
 ------------
 
-``[adfs_auth_manager] role_mapping`` maps claim values to Airflow roles:
+``[<section>] role_mapping`` maps claim values to Airflow roles:
 
 .. code-block:: json
 
@@ -67,12 +71,12 @@ entries and import errors that are not tied to a Dag are shown to every role, us
 grants included; later versions require ``ADMIN`` for them. The Connections and Variables menu entries
 are shown to ``OP`` and ``ADMIN``, and to users with grants on connections or variables.
 
-.. _adfs-resource-grants:
+.. _auth-manager-resource-grants:
 
 Resource grants
 ---------------
 
-``[adfs_auth_manager] resource_role_mapping`` gives users a role on some Dags, connections, variables
+``[<section>] resource_role_mapping`` gives users a role on some Dags, connections, variables
 or pools only. It maps claim values to lists of grants. Each grant names one kind of resource with
 ``dags``, ``connections``, ``variables`` or ``pools`` (an ID, or an ``fnmatch`` pattern such as
 ``finance_*``), and a ``role``:
@@ -121,17 +125,17 @@ or pools only. It maps claim values to lists of grants. Each grant names one kin
   overwrites, which sets ``team_name`` to ``null`` is only checked against the current team of the
   resource. A grant bound to a team, like a role in that team, can thus move the team's matching
   connections, variables and pools to no team, where every team can use them.
-* Grants are checked in memory, without calling AD FS, against the configuration loaded when the API
+* Grants are checked in memory, without calling the identity provider, against the configuration loaded when the API
   server starts. After a restart, changed or removed grants apply to every session, current ones
   included. A claim value the user did not have when logging in, such as a group they were just added
   to, only counts after their next login, and a removed group membership after their token expires.
 
-.. _adfs-multi-team:
+.. _auth-manager-multi-team:
 
 Multi-team
 ----------
 
-With ``[core] multi_team`` enabled, ``[adfs_auth_manager] team_role_mapping`` gives users a role in a
+With ``[core] multi_team`` enabled, ``[<section>] team_role_mapping`` gives users a role in a
 team. It maps claim values to ``"<team>:<role>"`` strings:
 
 .. code-block:: json
@@ -152,7 +156,7 @@ used. ``role_mapping`` stays optional and gives the global role.
   ``VIEWER``.
 * Menu entries, list pages and plugin views use the highest role of the user, global or in a team;
   the rows listed are still filtered per team. Grants add the menu entries of their kind (see
-  :ref:`resource grants <adfs-resource-grants>`). Plugin actions that change state need a global role.
+  :ref:`resource grants <auth-manager-resource-grants>`). Plugin actions that change state need a global role.
 * Team members can read their team's plugin APIs; changing state through them needs ``OP`` in the
   team.
 * The teams named in ``team_role_mapping`` and ``resource_role_mapping`` must exist in Airflow

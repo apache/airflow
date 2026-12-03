@@ -18,16 +18,19 @@
 .. include:: /../../../../devel-common/src/sphinx_exts/includes/security.rst
 
 
-Securing the AD FS auth manager
-===============================
+Securing the AD FS and OpenID Connect auth managers
+===================================================
 
-* ``[adfs_auth_manager] client_secret`` is a sensitive option. Provide it through a secrets backend
-  or the ``AIRFLOW__ADFS_AUTH_MANAGER__CLIENT_SECRET`` environment variable rather than in
-  ``airflow.cfg``.
-* TLS verification of the connections to AD FS cannot be disabled. When the AD FS certificate is
-  issued by an internal certificate authority, set ``[adfs_auth_manager] ca_bundle_path`` to a CA
-  bundle containing that authority.
-* Set ``[api] base_url`` to the public URL of Airflow. The redirect URIs sent to AD FS are built from
-  it rather than from the ``Host`` header of the request.
+The options below are in the ``[adfs_auth_manager]`` section for the AD FS auth manager and in the
+``[oidc_auth_manager]`` section for the OpenID Connect auth manager, written ``[<section>]`` here.
 
-See :doc:`auth-manager/index` for how tokens issued by AD FS are validated.
+* ``[<section>] client_secret`` is a sensitive option. Provide it through a secrets backend or the
+  ``AIRFLOW__ADFS_AUTH_MANAGER__CLIENT_SECRET`` or ``AIRFLOW__OIDC_AUTH_MANAGER__CLIENT_SECRET``
+  environment variable rather than in ``airflow.cfg``.
+* TLS verification of the connections to the identity provider cannot be disabled. When its
+  certificate is issued by an internal certificate authority, set ``[<section>] ca_bundle_path`` to a
+  CA bundle containing that authority.
+* Set ``[api] base_url`` to the public URL of Airflow. The redirect URIs sent to the identity provider
+  are built from it rather than from the ``Host`` header of the request.
+
+See :doc:`auth-manager/index` and :doc:`auth-manager/oidc` for how tokens are validated.
