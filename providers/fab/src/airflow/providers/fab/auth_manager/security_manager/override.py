@@ -62,7 +62,7 @@ from flask_babel import lazy_gettext
 from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
-from limits import parse_many
+from limits import RateLimitItem, parse_many
 from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
@@ -425,6 +425,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         # because of the view.datamodel hack that's done in the init there.
         super().__init__(appbuilder=appbuilder)
 
+        self._api_login_rate_limits = self._parse_auth_rate_limit()
+
         self._builtin_roles: dict = self.create_builtin_roles()
 
         self.create_db()
@@ -703,6 +705,21 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
 
+    def _parse_auth_rate_limit(self) -> list[RateLimitItem]:
+        """
+        Parse ``[fab] auth_rate_limit`` once, so that an invalid value stops the app from starting.
+
+        Flask-Limiter parses the limit again for every request to a Flask view, which then cannot fail.
+        """
+        if not self.is_auth_limited:
+            return []
+        try:
+            return parse_many(self.auth_rate_limit)
+        except ValueError as e:
+            raise AirflowConfigException(
+                f"[fab] auth_rate_limit {self.auth_rate_limit!r} is not a valid rate limit: {e}"
+            ) from e
+
     def _rate_limit_logins(
         self, view: AbstractViewApi, only_endpoint: str | None = None, count_only_failures: bool = False
     ) -> None:
@@ -757,7 +774,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         apply_limit = self.limiter.limiter.hit if count else self.limiter.limiter.test
         try:
             # A list, not a generator: a failed login is counted against every limit, even one already reached.
-            return all([apply_limit(limit, *identifiers) for limit in parse_many(self.auth_rate_limit)])
+            return all([apply_limit(limit, *identifiers) for limit in self._api_login_rate_limits])
         except Exception:
             if not current_app.config.get("RATELIMIT_SWALLOW_ERRORS", False):
                 raise

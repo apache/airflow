@@ -212,7 +212,8 @@ class TestLoginRateLimit:
 
         assert statuses == [401] * 6
 
-    def test_token_endpoints_swallow_storage_errors_when_configured(self, real_app_client):
+    @pytest.mark.parametrize("failing_call", ["test", "hit"])
+    def test_token_endpoints_swallow_storage_errors_when_configured(self, real_app_client, failing_call):
         auth_manager, client = real_app_client
         with auth_manager.flask_app.app_context():
             limiter = auth_manager.security_manager.limiter.limiter
@@ -220,21 +221,24 @@ class TestLoginRateLimit:
         with (
             patch.dict(auth_manager.flask_app.config, {"RATELIMIT_SWALLOW_ERRORS": True}),
             patch.object(
-                limiter, "test", autospec=True, side_effect=ConnectionError("storage is down")
-            ) as mock_test,
+                limiter, failing_call, autospec=True, side_effect=ConnectionError("storage is down")
+            ) as mock_call,
         ):
             response = client.post("/token", json=self.wrong_login_body)
 
-        mock_test.assert_called_once()
+        mock_call.assert_called_once()
         assert response.status_code == 401
 
-    def test_token_endpoints_raise_storage_errors_by_default(self, real_app_client):
+    @pytest.mark.parametrize("failing_call", ["test", "hit"])
+    def test_token_endpoints_raise_storage_errors_by_default(self, real_app_client, failing_call):
         auth_manager, client = real_app_client
         with auth_manager.flask_app.app_context():
             limiter = auth_manager.security_manager.limiter.limiter
 
         with (
-            patch.object(limiter, "test", autospec=True, side_effect=ConnectionError("storage is down")),
+            patch.object(
+                limiter, failing_call, autospec=True, side_effect=ConnectionError("storage is down")
+            ),
             pytest.raises(ConnectionError, match="storage is down"),
         ):
             client.post("/token", json=self.wrong_login_body)

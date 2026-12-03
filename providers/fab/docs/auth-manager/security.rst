@@ -67,7 +67,8 @@ Rate limiting
 The FAB auth manager limits the number of login attempts from one client address in a given time window,
 using `Flask-Limiter <https://flask-limiter.readthedocs.io/en/stable/>`_. ``[fab] auth_rate_limited`` turns
 it on or off (on by default), and ``[fab] auth_rate_limit`` sets the limit (by default 5 requests per 40 second
-fixed window). The limit applies to the ``POST`` requests of:
+fixed window). If ``[fab] auth_rate_limit`` is not a valid limit, the API server does not start. The limit
+applies to the ``POST`` requests of:
 
 * the login form, ``/auth/login/``, where every request counts;
 * the token endpoints, ``/auth/token`` and ``/auth/token/cli``, which share one counter and count only failed
