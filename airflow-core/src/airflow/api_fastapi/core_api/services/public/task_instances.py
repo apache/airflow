@@ -26,7 +26,7 @@ from fastapi import HTTPException, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy import select, tuple_
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager, joinedload
 from sqlalchemy.orm.session import Session
 
 from airflow._shared.state import TaskScope
@@ -55,7 +55,7 @@ from airflow.configuration import conf
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
-from airflow.models.dagrun import lock_dag_runs
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.dynamic_region import (
     SENTINEL_REGION_ID,
     DynamicRegion,
@@ -189,7 +189,7 @@ def _emit_state_listener_hooks(updated_tis: list[TI], new_state: str | TaskInsta
 
 def _reload_tis_with_rendered_fields(tis: list[TI], session: Session) -> list[TI]:
     """
-    Re-load TIs with ``rendered_task_instance_fields`` eagerly loaded.
+    Re-load TIs with ``rendered_task_instance_fields`` eagerly loaded, in the order they ran.
 
     ``set_task_instance_state`` / ``set_task_group_state`` return TIs without this relationship
     loaded; we re-query so they can be serialized without lazy loads.
@@ -200,8 +200,10 @@ def _reload_tis_with_rendered_fields(tis: list[TI], session: Session) -> list[TI
     reloaded = list(
         session.scalars(
             select(TI)
-            .options(joinedload(TI.rendered_task_instance_fields))
+            .join(TI.dag_run)
+            .options(contains_eager(TI.dag_run), joinedload(TI.rendered_task_instance_fields))
             .where(TI.id.in_([ti.id for ti in tis]))
+            .order_by(DagRun.run_after, DagRun.id, TI.start_date, TI.task_id, TI.region_id, TI.region_index)
             .execution_options(populate_existing=True, include_all_attempts=True)
         ).all()
     )
