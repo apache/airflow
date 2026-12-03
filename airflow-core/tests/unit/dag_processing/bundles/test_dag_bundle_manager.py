@@ -470,10 +470,23 @@ def clear_db_with_import_errors():
 
 @pytest.mark.db_test
 @pytest.mark.backend("mysql")
+@pytest.mark.parametrize(
+    "classpath",
+    [
+        pytest.param("unit.dag_processing.bundles.test_dag_bundle_manager.BasicBundle", id="template_works"),
+        pytest.param(
+            "unit.dag_processing.bundles.test_dag_bundle_manager.FailingBundle", id="template_fails"
+        ),
+    ],
+)
 def test_sync_bundles_to_db_rejects_name_matching_stored_bundle_with_trailing_space(
-    clear_db_with_import_errors, session
+    clear_db_with_import_errors, session, classpath
 ):
-    """MySQL compares names ignoring trailing spaces, so the insert skips the configured name."""
+    """
+    Sync fails and keeps the stored bundle active with its import errors.
+
+    MySQL compares names ignoring trailing spaces, so the configured name has no row of its own.
+    """
     session.add_all(
         [
             DagBundleModel(name="my-test-bundle"),
@@ -482,11 +495,11 @@ def test_sync_bundles_to_db_rejects_name_matching_stored_bundle_with_trailing_sp
     )
     session.commit()
 
-    config = [{**BASIC_BUNDLE_CONFIG[0], "name": "my-test-bundle "}]
+    config = [{"name": "my-test-bundle ", "classpath": classpath, "kwargs": {"refresh_interval": 1}}]
     with conf_vars(
         {("core", "LOAD_EXAMPLES"): "False", ("dag_processor", "dag_bundle_config_list"): json.dumps(config)}
     ):
-        with pytest.raises(AirflowConfigException, match="only when trailing spaces are ignored"):
+        with pytest.raises(AirflowConfigException, match="treats as equal to the stored Dag bundles"):
             DagBundlesManager().sync_bundles_to_db()
 
     session.expire_all()
