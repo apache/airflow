@@ -31,7 +31,7 @@ from uuid import UUID, uuid4
 import attrs
 import pendulum
 import pytest
-from openlineage.client.facet_v2 import parent_run
+from openlineage.client.facet_v2 import parent_run, tags_run
 from sqlalchemy.orm.exc import DetachedInstanceError
 from uuid6 import uuid7
 
@@ -103,6 +103,7 @@ from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import BashOperator, OperatorSerialization, PythonOperator
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import create_scheduler_dag
 from tests_common.test_utils.mock_operators import MockOperator
 from tests_common.test_utils.taskinstance import create_task_instance
@@ -2531,6 +2532,24 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
     assert len(result) == 1
     assert result["additional_run_facet"].name == f"test-lineage-namespace-{TaskInstanceState.RUNNING}"
     assert result["additional_run_facet"].cluster == "TEST_test-dag.test-task"
+
+
+@conf_vars(
+    {
+        ("openlineage", "custom_run_facets"): (
+            "unit.openlineage.utils.custom_facet_fixture.get_dag_tags;"
+            "unit.openlineage.utils.custom_facet_fixture.get_task_tags"
+        )
+    }
+)
+def test_get_user_provided_run_facets_combines_tags():
+    facets = get_user_provided_run_facets(
+        SimpleNamespace(dag_id="test-dag", task_id="test-task"), TaskInstanceState.RUNNING
+    )
+    assert {(tag.key, tag.value, tag.source) for tag in facets["tags"].tags} == {
+        ("dag", "test-dag", "CUSTOM"),
+        ("task", "test-task", "CUSTOM"),
+    }
 
 
 @patch(
@@ -5596,6 +5615,9 @@ def test_get_dag_run_dag_and_task_from_ti_af2():
 def test_build_task_event_run_facets_composes_all_sections(
     mock_user, mock_parent, mock_airflow, mock_debug, mock_pe
 ):
+    operator_tag = tags_run.TagsRunFacetFields("operator", "operator-value", "OPERATOR")
+    custom_tag = tags_run.TagsRunFacetFields("custom", "custom-value", "CUSTOM")
+    mock_user.return_value["tags"] = tags_run.TagsRunFacet(tags=[custom_tag])
     dag = MagicMock(dag_id="my_dag")
     dag_run = MagicMock(
         conf={"k": "v"},
@@ -5610,8 +5632,10 @@ def test_build_task_event_run_facets_composes_all_sections(
         task_uuid="uuid",
         ti_state=TaskInstanceState.RUNNING,
         parent_run_id="pid",
+        additional_run_facets={"tags": tags_run.TagsRunFacet(tags=[operator_tag])},
     )
-    assert set(facets) == {"user", "parent", "airflow", "debug", "processing_engine", "nominalTime"}
+    assert set(facets) == {"user", "tags", "parent", "airflow", "debug", "processing_engine", "nominalTime"}
+    assert facets["tags"].tags == [operator_tag, custom_tag]
     # defaults flow through to downstream helpers
     mock_parent.assert_called_once_with(parent_run_id="pid", parent_job_name="my_dag", dr_conf={"k": "v"})
     assert facets["nominalTime"].nominalStartTime == "2024-01-01T00:00:00+00:00"

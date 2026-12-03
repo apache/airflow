@@ -165,6 +165,11 @@ Steps to be taken,
 
 Airflow OpenLineage listener will automatically execute these functions during the lineage event generation and append their return values to the run facet in the lineage event.
 
+When operator facets and custom facet functions provide ``tags`` as ``TagsRunFacet`` objects,
+the provider combines their tag lists without removing duplicates. Other run facets retain
+their existing overwrite behavior. Run tags configured in the OpenLineage Python client are
+applied afterward, using the client's tag-key precedence rules.
+
 Writing a custom facet function
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
