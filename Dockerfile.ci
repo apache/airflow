@@ -29,7 +29,7 @@
 # The FIPS-validated variants require a paid Docker subscription and cannot be mirrored or made the
 # default, but you can build a FIPS-compliant image by pointing the build at one:
 #   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.13.18-debian13-fips-dev"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.13.18-debian13-dev@sha256:2f8b04d82244e0cc8250e1558a3e617407b69e28142763419f28079f16454c44"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.13.18-debian13-dev@sha256:4faac7ac990d828d0903e3045b8b4a76acc8823d8484f6c086ae6e4cb061ed77"
 
 # CI_OS_DEPS_IMAGE: the image the OS dependencies are installed on. By default that is BASE_IMAGE and
 # the build installs them from the apt repositories. Breeze passes the pinned OS-dependencies image
@@ -79,7 +79,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -395,6 +396,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -420,9 +423,11 @@ function install_debian_dev_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -717,9 +722,11 @@ function install_debian_runtime_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -1062,6 +1069,56 @@ common::get_colors
 declare -a packages
 
 : "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
+INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
+pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
+
+if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
+    echo
+    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
+    echo
+    exit 1
+fi
+
+install_from_hardened_repository() {
+    if [[ -f "${pgdg_sources_list}" ]]; then
+        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
+        return 1
+    fi
+    local name
+    local client=""
+    while read -r name; do
+        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
+            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
+        fi
+    done < <(apt-cache pkgnames postgresql-client-)
+    if [[ -z "${client}" ]]; then
+        return 1
+    fi
+    local -a hardened_packages=("${client}")
+    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
+        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
+            return 1
+        fi
+        hardened_packages+=("libpq-dev")
+    fi
+    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
+    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
+}
+
+remove_hardened_postgres_clients() {
+    local -a installed=()
+    local package version
+    while read -r package version; do
+        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
+            installed+=("${package}")
+        fi
+    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
+        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
+    if [[ ${#installed[@]} -gt 0 ]]; then
+        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
+        apt-get remove --purge -y "${installed[@]}"
+    fi
+}
 
 install_postgres_client() {
     echo
@@ -1079,10 +1136,18 @@ install_postgres_client() {
         exit 1
     fi
 
+    apt-get update
+    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
+        apt-get autoremove -yqq --purge
+        apt-get clean && rm -rf /var/lib/apt/lists/*
+        return
+    fi
+    remove_hardened_postgres_clients
+
     common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
 
     echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        /etc/apt/sources.list.d/pgdg.list
+        "${pgdg_sources_list}"
     # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
     # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
     # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
@@ -2201,7 +2266,7 @@ ARG ADDITIONAL_DEV_APT_COMMAND=""
 ARG ADDITIONAL_DEV_ENV_VARS=""
 # No libenchant-2-dev: pyenchant finds libenchant-2-2 through the ldconfig cache, and on trixie the
 # -dev package's build dependencies pull in a second Python from the hardened images' repository.
-ARG ADDITIONAL_DEV_APT_DEPS="bash-completion dumb-init git gdb graphviz krb5-user \
+ARG ADDITIONAL_DEV_APT_DEPS="bash-completion dumb-init git graphviz krb5-user \
     less libenchant-2-2 libgeos-dev libpq-dev net-tools \
     netcat-openbsd openssh-server postgresql-client rsync tmux \
     unzip vim xxd"
@@ -2216,7 +2281,7 @@ ENV DEV_APT_COMMAND=${DEV_APT_COMMAND} \
 # Empty takes the Python of BASE_IMAGE, breeze passes the patchlevel of the image it builds on.
 ARG AIRFLOW_PYTHON_VERSION=""
 ENV AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION}
-ENV GOLANG_MAJOR_MINOR_VERSION="1.27.3"
+ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
@@ -2227,6 +2292,8 @@ ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ENV INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE}
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
+ENV INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
 
 # The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
@@ -2276,7 +2343,7 @@ RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && chmod +x /usr/local/bin/helm
 
 # Install mprocs - a modern process manager for managing multiple Airflow components
-ARG MPROCS_VERSION="0.10.3"
+ARG MPROCS_VERSION="0.11.0"
 
 RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && PLATFORM="$(uname -m)" \
@@ -2372,8 +2439,8 @@ COPY --from=scripts common.sh install_packaging_tools.sh install_additional_depe
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
-ARG AIRFLOW_PREK_VERSION="0.5.10"
+ARG AIRFLOW_UV_VERSION=0.13.12
+ARG AIRFLOW_PREK_VERSION="0.5.12"
 
 # UV_LINK_MODE=copy is needed since we are using cache mounted from the host
 ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
