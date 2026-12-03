@@ -71,17 +71,17 @@ def get_provider_info():
                         "default": "openid profile email",
                     },
                     "username_claims": {
-                        "description": "Comma-separated list of ID token claims used to build the Airflow username. The first claim\nholding a non-empty string is used.\n",
+                        "description": "Comma-separated list of ID token claims used to build the Airflow username. The first claim\nholding a non-empty string is used. A name missing from the claims is read as a\ndot-separated path in nested claims.\n",
                         "type": "string",
                         "version_added": "0.1.0",
                         "example": None,
                         "default": "preferred_username,email,sub",
                     },
                     "roles_claims": {
-                        "description": "Comma-separated list of ID token claims holding the group or role values matched against\n``role_mapping``, ``team_role_mapping`` and ``resource_role_mapping``. Values of all listed\nclaims are combined. Each claim may hold a single string or a list of strings.\n",
+                        "description": "Comma-separated list of ID token claims holding the group or role values matched against\n``role_mapping``, ``team_role_mapping`` and ``resource_role_mapping``. Values of all listed\nclaims are combined. Each claim may hold a single string or a list of strings. A name\nmissing from the claims is read as a dot-separated path in nested claims, for example\n``realm_access.roles``.\n",
                         "type": "string",
                         "version_added": "0.1.0",
-                        "example": None,
+                        "example": "realm_access.roles,groups",
                         "default": "roles,groups",
                     },
                     "role_mapping": {

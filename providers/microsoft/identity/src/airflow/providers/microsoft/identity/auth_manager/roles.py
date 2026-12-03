@@ -289,6 +289,28 @@ def get_highest_grant_role(
     return max(roles) if roles else None
 
 
+def get_claim(claims: Mapping[str, Any], name: str) -> Any:
+    """
+    Return the value of a claim, or ``None`` if the token does not hold it.
+
+    The name is looked up as a key first, because claim names may contain dots, such as the Microsoft
+    role claim ``http://schemas.microsoft.com/ws/2008/06/identity/claims/role``. Only a name missing
+    from the claims is read as a dot-separated path in nested objects, such as Keycloak's
+    ``realm_access.roles``.
+
+    :param claims: token claims
+    :param name: claim name, or dot-separated path
+    """
+    if name in claims:
+        return claims[name]
+    value: Any = claims
+    for part in name.split("."):
+        if not isinstance(value, Mapping) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
 def resolve_username(
     claims: Mapping[str, Any],
     claim_names: Sequence[str],
@@ -304,7 +326,7 @@ def resolve_username(
         turns into an empty string is skipped
     """
     for claim_name in claim_names:
-        value = claims.get(claim_name)
+        value = get_claim(claims, claim_name)
         if not isinstance(value, str):
             continue
         username = value.strip()
@@ -323,11 +345,11 @@ def get_claim_values(claims: Mapping[str, Any], claim_names: Sequence[str]) -> l
     single string when it has one value and as a list otherwise.
 
     :param claims: token claims
-    :param claim_names: claims to read
+    :param claim_names: claims to read, each a name or a dot-separated path (see :func:`get_claim`)
     """
     values: list[str] = []
     for claim_name in claim_names:
-        value = claims.get(claim_name)
+        value = get_claim(claims, claim_name)
         if isinstance(value, str):
             values.append(value)
         elif isinstance(value, list):
