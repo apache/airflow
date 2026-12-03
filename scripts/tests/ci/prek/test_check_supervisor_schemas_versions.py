@@ -36,14 +36,22 @@ class Snapshots:
         versions_changed: bool = False,
     ):
         self.dumped: list[str] = []
+        self.base_paths: tuple[str, ...] | None = None
         self._at = at
         monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "_has_schema", lambda ref: True)
         monkeypatch.setattr(hook, "dump_snapshot", lambda cwd: current)
         monkeypatch.setattr(hook, "snapshot_at", self._snapshot_at)
-        monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
+        monkeypatch.setattr(hook, "get_commit_base_ref", self._base_ref(base))
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
         monkeypatch.setattr(hook, "changed_since_merge_base", lambda ref, *paths: versions_changed)
+
+    def _base_ref(self, base: str | None):
+        def get_commit_base_ref(*paths: str) -> str | None:
+            self.base_paths = paths
+            return base
+
+        return get_commit_base_ref
 
     def _snapshot_at(self, ref: str) -> str:
         self.dumped.append(ref)
@@ -95,6 +103,11 @@ class TestWithoutBase:
 
 
 class TestWithBase:
+    def test_base_is_checked_for_the_hook_files_only(self, monkeypatch):
+        snapshots = Snapshots(monkeypatch, current="new", at={"HEAD": "new"}, base="HEAD")
+        assert _run(monkeypatch, SCHEMA_FILE, hook.TASK_SDK_COMMS_PATH, "README.md") == 0
+        assert snapshots.base_paths == (SCHEMA_FILE, hook.TASK_SDK_COMMS_PATH)
+
     def test_unchanged_since_base_passes_without_target(self, monkeypatch, capsys):
         snapshots = Snapshots(monkeypatch, current="new", at={"HEAD": "new"}, base="HEAD")
         assert _run(monkeypatch, SCHEMA_FILE) == 0

@@ -39,13 +39,21 @@ class Schemas:
         versions_changed: bool = False,
     ):
         self.generated: list[str] = []
+        self.base_paths: tuple[str, ...] | None = None
         self._at = at
         monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "generate_schema", lambda cwd: current)
         monkeypatch.setattr(hook, "schema_at", self._schema_at)
-        monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
+        monkeypatch.setattr(hook, "get_commit_base_ref", self._base_ref(base))
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
         monkeypatch.setattr(hook, "changed_since_merge_base", lambda ref, *paths: versions_changed)
+
+    def _base_ref(self, base: str | None):
+        def get_commit_base_ref(*paths: str) -> str | None:
+            self.base_paths = paths
+            return base
+
+        return get_commit_base_ref
 
     def _schema_at(self, ref: str) -> dict:
         self.generated.append(ref)
@@ -97,6 +105,12 @@ class TestWithoutBase:
 
 
 class TestWithBase:
+    def test_base_is_checked_for_the_hook_files_only(self, monkeypatch):
+        schemas = Schemas(monkeypatch, current=NEW, at={"HEAD": NEW}, base="HEAD")
+        init_file = hook.DATAMODELS_PREFIX + "__init__.py"
+        assert _run(monkeypatch, DATAMODEL_FILE, init_file, "README.md") == 0
+        assert schemas.base_paths == (DATAMODEL_FILE,)
+
     def test_unchanged_since_base_passes_without_target(self, monkeypatch, capsys):
         schemas = Schemas(monkeypatch, current=NEW, at={"HEAD": NEW}, base="HEAD")
         assert _run(monkeypatch, DATAMODEL_FILE) == 0
