@@ -29,9 +29,10 @@ an Airflow role based on the groups or roles in their ID token. The
 
 .. note::
   It follows OpenID Connect Core 1.0, Discovery 1.0 and RP-Initiated Logout 1.0 and is meant to work
-  with any provider implementing them. It has only been validated against Microsoft AD FS so far,
-  through the AD FS auth manager. Test it with your provider before relying on it, and report
-  problems on the Airflow issue tracker.
+  with any provider implementing them. It has been validated against Keycloak 26.2.5 (see
+  :ref:`oidc-auth-manager-keycloak`) and, through the AD FS auth manager, against Microsoft AD FS.
+  Test it with your provider before relying on it, and report problems on the Airflow issue tracker.
+  The checks run before each release are listed in :doc:`validation`.
 
 Configuration
 -------------
@@ -65,9 +66,28 @@ Claims are read from the ID token only, so the provider must put the user name a
 in it. By default the user name is the first of ``preferred_username``, ``email`` and ``sub``
 (``username_claims``) and the groups or roles are read from ``roles`` and ``groups``
 (``roles_claims``). A claim name missing from the token is read as a dot-separated path in nested
-claims, so Keycloak realm roles are read with ``roles_claims = realm_access.roles``.
+claims, for example ``roles_claims = realm_access.roles``.
 
-Example, for a Keycloak realm (not validated yet):
+A user whose ID token holds none of the mapped values is refused at login with a ``403`` response,
+and the API server logs the values it read from the token (``unmapped claim values``). An empty list
+there means that the provider does not put the claims named in ``roles_claims`` in the ID token.
+
+.. _oidc-auth-manager-keycloak:
+
+Example: Keycloak
+-----------------
+
+The settings below were validated with Keycloak 26.2.5 and a newly created realm: realm roles
+assigned to the users, and a confidential client with the standard flow, the two redirect URIs above
+and the client scopes that Keycloak gives a new client.
+
+Such a client puts the realm roles in the access token only, under ``realm_access.roles``. With the
+default options, or with only ``roles_claims = realm_access.roles``, the login is therefore refused
+with ``403``. Either of the two settings below puts the realm roles in the ID token.
+
+Without any change in Keycloak, request the ``microprofile-jwt`` scope, which is an optional scope of
+a new client. It adds a ``groups`` claim holding the realm roles (not the Keycloak groups) to the ID
+token, and the default ``roles_claims`` reads it:
 
 .. code-block:: ini
 
@@ -78,8 +98,28 @@ Example, for a Keycloak realm (not validated yet):
   issuer = https://keycloak.example.com/realms/airflow
   client_id = airflow
   client_secret = <secret>
+  scope = openid profile email microprofile-jwt
+  role_mapping = {"airflow-admin": "ADMIN", "airflow-op": "OP", "airflow-user": "USER", "airflow-viewer": "VIEWER"}
+
+Or make Keycloak add ``realm_access.roles`` to the ID token and read that path:
+
+* in the realm, under *Client scopes*, *roles*, *Mappers*, *realm roles*, switch on *Add to ID token*.
+  This applies to every client of the realm that has the ``roles`` scope;
+* or, to change only the Airflow client, add a mapper of type *User Realm Role* to its dedicated scope,
+  with *Token Claim Name* ``realm_access.roles`` and *Add to ID token* switched on.
+
+.. code-block:: ini
+
+  [oidc_auth_manager]
+  issuer = https://keycloak.example.com/realms/airflow
+  client_id = airflow
+  client_secret = <secret>
   roles_claims = realm_access.roles
   role_mapping = {"airflow-admin": "ADMIN", "airflow-op": "OP", "airflow-user": "USER", "airflow-viewer": "VIEWER"}
+
+With each of these settings, users were given the role mapped to their realm role, a user without a
+mapped role was refused, and logging out of Airflow ended the Keycloak session and returned to Airflow
+without a confirmation page.
 
 How it works
 ------------
@@ -110,4 +150,9 @@ Limitations
 * Airflow keeps the ID token in a cookie to send it back at logout, and does not keep an ID token
   longer than 3800 characters. Issue only the groups used by the mappings.
 * Claims are not read from the user information endpoint or from access tokens.
-* There is no endpoint to exchange provider credentials or tokens for an Airflow API token yet.
+* There is no machine-to-machine token route yet: a service or a CI job cannot exchange client
+  credentials, user credentials or a token of the provider for an Airflow API token. Such a route,
+  like the client credentials route of the Keycloak auth manager, is planned as a follow-up. Until
+  then, from Airflow 3.2, a logged-in user can generate an API token in the Airflow UI; it carries the
+  roles of that user and is valid for ``[api_auth] jwt_expiration_time``. On Airflow 3.0 and 3.1 there
+  is no way to get an API token with this auth manager.

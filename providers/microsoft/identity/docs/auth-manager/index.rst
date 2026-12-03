@@ -68,4 +68,7 @@ Limitations
   sooner.
 * Before Airflow 3.2, logging out deletes the Airflow token cookie but does not revoke the token,
   which stays valid until it expires.
-* There is no endpoint to exchange AD FS credentials or tokens for an Airflow API token yet.
+* There is no machine-to-machine token route yet: a service or a CI job cannot exchange client
+  credentials, user credentials or an AD FS token for an Airflow API token. Such a route is planned as
+  a follow-up. Until then, from Airflow 3.2, a logged-in user can generate an API token in the Airflow
+  UI; on Airflow 3.0 and 3.1 there is no way to get an API token with this auth manager.

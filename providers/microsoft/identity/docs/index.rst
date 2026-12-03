@@ -35,6 +35,7 @@
 
     AD FS auth manager <auth-manager/index>
     OpenID Connect auth manager <auth-manager/oidc>
+    Pre-release validation checklist <auth-manager/validation>
 
 .. toctree::
     :hidden:

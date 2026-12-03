@@ -43,8 +43,8 @@ config:
   oidc_auth_manager:
     description: |
       This section contains settings for the OpenID Connect auth manager. It is meant to work with any
-      OpenID Connect provider that puts the user name and groups or roles in the ID token, but has only
-      been validated against Microsoft AD FS so far, through the AD FS auth manager built on it.
+      OpenID Connect provider that puts the user name and groups or roles in the ID token. It has been
+      validated against Keycloak and, through the AD FS auth manager built on it, Microsoft AD FS.
     options:
       issuer:
         description: |
