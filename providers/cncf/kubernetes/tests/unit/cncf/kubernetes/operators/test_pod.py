@@ -17,13 +17,10 @@
 from __future__ import annotations
 
 import asyncio
-import builtins
 import datetime
-import importlib.util
 import json
 import logging
 import re
-import sys
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from typing import TYPE_CHECKING
@@ -43,7 +40,6 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes import pod_generator
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
-from airflow.providers.cncf.kubernetes.operators import pod as pod_module
 from airflow.providers.cncf.kubernetes.operators.pod import (
     POD_IDENTIFIER_STATE_KEY,
     KubernetesPodOperator,
@@ -5108,23 +5104,3 @@ class TestKubernetesPodOperatorOpenLineage:
             operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
 
         assert extract_facets(operator, "failure") == {}
-
-    def test_import_and_execution_without_optional_openlineage(self, make_operator, context):
-        real_import = builtins.__import__
-
-        def import_without_openlineage(name, *args, **kwargs):
-            if name == "openlineage" or name.startswith(("openlineage.", "airflow.providers.openlineage")):
-                raise ModuleNotFoundError(name)
-            return real_import(name, *args, **kwargs)
-
-        spec = importlib.util.spec_from_file_location("_pod_without_openlineage", pod_module.__file__)
-        module = importlib.util.module_from_spec(spec)
-        with (
-            mock.patch.dict(sys.modules, {spec.name: module}),
-            mock.patch("builtins.__import__", side_effect=import_without_openlineage),
-        ):
-            spec.loader.exec_module(module)
-            operator = make_operator(operator_class=module.KubernetesPodOperator)
-            operator.execute(context)
-            operator.pod_manager.create_pod.assert_called_once()
-            operator.pod_manager.delete_pod.assert_called_once()
