@@ -42,13 +42,14 @@ which this ADR extends.
    `default` return plain objects tagged by `action`. Delays and the reschedule timeout are seconds,
    as elsewhere in the SDK. `reschedule` throws when it has neither `maxReschedules` nor
    `rescheduleTimeout`.
-4. **`rules` and `on` build a rule policy.** `on(ErrorClass | ErrorClass[], decision)` matches with
-   `instanceof`. With `{ matchSubclasses: false }` it matches only when the error's constructor is
-   the class itself. `otherwise(decision)` matches any thrown value, so it goes last. A rule policy
-   that matches nothing returns `default`.
-5. **`chain` composes policies.** The first decision other than `default` wins, and a policy that
-   throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold functions, rule
-   policies, chains and Python references.
+4. **`RetryPolicy.rules` and `RetryRule.on` build a rule policy.**
+   `RetryRule.on(ErrorClass | ErrorClass[], decision)` matches with `instanceof`. With
+   `{ matchSubclasses: false }` it matches only when the error's constructor is the class itself.
+   `RetryRule.otherwise(decision)` matches any thrown value, so it goes last. A rule policy that
+   matches nothing returns `default`.
+5. **`RetryPolicy.chain` composes policies.** The first decision other than `default` wins, and a
+   policy that throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold
+   functions, rule policies, chains and Python references.
 6. **`FailTaskError` fails the task without consulting the policy.** Any subclass does too.
 7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
    ADR-0021 decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an
@@ -56,6 +57,10 @@ which this ADR extends.
 8. **The runtime reports a thrown value's type as core ADR-0021 decision 7 says.** `error_types` is
    the prototype chain by `constructor.name`, ending at `Error`. A thrown value that is not an
    `Error` gets `[typeof value]`, such as `["string"]`.
+9. **Everything is exported from `@apache-airflow/ts-sdk`.** The code lives in an internal `retry`
+   module, and the package root re-exports it (core ADR-0021 decision 13). The builders hang off
+   `RetryDecision`, `RetryRule` and `RetryPolicy`, so the root gets no generic names such as `on`
+   or `chain`.
 
 ## Signatures
 
@@ -71,7 +76,6 @@ interface TaskSpec {
 }
 class FailTaskError extends Error {}
 
-// @apache-airflow/ts-sdk/retry
 type RetryDecision =
   | { readonly action: "default" }
   | { readonly action: "retry"; readonly delay?: number; readonly reason?: string }
@@ -106,14 +110,18 @@ type RetryPolicyFn = (error: unknown, ctx: RetryContext) => RetryDecision | Prom
 type RetryPolicy = RetryPolicyFn | RulesPolicy | ChainPolicy | PythonRetryPolicyRef;
 type ErrorClass = abstract new (...args: never[]) => Error;
 
-function on(
-  error: ErrorClass | readonly ErrorClass[],
-  decision: RetryDecision,
-  options?: { matchSubclasses?: boolean },
-): RetryRule;
-function otherwise(decision: RetryDecision): RetryRule;
-function rules(...rules: RetryRule[]): RulesPolicy;
-function chain(...policies: RetryPolicy[]): ChainPolicy;
+const RetryRule: {
+  on(
+    error: ErrorClass | readonly ErrorClass[],
+    decision: RetryDecision,
+    options?: { matchSubclasses?: boolean },
+  ): RetryRule;
+  otherwise(decision: RetryDecision): RetryRule;
+};
+const RetryPolicy: {
+  rules(...rules: RetryRule[]): RulesPolicy;
+  chain(...policies: RetryPolicy[]): ChainPolicy;
+};
 
 // @apache-airflow/ts-sdk/python
 function retryPolicyRef(path: string, kwargs?: JsonObject): PythonRetryPolicyRef;
@@ -122,19 +130,18 @@ function retryPolicyRef(path: string, kwargs?: JsonObject): PythonRetryPolicyRef
 ## Example
 
 ```ts
-import { Dag, FailTaskError } from "@apache-airflow/ts-sdk";
+import { Dag, FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "@apache-airflow/ts-sdk";
 import { python } from "@apache-airflow/ts-sdk/python";
-import { RetryDecision, chain, on, rules } from "@apache-airflow/ts-sdk/retry";
 
 const LLM = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy";
 
 export const dag = new Dag("orders_sync", {
   queue: "typescript",
-  retryPolicy: chain(
-    rules(
-      on(AuthError, RetryDecision.fail("bad credentials")),
-      on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
-      on(ClusterBusyError, RetryDecision.reschedule({ delay: 300, maxReschedules: 12 })),
+  retryPolicy: RetryPolicy.chain(
+    RetryPolicy.rules(
+      RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
+      RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
+      RetryRule.on(ClusterBusyError, RetryDecision.reschedule({ delay: 300, maxReschedules: 12 })),
     ),
     python.retryPolicyRef(LLM, { llm_conn_id: "pydanticai_default", include_traceback: true }),
   ),
@@ -169,12 +176,9 @@ load(fetchOrders());
 
 ## Consequences
 
-- `RetryDecision`, the rule and chain builders, and `RetryContext` live in a new
-  `@apache-airflow/ts-sdk/retry` entry point, so a Dag that sets no policy does not import them.
 - `instanceof` fails across realms and for two copies of the same package. A rule that must match
   such errors can use a function policy that checks `error.name`.
 - A Python reference sees an error's type as its `constructor.name`, which is not unique across
   packages, so a policy that must tell two classes apart is an SDK policy.
-- The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).
 - The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
-  replies (core ADR-0021 decision 13). It overrides the 30-second default of other requests.
+  replies (core ADR-0021 decision 12). It overrides the 30-second default of other requests.
