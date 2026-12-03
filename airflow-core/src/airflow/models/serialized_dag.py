@@ -436,6 +436,42 @@ class SerializedDagModel(Base):
 
         return uuid_mapping
 
+    @staticmethod
+    def _resolve_deadline_references(
+        deadlines: list[str | dict], existing_serialized_dag: SerializedDagModel | None
+    ) -> list[dict]:
+        """
+        Swap deadline UUIDs for the alert definitions they point to.
+
+        Stored Dag data only keeps the UUIDs of its deadline alerts, so a Dag rebuilt from it
+        has no definitions to compare against.
+
+        :param deadlines: The Dag's deadline alerts, as definitions or UUID references
+        :param existing_serialized_dag: The latest stored serialized Dag, which owns the alerts
+        :return: The deadline alert definitions
+        """
+        alerts = (
+            {str(alert.id): alert for alert in existing_serialized_dag.deadline_alerts}
+            if existing_serialized_dag
+            else {}
+        )
+        definitions = []
+        for deadline in deadlines:
+            if not isinstance(deadline, str):
+                definitions.append(deadline)
+                continue
+            if (alert := alerts.get(deadline)) is None:
+                raise ValueError(f"Deadline alert {deadline} is not stored for this Dag")
+            definitions.append(
+                {
+                    DeadlineAlertFields.NAME: alert.name,
+                    DeadlineAlertFields.REFERENCE: alert.reference,
+                    DeadlineAlertFields.INTERVAL: alert.interval,
+                    DeadlineAlertFields.CALLBACK: alert.callback_def,
+                }
+            )
+        return definitions
+
     @classmethod
     def _try_reuse_deadline_uuids(
         cls,
@@ -676,6 +712,10 @@ class SerializedDagModel(Base):
             existing_serialized_dag = session.scalar(
                 select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
             )
+            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
+                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
+                    dag.data["dag"]["deadline"], existing_serialized_dag
+                )
 
             if (
                 existing_serialized_dag

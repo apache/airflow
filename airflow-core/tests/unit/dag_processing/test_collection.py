@@ -82,7 +82,12 @@ from airflow.sdk import (
     AssetAndTimeSchedule,
     AssetWatcher,
 )
-from airflow.sdk.definitions.deadline import AsyncCallback, BaseDeadlineReference, DeadlineAlert
+from airflow.sdk.definitions.deadline import (
+    AsyncCallback,
+    BaseDeadlineReference,
+    DeadlineAlert,
+    DeadlineReference,
+)
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
@@ -980,6 +985,41 @@ class TestUpdateDagParsingResults:
 
         new_serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert new_serialized_dags_count == 1
+
+    @pytest.mark.usefixtures("clean_db")
+    def test_dag_with_deadline_is_written_again_from_its_stored_serialized_dag(
+        self, testing_dag_bundle, session
+    ):
+        dag = DAG(
+            dag_id="test",
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(hours=1),
+                callback=AsyncCallback(_deadline_callback),
+            ),
+        )
+
+        def write(lazy_dag):
+            update_dag_parsing_results_in_db(
+                bundle_name="testing",
+                bundle_version=None,
+                dags=[lazy_dag],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        write(LazyDeserializedDAG.from_dag(dag))
+        (stored,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        deadline_uuids = stored.data["dag"]["deadline"]
+
+        write(LazyDeserializedDAG(data=stored.data))
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        assert rewritten.dag_hash == stored.dag_hash
+        assert rewritten.data["dag"]["deadline"] == deadline_uuids
+        assert session.get(DagModel, "test").deadline == deadline_uuids
 
     @pytest.mark.usefixtures("clean_db")
     def test_duplicate_dag_id_creates_dag_warning(self, testing_dag_bundle, session):
