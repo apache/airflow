@@ -470,8 +470,11 @@ class EdgeExecutor(BaseExecutor):
     @staticmethod
     def _delete_unreferenced_logs(session: Session) -> None:
         """Delete the logs of jobs that had a sibling when purged, once no job has their coordinates."""
-        pending = session.info.pop(_LOGS_RECHECK_KEY, set())
-        for coordinates in pending:
+        pending = session.info.get(_LOGS_RECHECK_KEY)
+        if not pending:
+            return
+        # Sorted, so that schedulers rechecking the same coordinates lock their edge_logs rows in one order.
+        for coordinates in sorted(pending):
             dag_id, run_id, task_id, map_index, try_number = coordinates
             if not session.scalar(
                 select(
@@ -485,8 +488,9 @@ class EdgeExecutor(BaseExecutor):
                 )
             ):
                 EdgeExecutor._delete_logs(coordinates, session)
-        if pending:
-            session.commit()
+        session.commit()
+        # Dropped only once committed, so a recheck rolled back on a deadlock runs again on the next sync.
+        del session.info[_LOGS_RECHECK_KEY]
 
     @provide_session
     def sync(self, *, session: Session = NEW_SESSION) -> None:
