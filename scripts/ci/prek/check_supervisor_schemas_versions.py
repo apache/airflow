@@ -38,7 +38,9 @@ and in temporary worktrees of other refs, then diffing them. A commit
 passes if its snapshot matches the one at its base (the ``--from-ref``
 when given, else ``HEAD`` while a commit is being made), so a follow-up
 commit is not blamed for an earlier commit's schema change. Otherwise it
-passes if the snapshot matches the upstream target branch's. All sides
+passes if the snapshot matches the upstream target branch's. A branch that
+already changes ``versions/`` since it forked from the target branch passes
+without a comparison, as a version it adds covers its later schema changes. All sides
 invoke the sibling ``dump_supervisor_schemas.py`` script so the
 comparison is dump-version stable.
 """
@@ -51,6 +53,7 @@ import sys
 from pathlib import Path
 
 from common_prek_utils import (
+    changed_since_merge_base,
     console,
     get_commit_base_ref,
     get_remote_for_main,
@@ -164,6 +167,13 @@ def main() -> int:
             "[yellow]Skipping supervisor-schemas version check:[/] target branch "
             "has no schema package yet. The check activates once "
             "this PR merges."
+        )
+        return 0
+
+    # A version this branch already adds covers its later schema changes.
+    if changed_since_merge_base(target_ref, VERSIONS_PREFIX):
+        console.print(
+            "[green]Versions already changed on this branch:[/] trusting them to cover the schema change."
         )
         return 0
 

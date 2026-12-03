@@ -983,6 +983,19 @@ def get_commit_base_ref(*paths: str) -> str | None:
     return "HEAD" if staged.returncode == 1 else None
 
 
+def changed_since_merge_base(ref: str, *paths: str) -> bool:
+    """
+    Return whether *paths* differ in the work tree from the merge base with *ref*.
+
+    Uncommitted changes count. When the merge base is not available (as in a
+    shallow checkout) or *ref* is unknown, this returns ``False``.
+    """
+    result = subprocess.run(
+        ["git", "diff", "--quiet", "--merge-base", ref, "--", *paths], capture_output=True, check=False
+    )
+    return result.returncode == 1
+
+
 def resolve_commit(ref: str) -> str | None:
     """Return the commit *ref* points to, or ``None`` if it does not resolve to one."""
     result = subprocess.run(

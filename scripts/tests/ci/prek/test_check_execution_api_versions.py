@@ -30,7 +30,13 @@ class Schemas:
     """Stand-ins for the schema generation; records which refs were generated."""
 
     def __init__(
-        self, monkeypatch, *, current: dict, at: dict[str, dict | Exception], base: str | None = None
+        self,
+        monkeypatch,
+        *,
+        current: dict,
+        at: dict[str, dict | Exception],
+        base: str | None = None,
+        versions_changed: bool = False,
     ):
         self.generated: list[str] = []
         self._at = at
@@ -39,6 +45,7 @@ class Schemas:
         monkeypatch.setattr(hook, "schema_at", self._schema_at)
         monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
+        monkeypatch.setattr(hook, "changed_since_merge_base", lambda ref, *paths: versions_changed)
 
     def _schema_at(self, ref: str) -> dict:
         self.generated.append(ref)
@@ -61,6 +68,12 @@ def test_unrelated_change_passes(monkeypatch):
 def test_change_with_version_update_passes(monkeypatch):
     schemas = Schemas(monkeypatch, current=NEW, at={})
     assert _run(monkeypatch, DATAMODEL_FILE, hook.VERSIONS_PREFIX + "v2027_02_28.py") == 0
+    assert schemas.generated == []
+
+
+def test_versions_changed_on_branch_passes(monkeypatch):
+    schemas = Schemas(monkeypatch, current=NEW, at={}, versions_changed=True)
+    assert _run(monkeypatch, DATAMODEL_FILE) == 0
     assert schemas.generated == []
 
 

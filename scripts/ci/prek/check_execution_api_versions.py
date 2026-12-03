@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from common_prek_utils import (
+    changed_since_merge_base,
     console,
     get_commit_base_ref,
     get_remote_for_main,
@@ -114,6 +115,13 @@ def main() -> int:
     if not datamodel_files or version_files:
         return 0
 
+    # A version this branch already adds covers its later schema changes.
+    if changed_since_merge_base(target_ref := _target_ref(), VERSIONS_PREFIX):
+        console.print(
+            "[green]Versions already changed on this branch:[/] trusting them to cover the API change."
+        )
+        return 0
+
     try:
         current_schema = generate_schema(Path.cwd())
     except Exception as e:
@@ -136,7 +144,6 @@ def main() -> int:
                 )
                 return 0
 
-    target_ref = _target_ref()
     if base_schema is not None and resolve_commit(base_ref) == resolve_commit(target_ref):
         main_schema = base_schema
     else:

@@ -26,7 +26,15 @@ SCHEMA_FILE = hook.SUPERVISOR_SCHEMAS_PREFIX + "registry.py"
 class Snapshots:
     """Stand-ins for the snapshot dumps; records which refs were dumped."""
 
-    def __init__(self, monkeypatch, *, current: str, at: dict[str, str], base: str | None = None):
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        current: str,
+        at: dict[str, str],
+        base: str | None = None,
+        versions_changed: bool = False,
+    ):
         self.dumped: list[str] = []
         self._at = at
         monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
@@ -35,6 +43,7 @@ class Snapshots:
         monkeypatch.setattr(hook, "snapshot_at", self._snapshot_at)
         monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
+        monkeypatch.setattr(hook, "changed_since_merge_base", lambda ref, *paths: versions_changed)
 
     def _snapshot_at(self, ref: str) -> str:
         self.dumped.append(ref)
@@ -57,6 +66,12 @@ def test_unrelated_change_passes(monkeypatch):
 def test_change_with_version_update_passes(monkeypatch):
     snapshots = Snapshots(monkeypatch, current="new", at={})
     assert _run(monkeypatch, SCHEMA_FILE, hook.VERSIONS_PREFIX + "v2027_02_28.py") == 0
+    assert snapshots.dumped == []
+
+
+def test_versions_changed_on_branch_passes(monkeypatch):
+    snapshots = Snapshots(monkeypatch, current="new", at={}, versions_changed=True)
+    assert _run(monkeypatch, SCHEMA_FILE) == 0
     assert snapshots.dumped == []
 
 

@@ -24,6 +24,7 @@ import ci.prek.common_prek_utils as common_prek_utils
 import pytest
 from ci.prek.common_prek_utils import (
     ConsoleDiff,
+    changed_since_merge_base,
     check_list_sorted,
     get_commit_base_ref,
     get_imports_from_file,
@@ -813,6 +814,26 @@ class TestResolveCommit:
 
     def test_unknown_ref_is_none(self, git_repo):
         assert resolve_commit("no-such-ref") is None
+
+
+class TestChangedSinceMergeBase:
+    def test_path_changed_on_branch(self, git_repo):
+        _git(git_repo, "checkout", "-q", "-b", "feature")
+        git_repo.joinpath("versions").mkdir()
+        git_repo.joinpath("versions", "v1.py").write_text("v1")
+        _git(git_repo, "add", "versions")
+        _git(git_repo, "commit", "-q", "-m", "Add a version")
+        assert changed_since_merge_base("main", "versions") is True
+        assert changed_since_merge_base("main", "file.txt") is False
+
+    def test_staged_change_counts(self, git_repo):
+        git_repo.joinpath("versions").mkdir()
+        git_repo.joinpath("versions", "v1.py").write_text("v1")
+        _git(git_repo, "add", "versions")
+        assert changed_since_merge_base("main", "versions") is True
+
+    def test_unknown_ref_is_unchanged(self, git_repo):
+        assert changed_since_merge_base("no-such-ref", "file.txt") is False
 
 
 class TestTemporaryWorktree:
