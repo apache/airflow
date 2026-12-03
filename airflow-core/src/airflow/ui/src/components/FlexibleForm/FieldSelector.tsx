@@ -16,6 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useContext } from "react";
+
+import { TriggerObjectField } from "src/components/TriggerDag/TriggerObjectField";
+
+import { TriggerObjectInput } from "src/context/TriggerObjectInput";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
 
@@ -104,6 +109,7 @@ const isFieldTime = (fieldType: string, fieldSchema: ParamSchema) =>
   fieldType === "string" && fieldSchema.format === "time";
 
 export const FieldSelector = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
+  const triggerInput = useContext(TriggerObjectInput);
   // FUTURE: Add support for other types as described in AIP-68 via Plugins
   const { initialParamDict, paramsDict } = useParamStore(namespace);
 
@@ -142,6 +148,12 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
   } else if (isFieldAdvancedArray(fieldType, param.schema)) {
     return <FieldAdvancedArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldObject(fieldType)) {
+    if (triggerInput !== undefined) {
+      return (
+        <TriggerObjectField input={triggerInput} name={name} namespace={namespace} onUpdate={onUpdate} />
+      );
+    }
+
     return <FieldObject name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldNumber(fieldType)) {
     return <FieldNumber name={name} namespace={namespace} onUpdate={onUpdate} />;

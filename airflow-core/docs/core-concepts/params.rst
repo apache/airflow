@@ -336,7 +336,8 @@ The following features are supported in the Trigger UI Form:
 
         * - ``object``
           - | The Trigger Dag form accepts JSON by default.
-            | Select YAML to enter a mapping instead.
+            | Select YAML to enter a mapping instead. Your browser
+            | remembers the format for this parameter in this Dag.
           - * | Both formats submit the same object as run configuration.
               | For constraints on the object's structure, see
               | `JSON Schema Object details <https://json-schema.org/understanding-json-schema/reference/object.html>`_.

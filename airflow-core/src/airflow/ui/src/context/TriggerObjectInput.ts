@@ -18,4 +18,19 @@
  */
 import { createContext } from "react";
 
-export const AllowYamlObjectInput = createContext(false);
+import type { ParamSpec } from "src/queries/useDagParams";
+
+export type ObjectDraft = {
+  error?: string;
+  format: "json" | "yaml";
+  param: ParamSpec;
+  text: string;
+};
+
+export type TriggerObjectInputState = {
+  dagId: string;
+  drafts: ReadonlyMap<string, ObjectDraft>;
+  setDraft: (name: string, draft?: ObjectDraft) => void;
+};
+
+export const TriggerObjectInput = createContext<TriggerObjectInputState | undefined>(undefined);

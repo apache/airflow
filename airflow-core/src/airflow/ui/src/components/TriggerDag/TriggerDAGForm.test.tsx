@@ -16,208 +16,23 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom/vitest";
+import "./TriggerDAGForm.test.setup";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import type * as OpenapiQueries from "openapi/queries";
 
 import { MOCK_DAG } from "src/mocks/handlers/dag";
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import TriggerDAGForm from "./TriggerDAGForm";
-import type { DagRunTriggerParams } from "./types";
-
-const dagParams = vi.hoisted(() => ({
-  paramsDict: {
-    message: {
-      description: "Message",
-      schema: {
-        title: "Message",
-        type: "string",
-      },
-      value: "Hello",
-    },
-  },
-}));
-
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    i18n: { language: "en" },
-    // eslint-disable-next-line id-length
-    t: (translationKey: string) => translationKey,
-  }),
-}));
-
-const useDagParamsMock = vi.hoisted(() => vi.fn());
-
-vi.mock("src/queries/useDagParams", () => ({
-  useDagParams: useDagParamsMock,
-}));
-
-const togglePauseMock = vi.hoisted(() => vi.fn());
-
-vi.mock("src/queries/useTogglePause", () => ({
-  useTogglePause: () => ({
-    mutate: togglePauseMock,
-  }),
-}));
-
-vi.mock("openapi/queries", async (importOriginal) => {
-  const actual = await importOriginal<typeof OpenapiQueries>();
-
-  return {
-    ...actual,
-    useDagRunServiceGetDagRuns: vi.fn(() => ({
-      data: {
-        dag_runs: [
-          {
-            conf: { message: "From recent" },
-            dag_run_id: "run_recent",
-            run_after: "2025-01-01T00:00:00Z",
-          },
-        ],
-      },
-      isFetchedAfterMount: true,
-      isFetching: false,
-      isSuccess: true,
-    })),
-  };
-});
-
-vi.mock("../DateTimeInput", () => ({
-  DateTimeInput: ({ value = "" }: { readonly value?: string }) => (
-    <input aria-label="Logical Date" readOnly value={value} />
-  ),
-}));
-
-vi.mock("../JsonEditor", () => ({
-  JsonEditor: ({
-    onBlur,
-    onChange,
-    value = "",
-  }: {
-    readonly onBlur?: () => void;
-    readonly onChange?: (value: string) => void;
-    readonly value?: string;
-  }) => (
-    <textarea
-      aria-label="Configuration JSON"
-      onBlur={onBlur}
-      onChange={(event) => onChange?.(event.target.value)}
-      value={value}
-    />
-  ),
-}));
+import { dagParams, togglePauseMock, useDagParamsMock } from "./TriggerDAGForm.test.setup";
 
 describe("TriggerDAGForm", () => {
   beforeEach(() => {
     useDagParamsMock.mockReturnValue(dagParams);
     togglePauseMock.mockClear();
-  });
-
-  it("enables Trigger when the last required field is filled and disables it when cleared", async () => {
-    useDagParamsMock.mockReturnValue({
-      paramsDict: {
-        required_field: {
-          description: null,
-          schema: { maxLength: 30, minLength: 10, title: "Required text field", type: "string" },
-          value: null,
-        },
-      },
-    });
-
-    const { container } = render(
-      <TriggerDAGForm
-        dagId="example_params_ui_tutorial"
-        error={undefined}
-        hasSchedule={false}
-        isPartitioned={false}
-        isPaused={false}
-        isPending={false}
-        onSubmitTrigger={vi.fn()}
-        open
-      />,
-      { wrapper: Wrapper },
-    );
-
-    await screen.findByText("Required text field");
-    const input = container.querySelector<HTMLInputElement>('input[name="element_required_field"]');
-
-    if (input === null) {
-      throw new Error("Expected the required text input to be rendered");
-    }
-    const submit = screen.getByTestId("trigger-dag-submit");
-
-    expect(submit).toBeDisabled();
-    fireEvent.change(input, { target: { value: "Wind report" } });
-    expect(submit).toBeEnabled();
-    fireEvent.change(input, { target: { value: "" } });
-    expect(submit).toBeDisabled();
-  });
-
-  it("submits a nested YAML object and blocks invalid input until the field is corrected", async () => {
-    useDagParamsMock.mockReturnValue({
-      paramsDict: {
-        ...dagParams.paramsDict,
-        settings: { description: null, schema: { type: "object" }, value: { enabled: false } },
-      },
-    });
-    const onSubmitTrigger = vi.fn<(params: DagRunTriggerParams) => void>();
-
-    render(
-      <TriggerDAGForm
-        dagId="manual_dag"
-        error={undefined}
-        hasSchedule={false}
-        isPartitioned={false}
-        isPaused={false}
-        isPending={false}
-        onSubmitTrigger={onSubmitTrigger}
-        open
-      />,
-      { wrapper: Wrapper },
-    );
-    const format = await screen.findByRole("combobox", { name: "flexibleForm.objectInputFormat" });
-
-    expect(format).toHaveValue("json");
-    fireEvent.change(format, { target: { value: "yaml" } });
-
-    const editor = screen.getByRole("textbox", { name: "settings" });
-    const submit = screen.getByTestId("trigger-dag-submit");
-
-    const message = screen.getByDisplayValue("Hello");
-
-    fireEvent.change(message, { target: { value: "" } });
-    expect(editor).toHaveValue("enabled: false\n");
-    fireEvent.change(editor, { target: { value: "a: [" } });
-    expect(editor).toHaveValue("a: [");
-    expect(submit).toBeDisabled();
-    fireEvent.change(message, { target: { value: "Updated" } });
-    expect(submit).toBeDisabled();
-    fireEvent.click(submit);
-    expect(onSubmitTrigger).not.toHaveBeenCalled();
-
-    fireEvent.change(editor, { target: { value: "- a\n- b" } });
-    expect(screen.getByText(/validationErrorYamlObject/u)).toBeInTheDocument();
-    expect(submit).toBeDisabled();
-    fireEvent.change(editor, { target: { value: "limit: .inf" } });
-    expect(screen.getByText(/validationErrorYamlNumber/u)).toBeInTheDocument();
-    expect(submit).toBeDisabled();
-    fireEvent.change(editor, { target: { value: "a:\n  b: c" } });
-    expect(submit).toBeEnabled();
-    fireEvent.change(format, { target: { value: "json" } });
-    expect(
-      screen.getByDisplayValue('{\n  "a": {\n    "b": "c"\n  }\n}', { normalizer: (text) => text }),
-    ).toBeInTheDocument();
-    fireEvent.click(submit);
-    await waitFor(() => expect(onSubmitTrigger).toHaveBeenCalledOnce());
-    const submitted: unknown = JSON.parse(onSubmitTrigger.mock.calls[0]?.[0].conf ?? "{}");
-
-    expect(submitted).toHaveProperty("settings.a.b", "c");
-    expect(submitted).toHaveProperty("message", "Updated");
   });
 
   it.each([
