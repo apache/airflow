@@ -5946,6 +5946,21 @@ export type GetTriggerData = {
 
 export type GetTriggerResponse = TriggerDetailResponse;
 
+export type GetTriggerLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    /**
+     * Number of most recent log lines to return.
+     */
+    tailLines?: number;
+    /**
+     * The continuation token of an earlier response, to get only the lines logged since.
+     */
+    token?: string | null;
+    triggerId: number;
+};
+
+export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+
 export type DeleteVariableData = {
     variableKey: string;
 };
@@ -10178,6 +10193,41 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers/{trigger_id}/logs': {
+        get: {
+            req: GetTriggerLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TaskInstancesLogResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
             };
         };
     };
