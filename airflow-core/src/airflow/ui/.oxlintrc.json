@@ -359,6 +359,7 @@
       "files": ["rules/**/*.{js,jsx,ts,tsx}", "src/**/*.{js,jsx,ts,tsx}", "./*.{js,jsx,ts,tsx}"],
       "rules": {
         "accessor-pairs": "error",
+        "airflow/naming-convention": "error",
         "airflow/no-react-namespace-types": "error",
         "array-callback-return": "error",
         "arrow-body-style": "error",
