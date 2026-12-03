@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-02T21:37:32.129256
+# This constraints file was automatically generated on 2026-12-03T18:27:04.803038
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -204,7 +204,7 @@ apache-airflow-providers-yandex==5.0.0
 apache-airflow-providers-ydb==2.6.1
 apache-airflow-providers-zendesk==4.12.1
 apache-beam==2.78.0
-apache-polaris==1.9.0
+apache-polaris==1.9.1
 apispec==6.10.1
 apprise==2.3.0
 argcomplete==3.8.0
@@ -321,7 +321,7 @@ facebook_business==27.0.1
 fastapi-cli==0.0.34
 fastapi==0.165.0
 fastavro==1.13.1
-fastcore==2.3.5
+fastcore==2.3.9
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.3.2
@@ -477,7 +477,7 @@ linkify-it-py==2.2.0
 lockfile==0.12.2
 logfire-api==6.0.1
 looker_sdk==26.24.0
-lxml==6.2.0
+lxml==6.2.1
 lz4==4.4.5
 markdown-it-py==4.3.0
 marshmallow-sqlalchemy==1.6.0
