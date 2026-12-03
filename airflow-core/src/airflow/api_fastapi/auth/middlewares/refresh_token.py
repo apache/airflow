@@ -29,6 +29,7 @@ from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_
 from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
 from airflow.api_fastapi.core_api.security import (
     USER_INJECTED_BY_TRUSTED_MIDDLEWARE,
+    get_token_cookie,
     resolve_user_from_token,
 )
 
@@ -67,7 +68,7 @@ class JWTRefreshMiddleware:
             return
 
         request = Request(scope)
-        current_token = request.cookies.get(COOKIE_NAME_JWT_TOKEN)
+        current_token = get_token_cookie(request)
         if current_token is None:
             await self.app(scope, receive, send)
             return
@@ -210,7 +211,7 @@ class JWTRefreshMiddleware:
 
         :param request: FastAPI Request
         """
-        current_token = request.cookies.get(COOKIE_NAME_JWT_TOKEN)
+        current_token = get_token_cookie(request)
         user = await resolve_user_from_token(current_token)
         # Auth managers may do blocking I/O here (e.g. calling an identity provider)
         return await run_in_threadpool(get_auth_manager().refresh_user, user=user), user
