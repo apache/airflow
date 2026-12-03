@@ -83,6 +83,14 @@ Only unlimited retries (``max_retries=-1``) keep the Airflow task waiting (or de
 parent workflow run reaches a terminal state, because Databricks may still launch a retry attempt
 under the same ``task_key`` until then. Sibling tasks in the run continue independently.
 
+On serverless compute, Databricks retries a failed task on its own by default
+(`serverless auto-optimization <https://docs.databricks.com/aws/en/jobs/run-serverless-jobs>`_),
+also when ``max_retries`` is unset or ``0``. Inside a
+:class:`~airflow.providers.databricks.operators.databricks_workflow.DatabricksWorkflowTaskGroup`,
+the Airflow task follows such an attempt and reports the result of the task's latest attempt.
+Databricks lists the new attempt shortly after the failure, so a failed attempt without
+``max_retries`` is reported one ``polling_period_seconds`` after it is observed.
+
 
 Durable execution
 -----------------

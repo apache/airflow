@@ -60,6 +60,7 @@ from airflow.providers.databricks.triggers.databricks import (
 from airflow.providers.databricks.utils.databricks import (
     extract_failed_task_errors,
     normalise_json_content,
+    sort_tasks_by_attempt,
     validate_trigger_event,
 )
 from airflow.providers.databricks.utils.mixins import DatabricksSQLStatementsMixin
@@ -2159,11 +2160,11 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
             raise ValueError("Databricks job not yet launched. Please run launch_notebook_job first.")
         tasks = self._hook.get_run_tasks(self.databricks_run_id)
 
-        # Because the task_key remains the same across multiple runs, and the Databricks API does not return
-        # tasks sorted by their attempts/start time, we sort the tasks by start time. This ensures that we
+        # Because the task_key remains the same across multiple attempts, and the Databricks API does not
+        # return tasks sorted by their attempts, we sort the tasks by attempt. This ensures that we
         # map the latest attempt (whose status is to be monitored) of the task run to the task_key while
         # building the {task_key: task} map below.
-        sorted_task_runs = sorted(tasks, key=lambda x: x["start_time"])
+        sorted_task_runs = sort_tasks_by_attempt(tasks)
 
         return {task["task_key"]: task for task in sorted_task_runs}[self.databricks_task_key]
 
@@ -2231,7 +2232,8 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
           latest attempt and tolerating in-flight retries until they are exhausted (or, for unlimited
           retries, until the shared run is terminal).
         * otherwise -> :meth:`_monitor_single_attempt`, following one attempt and reporting as soon
-          as it terminates (the historical behaviour, unchanged).
+          as it terminates. Inside a workflow task group it also follows an attempt that Databricks
+          starts on its own after a failure.
         """
         if self.databricks_run_id is None:
             raise ValueError("Databricks job not yet launched. Please run launch_notebook_job first.")
@@ -2277,24 +2279,71 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
         )
 
     def _monitor_single_attempt(self) -> None:
-        """Follow this task's attempt run and report as soon as it terminates (no native retries)."""
+        """
+        Follow this task's attempt run and report as soon as it terminates (no native retries).
+
+        Inside a ``DatabricksWorkflowTaskGroup`` Databricks can still start a new attempt on its own:
+        serverless compute retries a failed task by default. A failed attempt is therefore final
+        only when the run lists no newer attempt of the task; otherwise that attempt is followed.
+        See :meth:`_find_newer_attempt_run_id`.
+        """
+        # The trigger needs the workflow context to follow such an attempt as well. max_retries=0
+        # makes it report a failed attempt without waiting for the rest of the workflow run.
+        workflow_context: dict[str, Any] = {}
+        if self._databricks_workflow_task_group is not None:
+            workflow_context = {
+                "workflow_run_id": self.databricks_run_id,
+                "databricks_task_key": self.databricks_task_key,
+                "max_retries": 0,
+            }
+
         current_task_run_id = self._get_current_databricks_task()["run_id"]
-        run = self._hook.get_run(current_task_run_id)
-        self.log.info("Check the task run in Databricks: %s", run["run_page_url"])
-        run_state = RunState(**run["state"])
-        self._log_task_state(run_state)
-
-        if self.deferrable and not run_state.is_terminal:
-            self._defer_on_run(current_task_run_id)
-
-        while not run_state.is_terminal:
-            time.sleep(self.polling_period_seconds)
+        while True:
             run = self._hook.get_run(current_task_run_id)
+            self.log.info("Check the task run in Databricks: %s", run["run_page_url"])
             run_state = RunState(**run["state"])
             self._log_task_state(run_state)
 
+            if self.deferrable and not run_state.is_terminal:
+                self._defer_on_run(current_task_run_id, **workflow_context)
+
+            while not run_state.is_terminal:
+                time.sleep(self.polling_period_seconds)
+                run = self._hook.get_run(current_task_run_id)
+                run_state = RunState(**run["state"])
+                self._log_task_state(run_state)
+
+            if run_state.is_successful or not workflow_context:
+                break
+            newer_attempt_run_id = self._find_newer_attempt_run_id(current_task_run_id)
+            if newer_attempt_run_id is None:
+                break
+            self.log.info(
+                "Databricks started a new attempt of task %s, following run %s",
+                self.databricks_task_key,
+                newer_attempt_run_id,
+            )
+            current_task_run_id = newer_attempt_run_id
+
         errors = extract_failed_task_errors(self._hook, run, run_state)
         self._handle_terminal_run_state(run_state, errors)
+
+    def _find_newer_attempt_run_id(self, failed_task_run_id: int) -> int | None:
+        """
+        Find the attempt that Databricks started on its own after an attempt of this task failed.
+
+        Databricks lists the new attempt shortly after the failure, but not always at once. If the
+        failed attempt is still the latest one, the task list is read once more a polling period
+        later before the failure is taken as final.
+
+        :param failed_task_run_id: Run id of the failed attempt
+        :return: Run id of the newer attempt, or ``None`` when Databricks started none
+        """
+        latest_task_run_id = self._get_current_databricks_task()["run_id"]
+        if latest_task_run_id == failed_task_run_id:
+            time.sleep(self.polling_period_seconds)
+            latest_task_run_id = self._get_current_databricks_task()["run_id"]
+        return latest_task_run_id if latest_task_run_id != failed_task_run_id else None
 
     def _monitor_workflow_task(self) -> None:
         """

@@ -29,6 +29,7 @@ from airflow.providers.databricks.utils.databricks import (
     extract_failed_task_errors_async,
     make_jsonb_safe,
     normalise_json_content,
+    sort_tasks_by_attempt,
     validate_trigger_event,
 )
 
@@ -107,6 +108,35 @@ class TestDatabricksOperatorSharedFunctions:
 
     def test_make_jsonb_safe_passes_through_non_strings(self):
         assert make_jsonb_safe(123) == 123
+
+
+class TestSortTasksByAttempt:
+    @pytest.mark.parametrize(
+        "tasks",
+        [
+            pytest.param(
+                [
+                    {"run_id": TASK_RUN_ID_2, "task_key": TASK_KEY_1, "attempt_number": 1, "start_time": 0},
+                    {
+                        "run_id": TASK_RUN_ID_1,
+                        "task_key": TASK_KEY_1,
+                        "attempt_number": 0,
+                        "start_time": 1000,
+                    },
+                ],
+                id="queued-retry-reports-start-time-0",
+            ),
+            pytest.param(
+                [
+                    {"run_id": TASK_RUN_ID_2, "task_key": TASK_KEY_1, "start_time": 2000},
+                    {"run_id": TASK_RUN_ID_1, "task_key": TASK_KEY_1, "start_time": 1000},
+                ],
+                id="start-time-decides-without-attempt-numbers",
+            ),
+        ],
+    )
+    def test_sort_tasks_by_attempt(self, tasks):
+        assert [task["run_id"] for task in sort_tasks_by_attempt(tasks)] == [TASK_RUN_ID_1, TASK_RUN_ID_2]
 
 
 class TestExtractFailedTaskErrors:

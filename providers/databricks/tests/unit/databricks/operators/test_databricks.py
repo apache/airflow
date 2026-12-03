@@ -4504,6 +4504,7 @@ class TestDatabricksNotebookOperator:
         assert exec_info.value.trigger.workflow_run_id == 12345
         assert exec_info.value.trigger.databricks_task_key == operator.databricks_task_key
 
+    @pytest.mark.parametrize("max_retries", [None, 0])
     @mock.patch(
         "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
         new_callable=mock.PropertyMock,
@@ -4512,9 +4513,11 @@ class TestDatabricksNotebookOperator:
     @mock.patch(
         "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._get_current_databricks_task"
     )
-    def test_execute_with_deferrable_and_max_retries_zero_keeps_single_attempt_monitoring(
-        self, mock_get_current_task, mock_databricks_hook, mock_workflow_tg
+    def test_execute_with_deferrable_passes_workflow_context_without_native_retries(
+        self, mock_get_current_task, mock_databricks_hook, mock_workflow_tg, max_retries
     ):
+        # Databricks can start a new attempt on its own, so the trigger needs the workflow context
+        # to follow it. max_retries=0 keeps a failed attempt from waiting for the whole run.
         mock_workflow_tg.return_value = MagicMock()
         mock_get_current_task.return_value = {"run_id": "attempt-1"}
         mock_databricks_hook.return_value.get_run.return_value = {
@@ -4528,15 +4531,54 @@ class TestDatabricksNotebookOperator:
             databricks_conn_id="test_conn_id",
             wait_for_termination=True,
             deferrable=True,
-            max_retries=0,
+            max_retries=max_retries,
         )
         operator.databricks_run_id = 12345
 
         with pytest.raises(TaskDeferred) as exec_info:
             operator.monitor_databricks_job()
         assert exec_info.value.trigger.run_id == "attempt-1"
-        assert exec_info.value.trigger.workflow_run_id is None
-        assert exec_info.value.trigger.databricks_task_key is None
+        assert exec_info.value.trigger.workflow_run_id == 12345
+        assert exec_info.value.trigger.databricks_task_key == operator.databricks_task_key
+        assert exec_info.value.trigger.max_retries == 0
+
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
+        new_callable=mock.PropertyMock,
+        return_value=object(),
+    )
+    @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._get_current_databricks_task",
+        autospec=True,
+    )
+    def test_execute_with_deferrable_defers_on_attempt_started_by_databricks(
+        self, mock_get_current_task, mock_databricks_hook, mock_workflow_tg
+    ):
+        # The first attempt has already failed and Databricks has queued a new one.
+        mock_get_current_task.side_effect = [{"run_id": "attempt-1"}, {"run_id": "attempt-2"}]
+        run_states = {
+            "attempt-1": {"life_cycle_state": "TERMINATED", "result_state": "FAILED", "state_message": ""},
+            "attempt-2": {"life_cycle_state": "WAITING_FOR_RETRY"},
+        }
+        mock_databricks_hook.return_value.get_run.side_effect = lambda run_id: {
+            "state": run_states[run_id],
+            "run_page_url": "test_url",
+        }
+        operator = DatabricksNotebookOperator(
+            task_id="test_task",
+            notebook_path="test_path",
+            source="test_source",
+            databricks_conn_id="test_conn_id",
+            wait_for_termination=True,
+            deferrable=True,
+        )
+        operator.databricks_run_id = 12345
+
+        with pytest.raises(TaskDeferred) as exec_info:
+            operator.monitor_databricks_job()
+        assert exec_info.value.trigger.run_id == "attempt-2"
+        assert exec_info.value.trigger.workflow_run_id == 12345
 
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook")
     @mock.patch(
@@ -4809,6 +4851,131 @@ class TestDatabricksNotebookOperator:
             operator.monitor_databricks_job()
         mock_sleep.assert_called_once()
         mock_databricks_hook.return_value.get_run.assert_any_call(12345)
+
+    @pytest.mark.parametrize(
+        ("lookups", "sleeps"),
+        [
+            # One sleep while the new attempt waits to start.
+            pytest.param(["attempt-1", "attempt-2"], 1, id="retry-listed-at-once"),
+            # Databricks does not always list the new attempt at once: one more sleep before the second look.
+            pytest.param(["attempt-1", "attempt-1", "attempt-2"], 2, id="retry-listed-a-poll-later"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
+        new_callable=mock.PropertyMock,
+        return_value=object(),
+    )
+    @mock.patch("airflow.providers.databricks.operators.databricks.time.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._get_current_databricks_task",
+        autospec=True,
+    )
+    def test_monitor_single_attempt_follows_attempt_started_by_databricks(
+        self, mock_get_current_task, mock_databricks_hook, mock_sleep, mock_workflow_tg, lookups, sleeps
+    ):
+        # Serverless compute retries a failed task on its own. The retry is listed as a new attempt
+        # of the same task, and that attempt decides the result.
+        mock_get_current_task.side_effect = [{"run_id": run_id} for run_id in lookups]
+        run_states = {
+            "attempt-1": iter(
+                [{"life_cycle_state": "TERMINATED", "result_state": "FAILED", "state_message": "failed"}]
+            ),
+            "attempt-2": iter(
+                [
+                    {"life_cycle_state": "WAITING_FOR_RETRY"},
+                    {"life_cycle_state": "TERMINATED", "result_state": "SUCCESS"},
+                ]
+            ),
+        }
+        mock_databricks_hook.return_value.get_run.side_effect = lambda run_id: {
+            "state": next(run_states[run_id]),
+            "run_page_url": "url",
+        }
+
+        operator = DatabricksNotebookOperator(
+            task_id="test_task",
+            notebook_path="test_path",
+            source="test_source",
+            databricks_conn_id="test_conn_id",
+        )
+        operator.databricks_run_id = 12345
+
+        operator.monitor_databricks_job()
+        assert mock_databricks_hook.return_value.get_run.call_args_list == [
+            mock.call("attempt-1"),
+            mock.call("attempt-2"),
+            mock.call("attempt-2"),
+        ]
+        assert mock_sleep.call_args_list == [mock.call(operator.polling_period_seconds)] * sleeps
+
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
+        new_callable=mock.PropertyMock,
+        return_value=object(),
+    )
+    @mock.patch("airflow.providers.databricks.operators.databricks.time.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._get_current_databricks_task",
+        autospec=True,
+    )
+    def test_monitor_single_attempt_fails_when_failed_attempt_is_still_the_latest(
+        self, mock_get_current_task, mock_databricks_hook, mock_sleep, mock_workflow_tg
+    ):
+        mock_get_current_task.return_value = {"run_id": "attempt-1"}
+        mock_databricks_hook.return_value.get_run.return_value = {
+            "state": {
+                "life_cycle_state": "TERMINATED",
+                "result_state": "FAILED",
+                "state_message": "attempt failed",
+            },
+            "run_page_url": "url",
+        }
+
+        operator = DatabricksNotebookOperator(
+            task_id="test_task",
+            notebook_path="test_path",
+            source="test_source",
+            databricks_conn_id="test_conn_id",
+        )
+        operator.databricks_run_id = 12345
+
+        with pytest.raises(AirflowException):
+            operator.monitor_databricks_job()
+        # After the failure the latest attempt is looked up twice, a polling period apart. The failure
+        # is then reported without waiting for the rest of the workflow run.
+        assert mock_get_current_task.call_count == 3
+        mock_databricks_hook.return_value.get_run.assert_called_once_with("attempt-1")
+        mock_sleep.assert_called_once_with(operator.polling_period_seconds)
+
+    @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+    def test_get_current_databricks_task_returns_attempt_waiting_for_retry(self, mock_databricks_hook):
+        operator = DatabricksNotebookOperator(
+            task_id="test_task",
+            notebook_path="test_path",
+            source="test_source",
+            databricks_conn_id="test_conn_id",
+        )
+        operator.databricks_run_id = 12345
+        # Databricks lists a queued retry with start_time 0 until it starts.
+        mock_databricks_hook.return_value.get_run_tasks.return_value = [
+            {
+                "task_key": operator.databricks_task_key,
+                "run_id": "attempt-1",
+                "attempt_number": 0,
+                "start_time": 1000,
+            },
+            {
+                "task_key": operator.databricks_task_key,
+                "run_id": "attempt-2",
+                "attempt_number": 1,
+                "start_time": 0,
+            },
+        ]
+
+        assert operator._get_current_databricks_task()["run_id"] == "attempt-2"
 
     @mock.patch("airflow.providers.databricks.operators.databricks.time.sleep")
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook")
