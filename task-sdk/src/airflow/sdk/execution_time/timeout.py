@@ -36,13 +36,10 @@ class TimeoutPosix:
 
     def handle_timeout(self, signum, frame):
         """
-        Raise AirflowTaskTimeout in the main thread, wherever it is.
+        Only raise here.
 
-        Nothing else is done here. A signal handler runs between two bytecodes of the main thread,
-        which may hold a lock at that moment, and anything the handler does that needs the same
-        lock waits for it forever. Logging is such a thing: writing a log line takes the lock of
-        the output, and the main thread may be writing one. The timeout is logged by ``__exit__``,
-        once the exception has left the block and the locks taken inside it are released.
+        The handler can run while the main thread holds the log output's lock, and logging would
+        deadlock. ``__exit__`` logs instead.
         """
         self._timed_out = True
         raise AirflowTaskTimeout(self.error_message)
@@ -50,6 +47,7 @@ class TimeoutPosix:
     def __enter__(self):
         import signal
 
+        self._timed_out = False
         try:
             signal.signal(signal.SIGALRM, self.handle_timeout)
             signal.setitimer(signal.ITIMER_REAL, self.seconds)
