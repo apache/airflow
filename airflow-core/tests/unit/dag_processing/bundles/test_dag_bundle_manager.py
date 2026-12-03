@@ -45,6 +45,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.team import Team
 from airflow.utils.session import create_session
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_connections,
@@ -456,6 +457,59 @@ def test_sync_bundles_to_db_when_another_processor_inserts_the_bundle_first(clea
         assert session.execute(
             select(DagBundleModel.name, DagBundleModel.active, DagBundleModel.template_params)
         ).all() == [("my-test-bundle", True, {})]
+
+
+@pytest.fixture
+def clear_db_with_import_errors():
+    clear_db_dag_bundles()
+    clear_db_import_errors()
+    yield
+    clear_db_dag_bundles()
+    clear_db_import_errors()
+
+
+@pytest.mark.db_test
+@pytest.mark.backend("mysql")
+def test_sync_bundles_to_db_rejects_name_matching_stored_bundle_with_trailing_space(
+    clear_db_with_import_errors, session
+):
+    """MySQL compares names ignoring trailing spaces, so the insert skips the configured name."""
+    session.add_all(
+        [
+            DagBundleModel(name="my-test-bundle"),
+            ParseImportError(bundle_name="my-test-bundle", filename="dag.py", stacktrace="error"),
+        ]
+    )
+    session.commit()
+
+    config = [{**BASIC_BUNDLE_CONFIG[0], "name": "my-test-bundle "}]
+    with conf_vars(
+        {("core", "LOAD_EXAMPLES"): "False", ("dag_processor", "dag_bundle_config_list"): json.dumps(config)}
+    ):
+        with pytest.raises(AirflowConfigException, match="only when trailing spaces are ignored"):
+            DagBundlesManager().sync_bundles_to_db()
+
+    session.expire_all()
+    assert session.execute(select(DagBundleModel.name, DagBundleModel.active)).all() == [
+        ("my-test-bundle", True)
+    ]
+    assert session.scalar(select(func.count(ParseImportError.id))) == 1
+
+
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(
+            BASIC_BUNDLE_CONFIG + SECOND_BUNDLE_CONFIG + OTHER_BUNDLE_CONFIG
+        ),
+    }
+)
+def test_sync_bundles_to_db_loads_teams_of_all_bundles_in_one_query(clear_db):
+    with capture_orm_selects("team") as statements:
+        DagBundlesManager().sync_bundles_to_db()
+
+    assert len(statements) == 1
 
 
 @conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)})

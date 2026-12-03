@@ -32,6 +32,7 @@ from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import selectinload
 
 from airflow._shared.module_loading import import_string
 from airflow.configuration import conf
@@ -436,9 +437,23 @@ class DagBundlesManager(LoggingMixin):
         if new_names := sorted(set(templates) - existing_names):
             _insert_bundles_if_missing(new_names, session=session)
             for name in new_names:
-                self.log.info("Added new Dag bundle %s to the database", name)
+                self.log.info(
+                    "Dag bundle %s was missing from the database and has been added, possibly by another "
+                    "Dag processor",
+                    name,
+                )
 
-        stored = {b.name: b for b in session.scalars(select(DagBundleModel)).all()}
+        stored = {
+            b.name: b
+            for b in session.scalars(select(DagBundleModel).options(selectinload(DagBundleModel.teams)))
+        }
+        # MySQL ignores trailing spaces when comparing names, so the insert can skip a configured name
+        # that matches a stored bundle spelled differently. That bundle would then be disabled below as
+        # no longer configured, and its import errors deleted.
+        if unmatched := sorted(set(templates) - stored.keys()):
+            raise _bundle_item_exc(
+                f"Bundle names {unmatched} match a stored Dag bundle only when trailing spaces are ignored"
+            )
         bundle_to_team = {
             bundle.name: bundle.teams[0].name if len(bundle.teams) == 1 else None
             for bundle in stored.values()
