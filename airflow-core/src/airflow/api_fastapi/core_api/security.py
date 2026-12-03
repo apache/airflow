@@ -1338,6 +1338,9 @@ class PermittedTriggerFilter(OrmClause[None]):
             return trigger.dag_id in self.task_dag_ids
         if used_by_ref.get("callback_id") is not None:
             return trigger.dag_id in self.callback_dag_ids
+        recorded_asset_id = used_by_ref.get("asset_id")
+        if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
+            return recorded_asset_id in self.asset_ids
         return any(watcher.asset_id in self.asset_ids for watcher in trigger.asset_watchers)
 
 
@@ -1387,7 +1390,10 @@ def get_readable_trigger(
     # Checked in Python: in SQL the filter binds every readable Dag and asset to read one row.
     trigger = session.scalars(
         select(Trigger)
-        .where(Trigger.id == trigger_id, Trigger.still_used_expression())
+        .where(
+            Trigger.id == trigger_id,
+            or_(Trigger.still_used_expression(), Trigger.finished_at.is_not(None)),
+        )
         .options(
             defer(Trigger.encrypted_kwargs),
             joinedload(Trigger.triggerer_job),
@@ -1427,7 +1433,12 @@ def requires_access_trigger_logs(
             dag_ids = {trigger.dag_id} if trigger.dag_id is not None else set()
             same_team_only = False
         else:
-            asset_ids = {w.asset_id for w in trigger.asset_watchers} & readable_triggers.asset_ids
+            asset_ids = {w.asset_id for w in trigger.asset_watchers}
+            recorded_asset_id = (trigger.used_by_ref or {}).get("asset_id")
+            if trigger.finished_at is not None and isinstance(recorded_asset_id, int):
+                # A finished watcher trigger no longer has its watcher row; its recorded asset still names it.
+                asset_ids.add(recorded_asset_id)
+            asset_ids &= readable_triggers.asset_ids
             dag_ids = {dag_id for _, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))}
             same_team_only = conf.getboolean("core", "multi_team")
         dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
