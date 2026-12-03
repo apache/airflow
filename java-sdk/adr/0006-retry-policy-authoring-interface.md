@@ -51,7 +51,7 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    Dag's policy without `task` and a task's policy with it. The method's return type picks its form:
    - `RetryDecision m(Throwable error, RetryContext context)` is the policy. It runs on each
      failure.
-   - `org.apache.airflow.sdk.retry.RetryPolicy m()` is a factory. The SDK calls it once when it
+   - `RetryPolicy m()` is a factory. The SDK calls it once when it
      builds the Dag, as it calls a method returning `TriggerDagRun`, and uses what it returns. This
      form can return rules, chains and Python references, which ADR-0005 could not put on an
      annotation since an annotation attribute cannot hold a `Map` of kwargs.
@@ -59,16 +59,21 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    The build fails when two methods set a policy for the same task or for the Dag, when `task`
    names no task of the Dag, and when the method has another signature.
 7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
-   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class without `@Airflow.Dag`,
-   such as one that has only `@Airflow.TaskHandler` methods.
+   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class without
+   `@Airflow.Dag`, such as one that has only `@Airflow.TaskHandler` methods.
 8. **The runtime reports a throwable's type as core ADR-0021 decision 7 says.** `error_types` is the
    superclass chain by fully qualified name, from the thrown class to `java.lang.Throwable`.
    Interfaces are left out.
+9. **The public types are in `org.apache.airflow.sdk`.** Java cannot re-export, so `RetryPolicy`,
+   `RetryDecision`, `RetryRule`, `RetryPolicies`, `RetryContext`, `RetryAction` and
+   `AirflowFailException` are declared in the SDK's main package, beside `DagDef` and `Task`, and
+   delegate to an internal `retry` package (core ADR-0021 decision 13). A Dag class that imports
+   `org.apache.airflow.sdk.*` gets them all.
 
 ## Signatures
 
 ```java
-// org.apache.airflow.sdk.retry
+// org.apache.airflow.sdk
 enum RetryAction { DEFAULT, RETRY, FAIL, RESCHEDULE }
 
 final class RetryDecision {
@@ -131,7 +136,6 @@ import java.time.Duration;
 import java.util.Map;
 import org.apache.airflow.sdk.*;
 import org.apache.airflow.sdk.python.Python;
-import org.apache.airflow.sdk.retry.*;
 
 public class OrdersSync {
   static final String LLM = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy";
@@ -183,7 +187,7 @@ public class OrdersSyncAnnotated {
   public void load(Orders orders) { /* ... */ }
 
   @Airflow.RetryPolicy
-  public org.apache.airflow.sdk.retry.RetryPolicy dagPolicy() {
+  public RetryPolicy dagPolicy() {
     return RetryPolicies.chain(
         RetryPolicies.rules(RetryRule.on(AuthException.class).then(RetryDecision.fail("bad credentials"))),
         Python.retryPolicyRef(LLM, Map.of("llm_conn_id", "pydanticai_default")));
@@ -203,12 +207,10 @@ and in the annotation example it uses the Dag's chain.
 
 ## Consequences
 
-- The annotation `@Airflow.RetryPolicy` and the interface `org.apache.airflow.sdk.retry.RetryPolicy`
-  share a simple name, so a factory method in a Dag class spells the interface by its fully
-  qualified name.
+- The annotation `@Airflow.RetryPolicy` and the interface `RetryPolicy` share a simple name. The
+  annotation is always written through `Airflow`, so a Dag class can use both. A class that
+  imports `org.apache.airflow.sdk.Airflow.*` has to qualify one of them.
 - The factory form also gives the annotation surface Python references for retry policies. ADR-0005
   can take the same approach for callbacks later.
-- The Java runtime keeps `retry_reason` empty unless a policy sets it, which it already does
-  (core ADR-0021 decision 11).
 - The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
-  replies (core ADR-0021 decision 13).
+  replies (core ADR-0021 decision 12).

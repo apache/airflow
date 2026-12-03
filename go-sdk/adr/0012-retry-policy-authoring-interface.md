@@ -40,25 +40,32 @@ Python has no equivalent of the second, but a Go rule policy needs both.
 
 1. **`RetryPolicy` is a `DagSpec` and `TaskSpec` field.** On `DagSpec` it applies to every task
    that sets none. The serializer sets `has_retry_policy` on each task that ends up with a policy.
-2. **Policies live in a new `retry` package.** `retry.Policy` is a sealed interface. A
-   `retry.Func`, `retry.Rules`, `retry.Chain` and `python.RetryPolicyRef` implement it.
-3. **A decision is a `retry.Decision` value.** `retry.Retry`, `retry.Fail`, `retry.Reschedule` and
-   `retry.Default` build one. Delays are `time.Duration`. `retry.Reschedule` panics when both
-   bounds are zero, since a Dag that builds such a decision is a programming error.
-4. **`retry.On[T]` and `retry.OnIs` build rules.** `On[T]` matches when `errors.As` finds a `T` on
-   the error's chain. `OnIs` matches when `errors.Is(err, target)` is true. `retry.Otherwise`
-   matches any error, so it goes last. `retry.Rules` tries rules in order, and returns
-   `retry.Default()` when none matches.
-5. **`retry.Chain` composes policies.** The first decision other than `default` wins. A policy that
-   panics counts as `default`, which the runtime recovers and logs, as core ADR-0021 decision 4
-   says for a policy that throws.
-6. **`airflow.FailTask(err)` fails the task without consulting the policy.** It wraps `err` in an
+2. **Everything is exported from the `airflow` package.** The code lives in an internal
+   `internal/retry` package, and `airflow` re-exports it with type aliases and thin wrapper
+   functions (core ADR-0021 decision 13). The exported names carry a `Retry` or `Decide` prefix,
+   since they share the `airflow` namespace with the rest of the SDK.
+3. **`airflow.RetryPolicy` is a sealed interface.** An `airflow.RetryPolicyFunc`,
+   `airflow.RetryRules`, `airflow.RetryChain` and `python.RetryPolicyRef` implement it.
+4. **A decision is an `airflow.RetryDecision` value.** `airflow.DecideRetry`, `DecideFail`,
+   `DecideReschedule` and `DecideDefault` build one. Delays are `time.Duration`. `Delay` is a
+   pointer, since a zero delay is a valid immediate retry. `MaxReschedules` and
+   `RescheduleTimeout` are plain values where zero means unset, since Python rejects zero for both
+   (at least one reschedule, and a positive timeout). `DecideReschedule` panics when both are zero
+   or either is negative, since a Dag that builds such a decision is a programming error.
+5. **`airflow.RetryOn[T]` and `airflow.RetryOnIs` build rules.** `RetryOn[T]` matches when
+   `errors.As` finds a `T` on the error's chain. `RetryOnIs` matches when `errors.Is(err, target)`
+   is true. `airflow.RetryOtherwise` matches any error, so it goes last. `airflow.RetryRules`
+   tries rules in order, and returns `DecideDefault()` when none matches.
+6. **`airflow.RetryChain` composes policies.** The first decision other than `default` wins. A
+   policy that panics counts as `default`, which the runtime recovers and logs, as core ADR-0021
+   decision 4 says for a policy that throws.
+7. **`airflow.FailTask(err)` fails the task without consulting the policy.** It wraps `err` in an
    `*airflow.FailTaskError`, which the runtime finds with `errors.As`, so it can be wrapped again
    on the way up.
-7. **A TaskHandler takes no policy.** `airflow.TaskHandler(dagID, taskID, fn)` has no spec
+8. **A TaskHandler takes no policy.** `airflow.TaskHandler(dagID, taskID, fn)` has no spec
    argument, so there is nowhere to set one. A stub TaskHandler gets no retry policy for now (core
    ADR-0021 decision 9).
-8. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
+9. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
    the type of each error on the `errors.Unwrap` chain as its package path and type name, such as
    `*net/url.Error`. A joined error contributes the types of its first branch only.
 
@@ -67,64 +74,64 @@ Python has no equivalent of the second, but a Go rule policy needs both.
 ```go
 // package airflow
 type DagSpec struct {
-    RetryPolicy retry.Policy // default for every task that sets none
+    RetryPolicy RetryPolicy // default for every task that sets none
     /* ... */
 }
 type TaskSpec struct {
-    RetryPolicy retry.Policy
+    RetryPolicy RetryPolicy
     /* ... */
 }
-type FailTaskError struct{ Err error }
-func (e *FailTaskError) Error() string
-func (e *FailTaskError) Unwrap() error
-func FailTask(err error) error
 
-// package retry
-type Action string
+type RetryAction string
 
 const (
-    ActionDefault    Action = "default"
-    ActionRetry      Action = "retry"
-    ActionFail       Action = "fail"
-    ActionReschedule Action = "reschedule"
+    RetryActionDefault    RetryAction = "default"
+    RetryActionRetry      RetryAction = "retry"
+    RetryActionFail       RetryAction = "fail"
+    RetryActionReschedule RetryAction = "reschedule"
 )
 
-type Decision struct {
-    Action            Action
+type RetryDecision struct {
+    Action            RetryAction
     Delay             *time.Duration // nil: the task's retry_delay
     Reason            string
     MaxReschedules    int            // 0: unset
     RescheduleTimeout time.Duration  // 0: unset
 }
 
-type Option func(*Decision)
+type RetryOption func(*RetryDecision)
 
-func WithDelay(d time.Duration) Option
-func WithReason(reason string) Option
-func Retry(opts ...Option) Decision
-func Fail(reason string) Decision
-func Reschedule(maxReschedules int, timeout time.Duration, opts ...Option) Decision
-func Default() Decision
+func WithRetryDelay(d time.Duration) RetryOption
+func WithRetryReason(reason string) RetryOption
+func DecideRetry(opts ...RetryOption) RetryDecision
+func DecideFail(reason string) RetryDecision
+func DecideReschedule(maxReschedules int, timeout time.Duration, opts ...RetryOption) RetryDecision
+func DecideDefault() RetryDecision
 
-type Context struct {
+type RetryContext struct {
     context.Context
     TryNumber int
     MaxTries  int
-    TI        airflow.TaskInstance // ADR-0018's ti
+    TI        TaskInstance // ADR-0018's ti
 }
 
-type Policy interface{ isPolicy() }
-type Func func(ctx Context, err error) Decision
-type Rule struct{ /* unexported */ }
+type RetryPolicy interface{ /* sealed */ }
+type RetryPolicyFunc func(ctx RetryContext, err error) RetryDecision
+type RetryRule struct{ /* unexported */ }
 
-func On[T error](d Decision) Rule
-func OnIs(target error, d Decision) Rule
-func Otherwise(d Decision) Rule
-func Rules(rules ...Rule) Policy
-func Chain(policies ...Policy) Policy
+func RetryOn[T error](d RetryDecision) RetryRule
+func RetryOnIs(target error, d RetryDecision) RetryRule
+func RetryOtherwise(d RetryDecision) RetryRule
+func RetryRules(rules ...RetryRule) RetryPolicy
+func RetryChain(policies ...RetryPolicy) RetryPolicy
+
+type FailTaskError struct{ Err error }
+func (e *FailTaskError) Error() string
+func (e *FailTaskError) Unwrap() error
+func FailTask(err error) error
 
 // package python
-func RetryPolicyRef(path string, kwargs map[string]any) retry.Policy
+func RetryPolicyRef(path string, kwargs map[string]any) airflow.RetryPolicy
 ```
 
 ## Example
@@ -139,7 +146,6 @@ import (
 
     "github.com/apache/airflow/go-sdk/airflow"
     "github.com/apache/airflow/go-sdk/python"
-    "github.com/apache/airflow/go-sdk/retry"
 )
 
 const llmPolicy = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy"
@@ -147,12 +153,14 @@ const llmPolicy = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy"
 func newOrdersDag() *airflow.DagRef {
     dag := airflow.Dag("orders_sync", airflow.DagSpec{
         Queue: "golang",
-        RetryPolicy: retry.Chain(
-            retry.Rules(
-                retry.On[*AuthError](retry.Fail("bad credentials")),
-                retry.OnIs(context.DeadlineExceeded, retry.Retry(retry.WithDelay(30*time.Second))),
-                retry.On[*url.Error](retry.Retry(retry.WithDelay(time.Minute))),
-                retry.On[*ClusterBusyError](retry.Reschedule(12, 0, retry.WithDelay(5*time.Minute))),
+        RetryPolicy: airflow.RetryChain(
+            airflow.RetryRules(
+                airflow.RetryOn[*AuthError](airflow.DecideFail("bad credentials")),
+                airflow.RetryOnIs(context.DeadlineExceeded,
+                    airflow.DecideRetry(airflow.WithRetryDelay(30*time.Second))),
+                airflow.RetryOn[*url.Error](airflow.DecideRetry(airflow.WithRetryDelay(time.Minute))),
+                airflow.RetryOn[*ClusterBusyError](
+                    airflow.DecideReschedule(12, 0, airflow.WithRetryDelay(5*time.Minute))),
             ),
             python.RetryPolicyRef(llmPolicy, map[string]any{"llm_conn_id": "pydanticai_default"}),
         ),
@@ -160,12 +168,13 @@ func newOrdersDag() *airflow.DagRef {
 
     orders := dag.Task(fetchOrders, airflow.TaskSpec{
         Retries: 5,
-        RetryPolicy: retry.Func(func(ctx retry.Context, err error) retry.Decision {
+        RetryPolicy: airflow.RetryPolicyFunc(func(ctx airflow.RetryContext, err error) airflow.RetryDecision {
             var rl *RateLimitError
             if errors.As(err, &rl) {
-                return retry.Retry(retry.WithDelay(rl.RetryAfter), retry.WithReason("rate limited"))
+                return airflow.DecideRetry(
+                    airflow.WithRetryDelay(rl.RetryAfter), airflow.WithRetryReason("rate limited"))
             }
-            return retry.Default()
+            return airflow.DecideDefault()
         }),
     })
     dag.Task(load, airflow.TaskSpec{
@@ -188,9 +197,10 @@ func fetchOrders(ctx context.Context) (Orders, error) {
 
 ## Consequences
 
-- Sentinel errors work in an SDK policy through `retry.OnIs`. A Python reference sees only types
-  and the message, so a policy that must recognize `context.DeadlineExceeded` is an SDK policy.
-- `retry.On[T]` needs an explicit type argument, which Go has supported since 1.18.
-- The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).
+- Sentinel errors work in an SDK policy through `airflow.RetryOnIs`. A Python reference sees only
+  types and the message, so a policy that must recognize `context.DeadlineExceeded` is an SDK
+  policy.
+- `airflow.RetryOn[T]` needs an explicit type argument, which Go has supported since 1.18. A
+  generic function cannot be aliased, so the `airflow` wrapper calls the internal one.
 - The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
-  replies (core ADR-0021 decision 13).
+  replies (core ADR-0021 decision 12).
