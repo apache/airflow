@@ -50,9 +50,9 @@ which this ADR extends.
    throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold functions, rule
    policies, chains and Python references.
 6. **`FailTaskError` fails the task without consulting the policy.** Any subclass does too.
-7. **A TaskHandler takes no policy.** A stub task's policy belongs to its Python Dag (core ADR-0021
-   decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an untyped
-   caller passes a fourth argument.
+7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
+   ADR-0021 decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an
+   untyped caller passes a fourth argument.
 8. **The runtime reports a thrown value's type as core ADR-0021 decision 7 says.** `error_types` is
    the prototype chain by `constructor.name`, ending at `Error`. A thrown value that is not an
    `Error` gets `[typeof value]`, such as `["string"]`.
@@ -167,18 +167,12 @@ load(fetchOrders());
 `fetch_orders` uses its own function. `load` uses the Python factory. A third task with no
 `retryPolicy` would use the Dag's chain.
 
-A stub TaskHandler keeps its policy in the Python Dag, and its TypeScript side has only the body:
-
-```ts
-new TaskHandler("orders_sync", "fetch_orders", fetchOrders);
-```
-
 ## Consequences
 
 - `RetryDecision`, the rule and chain builders, and `RetryContext` live in a new
   `@apache-airflow/ts-sdk/retry` entry point, so a Dag that sets no policy does not import them.
 - `instanceof` fails across realms and for two copies of the same package. A rule that must match
   such errors can use a function policy that checks `error.name`.
-- A TaskHandler's error reaches a Python policy with its `constructor.name`, which is not unique
-  across packages.
+- A Python reference sees an error's type as its `constructor.name`, which is not unique across
+  packages, so a policy that must tell two classes apart is an SDK policy.
 - The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).

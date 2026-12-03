@@ -58,8 +58,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 
    The build fails when two methods set a policy for the same task or for the Dag, when `task`
    names no task of the Dag, and when the method has another signature.
-7. **A TaskHandler takes no policy.** A stub task's policy belongs to its Python Dag (core ADR-0021
-   decision 9). The build fails when `@Airflow.RetryPolicy` is on a class without `@Airflow.Dag`,
+7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
+   ADR-0021 decision 9). The build fails when `@Airflow.RetryPolicy` is on a class without `@Airflow.Dag`,
    such as one that has only `@Airflow.TaskHandler` methods.
 8. **The runtime reports a throwable's type as core ADR-0021 decision 7 says.** `error_types` is the
    superclass chain by fully qualified name, from the thrown class to `java.lang.Throwable`.
