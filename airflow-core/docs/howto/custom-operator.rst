@@ -24,7 +24,7 @@ Creating a custom Operator
 Airflow allows you to create new operators to suit the requirements of you or your team.
 This extensibility is one of the many features which make Apache Airflow powerful.
 
-You can create your own, custom operator by inheriting from the public SDK base class :class:`~airflow.sdk.BaseOperator`.
+You can create your own custom operator by inheriting from the public SDK base class :class:`~airflow.sdk.BaseOperator`.
 
 There are two methods that you need to override in your custom operator:
 
