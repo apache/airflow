@@ -712,8 +712,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         """
         Introspect the exposed schemas; return ``(schema, name, display name)`` per allowed table.
 
-        Views are included only when ``include_views`` is set: the table listing stays tables only,
-        while column introspection also has to resolve a view named in ``allowed_tables``.
+        Views and materialized views are included only when ``include_views`` is set: the table
+        listing stays tables only, while column introspection also has to resolve a view named in
+        ``allowed_tables``.
         """
         inspector = self._get_inspector()
 
@@ -721,6 +722,11 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             names = list(inspector.get_table_names(schema=schema))
             if include_views:
                 names.extend(inspector.get_view_names(schema=schema))
+                # SQLAlchemy 2.x lists PostgreSQL materialized views apart from views; 1.4 has no
+                # such method, and the base dialect raises NotImplementedError.
+                if (get_materialized := getattr(inspector, "get_materialized_view_names", None)) is not None:
+                    with suppress(NotImplementedError):
+                        names.extend(get_materialized(schema=schema))
             return names
 
         tables: list[tuple[str | None, str, str]] = []
