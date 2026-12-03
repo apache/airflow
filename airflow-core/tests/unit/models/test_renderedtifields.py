@@ -26,7 +26,7 @@ from unittest import mock
 
 import pendulum
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from airflow import settings
 from airflow._shared.template_rendering import truncate_rendered_value
@@ -211,8 +211,8 @@ class TestRenderedTaskInstanceFields:
             (3, 1, {"0", "2"}, 2, False),
             (4, 2, {"2", "3"}, 2, False),
             (5, 2, {"0", "3", "4"}, 2, False),
-            # Equal run_after falls back to DagRun.id, so the most recently created runs are kept.
-            (5, 2, {"0", "3", "4"}, 2, True),
+            # Equal run_after falls back to DagRun.id; ids are reversed below, so the first runs are kept.
+            (5, 2, {"0", "1", "4"}, 2, True),
         ],
     )
     def test_delete_old_records(
@@ -244,6 +244,14 @@ class TestRenderedTaskInstanceFields:
 
         session.add_all(rtif_list)
         session.flush()
+        if same_run_after:
+            # Ids that disagree with creation order, so only the DagRun.id tie-break gives the expected runs.
+            session.execute(
+                update(DagRun)
+                .where(DagRun.dag_id == dag.dag_id)
+                .values(id=1_000_000 - DagRun.id)
+                .execution_options(synchronize_session=False)
+            )
 
         result = session.scalars(select_rtifs(RTIF, dag_id=dag.dag_id, task_id=task.task_id)).all()
 
