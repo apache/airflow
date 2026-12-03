@@ -148,13 +148,18 @@ def test_fetch_assignments_maps_surviving_rows_to_their_triggerer(session):
     owned.triggerer_id = 42
     unassigned = Trigger(classpath="airflow.triggers.testing.SuccessTrigger2", kwargs={})
     deleted = Trigger(classpath="airflow.triggers.testing.SuccessTrigger3", kwargs={})
-    session.add_all([owned, unassigned, deleted])
+    finished = Trigger(classpath="airflow.triggers.testing.SuccessTrigger4", kwargs={})
+    finished.triggerer_id = 42
+    finished.finished_at = timezone.utcnow()
+    session.add_all([owned, unassigned, deleted, finished])
     session.commit()
     deleted_id = deleted.id
     session.delete(deleted)
     session.commit()
 
-    assignments = Trigger.fetch_assignments({owned.id, unassigned.id, deleted_id, deleted_id + 1000})
+    assignments = Trigger.fetch_assignments(
+        {owned.id, unassigned.id, finished.id, deleted_id, deleted_id + 1000}
+    )
 
     assert assignments == {owned.id: 42, unassigned.id: None}
     assert Trigger.fetch_assignments(set()) == {}
