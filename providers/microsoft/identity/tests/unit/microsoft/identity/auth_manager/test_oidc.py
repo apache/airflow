@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import time
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -27,12 +28,13 @@ import jwt
 import pytest
 import requests
 import time_machine
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt import PyJWKClient
+from jwt.algorithms import ECAlgorithm
 
 from airflow.providers.microsoft.identity.auth_manager.oidc import (
-    AdfsAuthenticationError,
-    AdfsOidcClient,
+    OidcAuthenticationError,
+    OidcClient,
     create_pkce_pair,
 )
 
@@ -44,7 +46,6 @@ from unit.microsoft.identity.auth_manager.adfs_fixtures import (
     METADATA,
     NONCE,
     NOW,
-    RESOURCE,
     build_jwk,
 )
 
@@ -61,34 +62,27 @@ def _response(*, status_code: int = 200, json_data=None) -> Mock:
     return response
 
 
-def _build_client(**kwargs) -> AdfsOidcClient:
+def _build_client(*, metadata=None, **kwargs) -> OidcClient:
     params = {
         "issuer": ISSUER,
         "client_id": CLIENT_ID,
         "client_secret": None,
-        "scope": "openid profile email allatclaims",
-        "resource": None,
-        "access_token_issuers": [],
+        "scope": "openid profile email",
         "leeway_seconds": 30,
         "ca_bundle_path": None,
         "request_timeout_seconds": 10,
         "jwks_cache_ttl_seconds": 300,
         **kwargs,
     }
-    client = AdfsOidcClient(**params)
+    client = OidcClient(**params)
     client.http_session = Mock(spec=requests.Session)
-    client.http_session.get.return_value = _response(json_data=METADATA)
+    client.http_session.get.return_value = _response(json_data=METADATA if metadata is None else metadata)
     return client
 
 
 @pytest.fixture
 def client():
     return _build_client()
-
-
-@pytest.fixture
-def client_with_resource():
-    return _build_client(resource=RESOURCE)
 
 
 @pytest.fixture
@@ -133,14 +127,14 @@ class TestDiscovery:
             json_data={**METADATA, "issuer": "https://other.example.com/adfs"}
         )
 
-        with pytest.raises(AdfsAuthenticationError, match="does not match"):
+        with pytest.raises(OidcAuthenticationError, match="does not match"):
             client.metadata
 
     def test_missing_endpoint_is_rejected(self, client):
         metadata = {key: value for key, value in METADATA.items() if key != "jwks_uri"}
         client.http_session.get.return_value = _response(json_data=metadata)
 
-        with pytest.raises(AdfsAuthenticationError, match="jwks_uri"):
+        with pytest.raises(OidcAuthenticationError, match="jwks_uri"):
             client.metadata
 
     def test_failure_is_not_cached(self, client):
@@ -165,13 +159,11 @@ class TestDiscovery:
         assert client.http_session.post.call_args.kwargs["verify"] == "/etc/ssl/internal-ca.pem"
 
     def test_http_session_retries_only_idempotent_requests(self):
-        client = AdfsOidcClient(
+        client = OidcClient(
             issuer=ISSUER,
             client_id=CLIENT_ID,
             client_secret=None,
             scope="openid",
-            resource=None,
-            access_token_issuers=[],
             leeway_seconds=30,
             ca_bundle_path=None,
             request_timeout_seconds=10,
@@ -240,10 +232,7 @@ class TestGetSslContext:
 
 
 class TestBuildAuthorizationUrl:
-    @pytest.mark.parametrize(("resource", "expected_resource"), [(None, None), (RESOURCE, [RESOURCE])])
-    def test_build_authorization_url(self, resource, expected_resource):
-        client = _build_client(resource=resource)
-
+    def test_build_authorization_url(self, client):
         url = client.build_authorization_url(
             redirect_uri="https://airflow.example.com/auth/login_callback",
             state="state",
@@ -255,31 +244,39 @@ class TestBuildAuthorizationUrl:
         assert (
             f"{split_url.scheme}://{split_url.netloc}{split_url.path}" == METADATA["authorization_endpoint"]
         )
-        params = parse_qs(split_url.query)
-        assert params.pop("resource", None) == expected_resource
-        assert params == {
+        assert parse_qs(split_url.query) == {
             "response_type": ["code"],
             "client_id": [CLIENT_ID],
             "redirect_uri": ["https://airflow.example.com/auth/login_callback"],
-            "scope": ["openid profile email allatclaims"],
+            "scope": ["openid profile email"],
             "state": ["state"],
             "nonce": ["nonce"],
             "code_challenge": ["challenge"],
             "code_challenge_method": ["S256"],
         }
 
+    def test_extra_params_do_not_override_protocol_params(self, client):
+        with patch.object(
+            OidcClient,
+            "get_extra_authorization_params",
+            autospec=True,
+            return_value={"prompt": "login", "state": "forged"},
+        ):
+            url = client.build_authorization_url(
+                redirect_uri="https://redirect", state="state", nonce="nonce", code_challenge="challenge"
+            )
+
+        params = parse_qs(urlsplit(url).query)
+        assert (params["prompt"], params["state"]) == (["login"], ["state"])
+
 
 class TestExchangeCode:
     @pytest.mark.parametrize(
-        ("client_secret", "resource", "expected_extra"),
-        [
-            (None, None, {}),
-            ("secret", None, {"client_secret": "secret"}),
-            (None, RESOURCE, {"resource": RESOURCE}),
-        ],
+        ("client_secret", "expected_extra"),
+        [(None, {}), ("secret", {"client_secret": "secret"})],
     )
-    def test_exchange_code(self, client_secret, resource, expected_extra):
-        client = _build_client(client_secret=client_secret, resource=resource)
+    def test_exchange_code(self, client_secret, expected_extra):
+        client = _build_client(client_secret=client_secret)
         tokens = {"id_token": "id.token.value", "access_token": "access.token.value"}
         client.http_session.post.return_value = _response(json_data=tokens)
 
@@ -305,7 +302,7 @@ class TestExchangeCode:
             status_code=400, json_data={"error": "invalid_grant", "error_description": "MSIS9612: expired"}
         )
 
-        with pytest.raises(AdfsAuthenticationError) as ctx:
+        with pytest.raises(OidcAuthenticationError) as ctx:
             client.exchange_code(code="code", redirect_uri="https://redirect", code_verifier="verifier")
 
         assert ctx.value.error == "invalid_grant"
@@ -315,7 +312,7 @@ class TestExchangeCode:
         response.json.side_effect = requests.JSONDecodeError("Expecting value", "", 0)
         client.http_session.post.return_value = response
 
-        with pytest.raises(AdfsAuthenticationError) as ctx:
+        with pytest.raises(OidcAuthenticationError) as ctx:
             client.exchange_code(code="code", redirect_uri="https://redirect", code_verifier="verifier")
 
         assert ctx.value.error is None
@@ -323,8 +320,18 @@ class TestExchangeCode:
     def test_response_without_id_token(self, client):
         client.http_session.post.return_value = _response(json_data={"access_token": "access.token.value"})
 
-        with pytest.raises(AdfsAuthenticationError, match="ID token"):
+        with pytest.raises(OidcAuthenticationError, match="ID token"):
             client.exchange_code(code="code", redirect_uri="https://redirect", code_verifier="verifier")
+
+    def test_extra_params(self, client):
+        client.http_session.post.return_value = _response(json_data={"id_token": "id.token.value"})
+
+        with patch.object(
+            OidcClient, "get_extra_token_params", autospec=True, return_value={"audience": "api"}
+        ):
+            client.exchange_code(code="code", redirect_uri="https://redirect", code_verifier="verifier")
+
+        assert client.http_session.post.call_args.kwargs["data"]["audience"] == "api"
 
     def test_connection_error_propagates(self, client):
         client.http_session.post.side_effect = requests.ConnectionError("unreachable")
@@ -413,46 +420,73 @@ class TestValidateIdToken:
         assert client._jwks_client.uri == JWKS_URI
 
 
+class TestGetSigningAlgorithms:
+    @pytest.mark.parametrize(
+        ("advertised", "expected"),
+        [
+            pytest.param(None, ["RS256"], id="not_advertised"),
+            pytest.param([], ["RS256"], id="empty"),
+            pytest.param("RS256", ["RS256"], id="not_a_list"),
+            pytest.param(
+                ["RS256", "PS256", "ES256", "EdDSA"], ["RS256", "PS256", "ES256", "EdDSA"], id="safe"
+            ),
+            pytest.param(["HS256", "none", "RS256"], ["RS256"], id="unsafe_dropped"),
+        ],
+    )
+    def test_get_signing_algorithms(self, advertised, expected):
+        metadata = {**METADATA, "id_token_signing_alg_values_supported": advertised}
+
+        assert _build_client(metadata=metadata).get_signing_algorithms() == expected
+
+    def test_no_safe_algorithm(self):
+        metadata = {**METADATA, "id_token_signing_alg_values_supported": ["HS256", "none"]}
+
+        with pytest.raises(OidcAuthenticationError, match="no supported asymmetric signing algorithm"):
+            _build_client(metadata=metadata).get_signing_algorithms()
+
+
+class TestSigningAlgorithmsFromDiscovery:
+    @pytest.fixture
+    def ec_key(self):
+        return ec.generate_private_key(ec.SECP256R1())
+
+    @pytest.fixture
+    def mock_fetch_jwks(self, jwks, ec_key):
+        ec_jwk = json.loads(ECAlgorithm.to_jwk(ec_key.public_key()))
+        ec_jwk.update(kid="ec-key", use="sig", alg="ES256")
+        with patch.object(
+            PyJWKClient, "fetch_data", autospec=True, return_value={"keys": [*jwks["keys"], ec_jwk]}
+        ):
+            yield
+
+    @pytest.mark.usefixtures("mock_fetch_jwks")
+    def test_advertised_algorithm_is_accepted(self, make_token, id_token_claims, ec_key):
+        client = _build_client(metadata={**METADATA, "id_token_signing_alg_values_supported": ["ES256"]})
+        token = make_token(id_token_claims, kid="ec-key", key=ec_key, algorithm="ES256")
+
+        assert client.validate_id_token(token, nonce=NONCE) == id_token_claims
+
+    @pytest.mark.usefixtures("mock_fetch_jwks")
+    def test_algorithm_not_advertised_is_rejected(self, make_token, id_token_claims):
+        client = _build_client(metadata={**METADATA, "id_token_signing_alg_values_supported": ["ES256"]})
+
+        with pytest.raises(jwt.InvalidAlgorithmError):
+            client.validate_id_token(make_token(id_token_claims), nonce=NONCE)
+
+    @pytest.mark.usefixtures("mock_fetch_jwks")
+    def test_header_algorithm_must_match_the_key(self, make_token, id_token_claims, ec_key):
+        client = _build_client(
+            metadata={**METADATA, "id_token_signing_alg_values_supported": ["RS256", "ES256"]}
+        )
+        # Signed with the EC key, but naming the RSA key: the RSA key must not verify it.
+        token = make_token(id_token_claims, kid="key-1", key=ec_key, algorithm="ES256")
+
+        with pytest.raises(jwt.PyJWTError):
+            client.validate_id_token(token, nonce=NONCE)
+
+
 @pytest.mark.usefixtures("mock_fetch_jwks")
-class TestValidateAccessToken:
-    def test_token_without_sub_from_services_trust_issuer(
-        self, client_with_resource, make_token, access_token_claims
-    ):
-        claims = client_with_resource.validate_access_token(make_token(access_token_claims))
+def test_get_claims(client, make_token, id_token_claims):
+    tokens = {"id_token": make_token(id_token_claims), "access_token": "not.a.token"}
 
-        assert claims == access_token_claims
-
-    def test_token_with_oidc_issuer(self, client_with_resource, make_token, access_token_claims):
-        access_token_claims["iss"] = ISSUER
-
-        assert client_with_resource.validate_access_token(make_token(access_token_claims))["iss"] == ISSUER
-
-    def test_wrong_audience_is_rejected(self, client_with_resource, make_token, access_token_claims):
-        access_token_claims["aud"] = "urn:another-api"
-
-        with pytest.raises(jwt.InvalidAudienceError):
-            client_with_resource.validate_access_token(make_token(access_token_claims))
-
-    def test_configured_issuers_replace_discovered_issuers(self, make_token, access_token_claims):
-        client = _build_client(resource=RESOURCE, access_token_issuers=["https://sts.example.com/trust"])
-
-        with pytest.raises(jwt.InvalidIssuerError):
-            client.validate_access_token(make_token(access_token_claims))
-        access_token_claims["iss"] = "https://sts.example.com/trust"
-        assert (
-            client.validate_access_token(make_token(access_token_claims))["iss"] == access_token_claims["iss"]
-        )
-
-    def test_discovery_without_access_token_issuer(
-        self, client_with_resource, make_token, access_token_claims
-    ):
-        client_with_resource.http_session.get.return_value = _response(
-            json_data={key: value for key, value in METADATA.items() if key != "access_token_issuer"}
-        )
-
-        with pytest.raises(jwt.InvalidIssuerError):
-            client_with_resource.validate_access_token(make_token(access_token_claims))
-
-    def test_requires_resource(self, client, make_token, access_token_claims):
-        with pytest.raises(ValueError, match="resource"):
-            client.validate_access_token(make_token(access_token_claims))
+    assert client.get_claims(tokens, nonce=NONCE) == id_token_claims

@@ -20,12 +20,12 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
-from airflow.providers.microsoft.identity.auth_manager.roles import AdfsAuthManagerRole  # noqa: TC001
+from airflow.providers.microsoft.identity.auth_manager.roles import OidcAuthManagerRole  # noqa: TC001
 
 
-class AdfsAuthManagerUser(BaseModel, BaseUser):
+class OidcAuthManagerUser(BaseModel, BaseUser):
     """
-    User authenticated by AD FS.
+    User authenticated by an OpenID Connect identity provider.
 
     :param user_id: user name read from the token claims, used as the Airflow user identifier
     :param name: display name of the user
@@ -36,8 +36,8 @@ class AdfsAuthManagerUser(BaseModel, BaseUser):
 
     user_id: str
     name: str
-    role: AdfsAuthManagerRole | None
-    teams: dict[str, AdfsAuthManagerRole] = {}
+    role: OidcAuthManagerRole | None
+    teams: dict[str, OidcAuthManagerRole] = {}
     grant_groups: list[str] = []
 
     def get_id(self) -> str:

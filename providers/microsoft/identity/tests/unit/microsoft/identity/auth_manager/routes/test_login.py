@@ -28,26 +28,32 @@ import pytest
 import requests
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, get_auth_manager
-from airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager import AdfsAuthManager
 from airflow.providers.microsoft.identity.auth_manager.constants import (
-    CONF_LOGOUT_FROM_ADFS_KEY,
-    CONF_SECTION_NAME,
-    COOKIE_NAME_AUTH_REQUEST,
-    COOKIE_NAME_ID_TOKEN,
+    CONF_LOGOUT_FROM_IDP_KEY,
     MAX_ID_TOKEN_COOKIE_LENGTH,
 )
-from airflow.providers.microsoft.identity.auth_manager.oidc import AdfsAuthenticationError
-from airflow.providers.microsoft.identity.auth_manager.roles import AdfsAuthManagerRole
-from airflow.providers.microsoft.identity.auth_manager.user import AdfsAuthManagerUser
+from airflow.providers.microsoft.identity.auth_manager.oidc import OidcAuthenticationError
+from airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager import OidcAuthManager
+from airflow.providers.microsoft.identity.auth_manager.roles import OidcAuthManagerRole
+from airflow.providers.microsoft.identity.auth_manager.user import OidcAuthManagerUser
 
 from tests_common.test_utils.config import conf_vars
-from unit.microsoft.identity.auth_manager.adfs_fixtures import BASE_URL, CLIENT_ID, METADATA, RESOURCE
+from unit.microsoft.identity.auth_manager.adfs_fixtures import (
+    ADFS_SECTION,
+    BASE_URL,
+    CLIENT_ID,
+    METADATA,
+    OIDC_SECTION,
+)
 
 LOGIN_CALLBACK_URL = f"{BASE_URL}{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login_callback"
 LOGOUT_CALLBACK_URL = f"{BASE_URL}{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout_callback"
 ID_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvcGFxdWUifQ.c2lnbmF0dXJl"
 AUTH_REQUEST = {"state": "state", "nonce": "nonce", "code_verifier": "verifier", "next": None}
 LOGIN_MODULE = "airflow.providers.microsoft.identity.auth_manager.routes.login"
+COOKIE_NAME_AUTH_REQUEST = "_oidc_auth_request"
+COOKIE_NAME_ID_TOKEN = "_oidc_id_token"
+TOKENS = {"id_token": ID_TOKEN, "access_token": "access.token.value"}
 
 
 def _encode_cookie(value) -> str:
@@ -104,8 +110,8 @@ class TestLogin:
         assert "Max-Age=300" in set_cookie
 
     def test_login_deletes_stale_token(self, client):
-        user = AdfsAuthManagerUser(
-            user_id="jdoe@example.com", name="John Doe", role=AdfsAuthManagerRole.VIEWER
+        user = OidcAuthManagerUser(
+            user_id="jdoe@example.com", name="John Doe", role=OidcAuthManagerRole.VIEWER
         )
         client.cookies.set("_token", get_auth_manager().generate_jwt(user))
 
@@ -129,7 +135,7 @@ class TestLogin:
         assert _decode_cookie(response.cookies[COOKIE_NAME_AUTH_REQUEST])["next"] is None
 
     @pytest.mark.parametrize(
-        "error", [requests.ConnectionError("unreachable"), AdfsAuthenticationError("issuer mismatch")]
+        "error", [requests.ConnectionError("unreachable"), OidcAuthenticationError("issuer mismatch")]
     )
     def test_login_discovery_failure(self, client, oidc_client, error):
         oidc_client.build_authorization_url.side_effect = error
@@ -150,12 +156,12 @@ class TestLoginCallback:
 
     @pytest.fixture
     def oidc_client(self, oidc_client):
-        oidc_client.exchange_code.return_value = {"id_token": ID_TOKEN, "access_token": "access.token.value"}
-        oidc_client.validate_id_token.return_value = {
+        oidc_client.exchange_code.return_value = TOKENS
+        oidc_client.get_claims.return_value = {
             "sub": "opaque",
-            "upn": "jdoe@example.com",
+            "preferred_username": "jdoe@example.com",
             "name": "John Doe",
-            "role": "Airflow Admins",
+            "roles": "Airflow Admins",
         }
         return oidc_client
 
@@ -167,8 +173,7 @@ class TestLoginCallback:
         oidc_client.exchange_code.assert_called_once_with(
             code="code", redirect_uri=LOGIN_CALLBACK_URL, code_verifier="verifier"
         )
-        oidc_client.validate_id_token.assert_called_once_with(ID_TOKEN, nonce="nonce")
-        oidc_client.validate_access_token.assert_not_called()
+        oidc_client.get_claims.assert_called_once_with(TOKENS, nonce="nonce")
         claims = jwt.decode(response.cookies["_token"], options={"verify_signature": False})
         assert (claims["sub"], claims["name"], claims["role"]) == ("jdoe@example.com", "John Doe", "ADMIN")
         assert response.cookies[COOKIE_NAME_ID_TOKEN] == ID_TOKEN
@@ -220,49 +225,6 @@ class TestLoginCallback:
         assert "Path=/airflow" in _get_set_cookie(response, COOKIE_NAME_AUTH_REQUEST)
         assert _is_deleted(response, COOKIE_NAME_AUTH_REQUEST)
 
-    def test_login_callback_uses_access_token_claims_with_resource(self, client, oidc_client):
-        oidc_client.resource = RESOURCE
-        oidc_client.validate_id_token.return_value = {"sub": "opaque", "upn": "jdoe@example.com"}
-        oidc_client.validate_access_token.return_value = {
-            "unique_name": "EXAMPLE\\jdoe",
-            "role": "Airflow Operators",
-        }
-
-        response = self._callback(client)
-
-        assert response.status_code == 303
-        oidc_client.validate_access_token.assert_called_once_with("access.token.value")
-        claims = jwt.decode(response.cookies["_token"], options={"verify_signature": False})
-        assert (claims["sub"], claims["role"]) == ("jdoe@example.com", "OP")
-
-    def test_login_callback_id_token_claims_take_precedence(self, client, oidc_client):
-        oidc_client.resource = RESOURCE
-        oidc_client.validate_id_token.return_value = {
-            "sub": "opaque",
-            "upn": "jdoe@example.com",
-            "role": "Airflow Users",
-        }
-        oidc_client.validate_access_token.return_value = {
-            "upn": "other@example.com",
-            "role": "Airflow Admins",
-        }
-
-        response = self._callback(client)
-
-        assert response.status_code == 303
-        claims = jwt.decode(response.cookies["_token"], options={"verify_signature": False})
-        assert (claims["sub"], claims["role"]) == ("jdoe@example.com", "USER")
-
-    def test_login_callback_invalid_access_token(self, client, oidc_client):
-        oidc_client.resource = RESOURCE
-        oidc_client.validate_access_token.side_effect = jwt.InvalidAudienceError("aud")
-
-        response = self._callback(client)
-
-        assert response.status_code == 403
-        assert response.json() == {"detail": "Authentication failed"}
-        assert "_token" not in response.cookies
-
     @patch(f"{LOGIN_MODULE}.log", autospec=True)
     def test_login_callback_skips_oversized_id_token_cookie(self, mock_log, client, oidc_client):
         oidc_client.exchange_code.return_value = {"id_token": "a" * (MAX_ID_TOKEN_COOKIE_LENGTH + 1)}
@@ -284,8 +246,8 @@ class TestLoginCallback:
         assert response.cookies[COOKIE_NAME_ID_TOKEN] == id_token
         mock_log.warning.assert_not_called()
 
-    @conf_vars({(CONF_SECTION_NAME, CONF_LOGOUT_FROM_ADFS_KEY): "False"})
-    def test_login_callback_without_adfs_logout_skips_id_token_cookie(self, client):
+    @conf_vars({(OIDC_SECTION, CONF_LOGOUT_FROM_IDP_KEY): "False"})
+    def test_login_callback_without_idp_logout_skips_id_token_cookie(self, client):
         response = self._callback(client)
 
         assert response.status_code == 303
@@ -324,14 +286,15 @@ class TestLoginCallback:
         [
             (
                 "exchange_code",
-                AdfsAuthenticationError("rejected", error="invalid_grant"),
+                OidcAuthenticationError("rejected", error="invalid_grant"),
                 403,
                 "Authentication failed",
             ),
             ("exchange_code", requests.ConnectionError("unreachable"), 502, "Identity provider unavailable"),
-            ("validate_id_token", jwt.InvalidAudienceError("aud"), 403, "Authentication failed"),
+            ("get_claims", jwt.InvalidAudienceError("aud"), 403, "Authentication failed"),
+            ("get_claims", OidcAuthenticationError("no key"), 403, "Authentication failed"),
             (
-                "validate_id_token",
+                "get_claims",
                 jwt.PyJWKClientConnectionError("keys"),
                 502,
                 "Identity provider unavailable",
@@ -350,7 +313,7 @@ class TestLoginCallback:
         assert "_token" not in response.cookies
 
     def test_login_callback_user_without_role(self, client, oidc_client):
-        oidc_client.validate_id_token.return_value = {"sub": "opaque", "upn": "jdoe@example.com"}
+        oidc_client.get_claims.return_value = {"sub": "opaque", "preferred_username": "jdoe@example.com"}
 
         response = self._callback(client)
 
@@ -377,7 +340,7 @@ class TestLogout:
         assert _is_deleted(response, COOKIE_NAME_ID_TOKEN)
 
     @pytest.mark.parametrize(("airflow_3_2_plus", "revoked"), [(True, True), (False, False)])
-    @patch.object(AdfsAuthManager, "revoke_token", autospec=True)
+    @patch.object(OidcAuthManager, "revoke_token", autospec=True)
     def test_logout_revokes_token(self, mock_revoke_token, client, airflow_3_2_plus, revoked):
         client.cookies.set("_token", "airflow-token")
 
@@ -392,7 +355,7 @@ class TestLogout:
         assert _is_deleted(response, "_token")
 
     @patch(f"{LOGIN_MODULE}.AIRFLOW_V_3_2_PLUS", True)
-    @patch.object(AdfsAuthManager, "revoke_token", autospec=True)
+    @patch.object(OidcAuthManager, "revoke_token", autospec=True)
     def test_logout_without_token_does_not_revoke(self, mock_revoke_token, client):
         response = client.get(f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout", follow_redirects=False)
 
@@ -412,8 +375,8 @@ class TestLogout:
             "client_id": [CLIENT_ID],
         }
 
-    @conf_vars({(CONF_SECTION_NAME, CONF_LOGOUT_FROM_ADFS_KEY): "False"})
-    def test_logout_without_adfs_logout(self, client):
+    @conf_vars({(OIDC_SECTION, CONF_LOGOUT_FROM_IDP_KEY): "False"})
+    def test_logout_without_idp_logout(self, client):
         response = client.get(f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout", follow_redirects=False)
 
         assert response.status_code == 307
@@ -465,3 +428,44 @@ def test_logout_deletes_cookies_on_cookie_path(_, client, route, cookie_names):
         assert "Path=/airflow" in set_cookie
         assert "Secure" in set_cookie
         assert "HttpOnly" in set_cookie
+
+
+class TestAdfsRoutes:
+    """The AD FS auth manager uses the same routes with its own cookie names."""
+
+    @pytest.fixture
+    def oidc_client(self, oidc_client):
+        oidc_client.exchange_code.return_value = TOKENS
+        oidc_client.get_claims.return_value = {"upn": "jdoe@example.com", "role": "Airflow Admins"}
+        return oidc_client
+
+    def test_login_callback_cookies(self, adfs_client):
+        adfs_client.cookies.set("_adfs_auth_request", _encode_cookie(AUTH_REQUEST))
+
+        response = adfs_client.get(
+            f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login_callback",
+            params={"code": "code", "state": "state"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 303
+        claims = jwt.decode(response.cookies["_token"], options={"verify_signature": False})
+        assert (claims["sub"], claims["role"]) == ("jdoe@example.com", "ADMIN")
+        assert response.cookies["_adfs_id_token"] == ID_TOKEN
+        assert _is_deleted(response, "_adfs_auth_request")
+
+    @pytest.mark.parametrize(
+        ("options", "expected_idp_logout"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({"logout_from_idp": "False"}, False, id="logout_from_idp"),
+            pytest.param({"logout_from_idp": "True"}, True, id="enabled"),
+        ],
+    )
+    def test_logout_option(self, adfs_client, options, expected_idp_logout):
+        with conf_vars({(ADFS_SECTION, key): value for key, value in options.items()}):
+            response = adfs_client.get(f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout", follow_redirects=False)
+
+        location = response.headers["location"]
+        assert location.startswith(METADATA["end_session_endpoint"]) is expected_idp_logout
+        assert _is_deleted(response, "_adfs_id_token")

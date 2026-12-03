@@ -37,13 +37,9 @@ from airflow.api_fastapi.core_api.security import is_safe_url
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.microsoft.identity.auth_manager.constants import (
     AUTH_REQUEST_COOKIE_MAX_AGE,
-    CONF_LOGOUT_FROM_ADFS_KEY,
-    CONF_SECTION_NAME,
-    COOKIE_NAME_AUTH_REQUEST,
-    COOKIE_NAME_ID_TOKEN,
     MAX_ID_TOKEN_COOKIE_LENGTH,
 )
-from airflow.providers.microsoft.identity.auth_manager.oidc import AdfsAuthenticationError, create_pkce_pair
+from airflow.providers.microsoft.identity.auth_manager.oidc import OidcAuthenticationError, create_pkce_pair
 from airflow.providers.microsoft.identity.version_compat import (
     AIRFLOW_V_3_1_1_PLUS,
     AIRFLOW_V_3_1_8_PLUS,
@@ -58,27 +54,27 @@ else:
 if TYPE_CHECKING:
     from starlette.responses import Response
 
-    from airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager import AdfsAuthManager
+    from airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager import OidcAuthManager
 
 log = logging.getLogger(__name__)
-login_router = AirflowRouter(tags=["AdfsAuthManagerLogin"])
+login_router = AirflowRouter(tags=["OidcAuthManagerLogin"])
 
 _JWT_PATTERN = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _AUTH_REQUEST_KEYS = ("state", "nonce", "code_verifier")
 
 
-def _get_auth_manager() -> AdfsAuthManager:
-    return cast("AdfsAuthManager", get_auth_manager())
+def _get_auth_manager() -> OidcAuthManager:
+    return cast("OidcAuthManager", get_auth_manager())
 
 
 def _get_redirect_uri(request: Request, route_name: str) -> str:
     """
-    Build the URL AD FS redirects the browser back to.
+    Build the URL the identity provider redirects the browser back to.
 
-    Prefer the configured public base URL so the value handed to AD FS does not depend on the request
-    ``Host``/``X-Forwarded-Host`` headers, which are attacker-controlled when the API server runs with
-    ``--proxy-headers``. AD FS also requires an exact match with a registered redirect URI. Fall back to
-    the request URL when ``base_url`` is not configured.
+    Prefer the configured public base URL so the value handed to the identity provider does not depend on
+    the request ``Host``/``X-Forwarded-Host`` headers, which are attacker-controlled when the API server
+    runs with ``--proxy-headers``. Identity providers such as AD FS also require an exact match with a
+    registered redirect URI. Fall back to the request URL when ``base_url`` is not configured.
 
     :meta private:
     """
@@ -102,13 +98,13 @@ def _encode_auth_request(auth_request: dict[str, str | None]) -> str:
     return base64.urlsafe_b64encode(json.dumps(auth_request).encode()).decode("ascii")
 
 
-def _get_auth_request(request: Request) -> dict[str, Any] | None:
+def _get_auth_request(request: Request, cookie_name: str) -> dict[str, Any] | None:
     """
     Return the authorization request stored in the browser by ``/login``, or ``None`` if it is invalid.
 
     :meta private:
     """
-    raw = request.cookies.get(COOKIE_NAME_AUTH_REQUEST)
+    raw = request.cookies.get(cookie_name)
     if not raw:
         return None
     try:
@@ -128,8 +124,9 @@ def _delete_cookie(response: Response, key: str, request: Request) -> None:
 
 @login_router.get("/login")
 def login(request: Request, next: str | None = None) -> RedirectResponse:
-    """Redirect the user to AD FS to authenticate."""
-    client = _get_auth_manager().get_oidc_client()
+    """Redirect the user to the identity provider to authenticate."""
+    auth_manager = _get_auth_manager()
+    client = auth_manager.get_oidc_client()
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     code_verifier, code_challenge = create_pkce_pair()
@@ -140,13 +137,13 @@ def login(request: Request, next: str | None = None) -> RedirectResponse:
             nonce=nonce,
             code_challenge=code_challenge,
         )
-    except (requests.RequestException, AdfsAuthenticationError):
-        log.exception("Could not read the AD FS discovery document")
+    except (requests.RequestException, OidcAuthenticationError):
+        log.exception("Could not read the discovery document of the identity provider")
         raise HTTPException(status_code=502, detail="Identity provider unavailable")
 
     response = RedirectResponse(authorization_url, status_code=307)
     response.set_cookie(
-        COOKIE_NAME_AUTH_REQUEST,
+        auth_manager.auth_request_cookie_name,
         _encode_auth_request(
             {
                 "state": state,
@@ -159,7 +156,7 @@ def login(request: Request, next: str | None = None) -> RedirectResponse:
         path=get_cookie_path(),
         secure=_is_secure(request),
         httponly=True,
-        # AD FS redirects back with a top-level GET, for which ``lax`` cookies are sent.
+        # The identity provider redirects back with a top-level GET, for which ``lax`` cookies are sent.
         samesite="lax",
     )
     # A stale token sent to the callback makes the core JWT refresh middleware delete the new one.
@@ -172,13 +169,14 @@ def login(request: Request, next: str | None = None) -> RedirectResponse:
 def login_callback(
     request: Request, code: str | None = None, state: str | None = None, error: str | None = None
 ) -> RedirectResponse:
-    """Complete the authentication once AD FS redirects the user back to Airflow."""
+    """Complete the authentication once the identity provider redirects the user back to Airflow."""
     if error:
-        log.info("AD FS returned an authorization error: %r", error[:100])
+        log.info("The identity provider returned an authorization error: %r", error[:100])
         raise HTTPException(status_code=403, detail="Authentication failed")
     if not code:
         raise HTTPException(status_code=400, detail="Missing authorization code")
-    auth_request = _get_auth_request(request)
+    auth_manager = _get_auth_manager()
+    auth_request = _get_auth_request(request, auth_manager.auth_request_cookie_name)
     if (
         auth_request is None
         or not state
@@ -186,7 +184,6 @@ def login_callback(
     ):
         raise HTTPException(status_code=403, detail="Invalid OAuth state parameter")
 
-    auth_manager = _get_auth_manager()
     client = auth_manager.get_oidc_client()
     try:
         tokens = client.exchange_code(
@@ -194,16 +191,13 @@ def login_callback(
             redirect_uri=_get_redirect_uri(request, "login_callback"),
             code_verifier=auth_request["code_verifier"],
         )
-        claims = client.validate_id_token(tokens["id_token"], nonce=auth_request["nonce"])
-        if client.resource:
-            # ID token claims take precedence: the ID token is bound to this client and this login.
-            claims = {**client.validate_access_token(tokens.get("access_token", "")), **claims}
+        claims = client.get_claims(tokens, nonce=auth_request["nonce"])
         user = auth_manager.get_user_from_claims(claims)
     except (requests.RequestException, jwt.PyJWKClientConnectionError):
-        log.exception("Could not reach AD FS to complete the login")
+        log.exception("Could not reach the identity provider to complete the login")
         raise HTTPException(status_code=502, detail="Identity provider unavailable")
-    except (jwt.PyJWTError, AdfsAuthenticationError) as e:
-        log.warning("AD FS login rejected: %s", e)
+    except (jwt.PyJWTError, OidcAuthenticationError) as e:
+        log.warning("Login rejected: %s", e)
         raise HTTPException(status_code=403, detail="Authentication failed")
     except PermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to access Airflow")
@@ -223,41 +217,50 @@ def login_callback(
         response.set_cookie(COOKIE_NAME_JWT_TOKEN, token, path=cookie_path, secure=secure)
 
     id_token = tokens["id_token"]
-    if conf.getboolean(CONF_SECTION_NAME, CONF_LOGOUT_FROM_ADFS_KEY, fallback=True):
+    if auth_manager.is_logout_from_idp_enabled():
         if len(id_token) <= MAX_ID_TOKEN_COOKIE_LENGTH:
             response.set_cookie(
-                COOKIE_NAME_ID_TOKEN, id_token, path=cookie_path, secure=secure, httponly=True, samesite="lax"
+                auth_manager.id_token_cookie_name,
+                id_token,
+                path=cookie_path,
+                secure=secure,
+                httponly=True,
+                samesite="lax",
             )
         else:
             log.warning(
-                "The AD FS ID token of user %s is %d characters long, too long to keep for the logout: "
-                "AD FS will not redirect back to Airflow after logout. Issue fewer group claims.",
+                "The ID token of user %s is %d characters long, too long to keep for the logout: the "
+                "identity provider may not redirect back to Airflow after logout. Issue fewer group claims.",
                 user.user_id,
                 len(id_token),
             )
-    _delete_cookie(response, COOKIE_NAME_AUTH_REQUEST, request)
+    _delete_cookie(response, auth_manager.auth_request_cookie_name, request)
     return response
 
 
 @login_router.get("/logout")
 def logout(request: Request) -> RedirectResponse:
-    """Log the user out of AD FS, then redirect to ``/logout_callback``."""
+    """Log the user out of the identity provider, then redirect to ``/logout_callback``."""
     auth_manager = _get_auth_manager()
     if AIRFLOW_V_3_2_PLUS and (token := request.cookies.get(COOKIE_NAME_JWT_TOKEN)):
         auth_manager.revoke_token(token)
     logout_callback_url = _get_redirect_uri(request, "logout_callback")
     redirect_url = logout_callback_url
-    if conf.getboolean(CONF_SECTION_NAME, CONF_LOGOUT_FROM_ADFS_KEY, fallback=True):
+    if auth_manager.is_logout_from_idp_enabled():
         client = auth_manager.get_oidc_client()
         try:
             end_session_endpoint = client.end_session_endpoint
-        except (requests.RequestException, AdfsAuthenticationError) as e:
-            # The Airflow cookies are still deleted below, only the AD FS session is kept.
-            log.warning("Could not read the AD FS discovery document, logging out of Airflow only: %s", e)
+        except (requests.RequestException, OidcAuthenticationError) as e:
+            # The Airflow cookies are still deleted below, only the identity provider session is kept.
+            log.warning(
+                "Could not read the discovery document of the identity provider, logging out of Airflow "
+                "only: %s",
+                e,
+            )
             end_session_endpoint = None
         if end_session_endpoint:
             params = {"post_logout_redirect_uri": logout_callback_url, "client_id": client.client_id}
-            id_token = request.cookies.get(COOKIE_NAME_ID_TOKEN)
+            id_token = request.cookies.get(auth_manager.id_token_cookie_name)
             if id_token and _JWT_PATTERN.fullmatch(id_token):
                 params["id_token_hint"] = id_token
             separator = "&" if "?" in end_session_endpoint else "?"
@@ -265,7 +268,7 @@ def logout(request: Request) -> RedirectResponse:
 
     response = RedirectResponse(redirect_url, status_code=307)
     _delete_cookie(response, COOKIE_NAME_JWT_TOKEN, request)
-    _delete_cookie(response, COOKIE_NAME_ID_TOKEN, request)
+    _delete_cookie(response, auth_manager.id_token_cookie_name, request)
     return response
 
 
@@ -274,9 +277,14 @@ def logout_callback(request: Request) -> RedirectResponse:
     """
     Complete the log-out.
 
-    AD FS redirects the user to this route once logged out of AD FS.
+    The identity provider redirects the user to this route once logged out.
     """
-    response = RedirectResponse(_get_auth_manager().get_url_login(), status_code=307)
-    for cookie_name in (COOKIE_NAME_JWT_TOKEN, COOKIE_NAME_ID_TOKEN, COOKIE_NAME_AUTH_REQUEST):
+    auth_manager = _get_auth_manager()
+    response = RedirectResponse(auth_manager.get_url_login(), status_code=307)
+    for cookie_name in (
+        COOKIE_NAME_JWT_TOKEN,
+        auth_manager.id_token_cookie_name,
+        auth_manager.auth_request_cookie_name,
+    ):
         _delete_cookie(response, cookie_name, request)
     return response

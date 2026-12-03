@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.providers.microsoft.identity.auth_manager.oidc import AdfsAuthenticationError
+from airflow.providers.microsoft.identity.auth_manager.oidc import OidcAuthenticationError
 from airflow.providers.microsoft.identity.auth_manager.roles import (
-    AdfsAuthManagerRole,
+    OidcAuthManagerRole,
     ResourceGrant,
     ResourceKind,
     get_claim_values,
@@ -57,22 +57,24 @@ class TestResolveUsername:
         ],
     )
     def test_first_non_blank_string_claim_is_used(self, claims, expected):
-        assert resolve_username(claims, USERNAME_CLAIMS, strip_domain=False) == expected
+        assert resolve_username(claims, USERNAME_CLAIMS) == expected
 
     @pytest.mark.parametrize(
         ("claims", "expected"),
         [
-            ({"unique_name": "EXAMPLE\\jdoe"}, "jdoe"),
-            ({"unique_name": "jdoe"}, "jdoe"),
-            ({"unique_name": "EXAMPLE\\", "email": "jdoe@example.com"}, "jdoe@example.com"),
+            ({"unique_name": " EXAMPLE\\jdoe"}, "jdoe"),
+            ({"unique_name": "EXAMPLE\\ ", "email": "jdoe@example.com"}, "jdoe@example.com"),
         ],
     )
-    def test_strip_domain(self, claims, expected):
-        assert resolve_username(claims, USERNAME_CLAIMS, strip_domain=True) == expected
+    def test_normalize(self, claims, expected):
+        assert (
+            resolve_username(claims, USERNAME_CLAIMS, normalize=lambda name: name.rpartition("\\")[2])
+            == expected
+        )
 
     def test_no_username_claim(self):
-        with pytest.raises(AdfsAuthenticationError):
-            resolve_username({"name": "Doe John", "upn": ""}, USERNAME_CLAIMS, strip_domain=False)
+        with pytest.raises(OidcAuthenticationError):
+            resolve_username({"name": "Doe John", "upn": ""}, USERNAME_CLAIMS)
 
 
 class TestGetClaimValues:
@@ -94,8 +96,8 @@ class TestGetClaimValues:
 class TestParseRoleMapping:
     def test_valid_mapping(self):
         assert parse_role_mapping('{"Airflow Admins": "ADMIN", "CN=Ops,OU=Groups": "op"}') == {
-            "airflow admins": AdfsAuthManagerRole.ADMIN,
-            "cn=ops,ou=groups": AdfsAuthManagerRole.OP,
+            "airflow admins": OidcAuthManagerRole.ADMIN,
+            "cn=ops,ou=groups": OidcAuthManagerRole.OP,
         }
 
     @pytest.mark.parametrize(
@@ -120,17 +122,17 @@ def test_get_role_by_name_rejects_unknown_role():
 
 class TestResolveRole:
     MAPPING = {
-        "airflow admins": AdfsAuthManagerRole.ADMIN,
-        "airflow users": AdfsAuthManagerRole.USER,
+        "airflow admins": OidcAuthManagerRole.ADMIN,
+        "airflow users": OidcAuthManagerRole.USER,
     }
 
     @pytest.mark.parametrize(
         ("values", "default_role", "expected"),
         [
-            (["Airflow Users", "Airflow Admins"], None, AdfsAuthManagerRole.ADMIN),
-            (["AIRFLOW USERS"], None, AdfsAuthManagerRole.USER),
-            (["Domain Users", "Airflow Users"], AdfsAuthManagerRole.OP, AdfsAuthManagerRole.USER),
-            (["Domain Users"], AdfsAuthManagerRole.VIEWER, AdfsAuthManagerRole.VIEWER),
+            (["Airflow Users", "Airflow Admins"], None, OidcAuthManagerRole.ADMIN),
+            (["AIRFLOW USERS"], None, OidcAuthManagerRole.USER),
+            (["Domain Users", "Airflow Users"], OidcAuthManagerRole.OP, OidcAuthManagerRole.USER),
+            (["Domain Users"], OidcAuthManagerRole.VIEWER, OidcAuthManagerRole.VIEWER),
             (["Domain Users"], None, None),
             ([], None, None),
         ],
@@ -144,9 +146,9 @@ class TestParseTeamRoleMapping:
         assert parse_team_role_mapping(
             '{"Team A Ops": "team_a:OP", "CN=B,OU=Groups": " team_b : viewer", "Ns": "ns:x:admin"}'
         ) == {
-            "team a ops": ("team_a", AdfsAuthManagerRole.OP),
-            "cn=b,ou=groups": ("team_b", AdfsAuthManagerRole.VIEWER),
-            "ns": ("ns:x", AdfsAuthManagerRole.ADMIN),
+            "team a ops": ("team_a", OidcAuthManagerRole.OP),
+            "cn=b,ou=groups": ("team_b", OidcAuthManagerRole.VIEWER),
+            "ns": ("ns:x", OidcAuthManagerRole.ADMIN),
         }
 
     @pytest.mark.parametrize(
@@ -172,19 +174,19 @@ class TestParseTeamRoleMapping:
 
 class TestResolveTeamRoles:
     MAPPING = {
-        "team a viewers": ("team_a", AdfsAuthManagerRole.VIEWER),
-        "team a ops": ("team_a", AdfsAuthManagerRole.OP),
-        "team b users": ("team_b", AdfsAuthManagerRole.USER),
+        "team a viewers": ("team_a", OidcAuthManagerRole.VIEWER),
+        "team a ops": ("team_a", OidcAuthManagerRole.OP),
+        "team b users": ("team_b", OidcAuthManagerRole.USER),
     }
 
     @pytest.mark.parametrize(
         ("values", "expected"),
         [
-            (["Team A Ops", "Team A Viewers"], {"team_a": AdfsAuthManagerRole.OP}),
-            (["Team A Viewers", "Team A Ops"], {"team_a": AdfsAuthManagerRole.OP}),
+            (["Team A Ops", "Team A Viewers"], {"team_a": OidcAuthManagerRole.OP}),
+            (["Team A Viewers", "Team A Ops"], {"team_a": OidcAuthManagerRole.OP}),
             (
                 ["TEAM B USERS", "Domain Users", "team a viewers"],
-                {"team_b": AdfsAuthManagerRole.USER, "team_a": AdfsAuthManagerRole.VIEWER},
+                {"team_b": OidcAuthManagerRole.USER, "team_a": OidcAuthManagerRole.VIEWER},
             ),
             (["Domain Users"], {}),
             ([], {}),
@@ -194,10 +196,10 @@ class TestResolveTeamRoles:
         assert resolve_team_roles(values, self.MAPPING) == expected
 
 
-VIEWER = AdfsAuthManagerRole.VIEWER
-USER = AdfsAuthManagerRole.USER
-OP = AdfsAuthManagerRole.OP
-ADMIN = AdfsAuthManagerRole.ADMIN
+VIEWER = OidcAuthManagerRole.VIEWER
+USER = OidcAuthManagerRole.USER
+OP = OidcAuthManagerRole.OP
+ADMIN = OidcAuthManagerRole.ADMIN
 
 
 DAGS = ResourceKind.DAGS

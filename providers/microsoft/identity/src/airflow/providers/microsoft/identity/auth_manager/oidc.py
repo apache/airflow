@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""OpenID Connect client for Microsoft AD FS."""
+"""OpenID Connect relying party of the OpenID Connect auth manager."""
 
 from __future__ import annotations
 
@@ -37,19 +37,23 @@ from urllib3.util import Retry
 
 log = logging.getLogger(__name__)
 
-# AD FS signs tokens with RS256 only. Pinning the algorithm also rules out ``none`` and
-# HMAC/RSA key confusion.
-SIGNING_ALGORITHMS = ["RS256"]
+# Token signature algorithms the client accepts. HMAC algorithms are excluded because they would let
+# anyone knowing the client secret forge tokens, and ``none`` because it disables the signature.
+SAFE_SIGNING_ALGORITHMS = frozenset(
+    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+)
+# OpenID Connect Discovery 1.0, section 3: RS256 must be supported, and is the default algorithm.
+DEFAULT_SIGNING_ALGORITHMS = ["RS256"]
 
 _REQUIRED_METADATA_KEYS = ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri")
 
 
-class AdfsAuthenticationError(ValueError):
+class OidcAuthenticationError(ValueError):
     """
-    AD FS rejected the request or returned a response that cannot be used to log the user in.
+    The identity provider rejected the request or returned a response that cannot be used to log in.
 
     :param message: description of the failure, safe to log
-    :param error: OAuth 2.0 ``error`` code returned by AD FS, if any
+    :param error: OAuth 2.0 ``error`` code returned by the identity provider, if any
     """
 
     def __init__(self, message: str, *, error: str | None = None) -> None:
@@ -69,25 +73,23 @@ def create_pkce_pair() -> tuple[str, str]:
     return code_verifier, code_challenge
 
 
-class AdfsOidcClient:
+class OidcClient:
     """
-    Minimal OpenID Connect relying party for AD FS, using the authorization code flow with PKCE.
+    Minimal OpenID Connect relying party, using the authorization code flow with PKCE.
 
     All endpoints are read from the discovery document of the issuer. The user information
-    endpoint is never used: AD FS only returns ``sub`` from it, so the user identity is read from
-    the validated tokens instead.
+    endpoint is not used: the user identity and groups are read from the validated ID token.
+    Subclasses adapt the client to an identity provider by overriding the ``get_*`` and
+    ``validate_*`` hooks.
 
-    :param issuer: AD FS issuer URL, e.g. ``https://adfs.example.com/adfs``
-    :param client_id: client identifier of the Airflow application in AD FS
+    :param issuer: issuer URL, e.g. ``https://idp.example.com/realms/airflow``
+    :param client_id: client identifier of the Airflow application in the identity provider
     :param client_secret: client secret, or ``None`` for a public client
     :param scope: space-separated scopes to request
-    :param resource: identifier of the AD FS Web API to request an access token for, or ``None``
-    :param access_token_issuers: accepted ``iss`` values for access tokens; when empty, the
-        ``issuer`` and ``access_token_issuer`` values of the discovery document are accepted
     :param leeway_seconds: clock skew tolerated when validating token timestamps
-    :param ca_bundle_path: CA bundle used to verify the AD FS TLS certificate, or ``None`` for the
-        ``REQUESTS_CA_BUNDLE`` environment variable or the ``certifi`` bundle
-    :param request_timeout_seconds: timeout of the HTTP requests made to AD FS
+    :param ca_bundle_path: CA bundle used to verify the TLS certificate of the identity provider, or
+        ``None`` for the ``REQUESTS_CA_BUNDLE`` environment variable or the ``certifi`` bundle
+    :param request_timeout_seconds: timeout of the HTTP requests made to the identity provider
     :param jwks_cache_ttl_seconds: time during which the signing keys are cached
     """
 
@@ -98,8 +100,6 @@ class AdfsOidcClient:
         client_id: str,
         client_secret: str | None,
         scope: str,
-        resource: str | None,
-        access_token_issuers: Sequence[str],
         leeway_seconds: int,
         ca_bundle_path: str | None,
         request_timeout_seconds: int,
@@ -109,8 +109,6 @@ class AdfsOidcClient:
         self.client_id = client_id
         self.client_secret = client_secret or None
         self.scope = scope
-        self.resource = resource or None
-        self.access_token_issuers = list(access_token_issuers)
         self.leeway_seconds = leeway_seconds
         self.ca_bundle_path = ca_bundle_path or None
         self.request_timeout_seconds = request_timeout_seconds
@@ -119,7 +117,7 @@ class AdfsOidcClient:
 
     @cached_property
     def http_session(self) -> requests.Session:
-        """Return the HTTP session used to call AD FS."""
+        """Return the HTTP session used to call the identity provider."""
         session = requests.Session()
         # Only idempotent requests are retried: an authorization code can be redeemed once, so a
         # retried token request would fail with ``invalid_grant`` even if the first one succeeded.
@@ -137,7 +135,7 @@ class AdfsOidcClient:
     @property
     def _verify(self) -> str | bool:
         """
-        Return the ``verify`` argument of the requests made to AD FS.
+        Return the ``verify`` argument of the requests made to the identity provider.
 
         It is passed on each request because ``REQUESTS_CA_BUNDLE`` takes precedence over
         ``Session.verify``.
@@ -152,7 +150,7 @@ class AdfsOidcClient:
         Return the OpenID Connect discovery document of the issuer.
 
         The document is fetched on first use and cached only once it has been validated, so that an
-        AD FS outage while Airflow starts does not prevent later logins.
+        identity provider outage while Airflow starts does not prevent later logins.
         """
         if self._metadata is None:
             response = self.http_session.get(
@@ -163,32 +161,42 @@ class AdfsOidcClient:
             response.raise_for_status()
             metadata = response.json()
             if not isinstance(metadata, dict):
-                raise AdfsAuthenticationError("The AD FS discovery document is not a JSON object")
+                raise OidcAuthenticationError("The discovery document is not a JSON object")
             missing = [key for key in _REQUIRED_METADATA_KEYS if not metadata.get(key)]
             if missing:
-                raise AdfsAuthenticationError(f"The AD FS discovery document is missing {', '.join(missing)}")
-            # OpenID Connect Discovery 1.0, section 4.3: the issuer in the document must be identical
-            # to the URL the document was retrieved from.
-            if str(metadata["issuer"]).rstrip("/") != self.issuer:
-                raise AdfsAuthenticationError(
-                    "The issuer of the AD FS discovery document does not match the configured issuer"
-                )
+                raise OidcAuthenticationError(f"The discovery document is missing {', '.join(missing)}")
+            self.validate_discovery_issuer(str(metadata["issuer"]))
             self._metadata = metadata
         return self._metadata
 
+    def validate_discovery_issuer(self, issuer: str) -> None:
+        """
+        Check the ``issuer`` value of the discovery document.
+
+        OpenID Connect Discovery 1.0, section 4.3: the issuer in the document must be identical to the
+        URL the document was retrieved from.
+
+        :param issuer: ``issuer`` value of the discovery document
+        :raises OidcAuthenticationError: if the issuer does not match the configured issuer
+        """
+        if issuer.rstrip("/") != self.issuer:
+            raise OidcAuthenticationError(
+                "The issuer of the discovery document does not match the configured issuer"
+            )
+
     @property
     def end_session_endpoint(self) -> str | None:
-        """Return the AD FS logout endpoint, if AD FS advertises one."""
+        """Return the logout endpoint of the identity provider, if it advertises one."""
         return self.metadata.get("end_session_endpoint")
 
     @cached_property
     def _jwks_client(self) -> jwt.PyJWKClient:
         """
-        Return the client fetching the AD FS token signing keys.
+        Return the client fetching the token signing keys of the identity provider.
 
         ``PyJWKClient`` fetches the key set again when a token is signed with an unknown key, which
-        happens when AD FS rolls its token signing certificate over. Only the key set is cached, so a
-        key removed from AD FS stops being trusted once the cache expires.
+        happens when the identity provider rolls its signing keys over. Only the key set is cached, so
+        a removed key stops being trusted once the cache expires.
 
         :meta private:
         """
@@ -216,18 +224,48 @@ class AdfsOidcClient:
             return ssl.create_default_context(capath=ca_bundle)
         return ssl.create_default_context(cafile=ca_bundle)
 
+    def get_signing_algorithms(self) -> list[str]:
+        """
+        Return the algorithms accepted for token signatures.
+
+        These are the algorithms advertised in ``id_token_signing_alg_values_supported`` that are in
+        :data:`SAFE_SIGNING_ALGORITHMS`, or ``RS256`` when the discovery document advertises none.
+
+        :raises OidcAuthenticationError: if none of the advertised algorithms is accepted
+        """
+        advertised = self.metadata.get("id_token_signing_alg_values_supported")
+        if not isinstance(advertised, list) or not advertised:
+            return list(DEFAULT_SIGNING_ALGORITHMS)
+        algorithms = [alg for alg in advertised if alg in SAFE_SIGNING_ALGORITHMS]
+        if not algorithms:
+            raise OidcAuthenticationError(
+                "The identity provider advertises no supported asymmetric signing algorithm"
+            )
+        return algorithms
+
+    def get_extra_authorization_params(self) -> dict[str, str]:
+        """Return parameters added to the authorization request, beyond the OpenID Connect ones."""
+        return {}
+
+    def get_extra_token_params(self) -> dict[str, str]:
+        """Return parameters added to the token request, beyond the OpenID Connect ones."""
+        return {}
+
     def build_authorization_url(
         self, *, redirect_uri: str, state: str, nonce: str, code_challenge: str
     ) -> str:
         """
-        Build the URL of the AD FS authorization endpoint to redirect the user to.
+        Build the URL of the authorization endpoint to redirect the user to.
 
-        :param redirect_uri: URL AD FS redirects the user back to; must be registered in AD FS
+        :param redirect_uri: URL the identity provider redirects the user back to; must be registered
+            in the identity provider
         :param state: opaque value bound to the browser session, protecting against CSRF
-        :param nonce: value AD FS copies into the ID token, protecting against token replay
+        :param nonce: value the identity provider copies into the ID token, protecting against token
+            replay
         :param code_challenge: PKCE ``S256`` code challenge
         """
         params = {
+            **self.get_extra_authorization_params(),
             "response_type": "code",
             "client_id": self.client_id,
             "redirect_uri": redirect_uri,
@@ -237,22 +275,21 @@ class AdfsOidcClient:
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
-        if self.resource:
-            params["resource"] = self.resource
         endpoint = self.metadata["authorization_endpoint"]
         separator = "&" if "?" in endpoint else "?"
         return f"{endpoint}{separator}{urlencode(params)}"
 
     def exchange_code(self, *, code: str, redirect_uri: str, code_verifier: str) -> dict[str, Any]:
         """
-        Redeem an authorization code at the AD FS token endpoint.
+        Redeem an authorization code at the token endpoint.
 
-        :param code: authorization code returned by AD FS
+        :param code: authorization code returned by the identity provider
         :param redirect_uri: redirect URI used in the authorization request
         :param code_verifier: PKCE code verifier matching the code challenge
         :return: the token response, containing at least ``id_token``
         """
         data = {
+            **self.get_extra_token_params(),
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": redirect_uri,
@@ -261,8 +298,6 @@ class AdfsOidcClient:
         }
         if self.client_secret:
             data["client_secret"] = self.client_secret
-        if self.resource:
-            data["resource"] = self.resource
         response = self.http_session.post(
             self.metadata["token_endpoint"],
             data=data,
@@ -271,13 +306,39 @@ class AdfsOidcClient:
         )
         if not response.ok:
             error, description = self._get_oauth_error(response)
-            log.warning("AD FS token endpoint returned HTTP %s, error: %s", response.status_code, error)
-            log.debug("AD FS token endpoint error description: %s", description)
-            raise AdfsAuthenticationError("AD FS rejected the authorization code", error=error)
+            log.warning("The token endpoint returned HTTP %s, error: %s", response.status_code, error)
+            log.debug("Token endpoint error description: %s", description)
+            raise OidcAuthenticationError(
+                "The identity provider rejected the authorization code", error=error
+            )
         tokens = response.json()
         if not isinstance(tokens, dict) or not isinstance(tokens.get("id_token"), str):
-            raise AdfsAuthenticationError("The AD FS token response does not contain an ID token")
+            raise OidcAuthenticationError("The token response does not contain an ID token")
         return tokens
+
+    def decode_token(
+        self, token: str, *, audience: str, issuer: str | Sequence[str], required_claims: Sequence[str]
+    ) -> dict[str, Any]:
+        """
+        Check the signature, audience, issuer and timestamps of a token and return its claims.
+
+        The key is passed as a ``PyJWK`` so that the signature is verified with the algorithm bound to
+        the key, never with another algorithm named in the token header.
+
+        :param token: token issued by the identity provider
+        :param audience: expected ``aud`` value
+        :param issuer: expected ``iss`` value, or the accepted values
+        :param required_claims: claims the token must hold
+        """
+        return jwt.decode(
+            token,
+            self._jwks_client.get_signing_key_from_jwt(token),
+            algorithms=self.get_signing_algorithms(),
+            audience=audience,
+            issuer=issuer,
+            leeway=self.leeway_seconds,
+            options={"require": list(required_claims)},
+        )
 
     def validate_id_token(self, id_token: str, *, nonce: str) -> dict[str, Any]:
         """
@@ -286,14 +347,11 @@ class AdfsOidcClient:
         :param id_token: ID token returned by the token endpoint
         :param nonce: nonce sent in the authorization request
         """
-        claims = jwt.decode(
+        claims = self.decode_token(
             id_token,
-            self._jwks_client.get_signing_key_from_jwt(id_token).key,
-            algorithms=SIGNING_ALGORITHMS,
             audience=self.client_id,
             issuer=self.metadata["issuer"],
-            leeway=self.leeway_seconds,
-            options={"require": ["exp", "iat", "iss", "aud", "sub", "nonce"]},
+            required_claims=["exp", "iat", "iss", "aud", "sub", "nonce"],
         )
         token_nonce = claims["nonce"]
         if not isinstance(token_nonce, str) or not secrets.compare_digest(
@@ -302,40 +360,14 @@ class AdfsOidcClient:
             raise jwt.InvalidTokenError("The ID token nonce does not match the authorization request")
         return claims
 
-    def validate_access_token(self, access_token: str) -> dict[str, Any]:
+    def get_claims(self, tokens: dict[str, Any], *, nonce: str) -> dict[str, Any]:
         """
-        Validate an access token issued for :attr:`resource` and return its claims.
+        Validate the tokens of the token response and return the claims the user is built from.
 
-        ``sub`` is not required: AD FS access tokens may identify the user with ``unique_name`` or
-        ``upn`` only.
-
-        :param access_token: access token returned by the token endpoint
+        :param tokens: response of the token endpoint, as returned by :meth:`exchange_code`
+        :param nonce: nonce sent in the authorization request
         """
-        if not self.resource:
-            raise ValueError("An access token can only be validated when a resource is configured")
-        return jwt.decode(
-            access_token,
-            self._jwks_client.get_signing_key_from_jwt(access_token).key,
-            algorithms=SIGNING_ALGORITHMS,
-            audience=self.resource,
-            issuer=self.get_access_token_issuers(),
-            leeway=self.leeway_seconds,
-            options={"require": ["exp", "iss", "aud"]},
-        )
-
-    def get_access_token_issuers(self) -> list[str]:
-        """
-        Return the accepted ``iss`` values for access tokens.
-
-        AD FS issues access tokens with ``http://<host>/adfs/services/trust``, which differs from the
-        OpenID Connect issuer, and advertises it as ``access_token_issuer`` in its discovery document.
-        """
-        if self.access_token_issuers:
-            return self.access_token_issuers
-        issuers = [self.metadata["issuer"]]
-        if access_token_issuer := self.metadata.get("access_token_issuer"):
-            issuers.append(access_token_issuer)
-        return issuers
+        return self.validate_id_token(tokens["id_token"], nonce=nonce)
 
     @staticmethod
     def _get_oauth_error(response: requests.Response) -> tuple[str | None, str | None]:

@@ -17,31 +17,31 @@
 
 from __future__ import annotations
 
-from airflow.providers.microsoft.identity.auth_manager.roles import AdfsAuthManagerRole
-from airflow.providers.microsoft.identity.auth_manager.user import AdfsAuthManagerUser
+from airflow.providers.microsoft.identity.auth_manager.roles import OidcAuthManagerRole
+from airflow.providers.microsoft.identity.auth_manager.user import OidcAuthManagerUser
 
 
-class TestAdfsAuthManagerUser:
+class TestOidcAuthManagerUser:
     def test_user(self):
-        user = AdfsAuthManagerUser(user_id="jdoe@example.com", name="John Doe", role=AdfsAuthManagerRole.OP)
+        user = OidcAuthManagerUser(user_id="jdoe@example.com", name="John Doe", role=OidcAuthManagerRole.OP)
 
         assert user.get_id() == "jdoe@example.com"
         assert user.get_name() == "jdoe@example.com"
         assert user.get_display_name() == "John Doe"
 
     def test_user_defaults_to_no_team(self):
-        user = AdfsAuthManagerUser(user_id="jdoe@example.com", name="John Doe", role=AdfsAuthManagerRole.OP)
+        user = OidcAuthManagerUser(user_id="jdoe@example.com", name="John Doe", role=OidcAuthManagerRole.OP)
 
         assert user.teams == {}
 
     def test_user_with_teams_only(self):
-        user = AdfsAuthManagerUser(
+        user = OidcAuthManagerUser(
             user_id="jdoe@example.com",
             name="John Doe",
             role=None,
-            teams={"team_a": AdfsAuthManagerRole.OP, "team_b": AdfsAuthManagerRole.VIEWER},
+            teams={"team_a": OidcAuthManagerRole.OP, "team_b": OidcAuthManagerRole.VIEWER},
         )
 
         assert user.role is None
-        assert user.teams == {"team_a": AdfsAuthManagerRole.OP, "team_b": AdfsAuthManagerRole.VIEWER}
+        assert user.teams == {"team_a": OidcAuthManagerRole.OP, "team_b": OidcAuthManagerRole.VIEWER}
         assert user.get_id() == "jdoe@example.com"
