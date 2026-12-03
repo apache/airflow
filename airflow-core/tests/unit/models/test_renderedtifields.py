@@ -226,8 +226,8 @@ class TestRenderedTaskInstanceFields:
         session,
     ):
         """
-        Test that RTIF records from older dag runs are deleted, keeping only
-        records from the most recent N dag runs for a given task_id and dag_id.
+        Test that RTIF records from the N Dag runs before the most recent N are deleted for a
+        given task_id and dag_id, while records from even older runs are left to ``airflow db clean``.
         """
         with dag_maker("test_delete_old_records") as dag:
             task = BashOperator(task_id="test", bash_command="echo {{ ds }}")
@@ -279,8 +279,8 @@ class TestRenderedTaskInstanceFields:
         self, num_runs, num_to_keep, surviving_runs, expected_query_count, dag_maker, session
     ):
         """
-        Test that RTIF records from older dag runs are deleted for mapped tasks,
-        keeping all map_index records together for the most recent N dag runs.
+        Test that RTIF records from the N Dag runs before the most recent N are deleted for mapped
+        tasks, keeping or deleting all map_index records of a Dag run together.
         """
         with dag_maker("test_delete_old_records", session=session, serialized=True) as dag:
             mapped = BashOperator.partial(task_id="mapped").expand(bash_command=["a", "b"])
