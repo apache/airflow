@@ -32,6 +32,7 @@ import click
 
 from airflow_breeze.branch_defaults import DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.commands.ci_image_commands import build_ci_image_if_needed
+from airflow_breeze.commands.common_image_options import option_use_pinned_os_deps_images
 from airflow_breeze.commands.common_options import (
     argument_doc_packages,
     option_airflow_extras,
@@ -366,6 +367,7 @@ option_load_default_connections = click.option(
 @option_upgrade_boto
 @option_upgrade_sqlalchemy
 @option_use_airflow_version
+@option_use_pinned_os_deps_images
 @option_allow_pre_releases
 @option_use_distributions_from_dist
 @option_use_uv
@@ -428,6 +430,7 @@ def shell(
     upgrade_boto: bool,
     upgrade_sqlalchemy: bool,
     use_airflow_version: str | None,
+    use_pinned_os_deps_images: bool,
     allow_pre_releases: bool,
     use_distributions_from_dist: bool,
     use_uv: bool,
@@ -504,6 +507,7 @@ def shell(
         upgrade_boto=upgrade_boto,
         upgrade_sqlalchemy=upgrade_sqlalchemy,
         use_airflow_version=use_airflow_version,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_distributions_from_dist=use_distributions_from_dist,
         use_uv=use_uv,
         verbose_commands=verbose_commands,
