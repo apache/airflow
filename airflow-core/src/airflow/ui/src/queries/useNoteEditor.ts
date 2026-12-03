@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 /**
  * Shared note-editing state and save logic, parameterised over the underlying
@@ -26,17 +26,23 @@ import { useEffect, useState } from "react";
 export const useNoteEditor = ({
   isPending,
   mutateNote,
+  noteKey,
   savedNote,
 }: {
   readonly isPending: boolean;
   readonly mutateNote: (note: string | null, options: { onError: () => void }) => void;
+  readonly noteKey: string;
   readonly savedNote: string | null;
 }) => {
   const [note, setNote] = useState<string | null>(savedNote);
+  const [previousNoteKey, setPreviousNoteKey] = useState(noteKey);
 
-  // The hook survives navigation between entities, so keep the editable draft
-  // aligned with the newly selected entity's server-backed note.
-  useEffect(() => setNote(savedNote), [savedNote]);
+  // A new entity starts a new editor session. Refetches retain the same key,
+  // so they cannot overwrite an in-progress draft.
+  if (noteKey !== previousNoteKey) {
+    setPreviousNoteKey(noteKey);
+    setNote(savedNote);
+  }
 
   const onSave = () => {
     if (note !== savedNote) {

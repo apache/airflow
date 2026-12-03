@@ -79,3 +79,52 @@ it("updates the note when the selected task instance changes", async () => {
 
   await waitFor(() => expect(result.current.note).toBe("Second note"));
 });
+
+it("resets the draft when task instances have the same saved note", async () => {
+  const firstTaskInstance = {
+    dag_id: "dag",
+    dag_run_id: "first-run",
+    id: "first-execution",
+    map_index: -1,
+    note: "Shared note",
+    task_id: "task",
+  } as TaskInstanceResponse;
+  const secondTaskInstance = {
+    ...firstTaskInstance,
+    dag_run_id: "second-run",
+    id: "second-execution",
+  };
+  const { rerender, result } = renderHook(({ taskInstance }) => useTaskInstanceNote(taskInstance), {
+    initialProps: { taskInstance: firstTaskInstance },
+    wrapper: Wrapper,
+  });
+
+  act(() => result.current.setNote("First task instance draft"));
+  rerender({ taskInstance: secondTaskInstance });
+
+  await waitFor(() => expect(result.current.note).toBe("Shared note"));
+});
+
+it("preserves an in-progress draft when the selected task instance is refetched", () => {
+  const taskInstance = {
+    dag_id: "dag",
+    dag_run_id: "run",
+    id: "execution",
+    map_index: -1,
+    note: "Saved note",
+    task_id: "task",
+  } as TaskInstanceResponse;
+  const { rerender, result } = renderHook(
+    ({ selectedTaskInstance }) => useTaskInstanceNote(selectedTaskInstance),
+    {
+      initialProps: { selectedTaskInstance: taskInstance },
+      wrapper: Wrapper,
+    },
+  );
+
+  act(() => result.current.setNote("Draft note"));
+
+  rerender({ selectedTaskInstance: { ...taskInstance } });
+
+  expect(result.current.note).toBe("Draft note");
+});
