@@ -35,7 +35,18 @@ from datetime import datetime
 from pathlib import Path
 from socket import SHUT_RD, socket
 from traceback import format_exception
-from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, ClassVar, Literal, NamedTuple, TextIO, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    BinaryIO,
+    ClassVar,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TextIO,
+    TypedDict,
+)
 from uuid import uuid4
 
 import anyio
@@ -341,7 +352,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner.kill(escalation_delay=10, force=True)
                 # kill() can return with log lines still unread, e.g. the "trigger completed" lines the
                 # runner writes as it cancels its triggers, so drain the sockets before uploading.
-                self.trigger_runner.stop_taking_output()
+                self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
             self.log.info("Exited trigger loop")
@@ -952,12 +963,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 error=str(error),
             )
 
-    def stop_taking_output(self) -> None:
+    def _shutdown_socket_reads(self) -> None:
         """
-        Shut the runner's sockets for reading, so a drain stops at what is already queued.
+        Shut the runner's sockets for reading; call before ``cleanup_sockets_after_kill()``.
 
         A trigger's child process can inherit the runner's stdout and outlive it. If it keeps writing, the
-        socket never runs empty and ``cleanup_sockets_after_kill()`` would never return.
+        drain would never see the socket run empty.
         """
         for sock in list(self._open_sockets):
             with suppress(OSError):
@@ -996,8 +1007,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Wait for up to 1 second for activity
-        self._service_subprocess(1)
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        deadline = time.monotonic() + 1
+        while (remaining := deadline - time.monotonic()) > 0:
+            self._service_subprocess(remaining)
+            if self.events or self.failed_triggers or not self.is_alive():
+                break
 
         self.handle_events()
         self.handle_recovered_triggers()
@@ -1602,6 +1617,7 @@ class TriggerDetails(TypedDict):
 
     task: asyncio.Task
     is_watcher: bool
+    is_asset_watcher: NotRequired[bool]
     name: str
     events: int
 
@@ -1978,6 +1994,7 @@ class TriggerRunner:
                     name=trigger_name,
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
+                "is_asset_watcher": workload.watched_assets is not None,
                 "name": trigger_name,
                 "events": 0,
             }
@@ -2042,14 +2059,25 @@ class TriggerRunner:
                             trigger=details["name"],
                             trigger_id=trigger_id,
                         )
-                # See if this exited without sending an event, in which case
-                # any task instances depending on it need to be failed
-                if details["events"] == 0:
-                    self.log.error(
-                        "Trigger exited without sending an event. Dependent tasks will be failed.",
-                        name=details["name"],
-                        trigger_id=trigger_id,
-                    )
+                # See if this exited without sending an event, or if a watcher
+                # failed after sending an event. A deferred task is resumed by
+                # its first event, but a watcher is restarted and must still
+                # record a failure so repeated crashes are visible.
+                if details["events"] == 0 or (
+                    details.get("is_asset_watcher", False) and saved_exc is not None
+                ):
+                    if details["events"] == 0:
+                        self.log.error(
+                            "Trigger exited without sending an event. Dependent tasks will be failed.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
+                    else:
+                        self.log.error(
+                            "Watcher exited with an error after sending an event.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
                     # TODO: better formatting of the exception?
                     self.failed_triggers.append((trigger_id, saved_exc))
                 del self.triggers[trigger_id]

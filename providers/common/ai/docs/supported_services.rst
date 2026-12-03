@@ -55,12 +55,9 @@ Toolsets
      - Object storage (S3, GCS, Azure Blob Storage, or any store
        :class:`~airflow.sdk.ObjectStoragePath` can open), read-only
    * - :doc:`SandboxToolset <sandbox/index>`
-     - :doc:`Modal <sandbox/backends/modal>`, :doc:`Islo <sandbox/backends/islo>`,
-       :doc:`OpenSandbox <sandbox/backends/opensandbox>`,
-       :doc:`OpenShell <sandbox/backends/openshell>`, :doc:`Boat <sandbox/backends/boat>`
-       and :doc:`Docker Sandboxes (sbx) <sandbox/backends/sbx>`, through the shipped
-       backends; other services can be added with a
-       :doc:`SandboxBackend subclass <sandbox/backends/custom>`
+     - Modal, Islo, OpenSandbox, OpenShell, Boat and Docker Sandboxes (sbx), through the
+       shipped backends; other services can be added with a
+       ``SandboxBackend`` subclass
    * - :doc:`AgentSkillsToolset <toolsets/skills>`
      - Agent skills from local paths and remote Git repositories
    * - :doc:`LangChain Bridge <toolsets/langchain>`

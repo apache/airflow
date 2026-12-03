@@ -1,6 +1,6 @@
 version = 1
 revision = 5
-requires-python = ">=3.11"
+requires-python = ">=3.11, !=3.15.*"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
@@ -182,6 +182,7 @@ apache-airflow-shared-timezones = false
 apache-airflow-task-sdk = false
 apache-airflow-task-sdk-integration-tests = false
 google-cloud-aiplatform = "2026-08-13T00:00:00Z"
+gremlinpython = "2026-12-01T00:00:00Z"
 pip = false
 pypdf = "2026-10-29T00:00:00Z"
 uv = false
@@ -1270,7 +1271,7 @@ all = [
     { name = "apache-airflow-providers-apache-pinot" },
     { name = "apache-airflow-providers-apache-polaris" },
     { name = "apache-airflow-providers-apache-spark" },
-    { name = "apache-airflow-providers-apache-tinkerpop", marker = "python_full_version != '3.14.*'" },
+    { name = "apache-airflow-providers-apache-tinkerpop" },
     { name = "apache-airflow-providers-apprise" },
     { name = "apache-airflow-providers-arangodb" },
     { name = "apache-airflow-providers-asana" },
@@ -1434,7 +1435,7 @@ apache-spark = [
     { name = "apache-airflow-providers-apache-spark" },
 ]
 apache-tinkerpop = [
-    { name = "apache-airflow-providers-apache-tinkerpop", marker = "python_full_version != '3.14.*'" },
+    { name = "apache-airflow-providers-apache-tinkerpop" },
 ]
 apache-webhdfs = [
     { name = "apache-airflow-providers-apache-hdfs" },
@@ -1885,8 +1886,8 @@ requires-dist = [
     { name = "apache-airflow-providers-apache-polaris", marker = "extra == 'apache-polaris'", editable = "providers/apache/polaris" },
     { name = "apache-airflow-providers-apache-spark", marker = "extra == 'all'", editable = "providers/apache/spark" },
     { name = "apache-airflow-providers-apache-spark", marker = "extra == 'apache-spark'", editable = "providers/apache/spark" },
-    { name = "apache-airflow-providers-apache-tinkerpop", marker = "python_full_version != '3.14.*' and extra == 'all'", editable = "providers/apache/tinkerpop" },
-    { name = "apache-airflow-providers-apache-tinkerpop", marker = "python_full_version != '3.14.*' and extra == 'apache-tinkerpop'", editable = "providers/apache/tinkerpop" },
+    { name = "apache-airflow-providers-apache-tinkerpop", marker = "extra == 'all'", editable = "providers/apache/tinkerpop" },
+    { name = "apache-airflow-providers-apache-tinkerpop", marker = "extra == 'apache-tinkerpop'", editable = "providers/apache/tinkerpop" },
     { name = "apache-airflow-providers-apprise", marker = "extra == 'all'", editable = "providers/apprise" },
     { name = "apache-airflow-providers-apprise", marker = "extra == 'apprise'", editable = "providers/apprise" },
     { name = "apache-airflow-providers-arangodb", marker = "extra == 'all'", editable = "providers/arangodb" },
@@ -4525,7 +4526,7 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "gremlinpython", specifier = ">=3.8.0" },
+    { name = "gremlinpython", specifier = ">=3.8.3" },
 ]
 
 [package.metadata.requires-dev]
@@ -7373,7 +7374,7 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "modal", specifier = ">=1.5.0" },
+    { name = "modal", specifier = ">=1.5.5" },
 ]
 
 [package.metadata.requires-dev]
@@ -15165,18 +15166,18 @@ wheels = [
 
 [[package]]
 name = "gremlinpython"
-version = "3.8.2"
+version = "3.8.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aenum" },
     { name = "aiohttp" },
     { name = "async-timeout" },
     { name = "isodate" },
-    { name = "nest-asyncio" },
+    { name = "nest-asyncio2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/33/229c8783eeeb8c0321b2c9981f06b034c09deb97df7bd5eed9ba80ea74c9/gremlinpython-3.8.2.tar.gz", hash = "sha256:b7ae3820ac1e54edfc04efc1b1deebd58b5726accbe2d0425b80086d7e4ed5fa", size = 54675, upload-time = "2026-09-08T21:49:32.015Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2f/bf/8d792a5a1612eb2e1c41c30fa1780391448d16888f66d1e1eaf4bb0aa6d6/gremlinpython-3.8.3.tar.gz", hash = "sha256:6bbba3805eaf3f69f9cef4bb4b20cb9866fcb5df4f583375fff51363efff150f", size = 67132, upload-time = "2026-11-30T18:02:10.047Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/e8/ad44c5db4d121c1d1d71acea3b0e5dd6d43e6cb3e11341edcb1414bcd302/gremlinpython-3.8.2-py3-none-any.whl", hash = "sha256:bff95fa950e4efaf0793a2ffab96bf362f2e24af519e67833cf957762b1de473", size = 76076, upload-time = "2026-09-08T21:49:30.759Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/90/d776564f7b1fd707b3504164da9de5e402e414ce2ecd08af39b97dd2c964/gremlinpython-3.8.3-py3-none-any.whl", hash = "sha256:25d296ce1addc5a68b581a58dfe436b52224a5436d38c737c4c9916cb7faac80", size = 97153, upload-time = "2026-11-30T18:02:07.247Z" },
 ]
 
 [[package]]
