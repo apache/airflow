@@ -12425,6 +12425,10 @@ export const $ConfigResponse = {
             type: 'integer',
             title: 'Fallback Page Limit'
         },
+        maximum_page_limit: {
+            type: 'integer',
+            title: 'Maximum Page Limit'
+        },
         auto_refresh_interval: {
             type: 'integer',
             title: 'Auto Refresh Interval'
@@ -12502,7 +12506,7 @@ export const $ConfigResponse = {
         }
     },
     type: 'object',
-    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
+    required: ['fallback_page_limit', 'maximum_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
     title: 'ConfigResponse',
     description: 'configuration serializer.'
 } as const;
