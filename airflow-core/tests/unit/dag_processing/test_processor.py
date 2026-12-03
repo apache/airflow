@@ -754,6 +754,50 @@ def test_parse_file_with_dag_callbacks(spy_agency):
     assert called is True
 
 
+def test_parse_file_with_dag_callbacks_skips_stability_check(mocker, spy_agency, tmp_path):
+    from airflow import DAG
+
+    called = False
+
+    def on_failure(context):
+        nonlocal called
+        called = True
+
+    dag = DAG(dag_id="a", on_failure_callback=on_failure)
+
+    def fake_collect_dags(self, *args, **kwargs):
+        self.dags[dag.dag_id] = dag
+
+    spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
+
+    stability_check = mocker.patch("airflow.dag_processing.processor.check_dag_file_stability", autospec=True)
+
+    with zipfile.ZipFile(tmp_path / "dags.zip", "w") as zf:
+        zf.writestr("member.py", "from airflow.sdk import DAG\n\ndag = DAG('a')\n")
+    file = os.fspath(tmp_path / "dags.zip" / "member.py")
+
+    requests = [
+        DagCallbackRequest(
+            filepath=file,
+            msg="Message",
+            dag_id="a",
+            run_id="b",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+    ]
+    result = _parse_file(
+        DagFileParseRequest(
+            file=file, bundle_path=tmp_path, bundle_name="testing", callback_requests=requests
+        ),
+        log=structlog.get_logger(),
+    )
+
+    assert result is None
+    assert called is True
+    stability_check.assert_not_called()
+
+
 def test_parse_file_with_task_callbacks(spy_agency):
     called = False
 
