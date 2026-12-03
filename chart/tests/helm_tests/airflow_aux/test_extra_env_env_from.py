@@ -22,7 +22,7 @@ from typing import Any
 import jmespath
 import pytest
 import yaml
-from chart_utils.helm_template_generator import prepare_k8s_lookup_dict, render_chart
+from chart_utils.helm_template_generator import HelmFailedError, prepare_k8s_lookup_dict, render_chart
 
 RELEASE_NAME = "test-extra-env-env-from"
 
@@ -135,3 +135,75 @@ class TestExtraEnvEnvFrom:
         for path in env_from_paths:
             env_from = jmespath.search(f"{path}.envFrom", k8s_object)
             assert expected_env_from_as_str in yaml.dump(env_from)
+
+
+@pytest.mark.parametrize(
+    ("component", "template"),
+    [
+        ("apiServer", "api-server/api-server-deployment.yaml"),
+        ("scheduler", "scheduler/scheduler-deployment.yaml"),
+        ("triggerer", "triggerer/triggerer-deployment.yaml"),
+        ("dagProcessor", "dag-processor/dag-processor-deployment.yaml"),
+        ("flower", "flower/flower-deployment.yaml"),
+        ("createUserJob", "jobs/create-user-job.yaml"),
+        ("cleanup", "cleanup/cleanup-cronjob.yaml"),
+        ("databaseCleanup", "database-cleanup/database-cleanup-cronjob.yaml"),
+    ],
+)
+@pytest.mark.parametrize("api_version", [None, "v1"])
+def test_component_env_pod_field_refs(component, template, api_version):
+    env = [
+        {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+        {"name": "POD_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+    ]
+    if api_version is not None:
+        for variable in env:
+            variable["valueFrom"]["fieldRef"]["apiVersion"] = api_version
+
+    docs = render_chart(
+        values={
+            "executor": "KubernetesExecutor" if component == "cleanup" else "CeleryExecutor",
+            component: {"enabled": True, "env": env},
+        },
+        show_only=[f"templates/{template}"],
+    )
+
+    pod_path = (
+        "spec.jobTemplate.spec.template" if component in ("cleanup", "databaseCleanup") else "spec.template"
+    )
+    rendered_env = jmespath.search(f"{pod_path}.spec.containers[0].env", docs[0])
+    for variable in env:
+        assert variable in rendered_env
+
+
+@pytest.mark.parametrize(
+    "component",
+    [
+        "apiServer",
+        "scheduler",
+        "triggerer",
+        "dagProcessor",
+        "flower",
+        "createUserJob",
+        "cleanup",
+        "databaseCleanup",
+        "workers.celery",
+        "workers.kubernetes",
+    ],
+)
+@pytest.mark.parametrize(
+    "value_from",
+    [
+        pytest.param({"resourceFieldRef": {"resource": "limits.cpu"}}, id="unsupported-resource-field"),
+        pytest.param({"fieldRef": {"apiVersion": "v1"}}, id="missing-field-path"),
+    ],
+)
+def test_component_env_rejects_invalid_selectors(component, value_from):
+    values: dict[str, Any] = {}
+    component_values = values
+    for part in component.split("."):
+        component_values = component_values.setdefault(part, {})
+    component_values["env"] = [{"name": "INVALID_SELECTOR", "valueFrom": value_from}]
+
+    with pytest.raises(HelmFailedError):
+        render_chart(values=values, show_only=["templates/api-server/api-server-deployment.yaml"])
