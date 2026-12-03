@@ -58,6 +58,7 @@ __all__ = [
     "copy_prefix",
     "list_prefix",
     "plan_prefix_copy",
+    "resolve_filesystems",
     "validate_if_exists",
 ]
 
@@ -141,16 +142,84 @@ def _skip_unrepresentable(entries: Sequence[Mapping[str, Any]]) -> list[Mapping[
     ]
 
 
-def list_prefix(src: ObjectStoragePath) -> list[dict[str, Any]]:
+def _get_fs(scheme: str, conn_id: str | None, storage_options: Mapping[str, Any]) -> AbstractFileSystem:
+    from airflow.providers.common.io.version_compat import AIRFLOW_V_3_0_PLUS
+
+    if AIRFLOW_V_3_0_PLUS:
+        from airflow.sdk.io import get_fs
+    else:
+        from airflow.io import get_fs  # type: ignore[attr-defined,no-redef]
+    return get_fs(scheme, conn_id, dict(storage_options))
+
+
+def _conn_id_of(path: ObjectStoragePath) -> str | None:
+    # Airflow 3 paths expose ``conn_id``; on Airflow 2.11 it lives in ``storage_options``.
+    conn_id = getattr(path, "conn_id", None)
+    if conn_id is None:
+        conn_id = (getattr(path, "storage_options", None) or {}).get("conn_id")
+    return conn_id
+
+
+def resolve_filesystems(
+    src: ObjectStoragePath,
+    dst: ObjectStoragePath,
+    *,
+    source_storage_options: Mapping[str, Any] | None = None,
+    destination_storage_options: Mapping[str, Any] | None = None,
+) -> tuple[AbstractFileSystem | None, AbstractFileSystem | None]:
+    """
+    Build the filesystem of each side that has per-task storage options.
+
+    A path cannot carry storage options: ``ObjectStoragePath.fs`` resolves the
+    store shared by every task that uses the same protocol and connection. So for a
+    side with options, a filesystem is built for this call only, through the
+    provider's ``get_fs(conn_id, storage_options)`` (the same function a registered
+    store uses), and is never cached under the shared store. Two tasks with
+    different options (for example different KMS keys) therefore never share a
+    filesystem. A side without options returns ``None`` and keeps using its path's
+    shared store. When both paths are in the same store and have equal options, one
+    filesystem serves both sides, so the filesystem's own copy is still used.
+
+    :raises TypeError: if options are not a mapping.
+    :raises AttributeError: from ``get_fs`` if the provider's filesystem does not accept
+        storage options (an old provider version).
+    """
+    for name, options in (
+        ("source_storage_options", source_storage_options),
+        ("destination_storage_options", destination_storage_options),
+    ):
+        if options is not None and not isinstance(options, Mapping):
+            raise TypeError(f"{name} must be a mapping, got {type(options).__name__}")
+    source_fs = (
+        _get_fs(src.protocol or "file", _conn_id_of(src), source_storage_options)
+        if source_storage_options
+        else None
+    )
+    if (
+        destination_storage_options
+        and src.samestore(dst)
+        and source_storage_options == destination_storage_options
+    ):
+        return source_fs, source_fs
+    destination_fs = (
+        _get_fs(dst.protocol or "file", _conn_id_of(dst), destination_storage_options)
+        if destination_storage_options
+        else None
+    )
+    return source_fs, destination_fs
+
+
+def list_prefix(src: ObjectStoragePath, *, fs: AbstractFileSystem | None = None) -> list[dict[str, Any]]:
     """
     List every object under ``src`` with a single ``find`` call.
 
     No per-key ``info`` or ``exists`` call is made. A missing prefix returns an
     empty list. Rows are sorted by name and keep ``name``, ``size`` and ``type``.
+    ``fs`` replaces the path's shared filesystem (see :func:`resolve_filesystems`).
     """
     prefix = _prefix_of(src)
     try:
-        found = src.fs.find(prefix, detail=True)
+        found = (fs or src.fs).find(prefix, detail=True)
     except FileNotFoundError:
         return []
     rows = []
@@ -172,6 +241,7 @@ def plan_prefix_copy(
     keep_structure: bool = True,
     entries_filter: EntriesFilter | None = None,
     entries: Sequence[Mapping[str, Any]] | None = None,
+    source_fs: AbstractFileSystem | None = None,
 ) -> list[CopyItem]:
     """
     Return the objects a prefix copy would write, without writing anything.
@@ -187,12 +257,13 @@ def plan_prefix_copy(
         the rows to copy. The default drops directory rows and keys that end in
         ``/``. Use it to plug in a folder-marker policy.
     :param entries: Rows of a listing already made, to avoid listing twice.
+    :param source_fs: Filesystem to list ``src`` with instead of the path's shared one.
     :raises ValueError: if two source keys would be written to the same destination key,
         or if a selected key has a ``.`` or ``..`` segment.
     """
     glob = compile_glob(match_glob) if match_glob is not None else None
     prefix = _prefix_of(src)
-    rows = list_prefix(src) if entries is None else list(entries)
+    rows = list_prefix(src, fs=source_fs) if entries is None else list(entries)
     selected = list((entries_filter or _skip_unrepresentable)(rows))
 
     plan: list[CopyItem] = []
@@ -218,9 +289,9 @@ def plan_prefix_copy(
     return plan
 
 
-def _existing_keys(dst: ObjectStoragePath) -> set[str]:
+def _existing_keys(dst: ObjectStoragePath, fs: AbstractFileSystem | None = None) -> set[str]:
     prefix = _prefix_of(dst)
-    return {_relative(str(row["name"]), prefix) for row in list_prefix(dst)}
+    return {_relative(str(row["name"]), prefix) for row in list_prefix(dst, fs=fs)}
 
 
 def _writes_in_place(path: ObjectStoragePath) -> bool:
@@ -307,6 +378,8 @@ def copy_object(
     dst: ObjectStoragePath,
     *,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    source_fs: AbstractFileSystem | None = None,
+    destination_fs: AbstractFileSystem | None = None,
 ) -> None:
     """
     Copy one object to the exact key ``dst``.
@@ -332,10 +405,20 @@ def copy_object(
     On those other filesystems, ``dst`` must not be an existing directory:
     ``IsADirectoryError`` is raised before anything is written. On object stores a
     key may sit next to a prefix of the same name, so no check is made there.
+
+    ``source_fs`` and ``destination_fs`` replace the paths' shared filesystems (see
+    :func:`resolve_filesystems`).
     """
     if chunk_size <= 0:
         raise ValueError(f"chunk_size must be positive, got {chunk_size}")
-    _copy_with_filesystems(src, dst, src.fs, dst.fs, chunk_size, same_store=src.samestore(dst))
+    if source_fs is None and destination_fs is None:
+        _copy_with_filesystems(src, dst, src.fs, dst.fs, chunk_size, same_store=src.samestore(dst))
+        return
+    source_fs = source_fs or src.fs
+    destination_fs = destination_fs or dst.fs
+    _copy_with_filesystems(
+        src, dst, source_fs, destination_fs, chunk_size, same_store=source_fs is destination_fs
+    )
 
 
 def copy_prefix(
@@ -347,6 +430,8 @@ def copy_prefix(
     keep_structure: bool = True,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     entries_filter: EntriesFilter | None = None,
+    source_storage_options: Mapping[str, Any] | None = None,
+    destination_storage_options: Mapping[str, Any] | None = None,
 ) -> list[CopyItem]:
     """
     Copy every object under ``src`` to ``dst`` and return what was copied.
@@ -374,16 +459,31 @@ def copy_prefix(
             dst = ObjectStoragePath("gs://archive/reports/2026/", conn_id="google_cloud_default")
             return [str(item.destination) for item in copy_prefix(src, dst, match_glob="**/*.csv")]
 
+    ``source_storage_options`` and ``destination_storage_options`` are per-task
+    options for each side's filesystem, such as server-side encryption settings;
+    see :func:`resolve_filesystems`.
+
     See :func:`plan_prefix_copy` for ``match_glob``, ``keep_structure`` and
     ``entries_filter``, and :func:`copy_object` for ``chunk_size``.
     """
     if chunk_size <= 0:
         raise ValueError(f"chunk_size must be positive, got {chunk_size}")
     validate_if_exists(if_exists)
-    plan = plan_prefix_copy(
-        src, dst, match_glob=match_glob, keep_structure=keep_structure, entries_filter=entries_filter
+    source_fs, destination_fs = resolve_filesystems(
+        src,
+        dst,
+        source_storage_options=source_storage_options,
+        destination_storage_options=destination_storage_options,
     )
-    existing = set() if if_exists == "overwrite" else _existing_keys(dst)
+    plan = plan_prefix_copy(
+        src,
+        dst,
+        match_glob=match_glob,
+        keep_structure=keep_structure,
+        entries_filter=entries_filter,
+        source_fs=source_fs,
+    )
+    existing = set() if if_exists == "overwrite" else _existing_keys(dst, destination_fs)
     if if_exists == "fail":
         clashes = sorted(item.relative_key for item in plan if item.relative_key in existing)
         if clashes:
@@ -392,6 +492,12 @@ def copy_prefix(
     for item in plan:
         if item.relative_key in existing:
             continue
-        copy_object(item.source, item.destination, chunk_size=chunk_size)
+        copy_object(
+            item.source,
+            item.destination,
+            chunk_size=chunk_size,
+            source_fs=source_fs,
+            destination_fs=destination_fs,
+        )
         copied.append(item)
     return copied

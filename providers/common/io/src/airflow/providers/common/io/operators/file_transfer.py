@@ -17,12 +17,21 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
+from airflow.providers.common.io.path_copy import (
+    DEFAULT_CHUNK_SIZE,
+    copy_object,
+    copy_prefix,
+    resolve_filesystems,
+    validate_if_exists,
+)
 from airflow.providers.common.io.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
+    from airflow.providers.common.compat.openlineage.facet import Dataset
+    from airflow.providers.common.io.path_copy import CopyItem, IfExists
     from airflow.providers.openlineage.extractors import OperatorLineage
     from airflow.sdk import Context
 
@@ -39,22 +48,65 @@ _OPENLINEAGE_SCHEMES = {"gcs": "gs", "s3a": "s3", "": "file"}
 
 class FileTransferOperator(BaseOperator):
     """
-    Copies a file from a source to a destination.
+    Copies a file, or every object under a prefix, from a source to a destination.
 
     This streams the file from the source to the destination if required
     , so it does not need to fit into memory.
+
+    When ``src`` is a directory or prefix (a string ending in ``/``, or a path
+    for which ``is_dir()`` is true), every object under it is copied through the
+    common.io prefix-copy helpers (``airflow.providers.common.io.path_copy``):
+    the source is listed once, keys already present at the destination are
+    handled by ``if_exists``, and nothing is copied if two keys would be written
+    to the same destination key. The operator holds no copy logic of its own.
+
+    The return value (pushed to XCom by default) is the list of destination URIs
+    copied for a prefix, as plain strings; skipped keys are not in it. A single
+    file returns ``None``, as it always has, so existing tasks push no new XCom.
+    A richer copied-keys report can be added later next to this list (for example
+    as an extra XCom key) without changing what the return value is.
 
     :param src: The source file path or ObjectStoragePath object.
     :param dst: The destination file path or ObjectStoragePath object.
     :param source_conn_id: The optional source connection id.
     :param dest_conn_id: The optional destination connection id.
+    :param if_exists: What to do when a destination already exists: ``"skip"``
+        leaves it unchanged, ``"overwrite"`` replaces it, ``"fail"`` fails the task
+        (for a prefix, before anything is copied). When neither ``if_exists`` nor
+        ``overwrite`` is given, a single file uses ``"fail"`` (unchanged) and a
+        prefix uses ``"skip"``, so a re-run only copies what is missing.
+    :param overwrite: Backward-compatible alias: ``True`` means
+        ``if_exists="overwrite"`` and ``False`` means ``if_exists="fail"``. Passing
+        both with different meanings is an error.
+    :param match_glob: Prefix only. Copy only keys whose path relative to ``src``
+        matches this glob, in the fsspec / GCS ``match_glob`` style: ``*`` stays
+        within one path component, ``**`` crosses ``/`` (``"**/*.csv"`` matches at
+        any depth).
+    :param keep_structure: Prefix only. Keep the relative key under ``dst``
+        (default), or write every object directly under ``dst``.
+    :param chunk_size: Bytes per chunk when the common.io helpers stream an object
+        between two different stores (prefix copies, and single files with storage
+        options).
+    :param source_storage_options: Per-task options for the source filesystem, passed
+        to the provider's ``get_fs(conn_id, storage_options)``. Templated.
+    :param destination_storage_options: Per-task options for the destination
+        filesystem, for example server-side encryption settings. Templated. A side
+        with options gets a filesystem of its own for this task, never the store
+        shared by other tasks on the same connection.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:FileTransferOperator`
     """
 
-    template_fields: Sequence[str] = ("src", "dst", "source_conn_id")
+    template_fields: Sequence[str] = (
+        "src",
+        "dst",
+        "source_conn_id",
+        "match_glob",
+        "source_storage_options",
+        "destination_storage_options",
+    )
 
     def __init__(
         self,
@@ -63,54 +115,152 @@ class FileTransferOperator(BaseOperator):
         dst: str | ObjectStoragePath,
         source_conn_id: str | None = None,
         dest_conn_id: str | None = None,
-        overwrite: bool = False,
+        overwrite: bool | None = None,
+        if_exists: IfExists | None = None,
+        match_glob: str | None = None,
+        keep_structure: bool = True,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        source_storage_options: Mapping[str, Any] | None = None,
+        destination_storage_options: Mapping[str, Any] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
+
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be positive, got {chunk_size}")
 
         self.src = src
         self.dst = dst
         self.source_conn_id = source_conn_id
         self.dst_conn_id = dest_conn_id
-        self.overwrite = overwrite
+        self.if_exists = self._resolve_if_exists(overwrite, if_exists)
+        self.overwrite = self.if_exists == "overwrite"
+        self.match_glob = match_glob
+        self.keep_structure = keep_structure
+        self.chunk_size = chunk_size
+        self.source_storage_options = source_storage_options
+        self.destination_storage_options = destination_storage_options
+        self._copied: list[CopyItem] | None = None
 
-    def execute(self, context: Context) -> None:
+    @staticmethod
+    def _resolve_if_exists(overwrite: bool | None, if_exists: str | None) -> IfExists | None:
+        """Return the explicit policy, or ``None`` to use the default for a file or a prefix."""
+        from_overwrite: IfExists | None = None
+        if overwrite is not None:
+            from_overwrite = "overwrite" if overwrite else "fail"
+        if if_exists is None:
+            return from_overwrite
+        validate_if_exists(if_exists)
+        if from_overwrite is not None and from_overwrite != if_exists:
+            raise ValueError(
+                f"overwrite={overwrite} conflicts with if_exists={if_exists!r}; pass only if_exists"
+            )
+        return if_exists  # type: ignore[return-value]
+
+    def execute(self, context: Context) -> list[str] | None:
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
-        if not self.overwrite:
-            if dst.exists() and dst.is_file():
+        if self._is_prefix(src):
+            self._copied = copy_prefix(
+                src,
+                dst,
+                match_glob=self.match_glob,
+                if_exists=self.if_exists or "skip",
+                keep_structure=self.keep_structure,
+                chunk_size=self.chunk_size,
+                source_storage_options=self.source_storage_options,
+                destination_storage_options=self.destination_storage_options,
+            )
+            self.log.info("Copied %d object(s) from %s to %s", len(self._copied), src, dst)
+            return [str(item.destination) for item in self._copied]
+
+        if self.match_glob is not None or not self.keep_structure:
+            raise ValueError("match_glob and keep_structure only apply when src is a directory or prefix")
+
+        source_fs, destination_fs = resolve_filesystems(
+            src,
+            dst,
+            source_storage_options=self.source_storage_options,
+            destination_storage_options=self.destination_storage_options,
+        )
+        has_options = source_fs is not None or destination_fs is not None
+        if has_options and self._names_directory(dst, destination_fs or dst.fs):
+            # As ``src.copy`` does, a directory receives the file under its own name.
+            dst = dst / src.name
+        if_exists = self.if_exists or "fail"
+        if if_exists != "overwrite":
+            if destination_fs is None:
+                exists = dst.exists() and dst.is_file()
+            else:
+                exists = destination_fs.exists(dst.path) and destination_fs.isfile(dst.path)
+            if exists:
+                if if_exists == "skip":
+                    self.log.info("Destination %s already exists; skipping", dst)
+                    return None
                 raise ValueError(f"Destination {dst} already exists")
 
-        src.copy(dst)
+        if not has_options:
+            src.copy(dst)
+        else:
+            copy_object(
+                src, dst, chunk_size=self.chunk_size, source_fs=source_fs, destination_fs=destination_fs
+            )
+        return None
+
+    @staticmethod
+    def _prepare_ol_dataset(path: ObjectStoragePath) -> Dataset:
+        from airflow.providers.common.compat.openlineage.facet import Dataset
+
+        # Names follow https://openlineage.io/docs/spec/naming/, as the provider-specific
+        # transfer operators do, so the same object gets the same dataset whichever
+        # operator touched it.
+        scheme = _OPENLINEAGE_SCHEMES.get(path.protocol, path.protocol)
+        key = path.key.strip(path.sep)
+        namespace = f"{scheme}://{path.bucket}" if path.bucket else scheme
+        if scheme == "file":
+            # The absolute path, as common.io's ``file`` asset converter names it.
+            return Dataset(namespace=namespace, name=f"{path.sep}{key}")
+        # A prefix is named without its trailing separator, and the bucket root is "/".
+        return Dataset(namespace=namespace, name=key or path.sep)
 
     def get_openlineage_facets_on_start(self) -> OperatorLineage:
-        from airflow.providers.common.compat.openlineage.facet import Dataset
         from airflow.providers.openlineage.extractors import OperatorLineage
-
-        def _prepare_ol_dataset(path: ObjectStoragePath) -> Dataset:
-            # Names follow https://openlineage.io/docs/spec/naming/, as the provider-specific
-            # transfer operators do, so the same object gets the same dataset whichever
-            # operator touched it.
-            scheme = _OPENLINEAGE_SCHEMES.get(path.protocol, path.protocol)
-            key = path.key.strip(path.sep)
-            namespace = f"{scheme}://{path.bucket}" if path.bucket else scheme
-            if scheme == "file":
-                # The absolute path, as common.io's ``file`` asset converter names it.
-                return Dataset(namespace=namespace, name=f"{path.sep}{key}")
-            # A prefix is named without its trailing separator, and the bucket root is "/".
-            return Dataset(namespace=namespace, name=key or path.sep)
 
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
-        input_dataset = _prepare_ol_dataset(src)
-        output_dataset = _prepare_ol_dataset(dst)
+        input_dataset = self._prepare_ol_dataset(src)
+        output_dataset = self._prepare_ol_dataset(dst)
 
         return OperatorLineage(
             inputs=[input_dataset],
             outputs=[output_dataset],
         )
+
+    def get_openlineage_facets_on_complete(self, task_instance) -> OperatorLineage:
+        """Name every copied object for a prefix copy; a single file keeps the start facets."""
+        from airflow.providers.openlineage.extractors import OperatorLineage
+
+        if self._copied is None:
+            return self.get_openlineage_facets_on_start()
+        return OperatorLineage(
+            inputs=[self._prepare_ol_dataset(item.source) for item in self._copied],
+            outputs=[self._prepare_ol_dataset(item.destination) for item in self._copied],
+        )
+
+    def _names_directory(self, dst: ObjectStoragePath, fs: Any) -> bool:
+        """Whether ``dst`` is a directory: a string ending in ``/``, a bucket root, or an existing one."""
+        if isinstance(self.dst, str) and self.dst.endswith("/"):
+            return True
+        if not dst.key or dst.key.endswith(dst.sep):
+            return True
+        return bool(fs.isdir(dst.path))
+
+    def _is_prefix(self, src: ObjectStoragePath) -> bool:
+        if isinstance(self.src, str) and self.src.endswith("/"):
+            return True
+        return bool(src.is_dir())
 
     @staticmethod
     def _get_path(path: str | ObjectStoragePath, conn_id: str | None) -> ObjectStoragePath:

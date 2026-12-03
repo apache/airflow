@@ -33,6 +33,7 @@ from airflow.providers.common.io.path_copy import (
     copy_prefix,
     list_prefix,
     plan_prefix_copy,
+    resolve_filesystems,
 )
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
@@ -260,6 +261,107 @@ class TestCopyObject:
         dst = ObjectStoragePath(f"file://{tmp_path}/a/b/c.txt")
         copy_object(memory_root / "src.txt", dst)
         assert dst.read_bytes() == b"1"
+
+
+class TestStorageOptions:
+    def test_no_options_keeps_shared_stores(self, memory_root):
+        with mock.patch.object(path_copy, "_get_fs", autospec=True) as get_fs:
+            assert resolve_filesystems(memory_root / "a", memory_root / "b") == (None, None)
+        get_fs.assert_not_called()
+
+    def test_each_side_gets_its_own_filesystem(self, memory_root, tmp_path):
+        src = memory_root / "src"
+        dst = ObjectStoragePath(f"file://{tmp_path}/dst")
+        fs_a, fs_b = mock.sentinel.fs_a, mock.sentinel.fs_b
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, side_effect=[fs_a, fs_b]) as get_fs:
+            assert resolve_filesystems(
+                src, dst, source_storage_options={"k": "a"}, destination_storage_options={"k": "b"}
+            ) == (fs_a, fs_b)
+        assert get_fs.call_args_list == [
+            mock.call("memory", None, {"k": "a"}),
+            mock.call("file", None, {"k": "b"}),
+        ]
+
+    def test_same_store_and_equal_options_share_one_filesystem(self, memory_root):
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, return_value=mock.sentinel.fs) as get_fs:
+            source_fs, destination_fs = resolve_filesystems(
+                memory_root / "a",
+                memory_root / "b",
+                source_storage_options={"k": 1},
+                destination_storage_options={"k": 1},
+            )
+        assert source_fs is destination_fs is mock.sentinel.fs
+        get_fs.assert_called_once()
+
+    def test_conn_id_from_airflow_3_and_airflow_2_paths(self, memory_root):
+        assert path_copy._conn_id_of(ObjectStoragePath("memory://b/k", conn_id="c3")) == "c3"
+        airflow_2_style = mock.Mock(spec=["storage_options"], storage_options={"conn_id": "c2"})
+        assert path_copy._conn_id_of(airflow_2_style) == "c2"
+
+    def test_rejects_non_mapping(self, memory_root):
+        with pytest.raises(TypeError, match="source_storage_options must be a mapping"):
+            resolve_filesystems(memory_root, memory_root, source_storage_options=["x"])  # type: ignore[arg-type]
+
+    def test_real_local_filesystem_built_from_options(self, memory_root, tmp_path):
+        _write(memory_root / "src", {"n/a.txt": b"1", "b.txt": b"2"})
+        dst = ObjectStoragePath(f"file://{tmp_path}/out")
+        copied = copy_prefix(memory_root / "src", dst, destination_storage_options={"auto_mkdir": True})
+        assert sorted(item.relative_key for item in copied) == ["b.txt", "n/a.txt"]
+        assert (tmp_path / "out" / "n" / "a.txt").read_bytes() == b"1"
+
+    def test_copy_prefix_uses_option_filesystems_for_listing_and_io(self, memory_root):
+        _write(memory_root / "src", {"a.txt": b"1"})
+        shared = fsspec.filesystem("memory")
+        source_fs = mock.MagicMock(spec=type(shared), wraps=shared)
+        destination_fs = mock.MagicMock(spec=type(shared), wraps=shared)
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, side_effect=[source_fs, destination_fs]):
+            copy_prefix(
+                memory_root / "src",
+                memory_root / "dst",
+                source_storage_options={"side": "src"},
+                destination_storage_options={"side": "dst"},
+            )
+        source_fs.find.assert_called_once()
+        destination_fs.find.assert_called_once()
+        source_fs.open.assert_called_once()
+        destination_fs.open.assert_called_once()
+        assert (memory_root / "dst" / "a.txt").read_bytes() == b"1"
+
+    def test_failed_stream_with_options_removes_partial_destination(self, memory_root, tmp_path):
+        _write(memory_root, {"src.bin": b"x" * 10})
+        dst = ObjectStoragePath(f"file://{tmp_path}/dst.bin")
+        destination_fs = fsspec.filesystem("file")
+        with mock.patch.object(path_copy.shutil, "copyfileobj", autospec=True, side_effect=OSError("boom")):
+            with pytest.raises(OSError, match="boom"):
+                copy_object(memory_root / "src.bin", dst, destination_fs=destination_fs)
+        assert not dst.exists()
+
+    def test_failed_stream_with_options_keeps_the_previous_object(self, memory_root, tmp_path):
+        _write(memory_root, {"src.bin": b"x" * 10})
+        dst = ObjectStoragePath(f"file://{tmp_path}/dst.bin")
+        dst.write_bytes(b"old")
+        with mock.patch.object(path_copy.shutil, "copyfileobj", autospec=True, side_effect=OSError("boom")):
+            with pytest.raises(OSError, match="boom"):
+                copy_object(memory_root / "src.bin", dst, destination_fs=fsspec.filesystem("file"))
+        assert dst.read_bytes() == b"old"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["dst.bin"]
+
+    def test_source_that_cannot_be_opened_with_options_leaves_the_destination(self, memory_root, tmp_path):
+        _write(memory_root, {"src.bin": b"new"})
+        src = memory_root / "src.bin"
+        dst = ObjectStoragePath(f"file://{tmp_path}/dst.bin")
+        dst.write_bytes(b"old")
+        source_fs = mock.MagicMock(spec=type(src.fs), wraps=src.fs)
+        source_fs.open.side_effect = PermissionError("denied")
+        with pytest.raises(PermissionError, match="denied"):
+            copy_object(src, dst, source_fs=source_fs, destination_fs=fsspec.filesystem("file"))
+        assert dst.read_bytes() == b"old"
+
+    def test_provider_without_storage_option_support_is_reported(self, memory_root):
+        error = AttributeError("Filesystem memory does not support storage options")
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, side_effect=error):
+            with pytest.raises(AttributeError, match="does not support storage options"):
+                copy_prefix(memory_root / "a", memory_root / "b", source_storage_options={"k": 1})
 
 
 PAYLOAD = b"0123456789abcdef" * 64
