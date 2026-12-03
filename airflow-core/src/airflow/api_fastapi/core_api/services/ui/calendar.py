@@ -48,8 +48,7 @@ log = structlog.get_logger(logger_name=__name__)
 class CalendarService:
     """Service class for calendar-related operations."""
 
-    # High enough to cover a full year of hourly runs (8784); the iteration cost per
-    # request stays bounded well below a second even for seconds-resolution crons.
+    # High enough to cover a full leap year of hourly runs (8784).
     MAX_PLANNED_RUNS: int = 10000
 
     def get_calendar_data(
@@ -247,8 +246,6 @@ class CalendarService:
 
             dates[self._truncate_datetime_for_granularity(dt, granularity)] += 1
         else:
-            # croniter iterates forever, so exhausting the islice means the cap cut the scan
-            # short of the year boundary.
             capped = True
 
         return [

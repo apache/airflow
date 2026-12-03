@@ -31,7 +31,7 @@ import {
   useDagServiceGetDagDetails,
 } from "openapi/queries";
 
-import { Alert, IconButton, ButtonGroupToggle } from "src/system-components";
+import { IconButton, ButtonGroupToggle } from "src/system-components";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 
@@ -134,6 +134,9 @@ export const Calendar = () => {
   );
 
   const deadlineMap = buildDeadlineDateMap(deadlineData?.deadlines ?? [], selectedTimezone, granularity);
+  const plannedRunsCapped = Boolean(
+    data?.planned_runs_capped && data.dag_runs.some((run) => run.state === "planned"),
+  );
 
   const scale = createCalendarScale(data?.dag_runs ?? [], {
     granularity,
@@ -152,9 +155,6 @@ export const Calendar = () => {
   return (
     <Box data-testid="dag-calendar-root" p={6}>
       <ErrorAlert error={error} />
-      {Boolean(data?.planned_runs_capped) && data?.dag_runs.some((run) => run.state === "planned") ? (
-        <Alert mb={4} status="info" title={translate("calendar.plannedRunsCapped")} />
-      ) : undefined}
       <HStack data-testid="calendar-header" justify="space-between" mb={6}>
         <HStack gap={4} mb={4}>
           {granularity === "daily" ? (
@@ -298,7 +298,12 @@ export const Calendar = () => {
               timezone={selectedTimezone}
               viewMode={viewMode}
             />
-            <CalendarLegend hasDeadlines={deadlineMap.size > 0} scale={scale} viewMode={viewMode} />
+            <CalendarLegend
+              hasDeadlines={deadlineMap.size > 0}
+              plannedRunsCapped={plannedRunsCapped}
+              scale={scale}
+              viewMode={viewMode}
+            />
           </>
         ) : (
           <HStack align="start" gap={2}>
@@ -316,6 +321,7 @@ export const Calendar = () => {
             <Box display="flex" flex="1" justifyContent="center" pt={16}>
               <CalendarLegend
                 hasDeadlines={deadlineMap.size > 0}
+                plannedRunsCapped={plannedRunsCapped}
                 scale={scale}
                 vertical
                 viewMode={viewMode}
