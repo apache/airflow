@@ -21,12 +21,17 @@ import { SearchParamsKeys } from "src/constants/searchParams";
 
 import { useUrlOrStoredState } from "./useUrlOrStoredState";
 
-const DEFAULT_LIMIT = 10;
+export const DEFAULT_LIMIT = 10;
 
-const readLimitParam = (params: URLSearchParams) => {
+export const readLimitParam = (params: URLSearchParams) => {
   const limitParam = params.get(SearchParamsKeys.LIMIT);
 
-  return limitParam === null ? undefined : Number(limitParam);
+  if (limitParam === null) {
+    return undefined;
+  }
+  const limit = Number(limitParam);
+
+  return Number.isFinite(limit) && limit > 0 ? limit : undefined;
 };
 
 // The remembered per-Dag value survives tab switches and revisits; a `?limit=` URL param overrides it.
