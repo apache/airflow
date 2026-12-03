@@ -826,6 +826,50 @@ class TestGetTriggers:
         assert test_client.get("/triggers").json() == {"triggers": [], "total_entries": 0}
         assert test_client.get(f"/triggers/{trigger.id}").status_code == 404
 
+    def test_filter_by_asset_finds_a_finished_watcher_trigger(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        asset = triggers["failing_asset"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get("/triggers", params={"asset_id": asset.id})
+
+        assert [t["id"] for t in response.json()["triggers"]] == [trigger.id]
+
+    def test_filter_by_scheduled_dag_finds_a_finished_watcher_trigger(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get("/triggers", params={"scheduled_dag_id": "dag_sensor"})
+
+        assert [t["id"] for t in response.json()["triggers"]] == [trigger.id]
+
+    def test_a_finished_callback_trigger_keeps_its_callback(self, test_client, session, triggers):
+        callback = triggers["callback"]
+        trigger = callback.trigger
+        trigger.consecutive_failures = 1
+        callback.trigger = None
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        listed = _by_id(test_client.get("/triggers").json())[trigger.id]
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["callback"] == {
+            "id": str(callback.id),
+            "dag_id": "dag_sensor",
+            "dag_run_id": triggers["sensor_ti"].run_id,
+            "state": "queued",
+        }
+        assert detail["callback"] == listed["callback"]
+
     def test_a_finished_task_trigger_names_the_task_instance_it_recorded(
         self, test_client, session, create_task_instance
     ):
@@ -975,6 +1019,48 @@ class TestGetTriggerLogs:
 
         assert response.status_code == 200
         assert self._events(response) == [f"{name} 3", f"{name} 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_watcher_trigger_logs_are_readable(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["failing 3", "failing 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_task_trigger_logs_are_readable(self, test_client, session, triggers):
+        trigger = triggers["sensor"]
+        trigger.consecutive_failures = 1
+        triggers["sensor_ti"].trigger_id = None
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["sensor 3", "sensor 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_callback_trigger_logs_are_readable(self, test_client, session, triggers):
+        callback = triggers["callback"]
+        trigger = callback.trigger
+        trigger.consecutive_failures = 1
+        callback.trigger = None
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["callback 3", "callback 4"]
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
