@@ -39,7 +39,7 @@ def get_provider_info():
         ],
         "config": {
             "oidc_auth_manager": {
-                "description": "This section contains settings for the OpenID Connect auth manager. It is meant to work with any\nOpenID Connect provider that puts the user name and groups or roles in the ID token, but has only\nbeen validated against Microsoft AD FS so far, through the AD FS auth manager built on it.\n",
+                "description": "This section contains settings for the OpenID Connect auth manager. It is meant to work with any\nOpenID Connect provider that puts the user name and groups or roles in the ID token. It has been\nvalidated against Keycloak and, through the AD FS auth manager built on it, Microsoft AD FS.\n",
                 "options": {
                     "issuer": {
                         "description": "Issuer URL of the OpenID Connect provider, for example\n``https://idp.example.com/realms/airflow``. The discovery document is read from\n``<issuer>/.well-known/openid-configuration`` and its ``issuer`` value must match this\nsetting. Must use ``https``.\n",
