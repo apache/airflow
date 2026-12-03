@@ -34,6 +34,7 @@ import time
 from collections import defaultdict
 from collections.abc import Generator, Iterable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from enum import Enum
 from functools import partial
@@ -1447,7 +1448,7 @@ def run_generate_constraints(
     output: Output | None,
 ) -> tuple[int, str]:
     result = execute_command_in_shell(
-        shell_params,
+        replace(shell_params, mount_uv_lock=False),
         project_name=f"breeze-constraints-{shell_params.python.replace('.', '-')}",
         command="/opt/airflow/scripts/in_container/run_generate_constraints.py",
         output=output,
