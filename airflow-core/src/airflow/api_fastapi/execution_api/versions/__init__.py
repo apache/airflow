@@ -70,11 +70,18 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
 from airflow.api_fastapi.execution_api.versions.v2026_10_30_xcom_params import (
     AddPreviousIterationToXComFilterParams,
 )
-from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringTriggerKwargs
+from airflow.api_fastapi.execution_api.versions.v2026_12_01 import (
+    RemoveStringTriggerKwargs,
+    ResolveCallbackTokenTeam,
+)
 
 bundle = VersionBundle(
     HeadVersion(),
-    Version("2026-12-01", RemoveStringTriggerKwargs),
+    Version(
+        "2026-12-01",
+        RemoveStringTriggerKwargs,
+        ResolveCallbackTokenTeam,
+    ),
     Version(
         "2026-10-30",
         AddArgBindingsToTIRunContext,

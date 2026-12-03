@@ -361,14 +361,17 @@ class ExecutionAPIRoute(APIRoute):
 
 
 async def get_team_name_dep(token=CurrentTIToken) -> str | None:
-    """Return the team name associated to the task (if any)."""
+    """Return the team name associated to the task or callback (if any)."""
     from airflow.configuration import conf
 
     if not conf.getboolean("core", "multi_team"):
         return None
 
     async with create_session_async() as session:
-        return await session.scalar(_team_name_for_ti_stmt(token.id))
+        team_name = await session.scalar(_team_name_for_ti_stmt(token.id))
+        if team_name is not None:
+            return team_name
+        return await session.scalar(_team_name_for_callback_stmt(token.id))
 
 
 def get_team_name_for_ti(ti_id, session) -> str | None:
@@ -399,6 +402,20 @@ def _team_name_for_ti_stmt(ti_id):
         .join(DagBundleModel.teams)
         .where(TaskInstance.id == ti_id)
         .execution_options(include_all_attempts=True)
+    )
+
+
+def _team_name_for_callback_stmt(callback_id):
+    """Build the select statement resolving ``Callback.id -> Team.name``."""
+    from airflow.models.dagbundle import DagBundleModel
+    from airflow.models.team import Team
+
+    return (
+        select(Team.name)
+        .select_from(Callback)
+        .join(DagBundleModel, DagBundleModel.name == Callback.bundle_name)
+        .join(DagBundleModel.teams)
+        .where(Callback.id == callback_id)
     )
 
 
