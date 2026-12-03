@@ -24,7 +24,7 @@ This is safer than a denylist because new/unexpected statement types
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -1192,6 +1192,11 @@ def is_case_sensitive_column_name(name: str, *, dialect: str | None) -> bool:
     return getattr(name, "quote", None) is True or name != name.lower()
 
 
+def _find_case_sensitive_spellings(names: Iterable[str], *, dialect: str | None) -> set[str]:
+    """Return the case-folded form of each of ``names`` that the database tells apart from its lower case."""
+    return {name.casefold() for name in names if is_case_sensitive_column_name(name, dialect=dialect)}
+
+
 def find_visible_column_names(
     names: Sequence[str], allowed: frozenset[str] | None, *, dialect: str | None
 ) -> list[str]:
@@ -1206,8 +1211,8 @@ def find_visible_column_names(
         return [name for name in names if not is_case_sensitive_column_name(name, dialect=dialect)]
     # allowed_columns is case-folded and cannot say which of "Email" and email it names: neither is
     # readable.
-    spelled = {name.casefold() for name in names if is_case_sensitive_column_name(name, dialect=dialect)}
-    return [name for name in names if name.casefold() in allowed and name.casefold() not in spelled]
+    readable = allowed - _find_case_sensitive_spellings(names, dialect=dialect)
+    return [name for name in names if name.casefold() in readable]
 
 
 def _drop_case_sensitive_names(
@@ -1216,14 +1221,13 @@ def _drop_case_sensitive_names(
     *,
     dialect: str | None,
 ) -> dict[_TableKey, frozenset[str]]:
-    """Return ``column_policy`` without the allowed names that have a case-sensitive spelling on their table."""
+    """
+    Return ``column_policy`` without the allowed names that have a case-sensitive spelling.
+
+    The spelling is looked up among the columns of the table the policy is for.
+    """
     return {
-        key: allowed
-        - {
-            name.casefold()
-            for name in table_columns.get(key, ())
-            if is_case_sensitive_column_name(name, dialect=dialect)
-        }
+        key: allowed - _find_case_sensitive_spellings(table_columns.get(key, ()), dialect=dialect)
         for key, allowed in column_policy.items()
     }
 
