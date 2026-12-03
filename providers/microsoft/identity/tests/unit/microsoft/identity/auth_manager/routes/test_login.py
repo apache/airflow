@@ -214,7 +214,17 @@ class TestLoginCallback:
             set_cookie = _get_set_cookie(response, name)
             assert "Secure" in set_cookie
             assert "HttpOnly" in set_cookie
-        assert "SameSite=lax" in _get_set_cookie(response, COOKIE_NAME_ID_TOKEN)
+            assert "SameSite=lax" in set_cookie
+
+    @pytest.mark.parametrize(("airflow_3_1_1_plus", "httponly"), [(True, True), (False, False)])
+    def test_login_callback_token_cookie_flags(self, client, airflow_3_1_1_plus, httponly):
+        with patch(f"{LOGIN_MODULE}.AIRFLOW_V_3_1_1_PLUS", airflow_3_1_1_plus):
+            response = self._callback(client)
+
+        set_cookie = _get_set_cookie(response, "_token")
+        assert "SameSite=lax" in set_cookie
+        assert ("HttpOnly" in set_cookie) is httponly
+        assert "Secure" not in set_cookie
 
     @patch(f"{LOGIN_MODULE}.get_cookie_path", return_value="/airflow")
     def test_login_callback_sets_cookies_on_cookie_path(self, _, client):

@@ -34,3 +34,39 @@ The options below are in the ``[adfs_auth_manager]`` section for the AD FS auth 
   are built from it rather than from the ``Host`` header of the request.
 
 See :doc:`auth-manager/index` and :doc:`auth-manager/oidc` for how tokens are validated.
+
+Cookies
+-------
+
+The login routes of both auth managers set the cookies below. ``<prefix>`` is ``_adfs`` for the AD FS
+auth manager and ``_oidc`` for the OpenID Connect auth manager. All of them are set on the Airflow
+cookie path (the path of ``[api] base_url`` from Airflow 3.1.8, ``/`` before) and deleted at logout.
+
+They are ``Secure`` when the API server sees the request as ``https``, or when ``[api] ssl_cert`` is
+set. Behind a proxy terminating TLS, the API server sees ``http`` unless it trusts the forwarded
+headers of the proxy (``X-Forwarded-Proto``), so make it trust them, or the cookies are sent without
+``Secure``.
+
+==========================  ===========================  ========  ==================================
+Cookie                      ``HttpOnly``                 SameSite  Set, and lifetime
+==========================  ===========================  ========  ==================================
+``<prefix>_auth_request``   yes                          ``Lax``   By ``/auth/login``, holding the
+                                                                   ``state``, ``nonce`` and PKCE
+                                                                   verifier of the login in progress.
+                                                                   Expires after 5 minutes, deleted
+                                                                   by the login callback.
+``_token``                  from Airflow 3.1.1 (before,  ``Lax``   By the login callback, holding the
+                            the UI reads it)                       Airflow token. Session cookie; the
+                                                                   token itself expires after
+                                                                   ``[api_auth] jwt_expiration_time``.
+                                                                   When Airflow refreshes the token,
+                                                                   it sets the cookie again with its
+                                                                   own attributes.
+``<prefix>_id_token``       yes                          ``Lax``   By the login callback, holding the
+                                                                   ID token sent back as
+                                                                   ``id_token_hint`` at logout.
+                                                                   Session cookie. Not set when
+                                                                   ``logout_from_idp`` is disabled or
+                                                                   the ID token is longer than 3800
+                                                                   characters.
+==========================  ===========================  ========  ==================================
