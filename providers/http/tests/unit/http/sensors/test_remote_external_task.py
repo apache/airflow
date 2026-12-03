@@ -388,6 +388,22 @@ class TestRemoteExternalTaskSensorV1:
 
         assert query(requests_mock.last_request)["execution_date_gte"] == [DAY_BEFORE_ISO]
 
+    def test_context_without_any_date_fails(self, requests_mock):
+        context = cast("Context", {"logical_date": None, "dag_run": mock.Mock(run_after=None)})
+
+        with pytest.raises(AirflowFailException, match="neither a logical date nor dag_run.run_after"):
+            make_sensor().poke(context)
+
+        assert requests_mock.call_count == 0
+
+    def test_dates_of_the_poke_are_kept_for_listeners(self, requests_mock):
+        requests_mock.get(DAG_RUNS_V1, **total(1))
+        sensor = make_sensor(execution_date_fn=two_days)
+
+        poke(sensor)
+
+        assert sensor.external_dates_filter == f"{DAY_BEFORE.isoformat()},{LOGICAL_DATE.isoformat()}"
+
     def test_execution_delta_shifts_the_remote_date(self, requests_mock):
         requests_mock.get(DAG_RUNS_V1, **total(1))
 
@@ -490,6 +506,18 @@ class TestRemoteExternalTaskSensorV2:
         assert poke(make_sensor(api_version="v2", external_task_id="a")) is False
 
         assert [query(r)["offset"] for r in requests_mock.request_history] == [["0"], ["100"]]
+
+    def test_task_instance_seen_on_two_pages_is_not_counted_twice(self, requests_mock):
+        first_page = [{"task_id": "a", "map_index": i, "state": "success"} for i in range(100)]
+        requests_mock.get(
+            TASK_INSTANCES_V2,
+            [
+                {"json": {"task_instances": first_page, "total_entries": 101}},
+                {"json": {"task_instances": [first_page[-1]], "total_entries": 101}},
+            ],
+        )
+
+        assert poke(make_sensor(api_version="v2", external_task_id="a")) is False
 
     @pytest.mark.parametrize(
         ("url", "kwargs"),
