@@ -447,13 +447,18 @@ class DagBundlesManager(LoggingMixin):
             b.name: b
             for b in session.scalars(select(DagBundleModel).options(selectinload(DagBundleModel.teams)))
         }
-        # MySQL ignores trailing spaces when comparing names, so the insert can skip a configured name
-        # that matches a stored bundle spelled differently. That bundle would then be disabled below as
-        # no longer configured, and its import errors deleted.
-        if unmatched := sorted(set(templates) - stored.keys()):
-            raise _bundle_item_exc(
-                f"Bundle names {unmatched} match a stored Dag bundle only when trailing spaces are ignored"
-            )
+        # The database can treat a configured name as equal to a stored bundle spelled differently (MySQL
+        # ignores trailing spaces): the insert skips such a name, or its template failed and it has no row.
+        # The stored bundle would then be disabled below as no longer configured, and its import errors
+        # deleted. Comparing the names in the database finds it under any collation.
+        if missing := sorted(set(self._bundle_config) - stored.keys()):
+            if colliding := sorted(
+                session.scalars(select(DagBundleModel.name).where(DagBundleModel.name.in_(missing)))
+            ):
+                raise _bundle_item_exc(
+                    f"Bundle names {missing} include a name the database treats as equal to the stored "
+                    f"Dag bundles {colliding}; MySQL, for example, ignores trailing spaces"
+                )
         bundle_to_team = {
             bundle.name: bundle.teams[0].name if len(bundle.teams) == 1 else None
             for bundle in stored.values()
