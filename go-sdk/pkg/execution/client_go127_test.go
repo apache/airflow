@@ -24,6 +24,7 @@ package execution
 
 import (
 	"encoding/json/jsontext"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,13 @@ func (wholeFloatMarshalerTo) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.Int(5))
 }
 
+// wholeFloatAppendOnlyKey writes the key 1 as 2 and the key 2 as 3. It has no MarshalText.
+type wholeFloatAppendOnlyKey int
+
+func (k wholeFloatAppendOnlyKey) AppendText(b []byte) ([]byte, error) {
+	return strconv.AppendInt(b, int64(k)+1, 10), nil
+}
+
 func TestEncodeJSONValueKeepsWholeFloatInGo127Values(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -47,6 +55,16 @@ func TestEncodeJSONValueKeepsWholeFloatInGo127Values(t *testing.T) {
 			name:  "map of any keys",
 			value: map[any]any{"f": 5.0, "i": 5},
 			want:  map[string]any{"f": 5.0, "i": int64(5)},
+		},
+		{
+			name:  "any key that is not a string",
+			value: map[any]any{1: 5.0},
+			want:  map[string]any{"1": 5.0},
+		},
+		{
+			name:  "map key with AppendText only",
+			value: map[wholeFloatAppendOnlyKey]any{1: 5, 2: 5.0},
+			want:  map[string]any{"2": int64(5), "3": 5.0},
 		},
 		{name: "type with MarshalJSONTo", value: wholeFloatMarshalerTo(5), want: int64(5)},
 	}

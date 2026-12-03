@@ -19,6 +19,7 @@
 package jsonvalue
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
 	"fmt"
@@ -43,8 +44,7 @@ func ResolveNumbers(value any, path string) (any, error) {
 // encoding/json writes as 5, is not turned into an integer.
 //
 // A float is found by following original along value. Where the two cannot be matched, such as
-// under a type with its own MarshalJSON or in a map whose keys are not plain strings or integers, a
-// number is resolved as ResolveNumbers resolves it.
+// under a type with its own MarshalJSON, a number is resolved as ResolveNumbers resolves it.
 func ResolveNumbersOf(value, original any, path string) (any, error) {
 	return resolveNumbers(value, reflect.ValueOf(original), path)
 }
@@ -62,14 +62,11 @@ func resolveNumbers(value any, original reflect.Value, path string) (any, error)
 		}
 		return resolveNumber(v, path)
 	case map[string]any:
+		member := memberLookupOf(original)
 		// The keys are sorted, so that a value with more than one bad number always gets the same
 		// error.
 		for _, key := range slices.Sorted(maps.Keys(v)) {
-			resolved, err := resolveNumbers(
-				v[key],
-				memberOf(original, key),
-				path+"["+strconv.Quote(key)+"]",
-			)
+			resolved, err := resolveNumbers(v[key], member(key), path+"["+strconv.Quote(key)+"]")
 			if err != nil {
 				return nil, err
 			}
@@ -138,54 +135,122 @@ func hasMarshalJSONTo(t reflect.Type) bool {
 	return encoder.Kind() == reflect.Pointer && encoder.Elem().PkgPath() == "encoding/json/jsontext"
 }
 
-// memberOf returns what container, a map or a struct, holds under the JSON object key, or the zero
-// Value when that cannot be told.
-func memberOf(container reflect.Value, key string) reflect.Value {
-	if !container.IsValid() {
-		return reflect.Value{}
-	}
+// memberLookupOf returns a function that returns what container, a map or a struct, holds under a JSON
+// object key, or the zero Value when that cannot be told.
+func memberLookupOf(container reflect.Value) func(key string) reflect.Value {
 	switch container.Kind() {
 	case reflect.Map:
-		keyType := container.Type().Key()
-		mapKey := reflect.New(keyType).Elem()
-		switch {
-		case keyType.Implements(textMarshalerType):
-			// The JSON key can be the text of MarshalText, which does not lead back to the map key.
-			return reflect.Value{}
-		case mapKey.Kind() == reflect.String:
-			mapKey.SetString(key)
-		case mapKey.CanInt():
-			n, err := strconv.ParseInt(key, 10, 64)
-			if err != nil {
-				return reflect.Value{}
-			}
-			mapKey.SetInt(n)
-		case mapKey.CanUint():
-			n, err := strconv.ParseUint(key, 10, 64)
-			if err != nil {
-				return reflect.Value{}
-			}
-			mapKey.SetUint(n)
-		case keyType == reflect.TypeFor[any]():
-			// Go 1.27 also writes a map[any]any. Only its string keys are followed.
-			mapKey.Set(reflect.ValueOf(key))
-		default:
-			return reflect.Value{}
+		elem := container.Type().Elem()
+		if !isNested(elem) {
+			// Every member has this type, whatever its key is.
+			member := reflect.Zero(elem)
+			return func(string) reflect.Value { return member }
 		}
-		return container.MapIndex(mapKey)
+		if hasPlainKeys(container.Type()) {
+			return func(key string) reflect.Value { return memberByPlainKey(container, key) }
+		}
+		members := membersByWrittenKey(container)
+		return func(key string) reflect.Value { return members[key] }
 	case reflect.Struct:
-		index, ok := jsonFieldsOf(container.Type())[key]
-		if !ok {
-			return reflect.Value{}
+		fields := jsonFieldsOf(container.Type())
+		return func(key string) reflect.Value {
+			index, ok := fields[key]
+			if !ok {
+				return reflect.Value{}
+			}
+			// A nil embedded pointer on the way to the field is an error here.
+			field, err := container.FieldByIndexErr(index)
+			if err != nil {
+				return reflect.Value{}
+			}
+			return field
 		}
-		// A nil embedded pointer on the way to the field is an error here.
-		field, err := container.FieldByIndexErr(index)
+	}
+	return func(string) reflect.Value { return reflect.Value{} }
+}
+
+// isNested reports whether a value of type t holds its numbers inside, so that the value has to be
+// followed to find their types.
+func isNested(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface,
+		reflect.Pointer,
+		reflect.Map,
+		reflect.Slice,
+		reflect.Array,
+		reflect.Struct:
+		return true
+	}
+	return false
+}
+
+// hasPlainKeys reports whether the keys of the map type t are strings or integers without methods.
+// encoding/json writes them as they are, apart from invalid UTF-8 in a string.
+func hasPlainKeys(t reflect.Type) bool {
+	key := reflect.Zero(t.Key())
+	return t.Key().NumMethod() == 0 &&
+		(key.Kind() == reflect.String || key.CanInt() || key.CanUint())
+}
+
+// memberByPlainKey returns the member of container, a map with plain keys, under the JSON object key.
+func memberByPlainKey(container reflect.Value, key string) reflect.Value {
+	mapKey := reflect.New(container.Type().Key()).Elem()
+	switch {
+	case mapKey.CanInt():
+		n, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {
 			return reflect.Value{}
 		}
-		return field
+		mapKey.SetInt(n)
+	case mapKey.CanUint():
+		n, err := strconv.ParseUint(key, 10, 64)
+		if err != nil {
+			return reflect.Value{}
+		}
+		mapKey.SetUint(n)
+	default:
+		mapKey.SetString(key)
 	}
-	return reflect.Value{}
+	return container.MapIndex(mapKey)
+}
+
+// membersByWrittenKey returns the members of the map container under the JSON object keys that
+// encoding/json writes for them. How it writes a key depends on the methods of the key and on the Go
+// version, so it is asked: it writes a map with the same keys and the position of each as its value. A
+// JSON object key that it writes for more than one map key maps to the zero Value.
+func membersByWrittenKey(container reflect.Value) map[string]reflect.Value {
+	values := make([]reflect.Value, 0, container.Len())
+	positions := reflect.MakeMapWithSize(
+		reflect.MapOf(container.Type().Key(), reflect.TypeFor[int]()),
+		container.Len(),
+	)
+	for entries := container.MapRange(); entries.Next(); {
+		positions.SetMapIndex(entries.Key(), reflect.ValueOf(len(values)))
+		values = append(values, entries.Value())
+	}
+	written, err := json.Marshal(positions.Interface())
+	if err != nil {
+		return nil
+	}
+
+	members := make(map[string]reflect.Value, len(values))
+	dec := json.NewDecoder(bytes.NewReader(written))
+	if _, err := dec.Token(); err != nil {
+		return nil
+	}
+	for dec.More() {
+		var position int
+		name, err := dec.Token()
+		if err != nil || dec.Decode(&position) != nil {
+			return nil
+		}
+		member := values[position]
+		if _, taken := members[name.(string)]; taken {
+			member = reflect.Value{}
+		}
+		members[name.(string)] = member
+	}
+	return members
 }
 
 // jsonFieldCache maps a struct reflect.Type to the map[string][]int jsonFieldsOf returns for it.

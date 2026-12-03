@@ -144,14 +144,15 @@ type XComClient interface {
 	// MarshalJSON methods apply: a time.Time is stored as an RFC 3339 string
 	// and a byte slice as a base64 string, which GetXCom returns as a string.
 	// A Go float is stored as a float, also when it has no fractional part,
-	// such as 5.0. The main exceptions are a number that a method such as
-	// MarshalJSON writes and a float in a map whose keys are not plain strings or
-	// integers: each is stored as an integer when it is written without a
-	// fractional part or an exponent. nil, including a nil pointer, slice or
-	// map, is allowed and is pushed as null. A value that json.Marshal rejects,
-	// such as a non-finite float, is rejected before it is sent, and so is an
-	// integer that fits in neither int64 nor uint64, or a number past the range
-	// of a float64.
+	// such as 5.0. Only its Go type tells such a number apart from an integer.
+	// When that type is not known, a number is stored as an integer if it is
+	// written without a fractional part or an exponent. This is the case for a
+	// number that a method such as MarshalJSON writes, and rarely for others, such
+	// as one in a struct field with the embed tag option of Go 1.27. nil,
+	// including a nil pointer, slice or map, is allowed and is pushed as null. A
+	// value that json.Marshal rejects, such as a non-finite float, is rejected
+	// before it is sent, and so is an integer that fits in neither int64 nor
+	// uint64, or a number past the range of a float64.
 	PushXCom(ctx context.Context, ti TaskInstance, key string, value any) error
 }
 

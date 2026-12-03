@@ -20,6 +20,7 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -748,12 +749,69 @@ func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
 			want:  map[string]any{"Value": 5.0},
 		},
 		{name: "array", value: [2]float64{5, 1.5}, want: []any{5.0, 1.5}},
-		{name: "int map key", value: map[int]float64{-1: 5}, want: map[string]any{"-1": 5.0}},
-		{name: "uint map key", value: map[uint8]float64{1: 5}, want: map[string]any{"1": 5.0}},
+		{
+			name: "maps of nested values",
+			value: []any{
+				map[string]*float64{"k": &five},
+				map[string]map[string]any{"k": {"f": 5.0}},
+				map[string][]float64{"k": {5}},
+				map[string][1]any{"k": {5.0}},
+				map[string]struct{ V any }{"k": {5.0}},
+			},
+			want: []any{
+				map[string]any{"k": 5.0},
+				map[string]any{"k": map[string]any{"f": 5.0}},
+				map[string]any{"k": []any{5.0}},
+				map[string]any{"k": []any{5.0}},
+				map[string]any{"k": map[string]any{"V": 5.0}},
+			},
+		},
+		{
+			name:  "map of floats that write themselves",
+			value: map[string]wholeFloatMarshaler{"k": 5},
+			want:  map[string]any{"k": int64(5)},
+		},
+		{
+			name:  "map of floats with a pointer MarshalJSON that is not called",
+			value: map[string]wholeFloatPointerMethod{"k": 5},
+			want:  map[string]any{"k": 5.0},
+		},
+		{
+			name:  "map key that does not equal itself",
+			value: map[wholeFloatNaNKey]any{wholeFloatNaNKey(math.NaN()): 5.0},
+			want:  map[string]any{"NaN": 5.0},
+		},
+		{name: "int map key", value: map[int]any{-1: 5.0}, want: map[string]any{"-1": 5.0}},
+		{name: "uint map key", value: map[uint8]any{1: 5.0}, want: map[string]any{"1": 5.0}},
 		{
 			name:  "map key with MarshalText",
 			value: map[wholeFloatTextKey]any{1: 5, 2: 5.0},
-			want:  map[string]any{"1": int64(5), "2": int64(5)},
+			want:  map[string]any{"1": 5.0, "2": int64(5)},
+		},
+		{
+			name:  "uuid map key",
+			value: map[uuid.UUID]any{uuid.MustParse(testTIID): 5.0},
+			want:  map[string]any{testTIID: 5.0},
+		},
+		{
+			name:  "pointer map key",
+			value: map[*uuid.UUID]any{nil: 5.0, new(uuid.UUID): 5},
+			want:  map[string]any{"": 5.0, uuid.Nil.String(): int64(5)},
+		},
+		{
+			name:  "interface map key",
+			value: map[encoding.TextMarshaler]any{wholeFloatTextKey(1): 5.0, uuid.Nil: 5},
+			want:  map[string]any{"2": 5.0, uuid.Nil.String(): int64(5)},
+		},
+		{
+			name:  "map of floats with two keys written alike",
+			value: map[wholeFloatConstantKey]float64{1: 5, 2: 5},
+			want:  map[string]any{"key": 5.0},
+		},
+		{
+			name:  "map of any with two keys written alike",
+			value: map[wholeFloatConstantKey]any{1: 5.0, 2: 5.0},
+			want:  map[string]any{"key": int64(5)},
 		},
 	}
 
@@ -768,6 +826,69 @@ func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+type wholeFloatPointerMethod float64
+
+func (*wholeFloatPointerMethod) MarshalJSON() ([]byte, error) { return []byte("7"), nil }
+
+type wholeFloatNaNKey float64
+
+func (k wholeFloatNaNKey) MarshalText() ([]byte, error) { return fmt.Append(nil, float64(k)), nil }
+
+type wholeFloatConstantKey int
+
+func (wholeFloatConstantKey) MarshalText() ([]byte, error) { return []byte("key"), nil }
+
+// wholeFloatStringKey is a string with MarshalText. By default, encoding/json calls the method only
+// since Go 1.27.
+type wholeFloatStringKey string
+
+func (k wholeFloatStringKey) MarshalText() ([]byte, error) {
+	if k == "" {
+		panic("no text for an empty key")
+	}
+	return []byte("T-" + string(k)), nil
+}
+
+// wholeFloatAppendKey has two texts. By default, encoding/json writes the one of AppendText since
+// Go 1.27.
+type wholeFloatAppendKey struct{ name string }
+
+func (k wholeFloatAppendKey) MarshalText() ([]byte, error) { return []byte("M-" + k.name), nil }
+
+func (k wholeFloatAppendKey) AppendText(b []byte) ([]byte, error) {
+	return append(b, "A-"+k.name...), nil
+}
+
+func TestEncodeJSONValueKeepsWholeFloatUnderKeyThatDependsOnGoVersion(t *testing.T) {
+	decode := func(value any) map[string]any {
+		encoded, _, err := encodeJSONValue(value)
+		require.NoError(t, err)
+
+		var got map[string]any
+		require.NoError(t, unmarshalNormalized(encoded, &got))
+		return got
+	}
+
+	stringKeys := map[wholeFloatStringKey]any{"a": 5.0, "T-a": 5.0, "b": 5}
+	appendKeys := map[wholeFloatAppendKey]any{{"f"}: 5.0, {"i"}: 5}
+	written, err := json.Marshal(stringKeys)
+	require.NoError(t, err)
+	if string(written) != `{"T-a":5,"a":5,"b":5}` {
+		assert.Equal(
+			t,
+			map[string]any{"T-a": 5.0, "T-T-a": 5.0, "T-b": int64(5)},
+			decode(stringKeys),
+		)
+		assert.Equal(t, map[string]any{"A-f": 5.0, "A-i": int64(5)}, decode(appendKeys))
+		return
+	}
+	assert.Equal(t, map[string]any{"a": 5.0, "T-a": 5.0, "b": int64(5)}, decode(stringKeys))
+	assert.Equal(t, map[string]any{"M-f": 5.0, "M-i": int64(5)}, decode(appendKeys))
+
+	// encoding/json does not call MarshalText here, so a method that panics must not be called.
+	assert.Equal(t, map[string]any{"": 5.0}, decode(map[wholeFloatStringKey]any{"": 5.0}))
 }
 
 type wholeFloatUntagged struct {
