@@ -27,7 +27,9 @@ type Props = {
   readonly router?: ReturnType<typeof createAppRouter>;
 };
 
-export const preloadAppRoutes = async (initialEntries: Array<string>) => {
+const preloadedRoutes = new Set<unknown>();
+
+const getRouteLoaders = (initialEntries: Array<string>) => {
   const routeLoaders = new Set<() => Promise<unknown>>();
 
   for (const entry of initialEntries) {
@@ -38,7 +40,20 @@ export const preloadAppRoutes = async (initialEntries: Array<string>) => {
     }
   }
 
+  return routeLoaders;
+};
+
+/**
+ * Imports the route modules the entries resolve to, so a test renders them without waiting on a
+ * lazy import. Await it at the top of the test file: Vitest gives module collection no time limit,
+ * while a cold runner can take longer than a hook's to import a whole page. AppWrapper refuses to
+ * render an entry that was not preloaded.
+ */
+export const preloadAppRoutes = async (initialEntries: Array<string>) => {
+  const routeLoaders = getRouteLoaders(initialEntries);
+
   await Promise.all([...routeLoaders].map((loadRoute) => loadRoute()));
+  routeLoaders.forEach((loadRoute) => preloadedRoutes.add(loadRoute));
 };
 
 export const createAppRouter = (initialEntries: Array<string>, initialIndex?: number) =>
@@ -50,10 +65,22 @@ export const createAppRouter = (initialEntries: Array<string>, initialIndex?: nu
 
 const rootEntries = ["/"];
 
-export const AppWrapper = ({ initialEntries = rootEntries, router }: Props) => (
-  <BaseWrapper>
-    <TimezoneProvider>
-      <RouterProvider router={router ?? createAppRouter(initialEntries)} />
-    </TimezoneProvider>
-  </BaseWrapper>
-);
+export const AppWrapper = ({ initialEntries = rootEntries, router }: Props) => {
+  const entries = router
+    ? [`${router.state.location.pathname}${router.state.location.search}`]
+    : initialEntries;
+
+  if ([...getRouteLoaders(entries)].some((loadRoute) => !preloadedRoutes.has(loadRoute))) {
+    throw new Error(
+      `Add \`await preloadAppRoutes(${JSON.stringify(entries)});\` at the top of the test file.`,
+    );
+  }
+
+  return (
+    <BaseWrapper>
+      <TimezoneProvider>
+        <RouterProvider router={router ?? createAppRouter(initialEntries)} />
+      </TimezoneProvider>
+    </BaseWrapper>
+  );
+};

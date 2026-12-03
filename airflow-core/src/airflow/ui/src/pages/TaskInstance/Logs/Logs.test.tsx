@@ -20,13 +20,12 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
-// Resolve the route module during test collection, outside the per-test timeout.
-import "src/pages/TaskInstance";
-
 import i18n from "src/i18n/config";
-import { AppWrapper, createAppRouter } from "src/utils/AppWrapper";
+import { AppWrapper, createAppRouter, preloadAppRoutes } from "src/utils/AppWrapper";
 
 import dagLocale from "../../../../public/i18n/locales/en/dag.json";
+
+await preloadAppRoutes(["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/generate"]);
 
 const ITEM_HEIGHT = 20;
 
