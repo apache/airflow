@@ -164,12 +164,12 @@ Three facts about the Go SDK shape it.
     `Len() - 1`: Go slices take no negative index, so neither does the sequence. It is valid only in
     the handler call that received it, because it reads through that call's client.
 12. **A mapped instance whose result is nil gives no downstream instance.** A function that returns a
-    nil pointer, a nil interface or a nil `any` pushes null, and a later `Expand` and a reduce both
+    nil pointer, a nil interface or a nil `any` pushes null
+    ([#77281](https://github.com/apache/airflow/pull/77281)), and a later `Expand` and a reduce both
     leave that instance out, as they leave out a Python instance that returned `None`. That needs core
     to leave null rows out of the map length and the sequence, which ADR-0016 (*Read path*) notes it
-    does not do yet ([#77281](https://github.com/apache/airflow/pull/77281)). A nil slice or
-    map still pushes an empty one, as every Go task does today, so it gives an instance with an empty
-    value. An unmapped task that a later `Expand` reads must return a slice, an array or a map
+    does not do yet. A nil slice or map pushes an empty one (also #77281), so it gives an instance
+    with an empty value. An unmapped task that a later `Expand` reads must return a slice, an array or a map
     (decision 3).
 13. **A mapped task in a loop body is still a `*TaskRef`.** Inside the loop, `Expand` reads one
     iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
