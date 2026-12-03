@@ -57,13 +57,27 @@ arguments as ``ExternalTaskSensor`` (``external_task_id``, ``external_task_ids``
 ``soft_fail``) plus:
 
 * ``http_conn_id``: an :ref:`HTTP connection <howto/connection:http>` with the host (and port) of the remote
-  Airflow API server or webserver, and optionally a login and password.
+  Airflow API server or webserver, and the login and password the remote needs (see below).
 * ``api_version``: ``"v2"`` (default) for a remote Airflow 3, ``"v1"`` for a remote Airflow 2.
-  With ``"v2"`` the login and password are exchanged for an access token at ``/auth/token`` on every poke;
-  with ``"v1"`` they are sent with basic authentication. The user only needs read access to DAGs,
-  DAG runs and task instances.
 
-The sensor needs the ``standard`` provider: ``pip install 'apache-airflow-providers-http[standard]'``.
+It is not an ``ExternalTaskSensor``, so the remote DAG does not show up in the DAG dependencies view of the
+Airflow the sensor runs in, and the task has no link to a DAG of the local UI.
+
+What the remote Airflow needs:
+
+* **Airflow 3** (``"v2"``): its API needs an access token. With a login and password in the connection, the
+  sensor gets one from ``/auth/token`` on every poke. That works with the auth managers that accept a user
+  name and password there: the Simple auth manager, the Keycloak auth manager, and the FAB auth manager with
+  database or LDAP authentication (not with OAuth). Without a login the sensor sends no token, so the
+  connection extra must carry one, for example ``{"Authorization": "Bearer <token>"}``; otherwise the remote
+  answers 401.
+* **Airflow 2** (``"v1"``): the login and password are sent with basic authentication, which only works if
+  ``[api] auth_backends`` of the remote includes a basic auth backend
+  (``airflow.providers.fab.auth_manager.api.auth.backend.basic_auth``, or the deprecated
+  ``airflow.api.auth.backend.basic_auth``). The default, ``airflow.api.auth.backend.session``, accepts
+  browser sessions only, so the requests fail with 401.
+
+The user only needs read access to the DAG, its DAG runs and task instances.
 
 The remote DAG run is matched by its logical date (``execution_date`` in Airflow 2). For the same cron
 schedule the dates of the two instances may differ: by default, Airflow 2 sets the logical date of a run to
@@ -92,23 +106,26 @@ November 17 at 05:00 needs the remote run with the logical date November 16 at 0
         timeout=6 * 60 * 60,
     )
 
-In Airflow 3 a manually triggered DAG run may have no logical date (when none is given in the trigger
-form or API call). Such a run cannot be matched by its logical date, so the sensor does not see it; the date
-in its run id (``manual__<date>``) is the time it was triggered, not its logical date. This is the same for
-``ExternalTaskSensor``. Also note that in Airflow 3 a run whose logical date is in the future does not start
-before that time.
+In Airflow 3 some DAG runs have no logical date: runs triggered by assets, and manual runs when no logical
+date is given in the trigger form or API call. Such a run cannot be matched by its logical date, so the
+sensor does not see it, and it cannot wait for a remote DAG scheduled on assets; the date in a run id
+(``manual__<date>``) is the time it was triggered, not its logical date. This is the same for
+``ExternalTaskSensor``.
 
 Tasks in a task group are referred to by their full id, with the group id before a dot. Waiting for a whole
-task group (``external_task_group_id``) is not supported yet. Deferrable mode is not supported yet either:
-with ``deferrable=True`` (also when it comes from ``[operators] default_deferrable``) the sensor warns and
-runs as a regular sensor.
+task group (``external_task_group_id``) is not supported yet, nor is deferrable mode.
+
+All map indexes of a mapped task must reach ``allowed_states``, except ``removed`` ones (left over when a
+mapped task is rerun with fewer items); one map index in ``failed_states`` or ``skipped_states`` is enough to
+fail or skip the sensor.
 
 Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra.
 Connection errors, read timeouts, 429 and 5xx answers are retried three times with a growing pause before the
 try fails; other errors (for example 403 when the user cannot read the DAG) fail the task without retries.
 
 Set ``check_existence=True`` if the DAG id may be mistyped: otherwise a DAG that does not exist in the remote
-Airflow looks the same as a run that has not finished yet, and the sensor waits until the timeout.
+Airflow (for example one that is not deployed yet) looks the same as a run that has not started yet, and the
+sensor waits until the timeout (with a warning in the log on every poke when the remote is Airflow 3).
 
 .. _howto/operator:HttpOperator:
 
