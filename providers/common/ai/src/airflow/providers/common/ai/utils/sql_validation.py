@@ -1040,6 +1040,12 @@ def _build_written_output_names(select: exp.Select) -> frozenset[str]:
     return frozenset(name.casefold() for name in [*listed, *names[len(listed) :]] if name)
 
 
+def _build_select_list_output_names(select: exp.Select, *, include_columns: bool) -> frozenset[str]:
+    """Return the case-folded names ``select`` gives its output columns, with or without plain columns."""
+    names = _list_projection_names(select, include_columns=include_columns)
+    return frozenset(name.casefold() for name in names if name)
+
+
 def _build_order_by_output_names(select: exp.Select, *, dialect: str | None) -> frozenset[str]:
     """
     Return the case-folded output names a bare name in the ``ORDER BY`` of ``select`` may stand for.
@@ -1050,8 +1056,9 @@ def _build_order_by_output_names(select: exp.Select, *, dialect: str | None) -> 
     On SQLite only an ``AS`` alias counts, since a column written in the select list is read as an
     input column there.
     """
-    names = _list_projection_names(select, include_columns=dialect not in _ORDER_BY_ALIAS_ONLY_DIALECTS)
-    return frozenset(name.casefold() for name in names if name)
+    return _build_select_list_output_names(
+        select, include_columns=dialect not in _ORDER_BY_ALIAS_ONLY_DIALECTS
+    )
 
 
 def _get_order_by_output_names(query: exp.Expr) -> frozenset[str]:
@@ -1063,6 +1070,13 @@ def _get_order_by_output_names(query: exp.Expr) -> frozenset[str]:
     )
 
 
+def _get_leftmost_select(expression: exp.Expr) -> exp.Expr:
+    """Return the leftmost SELECT of a set operation, looking through parentheses and nesting."""
+    while isinstance(expression, (exp.SetOperation, exp.Subquery)):
+        expression = expression.this
+    return expression
+
+
 def _get_set_operation_output_names(scope: Scope) -> frozenset[str] | set[str]:
     """
     Return the names a bare name in the ``ORDER BY`` of a set operation may stand for.
@@ -1071,9 +1085,7 @@ def _get_set_operation_output_names(scope: Scope) -> frozenset[str] | set[str]:
     derived table or CTE around it. A SELECT that qualification replaced has no record of its names,
     so it names nothing.
     """
-    expression = scope.expression
-    while isinstance(expression, (exp.SetOperation, exp.Subquery)):
-        expression = expression.this
+    expression = _get_leftmost_select(scope.expression)
     if isinstance(expression, exp.Select):
         return frozenset(expression.meta.get(_SELECT_LIST_OUTPUT_NAMES, ()))
     return _get_sqlglot_output_names(scope)
@@ -1086,9 +1098,7 @@ def _get_written_output_names(scope: Scope) -> frozenset[str] | set[str]:
     A set operation is named by its leftmost SELECT. A SELECT that qualification replaced has no
     record of its names, so it names nothing: a name is then refused rather than trusted.
     """
-    expression = scope.expression
-    while isinstance(expression, (exp.SetOperation, exp.Subquery)):
-        expression = expression.this
+    expression = _get_leftmost_select(scope.expression)
     if isinstance(expression, exp.Select):
         return frozenset(expression.meta.get(_WRITTEN_OUTPUT_NAMES, ()))
     return _get_sqlglot_output_names(scope)
@@ -1206,7 +1216,7 @@ def _drop_case_sensitive_names(
     *,
     dialect: str | None,
 ) -> dict[_TableKey, frozenset[str]]:
-    """Return ``column_policy`` without the names ``find_visible_column_names`` leaves out of a table."""
+    """Return ``column_policy`` without the allowed names that have a case-sensitive spelling on their table."""
     return {
         key: allowed
         - {
@@ -1627,7 +1637,9 @@ def find_column_violations(
         for query in written.find_all(exp.Select):
             query.meta[_WRITTEN_OUTPUT_NAMES] = _build_written_output_names(query)
             query.meta[_ORDER_BY_OUTPUT_NAMES] = _build_order_by_output_names(query, dialect=dialect)
-            query.meta[_SELECT_LIST_OUTPUT_NAMES] = _build_order_by_output_names(query, dialect=None)
+            query.meta[_SELECT_LIST_OUTPUT_NAMES] = _build_select_list_output_names(
+                query, include_columns=True
+            )
         written_columns: list[tuple[exp.Column, list[exp.Expr]]] = []
         for column in written.find_all(exp.Column):
             select = column.find_ancestor(exp.Select)
