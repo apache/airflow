@@ -2078,6 +2078,12 @@ class TestFindColumnViolations:
                 ["id", "name", "Email", "region"],
                 ["customers.email"],
             ),
+            (
+                "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers WHERE email = 'x')",
+                "postgres",
+                ["id", "name", "Email", "region"],
+                ["customers.email"],
+            ),
             ("SELECT email FROM customers", "snowflake", ["id", "name", "email", "region"], []),
         ],
         ids=[
@@ -2094,6 +2100,7 @@ class TestFindColumnViolations:
             "exists_subquery_beside_unrestricted_table",
             "quoted_lower_case_subquery_snowflake",
             "only_the_case_sensitive_spelling",
+            "exists_subquery_only_the_case_sensitive_spelling",
             "upper_case_column_folded_by_snowflake",
         ],
     )

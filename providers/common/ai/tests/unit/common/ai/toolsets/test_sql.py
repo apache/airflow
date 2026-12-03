@@ -2573,19 +2573,23 @@ class TestSQLToolsetAllowedColumns:
 
         _assert_executed(ts._hook, sql)
 
-    def test_materialized_view_in_allowed_tables_is_narrowed(self):
+    @pytest.mark.parametrize("schema", [None, "public"])
+    def test_materialized_view_in_allowed_tables_is_narrowed(self, schema):
         columns = [
             {"name": "id", "type": "INTEGER"},
             {"name": "label", "type": "VARCHAR"},
             {"name": "secret", "type": "VARCHAR"},
         ]
-        ts = _make_column_toolset(allowed_tables=["mv_cust"], allowed_columns={"mv_cust": ["id", "label"]})
+        ts = _make_column_toolset(
+            schema=schema, allowed_tables=["mv_cust"], allowed_columns={"mv_cust": ["id", "label"]}
+        )
         ts._hook.inspector.get_materialized_view_names = MagicMock(return_value=["mv_cust"])
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
 
         data = json.loads(_call(ts, "get_schema", {"table_name": "mv_cust"}))
         _run_query(ts, "SELECT label FROM mv_cust")
 
+        ts._hook.inspector.get_materialized_view_names.assert_called_with(schema=schema)
         assert [c["name"] for c in data["columns"]] == ["id", "label"]
         with pytest.raises(ModelRetry, match="mv_cust.secret"):
             _run_query(ts, "SELECT secret FROM mv_cust")

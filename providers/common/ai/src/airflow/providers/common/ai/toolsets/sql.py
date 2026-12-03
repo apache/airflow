@@ -319,8 +319,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         matches no table or more than one, a quoted column identifier, a ``NATURAL JOIN``, a
         whole-row reference such as ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches
         a restricted table. Such a query may also use only the syntax and functions the check is
-        known to follow; anything else, such as a positional column (``$1``, DuckDB ``#3``), a DuckDB ``COLUMNS(...)`` expression, a column alias list on a
-        restricted table, ``PIVOT``, or, outside Snowflake, BigQuery, SQL Server and MySQL, a
+        known to follow; anything else, such as a positional column (``$1``, DuckDB ``#3``), a DuckDB
+        ``COLUMNS(...)`` expression, a column alias list on a restricted table, ``PIVOT``, or,
+        outside Snowflake, BigQuery, SQL Server and MySQL, a
         date function that takes a date part (only ``EXTRACT(year FROM x)`` passes), is refused by
         name. The rejection names the offending column so the
         agent can retry; it reads the same whether the column is denied or does not exist on

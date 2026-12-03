@@ -304,8 +304,8 @@ refused too, because the check cannot tell them from a read:
   ``ORDER BY`` inside its body cannot use those names, and neither can the ``ORDER BY`` of a set
   operation in that body. A quoted alias such as ``AS "EMAIL"`` names nothing here, because the
   database matches it case-sensitively. A literal, a ``CAST`` or any other expression without an
-  alias names no output column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is refused: the database
-  sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
+  alias names no output column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is
+  refused: the database sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
   refused everywhere, because it reads the column. The ``ORDER BY`` of a set operation
   (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited by
   dialect.
