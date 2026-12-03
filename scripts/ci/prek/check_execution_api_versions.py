@@ -140,7 +140,8 @@ def main() -> int:
         else:
             if schemas_equal(current_schema, base_schema):
                 console.print(
-                    f"[green]Schema unchanged since {base_ref}:[/] this commit does not change the API contract."
+                    f"[green]Schema unchanged since {base_ref}:[/] "
+                    "this commit does not change the API contract."
                 )
                 return 0
 
