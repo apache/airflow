@@ -15,34 +15,43 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Backport of ``airflow.sdk.definitions.retry_policy.ChainRetryPolicy`` for Airflow 3.3.
+Backports of ``airflow.sdk.definitions.retry_policy`` policies for Airflow versions without them.
 
-Retry policies arrived in Airflow 3.3 and ``ChainRetryPolicy`` in 3.4. This copy lets a Dag that
-imports it from :mod:`airflow.providers.common.compat.sdk` run on 3.3 with the same behaviour. That
-module tries the SDK first, so wherever the SDK has the class (3.4 and later) it hands out the SDK
-class and this one is never imported.
+Retry policies arrived in Airflow 3.3, ``ChainRetryPolicy`` in 3.4 and ``RetryAfterPolicy`` in
+3.5. These copies let a Dag that imports them from :mod:`airflow.providers.common.compat.sdk` run
+on an older version with the same behaviour. That module tries the SDK first, so wherever the SDK
+has a class it hands out the SDK class and the copy here is never imported.
 
-The worker only calls ``evaluate`` on whatever ``retry_policy`` holds, so a policy built from this
-class behaves the same as one built from the SDK class. Keep the logic here in step with the SDK;
-the compat tests compare the source of both classes and fail on drift.
+The worker only calls ``evaluate`` on whatever ``retry_policy`` holds, so a policy built from a
+copy behaves the same as one built from the SDK class. Keep the logic here in step with the SDK;
+the compat tests compare the source of both and fail on drift. The only intended difference is
+``_WAITING_ACTIONS``: Airflow 3.3 has no ``RetryAction.RESCHEDULE``.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
-from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy
+from airflow.sdk.definitions.retry_policy import (
+    ExceptionRetryPolicy,
+    RetryAction,
+    RetryDecision,
+    RetryPolicy,
+    RetryRule,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from airflow.sdk.definitions.context import Context
 
 log = logging.getLogger(__name__)
 
-__all__ = ["ChainRetryPolicy"]
+__all__ = ["ChainRetryPolicy", "RetryAfterPolicy"]
 
 
 class ChainRetryPolicy(RetryPolicy):
@@ -128,3 +137,127 @@ class ChainRetryPolicy(RetryPolicy):
         # The worker logs this reason as the policy decision; it is not stored, since no policy
         # took a position.
         return RetryDecision(action=RetryAction.DEFAULT, reason=f"no policy decided ({'; '.join(trail)})")
+
+
+# RESCHEDULE arrived in Airflow 3.4; on 3.3 a rule can only retry.
+_WAITING_ACTIONS = frozenset(
+    action for action in (RetryAction.RETRY, getattr(RetryAction, "RESCHEDULE", None)) if action is not None
+)
+"""The actions after which the task waits, and so can wait the service's ``retry_after``."""
+
+
+def _walk_exceptions(exception: BaseException) -> Iterator[BaseException]:
+    """Yield *exception*, the exceptions it was raised from and those inside exception groups, each once."""
+    seen: set[int] = set()
+    pending = [exception]
+    while pending:
+        current = pending.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+
+
+def _find_retry_after(exception: BaseException) -> tuple[BaseException, float] | None:
+    """Return the first exception in *exception*'s chain with a usable ``retry_after``, and its seconds."""
+    for current in _walk_exceptions(exception):
+        seconds = getattr(current, "retry_after", None)
+        if (
+            isinstance(seconds, (int, float))
+            and not isinstance(seconds, bool)
+            and math.isfinite(seconds)
+            and seconds >= 0
+        ):
+            return current, float(seconds)
+    return None
+
+
+class RetryAfterPolicy(ExceptionRetryPolicy):
+    """
+    Wait as long as the service asked before the task runs again.
+
+    A service that throttles a caller or is briefly unavailable often says how long to wait, for
+    instance in an HTTP ``Retry-After`` header. A hook that raises such a failure keeps that wait on
+    its exception as ``retry_after``, a number of seconds. This policy reads it from the exception
+    or from any exception in its chain (``__cause__``, ``__context__``, or a member of an
+    ``ExceptionGroup``), so a failure wrapped by the code between the hook and the task still
+    counts.
+
+    Rules are evaluated as in :class:`ExceptionRetryPolicy`, first match wins:
+
+    * A rule that retries or reschedules waits the ``retry_after``, or its own ``retry_delay`` when
+      that is longer. Without a ``retry_after``, the rule applies as it is.
+    * A rule that fails or returns DEFAULT applies as it is, whatever the exception carries.
+    * When no rule matches and the exception carries a ``retry_after``, the task is retried after
+      it, still within its ``retries``. Otherwise *default* applies.
+
+    With no rules, any failure that carries a ``retry_after`` is retried after it::
+
+        @task(retries=5, retry_policy=RetryAfterPolicy(max_delay=timedelta(minutes=30)))
+        def read_site(): ...
+
+    The wait replaces the task's ``retry_delay``, its backoff and its ``max_retry_delay``, so a
+    service could ask for a long one; *max_delay* caps it.
+
+    :param rules: Rules evaluated in order before the ``retry_after`` of an unmatched failure.
+    :param default: The action when no rule matches and the exception carries no ``retry_after``.
+    :param max_delay: The longest wait taken from a ``retry_after``. ``None`` takes it as it is.
+    """
+
+    def __init__(
+        self,
+        rules: list[RetryRule] | None = None,
+        default: RetryAction = RetryAction.DEFAULT,
+        max_delay: timedelta | None = None,
+    ) -> None:
+        super().__init__(rules=rules or [], default=default)
+        if max_delay is not None and max_delay <= timedelta(0):
+            raise ValueError(f"max_delay must be positive, got {max_delay}.")
+        self.max_delay = max_delay
+
+    def evaluate(
+        self,
+        exception: BaseException,
+        try_number: int,
+        max_tries: int,
+        context: Context | None = None,
+    ) -> RetryDecision:
+        decision = super().evaluate(exception, try_number, max_tries, context)
+        found = _find_retry_after(exception)
+        if found is None:
+            return decision
+        if not any(rule.matches(exception) for rule in self.rules):
+            decision = RetryDecision.retry()
+        elif decision.action not in _WAITING_ACTIONS:
+            return decision
+
+        source, seconds = found
+        asked = f"{type(source).__name__} asked to retry after {seconds:g}s"
+        delay = timedelta(seconds=seconds)
+        if self.max_delay is not None and delay > self.max_delay:
+            delay = self.max_delay
+            asked = f"{asked}, capped at max_delay={self.max_delay}"
+        if decision.retry_delay is not None and decision.retry_delay > delay:
+            delay = decision.retry_delay
+        reason = f"{decision.reason}; {asked}" if decision.reason else asked
+        return replace(decision, retry_delay=delay, reason=reason)
+
+    # -- Serialization -------------------------------------------------------
+
+    def serialize(self) -> dict[str, Any]:
+        result = super().serialize()
+        result["__type"] = "RetryAfterPolicy"
+        if self.max_delay is not None:
+            result["max_delay"] = self.max_delay.total_seconds()
+        return result
+
+    @classmethod
+    def deserialize(cls, data: dict[str, Any]) -> RetryAfterPolicy:
+        return cls(
+            rules=[RetryRule.deserialize(r) for r in data["rules"]],
+            default=RetryAction(data.get("default", "default")),
+            max_delay=timedelta(seconds=data["max_delay"]) if "max_delay" in data else None,
+        )
