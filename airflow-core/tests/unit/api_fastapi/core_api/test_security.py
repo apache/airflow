@@ -26,6 +26,7 @@ from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
 
 from airflow import settings
 from airflow.api_fastapi.app import create_app
@@ -230,7 +231,7 @@ class TestFastApiSecurity:
         # Trust marker deliberately not set — simulates a non-auth middleware
         # that wrote `state.user` without going through the auth path.
         request.state.user_authenticated_via = None
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         result = await get_user(request, None, None)
 
@@ -256,7 +257,7 @@ class TestFastApiSecurity:
         request = Mock()
         request.state.user = cookie_user
         request.state.user_authenticated_via = USER_INJECTED_BY_TRUSTED_MIDDLEWARE
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         bearer_credentials = Mock()
         bearer_credentials.scheme = "bearer"
@@ -269,22 +270,28 @@ class TestFastApiSecurity:
         mock_resolve_user_from_token.assert_called_once_with("bearer_token")
 
     @pytest.mark.parametrize(
-        ("bearer_credentials_creds", "cookies", "expected"),
+        ("bearer_credentials_creds", "cookie", "expected"),
         [
-            ("bearer_credentials_creds", {}, "bearer_credentials_creds"),
-            (None, {COOKIE_NAME_JWT_TOKEN: "cookie_token"}, "cookie_token"),
+            ("bearer_credentials_creds", "", "bearer_credentials_creds"),
+            (None, f"{COOKIE_NAME_JWT_TOKEN}=cookie_token", "cookie_token"),
+            # A stale ``_token`` at ``/`` comes after the subpath one the browser sends first.
+            (
+                None,
+                f"{COOKIE_NAME_JWT_TOKEN}=subpath_token; {COOKIE_NAME_JWT_TOKEN}=root_token",
+                "subpath_token",
+            ),
         ],
     )
     @patch("airflow.api_fastapi.core_api.security.resolve_user_from_token")
     async def test_get_user_with_token(
-        self, mock_resolve_user_from_token, bearer_credentials_creds, cookies, expected
+        self, mock_resolve_user_from_token, bearer_credentials_creds, cookie, expected
     ):
         user = Mock()
         mock_resolve_user_from_token.return_value = user
 
         request = Mock()
         request.state.user = None
-        request.cookies = cookies
+        request.headers = Headers({"Cookie": cookie})
         bearer_credentials = None
         if bearer_credentials_creds:
             bearer_credentials = Mock()
