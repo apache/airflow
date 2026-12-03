@@ -67,6 +67,7 @@
     "errorAndWarning": "1 błąd i {{warningText}}",
     "types": {
       "asset conflict": "Konflikt zasobu",
+      "asset partition pending": "Oczekujące partycjonowane wykonania Dagów",
       "duplicate dag id": "Zduplikowany Dag ID",
       "non-existent pool": "Nieistniejąca pula",
       "runtime varying value": "Wartość zmienna w czasie wykonania",

@@ -61,6 +61,15 @@
   "group": "Grupa",
   "lastAssetEvent": "Ostatnie zdarzenie zasobu",
   "name": "Nazwa",
+  "partitions": {
+    "consumerRuns": "Wykonania konsumentów",
+    "consumerRunsHelp": "Wykonania Dagów, które skonsumowały ostatnie zdarzenie zasobu w tej partycji",
+    "lastProducerRun": "Ostatnie wykonanie producenta",
+    "status": {
+      "in_progress": "W toku",
+      "materialized": "Zmaterializowana"
+    }
+  },
   "producingTasks": "Zadania produkujące",
   "scheduledDags": "Zaplanowane Dagi",
   "scheduling": "Planowanie",
