@@ -74,21 +74,21 @@
       "lastError": "Ostatni błąd",
       "lastEvent": "Ostatnie zdarzenie",
       "status": "Stan",
-      "triggerer": "Triggerer",
+      "triggerer": "Wyzwalacz",
       "usedBy": "Używany przez"
     },
     "detail": {
-      "firstFailedAt": "Błędy od",
+      "firstFailedAt": "Czas pierwszego błędu",
       "lastFailedAt": "Czas ostatniego błędu",
-      "noReadableScheduledDags": "Brak takich, do których masz dostęp",
+      "noReadableScheduledDags": "Brak Dagów (lub brak dostępu)",
       "scheduledDags": "Zaplanowane Dagi"
     },
     "filters": {
-      "triggererHostname": "Nazwa hosta triggerera"
+      "triggererHostname": "Nazwa hosta wyzwalacza"
     },
     "forbidden": {
-      "description": "Wyzwalacze są widoczne dla każdego, kto może zobaczyć to, dla czego działają: instancje zadań lub wykonania Daga albo obserwowany przez nie zasób. Nie masz dostępu do żadnego z nich.",
-      "title": "Brak wyzwalaczy do wyświetlenia"
+      "description": "Powody uruchomienia są widoczne dla każdego, kto może zobaczyć to, dla czego działają: instancje zadań lub wykonania Daga albo obserwowany przez nie zasób. Nie masz dostępu do żadnego z nich.",
+      "title": "Brak powodów uruchomienia do wyświetlenia"
     },
     "kind": {
       "asset_watcher": "Watcher zasobu",
@@ -96,16 +96,16 @@
       "task": "Zadanie"
     },
     "notFound": {
-      "backToList": "Wróć do wyzwalaczy",
-      "description": "Wyzwalacze są usuwane, gdy zostaną wyzwolone lub gdy zakończy się to, dla czego działają, więc ten najprawdopodobniej już się zakończył.",
-      "title": "Ten wyzwalacz już nie istnieje"
+      "backToList": "Wróć do powodów uruchomienia",
+      "description": "Powody uruchomienia są usuwane, gdy zadziałają lub gdy zakończy się to, dla czego działają, więc ten najprawdopodobniej już się zakończył.",
+      "title": "Ten powód uruchomienia już nie istnieje"
     },
     "status": {
       "failing": "Z błędami",
       "orphaned": "Osierocony"
     },
     "statusHint": {
-      "orphaned": "Jego triggerer został zatrzymany. Czeka, aż przejmie go inny triggerer."
+      "orphaned": "Jego wyzwalacz został zatrzymany. Czeka, aż przejmie go inny wyzwalacz."
     }
   },
   "xcom": {

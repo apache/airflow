@@ -81,7 +81,7 @@
   "stats": {
     "activeDags": "Aktywne Dagi",
     "failedDags": "Nieudane Dagi",
-    "failingTriggers": "Wyzwalacze z błędami",
+    "failingTriggers": "Powody uruchomienia z błędami",
     "queuedDags": "Zakolejkowane Dagi",
     "requiredActions": "Wymagane akcje",
     "runningDags": "Wykonywane Dagi",

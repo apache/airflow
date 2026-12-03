@@ -37,7 +37,7 @@
     "deadlines": "Terminy",
     "jobs": "Zadania",
     "requiredActions": "Wymagane akcje",
-    "triggers": "Wyzwalacze",
+    "triggers": "Powody uruchomienia",
     "xcoms": "XComy"
   },
   "collapseAllExtra": "Zwiń wszystkie dodatkowe dane JSON",
@@ -538,12 +538,12 @@
       "failed": "Zatrzymano przy próbie {{tryNumber}} z {{totalTries}}",
       "upForRetry": "Ponawianie po próbie {{tryNumber}} z {{totalTries}}"
     },
-    "trigger": "Wyzwalacz",
+    "trigger": "Powód uruchomienia",
     "triggerer": {
       "assigned": "Przypisany wyzwalacz",
-      "class": "Klasa wyzwalacza",
-      "createdAt": "Czas utworzenia wyzwalacza",
-      "id": "Identyfikator wyzwalacza",
+      "class": "Klasa powodu uruchomienia",
+      "createdAt": "Czas utworzenia powodu uruchomienia",
+      "id": "Identyfikator powodu uruchomienia",
       "job": "Zadanie wyzwalacza",
       "latestHeartbeat": "Ostatni heartbeat wyzwalacza",
       "title": "Informacje o wyzwalaczu"
@@ -649,10 +649,10 @@
     "tokenShownOnce": "Ten token zostanie wyświetlony tylko raz. Skopiuj go teraz."
   },
   "total": "Wszystkie {{state}}",
-  "trigger_few": "Wyzwalacze",
-  "trigger_many": "Wyzwalaczy",
-  "trigger_one": "Wyzwalacz",
-  "trigger_other": "Wyzwalacze",
+  "trigger_few": "Powody uruchomienia",
+  "trigger_many": "Powodów uruchomienia",
+  "trigger_one": "Powód uruchomienia",
+  "trigger_other": "Powody uruchomienia",
   "triggered": "Uruchomiony",
   "tryNumber": "Numer próby",
   "unpause": "Wznów",
