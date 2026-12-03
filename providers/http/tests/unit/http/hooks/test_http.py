@@ -1289,16 +1289,17 @@ class TestHttpAsyncHook:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("request_middlewares", "expected_after_ours"),
+        ("extra_middlewares_spec", "expected_after_ours"),
         [
-            pytest.param(None, ("session",), id="session-middlewares-kept"),
+            pytest.param("omit", ("session",), id="session-middlewares-kept"),
+            pytest.param(None, ("session",), id="explicit-none-keeps-session"),
             pytest.param(("extra",), ("extra",), id="per-request-replaces-session"),
             pytest.param((), (), id="empty-per-request-disables-session"),
         ],
     )
     @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
     async def test_async_extra_headers_compose_middlewares(
-        self, mocked_get, create_connection_without_db, request_middlewares, expected_after_ours
+        self, mocked_get, create_connection_without_db, extra_middlewares_spec, expected_after_ours
     ):
         create_connection_without_db(
             Connection(
@@ -1321,11 +1322,12 @@ class TestHttpAsyncHook:
             return await handler(req)
 
         by_name = {"session": session_mw, "extra": extra_mw}
-        extra_options = (
-            {}
-            if request_middlewares is None
-            else {"middlewares": tuple(by_name[name] for name in request_middlewares)}
-        )
+        if extra_middlewares_spec == "omit":
+            extra_options: dict[str, object] = {}
+        elif extra_middlewares_spec is None:
+            extra_options = {"middlewares": None}
+        else:
+            extra_options = {"middlewares": tuple(by_name[name] for name in extra_middlewares_spec)}
 
         async with aiohttp.ClientSession(middlewares=(session_mw,)) as session:
             await hook.run(session=session, endpoint="v1", extra_options=extra_options)
@@ -1395,25 +1397,47 @@ class TestHttpAsyncHook:
         assert kwargs.get("allow_redirects") is not True
         assert kwargs.get("middlewares")
 
+    @pytest.fixture
+    def redirect_servers(self):
+        @contextlib.asynccontextmanager
+        async def _start(*, same_origin: bool = False):
+            seen: dict[str, CIMultiDict] = {}
+
+            async def dest(request: web.Request) -> web.Response:
+                seen["dest"] = CIMultiDict(request.headers)
+                return web.Response(text="ok")
+
+            def start_handler(location: str):
+                async def start(request: web.Request) -> web.StreamResponse:
+                    seen["start"] = CIMultiDict(request.headers)
+                    raise web.HTTPFound(location)
+
+                return start
+
+            if same_origin:
+                app = web.Application()
+                app.router.add_get("/dest", dest)
+                app.router.add_get("/start", start_handler("/dest"))
+                async with TestServer(app) as origin_server:
+                    yield origin_server, seen
+                return
+
+            dest_app = web.Application()
+            dest_app.router.add_get("/dest", dest)
+            async with TestServer(dest_app) as dest_server:
+                origin_app = web.Application()
+                origin_app.router.add_get("/start", start_handler(str(dest_server.make_url("/dest"))))
+                async with TestServer(origin_app) as origin_server:
+                    yield origin_server, seen
+
+        return _start
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("same_origin", [True, False])
     async def test_async_connection_header_is_only_forwarded_on_a_same_origin_redirect(
-        self, same_origin, create_connection_without_db
+        self, same_origin, create_connection_without_db, redirect_servers
     ):
-        seen: dict[str, CIMultiDict] = {}
-
-        async def dest(request: web.Request) -> web.Response:
-            seen["dest"] = CIMultiDict(request.headers)
-            return web.Response(text="ok")
-
-        def start_handler(location: str):
-            async def start(request: web.Request) -> web.StreamResponse:
-                seen["start"] = CIMultiDict(request.headers)
-                raise web.HTTPFound(location)
-
-            return start
-
-        async def run_hook(origin_server: TestServer) -> None:
+        async with redirect_servers(same_origin=same_origin) as (origin_server, seen):
             create_connection_without_db(
                 Connection(
                     conn_id="http_redirect_live",
@@ -1438,75 +1462,38 @@ class TestHttpAsyncHook:
             finally:
                 resp.release()
 
-        if same_origin:
-            app = web.Application()
-            app.router.add_get("/dest", dest)
-            app.router.add_get("/start", start_handler("/dest"))
-            async with TestServer(app) as origin_server:
-                await run_hook(origin_server)
-            return
-
-        dest_app = web.Application()
-        dest_app.router.add_get("/dest", dest)
-        async with TestServer(dest_app) as dest_server:
-            origin_app = web.Application()
-            origin_app.router.add_get("/start", start_handler(str(dest_server.make_url("/dest"))))
-            async with TestServer(origin_app) as origin_server:
-                await run_hook(origin_server)
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("caller_header_name", ["Accept", "accept", "ACCEPT"])
     async def test_caller_header_overriding_connection_header_is_kept(
-        self, create_connection_without_db, caller_header_name
+        self, create_connection_without_db, redirect_servers, caller_header_name
     ):
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
-
-        seen: dict[str, dict[str, str]] = {}
-
-        async def dest(request: web.Request) -> web.Response:
-            seen["dest"] = dict(request.headers)
-            return web.Response(text="ok")
-
-        def start_handler(location: str):
-            async def start(request: web.Request) -> web.Response:
-                seen["start"] = dict(request.headers)
-                raise web.HTTPFound(location=location)
-
-            return start
-
-        dest_app = web.Application()
-        dest_app.router.add_get("/dest", dest)
-        async with TestServer(dest_app) as dest_server:
-            origin_app = web.Application()
-            origin_app.router.add_get("/start", start_handler(str(dest_server.make_url("/dest"))))
-            async with TestServer(origin_app) as origin_server:
-                create_connection_without_db(
-                    Connection(
-                        conn_id="http_redirect_caller_override",
-                        conn_type="http",
-                        host=origin_server.host,
-                        port=origin_server.port,
-                        schema="http",
-                        extra=json.dumps({"X-API-Key": "secret", "Accept": "application/json"}),
-                    )
+        async with redirect_servers(same_origin=False) as (origin_server, seen):
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_redirect_caller_override",
+                    conn_type="http",
+                    host=origin_server.host,
+                    port=origin_server.port,
+                    schema="http",
+                    extra=json.dumps({"X-API-Key": "secret", "Accept": "application/json"}),
                 )
-                hook = HttpAsyncHook(method="GET", http_conn_id="http_redirect_caller_override")
-                resp = await hook.run(
-                    endpoint="start",
-                    headers={caller_header_name: "text/csv", "X-Caller": "c"},
-                )
-                try:
-                    assert resp.status == 200
-                    assert len(resp.history) == 1
-                    assert seen["start"]["X-API-Key"] == "secret"
-                    assert seen["start"].get("Accept") == "text/csv"
-                    assert seen["start"]["X-Caller"] == "c"
-                    assert "X-API-Key" not in seen["dest"]
-                    assert seen["dest"].get("Accept") == "text/csv"
-                    assert seen["dest"]["X-Caller"] == "c"
-                finally:
-                    resp.release()
+            )
+            hook = HttpAsyncHook(method="GET", http_conn_id="http_redirect_caller_override")
+            resp = await hook.run(
+                endpoint="start",
+                headers={caller_header_name: "text/csv", "X-Caller": "c"},
+            )
+            try:
+                assert resp.status == 200
+                assert len(resp.history) == 1
+                assert seen["start"]["X-API-Key"] == "secret"
+                assert seen["start"]["Accept"] == "text/csv"
+                assert seen["start"]["X-Caller"] == "c"
+                assert "X-API-Key" not in seen["dest"]
+                assert seen["dest"]["Accept"] == "text/csv"
+                assert seen["dest"]["X-Caller"] == "c"
+            finally:
+                resp.release()
 
 
 class _FakeClientRequest:

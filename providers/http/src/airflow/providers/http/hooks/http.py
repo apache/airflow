@@ -682,7 +682,7 @@ class AsyncHttpSession(LoggingMixin):
         merged_headers: dict[str, Any],
         extra_options: dict[str, Any],
         *,
-        connection_header_names: set[str] | None = None,
+        connection_header_names: set[str],
     ) -> ClientResponse:
         from tenacity import AsyncRetrying, stop_after_attempt, wait_fixed
 
@@ -737,17 +737,16 @@ class AsyncHttpSession(LoggingMixin):
         json: dict[str, Any] | str | None,
         headers: dict[str, Any],
         extra_options: dict[str, Any],
-        connection_header_names: set[str] | None = None,
+        connection_header_names: set[str],
     ) -> ClientResponse:
         extra_options = dict(extra_options)
-        if connection_header_names is None:
-            connection_header_names = set(self.config.connection_headers)
         if connection_header_names:
-            # A per-request middlewares= replaces the session's, middlewares=() included; keep that.
-            if "middlewares" in extra_options:
-                other_middlewares = tuple(extra_options["middlewares"] or ())
+            # A per-request middlewares= replaces the session's (except None), middlewares=() included; keep that.
+            request_middlewares = extra_options.get("middlewares")
+            if request_middlewares is None:
+                other_middlewares = tuple(self._session._middlewares) if self._session is not None else ()
             else:
-                other_middlewares = self._session._middlewares if self._session is not None else ()
+                other_middlewares = tuple(request_middlewares)
             extra_options["middlewares"] = (
                 _build_connection_header_middleware(connection_header_names),
                 *other_middlewares,
