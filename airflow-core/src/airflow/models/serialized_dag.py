@@ -654,7 +654,8 @@ class SerializedDagModel(Base):
             min_update_interval is not None
             and _prefetched.last_updated is not None
             and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
-            and (_prefetched.dag_version is None or _prefetched.dag_version.bundle_version == bundle_version)
+            and _prefetched.dag_version is not None
+            and _prefetched.dag_version.bundle_version == bundle_version
         ):
             return False
 

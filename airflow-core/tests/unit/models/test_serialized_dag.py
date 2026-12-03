@@ -680,6 +680,7 @@ class TestSerializedDagModel:
 
         assert did_write is should_write
         assert ("task2" in SDM.get_dag("dag1", session=session).task_ids) is should_write
+        assert DagVersion.get_latest_version("dag1", session=session).bundle_version == new_bundle_version
 
     def test_prefetch_dag_write_metadata_multiple_dags(self, dag_maker, session):
         """Test that _prefetch_dag_write_metadata returns correct metadata for multiple DAGs."""

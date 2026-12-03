@@ -115,7 +115,6 @@ class DBDagBag:
 
         if cached is not None:
             now = time.monotonic()
-            # Within the revalidation window, serve without touching the DB.
             if now - cached.last_validated < self._revalidation_interval:
                 self._on_cache_hit()
                 return cached.dag
