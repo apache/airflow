@@ -429,3 +429,87 @@ def test_edge_to_an_outside_task_made_while_the_body_is_built_waits_for_the_gate
     assert outside.upstream_task_ids == {loop.gate_task_id}
     assert dag.get_task("body.first").downstream_task_ids == {loop.gate_task_id}
     assert outside.task_id in dag.get_task(loop.gate_task_id).downstream_task_ids
+
+
+@pytest.mark.parametrize("wire_mode", ["in_body", "after_loop_rshift", "after_loop_lshift"])
+def test_outside_task_group_upstream_metadata_uses_the_gate(wire_mode):
+    with DAG("loop_to_group", schedule=None) as dag:
+        with TaskGroup("outsideloop") as outsideloop:
+            a = BaseOperator(task_id="a")
+
+        @task_group
+        def my_loop():
+            b = BaseOperator(task_id="b")
+            if wire_mode == "in_body":
+                b >> outsideloop
+
+        loop = my_loop.loop(max_iterations=2)
+        if wire_mode == "after_loop_rshift":
+            loop["b"] >> outsideloop
+        elif wire_mode == "after_loop_lshift":
+            outsideloop << loop["b"]
+
+    assert outsideloop.upstream_task_ids == {loop.gate_task_id}
+    assert a.upstream_task_ids == {loop.gate_task_id}
+    assert dag.get_task("my_loop.b").downstream_task_ids == {loop.gate_task_id}
+    assert dag.get_task(loop.gate_task_id).downstream_task_ids == {"outsideloop.a"}
+
+
+def test_after_loop_edge_modifier_to_outside_task_group_uses_gate():
+    with DAG("loop_to_group_label", schedule=None) as dag:
+        with TaskGroup("outsideloop") as outsideloop:
+            BaseOperator(task_id="a")
+
+        @task_group
+        def my_loop():
+            BaseOperator(task_id="b")
+
+        loop = my_loop.loop(max_iterations=2)
+        loop["b"].set_downstream(outsideloop, edge_modifier=Label("after loop"))
+
+    assert outsideloop.upstream_task_ids == {loop.gate_task_id}
+    assert dag.get_edge_info(loop.gate_task_id, outsideloop.upstream_join_id) == {"label": "after loop"}
+    assert dag.get_edge_info("my_loop.b", outsideloop.upstream_join_id) == {}
+
+
+@pytest.mark.parametrize("target_group", ["outer", "inner"])
+def test_nested_outside_task_group_updates_targeted_group_only(target_group):
+    with DAG("loop_to_nested_group", schedule=None):
+        with TaskGroup("outer") as outer:
+            with TaskGroup("inner") as inner:
+                a = BaseOperator(task_id="a")
+
+        @task_group
+        def my_loop():
+            b = BaseOperator(task_id="b")
+            b >> (outer if target_group == "outer" else inner)
+
+        loop = my_loop.loop(max_iterations=2)
+
+    if target_group == "outer":
+        assert outer.upstream_task_ids == {loop.gate_task_id}
+        assert inner.upstream_task_ids == set()
+    else:
+        assert inner.upstream_task_ids == {loop.gate_task_id}
+        assert outer.upstream_task_ids == set()
+    assert a.upstream_task_ids == {loop.gate_task_id}
+
+
+@pytest.mark.parametrize("wire_mode", ["in_body", "after_loop"])
+def test_direct_task_edge_into_outside_group_does_not_populate_group_upstream(wire_mode):
+    with DAG("loop_to_grouped_task", schedule=None):
+        with TaskGroup("outsideloop") as outsideloop:
+            a = BaseOperator(task_id="a")
+
+        @task_group
+        def my_loop():
+            b = BaseOperator(task_id="b")
+            if wire_mode == "in_body":
+                b >> a
+
+        loop = my_loop.loop(max_iterations=2)
+        if wire_mode == "after_loop":
+            loop["b"] >> a
+
+    assert outsideloop.upstream_task_ids == set()
+    assert a.upstream_task_ids == {loop.gate_task_id}

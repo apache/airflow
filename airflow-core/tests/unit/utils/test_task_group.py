@@ -633,6 +633,39 @@ def test_task_group_to_dict_and_dag_edges(dag_maker):
     ]
 
 
+@pytest.mark.parametrize("wire_mode", ["in_body", "after_loop"])
+def test_dag_edges_loop_to_outside_task_group(dag_maker, wire_mode):
+    logical_date = pendulum.parse("20200101")
+    with dag_maker("test_dag_edges_loop_group", schedule=None, start_date=logical_date) as dag:
+        with TaskGroup("outsideloop") as outsideloop:
+            EmptyOperator(task_id="a")
+
+        @task_group_decorator
+        def my_loop():
+            b = EmptyOperator(task_id="b")
+            if wire_mode == "in_body":
+                b >> outsideloop
+
+        loop = my_loop.loop(max_iterations=2)
+        if wire_mode == "after_loop":
+            loop["b"] >> outsideloop
+
+    serialized_dag = create_scheduler_dag(dag)
+    expected_edges = [
+        ("my_loop.__loop_gate", "outsideloop.upstream_join_id"),
+        ("my_loop.b", "my_loop.__loop_gate"),
+        ("outsideloop.upstream_join_id", "outsideloop.a"),
+    ]
+
+    assert dag.task_group_dict["outsideloop"].upstream_task_ids == {loop.gate_task_id}
+    assert serialized_dag.task_group_dict["outsideloop"].upstream_task_ids == {loop.gate_task_id}
+    assert serialized_dag.get_task("outsideloop.a").upstream_task_ids == {loop.gate_task_id}
+    for graph_dag in (dag, serialized_dag):
+        edges = sorted((e["source_id"], e["target_id"]) for e in dag_edges(graph_dag))
+        assert ("my_loop.b", "outsideloop.upstream_join_id") not in edges
+        assert edges == expected_edges
+
+
 def test_dag_edges_setup_teardown(dag_maker):
     logical_date = pendulum.parse("20200101")
     with dag_maker("test_dag_edges", schedule=None, start_date=logical_date) as dag:

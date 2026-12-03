@@ -336,6 +336,9 @@ class TaskGroup(TaskGroupMixin, DAGNode):
             child.downstream_group_ids.add(parent.group_id)
         else:
             # Handles setting relationship between a TaskGroup and a task
+            # Local import avoids circular dependency with loop.py (which imports TaskGroup).
+            from airflow.sdk.definitions._internal.loop import get_edge_source
+
             for task in other.roots:
                 if not isinstance(task, DAGNode):
                     raise RuntimeError(
@@ -348,9 +351,10 @@ class TaskGroup(TaskGroupMixin, DAGNode):
                     continue
 
                 if upstream:
-                    self.upstream_task_ids.add(task.node_id)
+                    source = get_edge_source(task, self)
+                    self.upstream_task_ids.add(source.node_id)
                     if edge_modifier:
-                        edge_modifier.add_edge_info(self.dag, task.node_id, self.upstream_join_id)
+                        edge_modifier.add_edge_info(self.dag, source.node_id, self.upstream_join_id)
                 else:
                     self.downstream_task_ids.add(task.node_id)
                     if edge_modifier:

@@ -93,7 +93,7 @@ def get_edge_source(source: Any, target: Any) -> Any:
     loop = get_enclosing_loop(source)
     if loop is None or (gate_task_id := getattr(loop, "gate_task_id", None)) is None:
         return source
-    target_loop = get_enclosing_loop(target)
+    target_loop = _find_loop(target) if isinstance(target, TaskGroup) else get_enclosing_loop(target)
     if target_loop is not None and target_loop.group_id == loop.group_id:
         return source
     return source.dag.get_task(gate_task_id)
@@ -111,6 +111,12 @@ def redirect_outside_edges_to_gate(group: LoopTaskGroup, gate: BaseOperator) -> 
             downstream.upstream_task_ids.discard(task.node_id)
             gate.downstream_task_ids.add(node_id)
             downstream.upstream_task_ids.add(gate.node_id)
+            tg = downstream.task_group
+            while tg is not None and not tg.is_root:
+                if task.node_id in tg.upstream_task_ids:
+                    tg.upstream_task_ids.discard(task.node_id)
+                    tg.upstream_task_ids.add(gate.node_id)
+                tg = tg.parent_group
 
 
 def check_dag_result_outside_loop(operator: Any) -> None:
