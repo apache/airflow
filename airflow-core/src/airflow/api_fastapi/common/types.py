@@ -76,11 +76,12 @@ TimeDeltaWithValidation = Annotated[TimeDelta, BeforeValidator(_validate_timedel
 
 DecodedJsonValue = Annotated[JsonValue, WrapValidator(lambda value, _handler: value), SerializeAsAny()]
 """
-A ``JsonValue`` that is already decoded JSON, such as a request body or a value read from a JSON store.
+Use this only when the caller can guarantee the value is decoded JSON, such as a parsed request
+body or a value read from a JSON store.
 
 Pydantic validates and serializes ``JsonValue`` with a Python callback for every element, which takes
-tens of milliseconds for a value of a few hundred kilobytes. Decoded JSON cannot fail that check, so this
-type passes the value through unchanged while publishing the same schema as ``JsonValue``.
+tens of milliseconds for a value of a few hundred kilobytes. This type skips JSON validation and
+serializes the value based on its runtime type, while publishing the same schema as ``JsonValue``.
 """
 
 
