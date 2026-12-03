@@ -4027,6 +4027,41 @@ class TestTIUpdateState:
                 assert t[0].queue is None
             assert (t[0].dag_id, t[0].used_by_ref) == (ti.dag_id, {"ti_id": str(ti.id)})
 
+    @pytest.mark.parametrize(
+        ("ti_queue", "payload_queue", "expected_trigger_queue"),
+        [
+            pytest.param("policy_q", "dag_file_q", "policy_q", id="task-instance-queue-wins"),
+            pytest.param("policy_q", None, None, id="trigger-does-not-inherit"),
+            pytest.param(None, "dag_file_q", "dag_file_q", id="task-instance-queue-unset"),
+        ],
+    )
+    def test_ti_update_state_to_deferred_trigger_queue(
+        self, client, session, create_task_instance, ti_queue, payload_queue, expected_trigger_queue
+    ):
+        """The trigger inherits the task instance's queue, not the one the worker sends."""
+        ti = create_task_instance(
+            task_id="test_ti_update_state_to_deferred_trigger_queue",
+            state=State.RUNNING,
+            session=session,
+        )
+        ti.queue = ti_queue
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": {"key": "value"},
+                "queue": payload_queue,
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalars(select(Trigger)).one().queue == expected_trigger_queue
+
     def test_ti_update_state_to_deferred_rejects_string_trigger_kwargs(
         self, client, session, create_task_instance
     ):
