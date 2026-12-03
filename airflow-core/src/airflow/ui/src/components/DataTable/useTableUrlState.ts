@@ -33,11 +33,20 @@ export const useTableURLState = (defaultState?: Partial<TableState>) => {
   const [sorting, setSorting] = useLocalStorage<TableState["sorting"]>(tableSortKey(pageName), []);
 
   const pageSize = useConfig("fallback_page_limit") as number;
+  const maximumPageSize = useConfig("maximum_page_limit") as number | undefined;
+
+  // The backend silently clamps the `limit` parameter to maximum_page_limit.
+  // A larger page size would break pagination and hide entries, so the page
+  // size must never exceed the maximum the backend can return.
+  const effectivePageSize =
+    typeof maximumPageSize === "number" && maximumPageSize > 0
+      ? Math.min(pageSize, maximumPageSize)
+      : pageSize;
 
   const defaultTableState = {
     pagination: {
       pageIndex: 0,
-      pageSize,
+      pageSize: effectivePageSize,
     },
     sorting,
   } as const satisfies TableState;
@@ -49,10 +58,17 @@ export const useTableURLState = (defaultState?: Partial<TableState>) => {
     setSorting(state.sorting);
   };
 
-  const tableURLState = searchParamsToState(searchParams, {
+  const parsedState = searchParamsToState(searchParams, {
     ...defaultTableState,
     ...defaultState,
   });
+
+  const tableURLState =
+    typeof maximumPageSize === "number" &&
+    maximumPageSize > 0 &&
+    parsedState.pagination.pageSize > maximumPageSize
+      ? { ...parsedState, pagination: { ...parsedState.pagination, pageSize: maximumPageSize } }
+      : parsedState;
 
   return {
     setTableURLState: handleStateChange,
