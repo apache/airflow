@@ -694,6 +694,15 @@ func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
 			want:  map[string]any{"mean": 5.0},
 		},
 		{
+			name: "tag names that are not plain letters",
+			value: struct {
+				Snake float64 `json:"mean_value"`
+				Kebab float64 `json:"mean-value"`
+				Other float64 `json:"é95"`
+			}{Snake: 5, Kebab: 5, Other: 5},
+			want: map[string]any{"mean_value": 5.0, "mean-value": 5.0, "é95": 5.0},
+		},
+		{
 			name: "tag with an option",
 			value: struct {
 				Mean float64 `json:"mean,omitempty"`
@@ -759,6 +768,56 @@ func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+type wholeFloatUntagged struct {
+	Count float64
+}
+
+// wholeFloatInvalidTagName has a tag name that encoding/json rejects before Go 1.27. It then writes
+// the integer as Count, which hides the embedded float.
+type wholeFloatInvalidTagName struct {
+	wholeFloatUntagged
+
+	Count int `json:"n°"`
+}
+
+func TestEncodeJSONValueKeepsIntegerWithInvalidTagName(t *testing.T) {
+	value := wholeFloatInvalidTagName{wholeFloatUntagged: wholeFloatUntagged{Count: 5}, Count: 7}
+	written, err := json.Marshal(value)
+	require.NoError(t, err)
+	want := map[string]any{"Count": int64(7)}
+	if string(written) != `{"Count":7}` {
+		// Since Go 1.27, encoding/json accepts the tag name and writes both fields.
+		want = map[string]any{"Count": 5.0, "n°": int64(7)}
+	}
+
+	encoded, _, err := encodeJSONValue(value)
+	require.NoError(t, err)
+
+	var got any
+	require.NoError(t, unmarshalNormalized(encoded, &got))
+	assert.Equal(t, want, got)
+}
+
+func TestEncodeJSONValueKeepsTypesInEmbeddedStructWithInvalidTagName(t *testing.T) {
+	type embedded struct {
+		wholeFloatInner `json:"n°"`
+	}
+	value := embedded{wholeFloatInner{Ratio: 5, Count: 7}}
+	written, err := json.Marshal(value)
+	require.NoError(t, err)
+	want := map[string]any{"ratio": 5.0, "count": int64(7)}
+	if string(written) != `{"ratio":5,"count":7}` {
+		want = map[string]any{"n°": want}
+	}
+
+	encoded, _, err := encodeJSONValue(value)
+	require.NoError(t, err)
+
+	var got any
+	require.NoError(t, unmarshalNormalized(encoded, &got))
+	assert.Equal(t, want, got)
 }
 
 func TestEncodeJSONValueSortsMapKeys(t *testing.T) {

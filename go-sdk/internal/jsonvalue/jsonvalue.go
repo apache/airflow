@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // ResolveNumbers replaces each json.Number in value with an int64, a uint64 or a float64, and
@@ -193,9 +194,9 @@ var jsonFieldCache sync.Map
 // jsonFieldsOf returns the index of the field that encoding/json writes under each JSON name of
 // the struct type t, for reflect.Value.FieldByIndexErr.
 //
-// It does not follow encoding/json in every case. Examples are a tag name that encoding/json does not
-// accept, such as one with a ° in it before Go 1.27, and the embed tag option of Go 1.27. A number
-// there can get the wrong type.
+// It does not follow encoding/json in every case. Examples are the embed tag option of Go 1.27, and
+// a tag name with a quote or a backslash in it since that version. A number there can get the wrong
+// type.
 //
 // Of the fields with one name at one embedding depth, a tagged field wins over the others, as it
 // does for encoding/json. When that does not leave a single field, encoding/json writes none of
@@ -236,6 +237,9 @@ func jsonFieldsOf(t reflect.Type) map[string][]int {
 					continue
 				}
 				name, _, _ := strings.Cut(tag, ",")
+				if ignoresInvalidTagName && !isValidTagName(name) {
+					name = ""
+				}
 				index := append(slices.Clone(e.index), i)
 				if field.Anonymous && name == "" && isStruct {
 					if !visited[fieldType] {
@@ -266,6 +270,25 @@ func jsonFieldsOf(t reflect.Type) map[string][]int {
 	}
 	jsonFieldCache.Store(t, fields)
 	return fields
+}
+
+// ignoresInvalidTagName reports whether encoding/json writes a field under its Go name when its tag
+// name fails isValidTagName. By default it does before Go 1.27, and later with GOEXPERIMENT=nojsonv2.
+// Otherwise it accepts such a name, unless there is a quote or a backslash in it.
+var ignoresInvalidTagName = func() bool {
+	written, err := json.Marshal(struct {
+		A int `json:"°"`
+	}{})
+	return err == nil && string(written) == `{"A":0}`
+}()
+
+// isValidTagName reports whether encoding/json accepts name as a tag name where it checks tag names:
+// letters, digits and most ASCII punctuation, but no quotes, backslash or comma.
+func isValidTagName(name string) bool {
+	return !strings.ContainsFunc(name, func(c rune) bool {
+		return !unicode.IsLetter(c) && !unicode.IsDigit(c) &&
+			!strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c)
+	})
 }
 
 func resolveNumber(n json.Number, path string) (any, error) {
