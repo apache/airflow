@@ -42,6 +42,8 @@ from airflow.providers.http.sensors.remote_external_task import (
     RemoteExternalTaskSensor,
 )
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+
 if TYPE_CHECKING:
     from airflow.sdk import Context
 
@@ -886,16 +888,12 @@ def date_dates(kwargs) -> list[str]:
     return [DAY_BEFORE_ISO, LOGICAL_DATE_ISO] if "execution_date_fn" in kwargs else [LOGICAL_DATE_ISO]
 
 
+# On Airflow 2 ExternalTaskSensor queries the metadata database instead of the ti.
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_0_PLUS, reason="ExternalTaskSensor reads states through the ti on Airflow 3 only"
+)
 class TestSameOutcomeAsExternalTaskSensor:
     """Run both sensors against the same remote states; ExternalTaskSensor reads them through a mocked ti."""
-
-    @pytest.fixture(autouse=True)
-    def airflow_3_only(self):
-        # On Airflow 2 ExternalTaskSensor queries the metadata database instead of the ti.
-        from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_0_PLUS
-
-        if not AIRFLOW_V_3_0_PLUS:
-            pytest.skip("ExternalTaskSensor reads states through the ti on Airflow 3 only")
 
     @staticmethod
     def local_context(ti) -> Context:
