@@ -176,3 +176,5 @@ load(fetchOrders());
 - A Python reference sees an error's type as its `constructor.name`, which is not unique across
   packages, so a policy that must tell two classes apart is an SDK policy.
 - The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).
+- The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
+  replies (core ADR-0021 decision 13). It overrides the 30-second default of other requests.

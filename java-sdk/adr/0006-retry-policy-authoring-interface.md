@@ -210,3 +210,5 @@ and in the annotation example it uses the Dag's chain.
   can take the same approach for callbacks later.
 - The Java runtime keeps `retry_reason` empty unless a policy sets it, which it already does
   (core ADR-0021 decision 11).
+- The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
+  replies (core ADR-0021 decision 13).
