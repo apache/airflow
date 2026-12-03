@@ -30,8 +30,11 @@ from typing import (
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, AirflowException, BaseOperator, TaskDeferred
-from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
-from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook, ThrottledRequestError
+from airflow.providers.microsoft.azure.exceptions import (
+    MSGraphPageNotInTaskStateStoreError,
+    ThrottledRequestError,
+)
+from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.triggers.msgraph import (
     MSGraphTrigger,
     ResponseSerializer,

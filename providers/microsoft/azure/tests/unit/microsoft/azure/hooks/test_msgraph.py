@@ -41,12 +41,12 @@ from opentelemetry.trace import Span
 
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.hooks.msgraph import (
     CachedAsyncTokenCredential,
     DefaultResponseHandler,
     KiotaRequestAdapterHook,
     MSGraphMailHook,
-    ThrottledRequestError,
     _parse_retry_after,
     execute_callable,
     send_email,

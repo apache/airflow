@@ -33,8 +33,10 @@ from msgraph_core import APIVersion
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.trigger import Trigger
 from airflow.providers.common.compat.sdk import DAG, AirflowException, Context, TaskDeferred, timezone
-from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
-from airflow.providers.microsoft.azure.hooks.msgraph import ThrottledRequestError
+from airflow.providers.microsoft.azure.exceptions import (
+    MSGraphPageNotInTaskStateStoreError,
+    ThrottledRequestError,
+)
 from airflow.providers.microsoft.azure.operators.msgraph import (
     _COMPLETED_KEY,
     _CURSOR_KEY,

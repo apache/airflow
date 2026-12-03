@@ -25,7 +25,8 @@ from __future__ import annotations
 # [START howto_msgraph_retry_after_policy]
 from datetime import datetime, timedelta
 
-from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook, ThrottledRequestError
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.operators.msgraph import MSGraphAsyncOperator
 from airflow.sdk import DAG, Context, RetryDecision, RetryPolicy, task
 

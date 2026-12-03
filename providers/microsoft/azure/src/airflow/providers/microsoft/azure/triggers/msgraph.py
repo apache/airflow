@@ -34,7 +34,8 @@ from uuid import UUID
 import pendulum
 
 from airflow.providers.common.compat.module_loading import import_string
-from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook, ThrottledRequestError
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:

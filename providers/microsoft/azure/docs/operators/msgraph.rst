@@ -136,7 +136,7 @@ Throttled requests
 Microsoft Graph and SharePoint answer throttling with ``429 Too Many Requests`` or
 ``503 Service Unavailable`` and a ``Retry-After`` header. Once the HTTP client's own retries are spent,
 :class:`~airflow.providers.microsoft.azure.hooks.msgraph.KiotaRequestAdapterHook` raises
-:class:`~airflow.providers.microsoft.azure.hooks.msgraph.ThrottledRequestError`, whose ``retry_after``
+:class:`~airflow.providers.microsoft.azure.exceptions.ThrottledRequestError`, whose ``retry_after``
 holds the seconds that header asked for, or ``None`` without one. ``MSGraphAsyncOperator`` raises the
 same error when the trigger reports a throttled request, unless a custom ``event_handler`` handles it.
 

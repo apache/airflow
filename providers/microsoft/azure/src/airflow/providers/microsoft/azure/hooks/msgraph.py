@@ -70,6 +70,7 @@ from msgraph_core._enums import NationalClouds
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook, redact
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterable
@@ -162,22 +163,6 @@ class CachedAsyncTokenCredential(AsyncTokenCredential):  # type: ignore[misc]
 
     async def close(self) -> None:
         """Intentionally a no-op — the credential session is closed when the adapter is evicted."""
-
-
-class ThrottledRequestError(AirflowException):
-    """
-    The service throttled the request: 429 Too Many Requests, or 503 Service Unavailable.
-
-    Raised once the HTTP client's own retries are spent. Microsoft Graph and SharePoint answer
-    throttling with either status and a ``Retry-After`` header. ``retry_after`` holds the seconds
-    that header asked to wait, or None without one, so the task's retry can wait at least that
-    long.
-    """
-
-    def __init__(self, message: Any, status_code: int, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.status_code = HTTPStatus(status_code)
-        self.retry_after = retry_after
 
 
 def _parse_retry_after(retry_after: str | None) -> float | None:
