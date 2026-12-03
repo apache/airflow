@@ -211,10 +211,14 @@ def login_callback(
     cookie_path = get_cookie_path()
     # In Airflow 3.1.1 authentication changes, front-end no longer handle the token
     # See https://github.com/apache/airflow/pull/55506
-    if AIRFLOW_V_3_1_1_PLUS:
-        response.set_cookie(COOKIE_NAME_JWT_TOKEN, token, path=cookie_path, secure=secure, httponly=True)
-    else:
-        response.set_cookie(COOKIE_NAME_JWT_TOKEN, token, path=cookie_path, secure=secure)
+    response.set_cookie(
+        COOKIE_NAME_JWT_TOKEN,
+        token,
+        path=cookie_path,
+        secure=secure,
+        httponly=AIRFLOW_V_3_1_1_PLUS,
+        samesite="lax",
+    )
 
     id_token = tokens["id_token"]
     if auth_manager.is_logout_from_idp_enabled():
