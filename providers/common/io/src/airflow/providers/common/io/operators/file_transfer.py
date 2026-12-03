@@ -32,6 +32,10 @@ else:
     from airflow.io.path import ObjectStoragePath  # type: ignore[no-redef]
     from airflow.models import BaseOperator
 
+# fsspec protocols whose OpenLineage namespace uses another scheme: GCS is always ``gs://``,
+# ``s3a`` is S3, and a path without a scheme is a local file.
+_OPENLINEAGE_SCHEMES = {"gcs": "gs", "s3a": "s3", "": "file"}
+
 
 class FileTransferOperator(BaseOperator):
     """
@@ -85,14 +89,17 @@ class FileTransferOperator(BaseOperator):
         from airflow.providers.openlineage.extractors import OperatorLineage
 
         def _prepare_ol_dataset(path: ObjectStoragePath) -> Dataset:
-            if hasattr(path, "namespace"):
-                # namespace has been added in Airflow 2.9.0; #36410
-                return Dataset(namespace=path.namespace, name=path.key)
-            # manually recreating namespace
-            return Dataset(
-                namespace=f"{path.protocol}://{path.bucket}" if path.bucket else path.protocol,
-                name=path.key.lstrip(path.sep),
-            )
+            # Names follow https://openlineage.io/docs/spec/naming/, as the provider-specific
+            # transfer operators do, so the same object gets the same dataset whichever
+            # operator touched it.
+            scheme = _OPENLINEAGE_SCHEMES.get(path.protocol, path.protocol)
+            key = path.key.strip(path.sep)
+            namespace = f"{scheme}://{path.bucket}" if path.bucket else scheme
+            if scheme == "file":
+                # The absolute path, as common.io's ``file`` asset converter names it.
+                return Dataset(namespace=namespace, name=f"{path.sep}{key}")
+            # A prefix is named without its trailing separator, and the bucket root is "/".
+            return Dataset(namespace=namespace, name=key or path.sep)
 
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
