@@ -16,57 +16,49 @@
 # under the License.
 from __future__ import annotations
 
-import asyncio
 import json
-import time
-from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
+from airflow.providers.common.compat.triggers import PollingTrigger
 from airflow.providers.dbt.cloud.hooks.dbt import DbtCloudHook, DbtCloudJobRunStatus
-from airflow.triggers.base import BaseTrigger, TriggerEvent
+from airflow.triggers.base import TriggerEvent
 
 
-class DbtCloudRunJobTrigger(BaseTrigger):
+class DbtCloudRunJobTrigger(PollingTrigger):
     """
-    Trigger to make an HTTP call to dbt and get the status for the job.
+    Poll the status of a dbt Cloud job until it reaches a terminal state.
 
-    This is done with run id in polling interval of time.
-
-    :param conn_id: The connection identifier for connecting to Dbt.
-    :param run_id: The ID of a dbt Cloud job.
-    :param end_time: Time in seconds to wait for a job run to reach a terminal status. Defaults to 7 days.
-    :param execution_deadline: Optional absolute timestamp (in seconds since the epoch) after which
-        the task is considered timed out.
+    :param conn_id: The connection identifier for connecting to dbt Cloud.
+    :param run_id: The ID of a dbt Cloud job run.
+    :param end_time: Absolute Unix timestamp or timezone-aware datetime
+        by which the job must reach a terminal state.
     :param account_id: The ID of a dbt Cloud account.
-    :param poll_interval:  polling period in seconds to check for the status.
-    :param hook_params: Extra arguments passed to the DbtCloudHook constructor. Airflow serializes
-        trigger arguments to store them in the metadata database, so the trigger keeps only the
-        arguments whose values can be serialized to JSON. For example, the trigger drops a
-        ``retry_args`` value that holds tenacity objects, and the hook in the trigger then retries
-        according to ``retry_limit`` and ``retry_delay``.
+    :param poll_interval: Polling interval in seconds.
+    :param hook_params: Extra arguments passed to the DbtCloudHook constructor.
+        Arguments that cannot be serialized to JSON are excluded.
+    :param max_retries: Maximum number of consecutive polling retries.
     """
 
     def __init__(
         self,
         conn_id: str,
         run_id: int,
-        end_time: float,
+        end_time: float | datetime,
         poll_interval: float,
         account_id: int | None,
         hook_params: dict[str, Any] | None = None,
-        execution_deadline: float | None = None,
+        max_retries: int = 0,
     ):
-        super().__init__()
+        if isinstance(end_time, (int, float)):
+            end_time = datetime.fromtimestamp(end_time, tz=UTC)
+
         self.run_id = run_id
         self.account_id = account_id
         self.conn_id = conn_id
-        self.end_time = end_time
-        self.execution_deadline = execution_deadline
-        self.poll_interval = poll_interval
-        # Since Airflow 3.2, the task runner serializes trigger arguments with airflow.sdk.serde instead
-        # of BaseSerialization. When the task defers, serde raises TypeError for a type that it has no
-        # serializer for, such as a tenacity object. The operator has already started the dbt Cloud job
-        # before the task defers. Before 3.2, BaseSerialization stores the same value as a string.
+
+        # Trigger arguments must be serializable. In particular, retry_args
+        # may contain tenacity objects that cannot be serialized to JSON.
         self.hook_params: dict[str, Any] = {}
         for name, value in (hook_params or {}).items():
             try:
@@ -80,91 +72,70 @@ class DbtCloudRunJobTrigger(BaseTrigger):
             else:
                 self.hook_params[name] = value
 
-    def serialize(self) -> tuple[str, dict[str, Any]]:
-        """Serialize DbtCloudRunJobTrigger arguments and classpath."""
-        return (
-            "airflow.providers.dbt.cloud.triggers.dbt.DbtCloudRunJobTrigger",
-            {
-                "run_id": self.run_id,
-                "account_id": self.account_id,
-                "conn_id": self.conn_id,
-                "end_time": self.end_time,
-                "execution_deadline": self.execution_deadline,
-                "poll_interval": self.poll_interval,
+        super().__init__(
+            end_time=end_time,
+            poll_interval=poll_interval,
+            max_retries=max_retries,
+            serialized_fields={
+                "run_id": run_id,
+                "account_id": account_id,
+                "conn_id": conn_id,
                 "hook_params": self.hook_params,
             },
         )
 
-    async def run(self) -> AsyncIterator[TriggerEvent]:
-        """Make async connection to Dbt, polls for the pipeline run status."""
+    async def poll(self) -> TriggerEvent | None:
+        """Poll the dbt Cloud job and return an event for a terminal state."""
         hook = DbtCloudHook(self.conn_id, **self.hook_params)
-        try:
-            while True:
-                now = time.time()
-
-                job_run_status = await hook.get_job_status(self.run_id, self.account_id)
-
-                if job_run_status == DbtCloudJobRunStatus.SUCCESS.value:
-                    yield TriggerEvent(
-                        {
-                            "status": "success",
-                            "message": f"Job run {self.run_id} has completed successfully.",
-                            "run_id": self.run_id,
-                        }
-                    )
-                    return
-
-                elif job_run_status == DbtCloudJobRunStatus.CANCELLED.value:
-                    yield TriggerEvent(
-                        {
-                            "status": "cancelled",
-                            "message": f"Job run {self.run_id} has been cancelled.",
-                            "run_id": self.run_id,
-                        }
-                    )
-                    return
-
-                elif job_run_status == DbtCloudJobRunStatus.ERROR.value:
-                    yield TriggerEvent(
-                        {
-                            "status": "error",
-                            "message": f"Job run {self.run_id} has failed.",
-                            "run_id": self.run_id,
-                        }
-                    )
-                    return
-
-                if self.execution_deadline is not None:
-                    if self.execution_deadline <= now:
-                        yield TriggerEvent(
-                            {
-                                "status": "timeout",
-                                "message": f"Job run {self.run_id} has timed out.",
-                                "run_id": self.run_id,
-                            }
-                        )
-                        return
-
-                if self.end_time <= now:
-                    yield TriggerEvent(
-                        {
-                            "status": "error",
-                            "message": f"Job run {self.run_id} has not reached a terminal status "
-                            f"within the configured timeout.",
-                            "run_id": self.run_id,
-                        }
-                    )
-                    return
-
-                await asyncio.sleep(self.poll_interval)
-
-        except Exception as e:
-            yield TriggerEvent({"status": "error", "message": str(e), "run_id": self.run_id})
-            return
-
-    async def is_still_running(self, hook: DbtCloudHook) -> bool:
-        """Check whether the submitted job is running."""
         job_run_status = await hook.get_job_status(self.run_id, self.account_id)
-        if not DbtCloudJobRunStatus.is_terminal(job_run_status):
-            return True
-        return False
+
+        if job_run_status == DbtCloudJobRunStatus.SUCCESS.value:
+            return TriggerEvent(
+                {
+                    "status": "success",
+                    "message": f"Job run {self.run_id} has completed successfully.",
+                    "run_id": self.run_id,
+                }
+            )
+
+        if job_run_status == DbtCloudJobRunStatus.CANCELLED.value:
+            return TriggerEvent(
+                {
+                    "status": "cancelled",
+                    "message": f"Job run {self.run_id} has been cancelled.",
+                    "run_id": self.run_id,
+                }
+            )
+
+        if job_run_status == DbtCloudJobRunStatus.ERROR.value:
+            return TriggerEvent(
+                {
+                    "status": "error",
+                    "message": f"Job run {self.run_id} has failed.",
+                    "run_id": self.run_id,
+                }
+            )
+
+        return None
+
+    async def build_error_event(self, error: Exception) -> TriggerEvent:
+        """Build an error event for an unexpected polling failure."""
+        return TriggerEvent(
+            {
+                "status": "error",
+                "message": str(error),
+                "run_id": self.run_id,
+            }
+        )
+
+    async def build_timeout_event(self) -> TriggerEvent:
+        """Build an error event when the polling deadline expires."""
+        return TriggerEvent(
+            {
+                "status": "error",
+                "message": (
+                    f"Job run {self.run_id} has not reached a terminal status within the configured timeout."
+                ),
+                "run_id": self.run_id,
+            }
+        )
