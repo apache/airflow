@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, cast
 
 from asgiref.sync import sync_to_async
@@ -37,6 +38,8 @@ from collections.abc import (
     Sequence,
 )
 
+DEFAULT_MAX_RESULT_BYTES = 1024 * 1024
+
 
 class SQLExecuteQueryTrigger(BaseTrigger):
     """
@@ -53,6 +56,9 @@ class SQLExecuteQueryTrigger(BaseTrigger):
     :param fetch_results: whether the query results should be fetched and returned to the worker
     :param hook_params: hook parameters
     :param database: database (``schema`` for non-Postgres hooks) to use instead of the connection's default
+    :param max_result_bytes: maximum size, in bytes of JSON, of the fetched results. The ``TriggerEvent``
+        is stored in the metadata database, so larger results fail the task instead of being written
+        there. ``None`` disables the limit.
     """
 
     def __init__(
@@ -68,6 +74,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         read_only: bool = False,
         hook_params: dict | None = None,
         database: str | None = None,
+        max_result_bytes: int | None = DEFAULT_MAX_RESULT_BYTES,
     ):
         super().__init__()
         self.sql = sql
@@ -80,6 +87,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         self.read_only = read_only
         self.hook_params = hook_params
         self.database = database
+        self.max_result_bytes = max_result_bytes
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize the SQLExecuteQueryTrigger arguments and classpath."""
@@ -96,6 +104,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                 "read_only": self.read_only,
                 "hook_params": self.hook_params,
                 "database": self.database,
+                "max_result_bytes": self.max_result_bytes,
             },
         )
 
@@ -125,6 +134,19 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                 ]
             )
         return safe
+
+    def check_result_size(self, results: Any) -> None:
+        """Raise ``ValueError`` if ``results`` exceed ``max_result_bytes`` once serialized to JSON."""
+        if self.max_result_bytes is None:
+            return
+        size = len(json.dumps(results, default=str).encode())
+        if size > self.max_result_bytes:
+            raise ValueError(
+                f"The query returned {size} bytes of results, which exceeds the limit of"
+                f" {self.max_result_bytes} bytes for results passed from the triggerer to the worker"
+                " through the metadata database. Reduce the size of the result, or set"
+                " deferrable=False to run the query on the worker."
+            )
 
     @classmethod
     def has_binary_value(cls, value: Any) -> bool:
@@ -246,6 +268,8 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                         " from the triggerer to the worker. Set deferrable=False to run the query on"
                         " the worker."
                     )
+
+                self.check_result_size(results)
 
                 self.log.info("Executing query from %s done!", self.conn_id)
                 self.log.debug("results: %s", results)

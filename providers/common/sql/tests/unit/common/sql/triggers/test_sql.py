@@ -26,7 +26,7 @@ import pytest
 from airflow.models.connection import Connection
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
-from airflow.providers.common.sql.triggers.sql import SQLExecuteQueryTrigger
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SQLExecuteQueryTrigger
 
 try:
     import importlib.util
@@ -82,6 +82,7 @@ class TestSQLExecuteQueryTrigger:
             "read_only": False,
             "hook_params": {"foo": "bar"},
             "database": "reporting",
+            "max_result_bytes": DEFAULT_MAX_RESULT_BYTES,
         }
 
     def test_run_fetch_results_returns_rows_and_descriptions(self):
@@ -145,6 +146,27 @@ class TestSQLExecuteQueryTrigger:
         assert len(events) == 1
         assert events[0].payload["status"] == "failure"
         assert "deferrable=False" in events[0].payload["message"]
+
+    @pytest.mark.parametrize(
+        ("max_result_bytes", "expected_status"),
+        [
+            pytest.param(100, "success", id="within-limit"),
+            pytest.param(10, "failure", id="over-limit"),
+            pytest.param(None, "success", id="no-limit"),
+        ],
+    )
+    def test_run_enforces_max_result_bytes(self, max_result_bytes, expected_status):
+        mock_hook = self._make_mock_hook()
+        mock_hook.arun.return_value = [("a" * 50,)]  # 56 bytes as JSON
+        mock_hook.descriptions = [(("col", 23, None, None, None, None, None),)]
+        trigger = self._make_trigger(fetch_results=True, max_result_bytes=max_result_bytes)
+        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+            events = run_trigger(trigger)
+
+        assert len(events) == 1
+        assert events[0].payload["status"] == expected_status
+        if expected_status == "failure":
+            assert "deferrable=False" in events[0].payload["message"]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Requires Airflow 3.2+")
     def test_serde_does_not_support_bytes(self):
