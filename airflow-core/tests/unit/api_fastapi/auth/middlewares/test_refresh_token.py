@@ -158,6 +158,17 @@ class TestJWTRefreshMiddleware:
         mock_resolve_user.assert_called_once_with("valid_token")
         mock_auth_manager.generate_jwt.assert_not_called()
 
+    def test_reads_the_most_specific_token_cookie(self, mock_resolve_user, mock_auth_manager):
+        """A stale ``_token`` at ``/`` comes after the subpath one and must not be the one resolved."""
+        app, _ = _build_app()
+
+        TestClient(app).get(
+            "/api/v2/dags",
+            headers={"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=subpath_token; {COOKIE_NAME_JWT_TOKEN}=root_token"},
+        )
+
+        mock_resolve_user.assert_called_once_with("subpath_token")
+
     def test_refreshed_user(self, mock_resolve_user, mock_auth_manager):
         refreshed_user = MagicMock(spec=BaseUser)
         mock_auth_manager.refresh_user.return_value = refreshed_user
