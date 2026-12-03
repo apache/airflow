@@ -33,3 +33,7 @@ class HttpSrvLookupException(AirflowException):
 
 class RemoteAirflowApiUnavailableException(HttpErrorException):
     """Raised when the REST API of a remote Airflow answers 429 or 5xx; task retries may succeed."""
+
+
+class RemoteExternalTaskFailedError(AirflowException):
+    """Raised when the remote DAG run or task instances a RemoteExternalTaskSensor waits for reach failed_states."""

@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import base64
 import datetime
-import importlib
 import time
 from typing import TYPE_CHECKING, cast
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -30,11 +30,13 @@ from airflow.models import Connection
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
-    AirflowOptionalProviderFeatureException,
     AirflowSkipException,
+    TaskInstanceState,
 )
-from airflow.providers.http.exceptions import RemoteAirflowApiUnavailableException
-from airflow.providers.http.sensors import remote_external_task
+from airflow.providers.http.exceptions import (
+    RemoteAirflowApiUnavailableException,
+    RemoteExternalTaskFailedError,
+)
 from airflow.providers.http.sensors.remote_external_task import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     RemoteExternalTaskSensor,
@@ -46,6 +48,9 @@ if TYPE_CHECKING:
 REMOTE = "http://remote-airflow:8080"
 LOGICAL_DATE = datetime.datetime(2026, 11, 17, 5, 0, tzinfo=datetime.UTC)
 LOGICAL_DATE_ISO = "2026-11-17T05:00:00+00:00"
+DAY_BEFORE = datetime.datetime(2026, 11, 16, 5, 0, tzinfo=datetime.UTC)
+DAY_BEFORE_ISO = "2026-11-16T05:00:00+00:00"
+DAY = datetime.timedelta(days=1)
 DAG_RUNS_V1 = f"{REMOTE}/api/v1/dags/remote_dag/dagRuns"
 DAG_RUNS_V2 = f"{REMOTE}/api/v2/dags/remote_dag/dagRuns"
 TASK_INSTANCES_V1 = f"{REMOTE}/api/v1/dags/~/dagRuns/~/taskInstances/list"
@@ -77,6 +82,15 @@ def remote_connections(create_connection_without_db):
             extra='{"timeout": 5}',
         )
     )
+    create_connection_without_db(
+        Connection(
+            conn_id="remote_with_string_timeout",
+            conn_type="http",
+            host="remote-airflow",
+            port=8080,
+            extra='{"timeout": "5"}',
+        )
+    )
 
 
 def make_sensor(**kwargs) -> RemoteExternalTaskSensor:
@@ -87,7 +101,7 @@ def make_sensor(**kwargs) -> RemoteExternalTaskSensor:
 
 
 def context_for(date: datetime.datetime) -> Context:
-    # ExternalTaskSensor reads "logical_date" on Airflow 3 and "execution_date" on Airflow 2.
+    # Airflow 2 contexts have "execution_date" too; the sensor reads "logical_date", which both have.
     return cast("Context", {"logical_date": date, "execution_date": date})
 
 
@@ -102,6 +116,22 @@ def query(request) -> dict[str, list[str]]:
 
 def total(count: int) -> dict:
     return {"json": {"total_entries": count}}
+
+
+def is_on(date_iso: str):
+    """Match a request for exactly this logical date, in the query (GET) or the JSON body (v1 POST)."""
+
+    def matcher(request) -> bool:
+        if request.method == "POST":
+            return request.json()["execution_date_gte"] == date_iso
+        params = query(request)
+        return (params.get("execution_date_gte") or params.get("logical_date_gte")) == [date_iso]
+
+    return matcher
+
+
+def two_days(logical_date, **_):
+    return [logical_date - datetime.timedelta(days=1), logical_date]
 
 
 def task_instances(*instances: tuple[str, int, str | None]) -> dict:
@@ -129,38 +159,68 @@ class TestRemoteExternalTaskSensorInit:
         with pytest.raises(ValueError, match="api_version must be one of"):
             make_sensor(api_version="v3")
 
-    def test_deferrable_falls_back_to_a_regular_sensor(self):
-        with pytest.warns(UserWarning, match="does not support deferrable mode"):
-            sensor = make_sensor(deferrable=True)
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            pytest.param(
+                {"external_task_id": "a", "external_task_ids": ["b"]},
+                "Only one of `external_task_id` or `external_task_ids`",
+                id="task-id-and-task-ids",
+            ),
+            pytest.param(
+                {"execution_delta": datetime.timedelta(days=1), "execution_date_fn": two_days},
+                "Only one of `execution_delta` or `execution_date_fn`",
+                id="delta-and-date-fn",
+            ),
+            pytest.param(
+                {"allowed_states": ["success"], "failed_states": ["success"]},
+                "Duplicate values",
+                id="same-state-twice",
+            ),
+            pytest.param(
+                {"external_task_id": "a", "failed_states": ["queued", "not_a_state"]},
+                "must be task instance states",
+                id="unknown-task-state",
+            ),
+            pytest.param(
+                {"failed_states": ["upstream_failed"]}, "must be DAG run states", id="task-state-for-dag"
+            ),
+        ],
+    )
+    def test_validates_arguments_like_external_task_sensor(self, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            make_sensor(**kwargs)
 
-        assert sensor.deferrable is False
+    @pytest.mark.parametrize("unsupported", ["external_task_group_id", "deferrable"])
+    def test_rejects_unsupported_arguments(self, unsupported):
+        with pytest.raises((TypeError, AirflowException), match=unsupported):
+            make_sensor(**{unsupported: "group" if unsupported == "external_task_group_id" else True})
 
-    def test_rejects_task_group(self):
-        with pytest.raises(ValueError, match="external_task_group_id"):
-            make_sensor(external_task_group_id="group")
+    def test_states_may_be_enum_members(self):
+        sensor = make_sensor(external_task_id="a", allowed_states=[TaskInstanceState.SUCCESS])
 
-    def test_keeps_external_task_sensor_validation(self):
-        with pytest.raises(ValueError, match="Only one of `external_task_id` or `external_task_ids`"):
-            make_sensor(external_task_id="a", external_task_ids=["b"])
+        assert sensor.allowed_states == ["success"]
 
     def test_connection_id_is_templated(self):
         assert "http_conn_id" in RemoteExternalTaskSensor.template_fields
         assert set(RemoteExternalTaskSensor.template_fields) >= {"external_dag_id", "external_task_ids"}
 
     def test_has_no_link_to_local_ui(self):
-        assert make_sensor().operator_extra_links == []
+        assert not make_sensor().operator_extra_links
 
-    def test_fails_to_import_without_the_reused_external_task_sensor_helpers(self, monkeypatch):
-        # A standard provider that renamed a reused private helper must fail at import time, not at run time.
-        from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
-
-        monkeypatch.delattr(ExternalTaskSensor, "_handle_failed_states")
+    def test_is_not_recorded_as_a_dependency_on_a_local_dag(self):
+        # Airflow records every ExternalTaskSensor as a dependency on the local DAG named external_dag_id;
+        # the remote DAG is not in this Airflow, so no dependency must be recorded.
+        serialized_objects = pytest.importorskip("airflow.serialization.serialized_objects")
+        detector = getattr(serialized_objects, "_DependencyDetector", None) or getattr(
+            serialized_objects, "DependencyDetector"
+        )
         try:
-            with pytest.raises(AirflowOptionalProviderFeatureException, match="_handle_failed_states"):
-                importlib.reload(remote_external_task)
-        finally:
-            monkeypatch.undo()
-            importlib.reload(remote_external_task)
+            dependencies = detector.detect_task_dependencies(make_sensor())
+        except ImportError as e:  # Airflow 3 imports ExternalTaskSensor from the standard provider here
+            pytest.skip(f"Needs the standard provider: {e}")
+
+        assert dependencies == []
 
 
 class TestRemoteExternalTaskSensorV1:
@@ -263,6 +323,69 @@ class TestRemoteExternalTaskSensorV1:
 
         assert [r.json()["page_offset"] for r in requests_mock.request_history] == [0, 100]
 
+    def test_task_instance_seen_on_two_pages_is_not_counted_twice(self, requests_mock):
+        # The Airflow 2 batch endpoint pages without ORDER BY: a row updated between two requests can show up
+        # on both pages while another row shows up on neither. That one could be a running map index.
+        first_page = [{"task_id": "a", "map_index": i, "state": "success"} for i in range(100)]
+        requests_mock.post(
+            TASK_INSTANCES_V1,
+            [
+                {"json": {"task_instances": first_page, "total_entries": 101}},
+                {"json": {"task_instances": [first_page[-1]], "total_entries": 101}},
+            ],
+        )
+
+        assert poke(make_sensor(external_task_id="a")) is False
+
+    def test_removed_map_indexes_are_ignored(self, requests_mock):
+        # A mapped task rerun with fewer items leaves the extra map indexes "removed"; the remote run succeeds.
+        requests_mock.post(
+            TASK_INSTANCES_V1,
+            **task_instances(("a", 0, "success"), ("a", 1, "success"), ("a", 2, "removed")),
+        )
+
+        assert poke(make_sensor(external_task_id="a")) is True
+
+    def test_task_with_only_removed_task_instances_is_not_done(self, requests_mock):
+        requests_mock.post(TASK_INSTANCES_V1, **task_instances(("a", 0, "removed")))
+
+        assert poke(make_sensor(external_task_id="a")) is False
+
+    @pytest.mark.parametrize(
+        ("totals", "expected"),
+        [
+            pytest.param((1, 1), True, id="both-dates-done"),
+            pytest.param((1, 0), False, id="today-not-done"),
+            pytest.param((0, 1), False, id="day-before-not-done"),
+        ],
+    )
+    def test_every_date_of_execution_date_fn_must_be_done(self, requests_mock, totals, expected):
+        requests_mock.get(DAG_RUNS_V1, additional_matcher=is_on(DAY_BEFORE_ISO), **total(totals[0]))
+        requests_mock.get(DAG_RUNS_V1, additional_matcher=is_on(LOGICAL_DATE_ISO), **total(totals[1]))
+
+        assert poke(make_sensor(execution_date_fn=two_days)) is expected
+
+    def test_every_date_of_execution_date_fn_must_have_its_tasks_done(self, requests_mock):
+        requests_mock.post(
+            TASK_INSTANCES_V1,
+            additional_matcher=is_on(DAY_BEFORE_ISO),
+            **task_instances(("a", -1, "success")),
+        )
+        requests_mock.post(
+            TASK_INSTANCES_V1,
+            additional_matcher=is_on(LOGICAL_DATE_ISO),
+            **task_instances(("a", -1, "running")),
+        )
+
+        assert poke(make_sensor(external_task_id="a", execution_date_fn=two_days)) is False
+
+    def test_execution_date_fn_gets_the_context(self, requests_mock):
+        requests_mock.get(DAG_RUNS_V1, **total(1))
+
+        poke(make_sensor(execution_date_fn=lambda logical_date, context: context["logical_date"] - DAY))
+
+        assert query(requests_mock.last_request)["execution_date_gte"] == [DAY_BEFORE_ISO]
+
     def test_execution_delta_shifts_the_remote_date(self, requests_mock):
         requests_mock.get(DAG_RUNS_V1, **total(1))
 
@@ -304,9 +427,7 @@ class TestRemoteExternalTaskSensorV2:
 
         token_request, list_request = requests_mock.request_history
         assert token_request.json() == {"username": "sensor", "password": "secret"}
-        assert "Authorization" not in token_request.headers or not token_request.headers[
-            "Authorization"
-        ].startswith("Bearer")
+        assert "Bearer" not in token_request.headers.get("Authorization", "")
         assert list_request.headers["Authorization"] == "Bearer jwt-token"
         assert query(list_request) == {
             "logical_date_gte": [LOGICAL_DATE_ISO],
@@ -349,6 +470,52 @@ class TestRemoteExternalTaskSensorV2:
         ]
         assert all(r.method == "GET" for r in requests_mock.request_history)
 
+    def test_reads_all_pages_of_task_instances(self, requests_mock):
+        first_page = [{"task_id": "a", "map_index": i, "state": "success"} for i in range(100)]
+        requests_mock.get(
+            TASK_INSTANCES_V2,
+            [
+                {"json": {"task_instances": first_page, "total_entries": 101}},
+                {
+                    "json": {
+                        "task_instances": [{"task_id": "a", "map_index": 100, "state": "running"}],
+                        "total_entries": 101,
+                    }
+                },
+            ],
+        )
+
+        assert poke(make_sensor(api_version="v2", external_task_id="a")) is False
+
+        assert [query(r)["offset"] for r in requests_mock.request_history] == [["0"], ["100"]]
+
+    @pytest.mark.parametrize(
+        ("url", "kwargs"),
+        [
+            pytest.param(DAG_RUNS_V2, {}, id="dag-run"),
+            pytest.param(TASK_INSTANCES_V2, {"external_task_id": "a"}, id="tasks"),
+        ],
+    )
+    def test_dag_not_deployed_yet_keeps_waiting(self, requests_mock, url, kwargs):
+        # Airflow 3 answers 404 on the list endpoints under a DAG that does not exist; Airflow 2 returns an
+        # empty list. Both mean the run is not there yet, as for ExternalTaskSensor.
+        requests_mock.get(
+            url, status_code=404, json={"detail": "The Dag with ID: `remote_dag` was not found"}
+        )
+
+        with mock.patch.object(RemoteExternalTaskSensor, "log", new_callable=mock.PropertyMock) as log:
+            assert poke(make_sensor(api_version="v2", **kwargs)) is False
+
+        warning = log.return_value.warning
+        warning.assert_called_once()
+        assert "was not found in the remote Airflow" in warning.call_args.args[0]
+
+    def test_dag_not_deployed_yet_fails_with_check_existence(self, requests_mock):
+        requests_mock.get(f"{REMOTE}/api/v2/dags/remote_dag", status_code=404)
+
+        with pytest.raises(AirflowFailException, match="DAG remote_dag does not exist in the remote Airflow"):
+            poke(make_sensor(api_version="v2", check_existence=True))
+
     def test_mapped_task_with_one_index_running_keeps_waiting(self, requests_mock):
         requests_mock.get(
             TASK_INSTANCES_V2,
@@ -386,11 +553,9 @@ class TestRemoteExternalTaskSensorStates:
             DAG_RUNS_V1, additional_matcher=lambda r: query(r)["state"] == ["failed"], **total(1)
         )
 
-        # ExternalDagFailedError in recent standard providers, AirflowException in older ones.
-        with pytest.raises(AirflowException, match="The external DAG remote_dag failed") as error:
+        # Not AirflowFailException: like ExternalTaskSensor, the task retries apply.
+        with pytest.raises(RemoteExternalTaskFailedError, match="The external DAG remote_dag failed"):
             poke(make_sensor(failed_states=["failed"]))
-
-        assert not isinstance(error.value, AirflowSkipException)
 
     def test_failed_state_with_soft_fail_skips(self, requests_mock):
         requests_mock.get(DAG_RUNS_V1, **total(1))
@@ -411,7 +576,8 @@ class TestRemoteExternalTaskSensorStates:
         )
 
         with pytest.raises(
-            AirflowException, match=r"Some of the external tasks \['a', 'b'\] in DAG remote_dag failed"
+            RemoteExternalTaskFailedError,
+            match=r"Some of the external tasks \['a', 'b'\] in DAG remote_dag failed",
         ):
             poke(make_sensor(external_task_ids=["a", "b"], failed_states=["failed"]))
 
@@ -454,8 +620,14 @@ class TestRemoteExternalTaskSensorErrors:
 
         assert not isinstance(error.value, AirflowFailException)
 
-    def test_requests_retry_blips_before_failing(self):
-        hook = make_sensor()._get_remote_api_hook("POST")
+    @pytest.mark.parametrize(
+        ("api_version", "access_token"),
+        [pytest.param("v1", None, id="v1-basic-auth"), pytest.param("v2", "jwt-token", id="v2-with-token")],
+    )
+    def test_requests_retry_blips_before_failing(self, api_version, access_token):
+        sensor = make_sensor(api_version=api_version)
+        sensor._access_token = access_token
+        hook = sensor._get_remote_api_hook("POST")
 
         retry = hook.adapter.max_retries
         assert retry.total == 3
@@ -472,10 +644,11 @@ class TestRemoteExternalTaskSensorErrors:
 
         assert requests_mock.last_request.timeout == DEFAULT_REQUEST_TIMEOUT_SECONDS
 
-    def test_timeout_from_the_connection_extra(self, requests_mock):
+    @pytest.mark.parametrize("conn_id", ["remote_with_timeout", "remote_with_string_timeout"])
+    def test_timeout_from_the_connection_extra(self, requests_mock, conn_id):
         requests_mock.get(DAG_RUNS_V1, **total(1))
 
-        poke(make_sensor(http_conn_id="remote_with_timeout"))
+        poke(make_sensor(http_conn_id=conn_id))
 
         assert requests_mock.last_request.timeout == 5
 
@@ -485,6 +658,7 @@ class TestRemoteExternalTaskSensorErrors:
             pytest.param({"external_task_ids": [""]}, "empty task id", id="empty-task-id"),
             pytest.param({"external_task_ids": ["a", "  "]}, "empty task id", id="blank-task-id"),
             pytest.param({"external_task_ids": ["a", "a"]}, "Duplicate task ids", id="duplicate-task-ids"),
+            pytest.param({"external_task_ids": []}, "external_task_ids is empty", id="no-task-ids"),
         ],
     )
     def test_invalid_task_ids_fail_before_any_request(self, requests_mock, kwargs, message):
@@ -492,6 +666,15 @@ class TestRemoteExternalTaskSensorErrors:
             poke(make_sensor(**kwargs))
 
         assert requests_mock.call_count == 0
+
+    def test_rendered_task_id_is_used(self, requests_mock):
+        requests_mock.post(TASK_INSTANCES_V1, **task_instances(("load_2026", -1, "success")))
+        sensor = make_sensor(external_task_id="{{ params.task_id }}")
+        sensor.external_task_id = "load_2026"  # as rendered from the template
+
+        assert poke(sensor) is True
+
+        assert requests_mock.last_request.json()["task_ids"] == ["load_2026"]
 
     def test_empty_dag_id_fails_before_any_request(self, requests_mock):
         sensor = make_sensor()
