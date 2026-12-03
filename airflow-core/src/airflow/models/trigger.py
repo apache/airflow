@@ -717,8 +717,10 @@ class Trigger(Base):
     def fetch_assignments(
         cls, ids: Iterable[int], *, session: Session = NEW_SESSION
     ) -> dict[int, int | None]:
-        """Map each of ``ids`` that still has a trigger row to its current ``triggerer_id``."""
-        rows = session.execute(select(cls.id, cls.triggerer_id).where(cls.id.in_(ids)))
+        """Map each of ``ids`` that still has an unfinished trigger row to its current ``triggerer_id``."""
+        rows = session.execute(
+            select(cls.id, cls.triggerer_id).where(cls.id.in_(ids), cls.finished_at.is_(None))
+        )
         return {trigger_id: triggerer_id for trigger_id, triggerer_id in rows}
 
     @classmethod
