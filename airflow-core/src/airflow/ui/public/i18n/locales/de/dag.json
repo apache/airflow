@@ -118,8 +118,8 @@
         "reconnectedNoDuration": "Nutzte den bestehenden Job statt einen zusätzlichen Job zu starten.",
         "reconnectedRunning": "Wartet auf den laufenden Job statt ihn erneut zu starten.",
         "resumed": "Fehlgeschlagene Teile des Jobs wurden neu gestartet anstatt den ganzen Job neu zu starten.",
-        "resumedFailed": "Fehlgeschlagene Teile des Job neu wurden gestartet und sind wieder fehlgeschlagen.",
-        "resumedRunning": "Nur fehlgeschlagene Teile des Job wurden neu gestartet anstatt den ganzen Job neu zu starten."
+        "resumedFailed": "Fehlgeschlagene Teile des Jobs wurden neu gestartet und sind wieder fehlgeschlagen.",
+        "resumedRunning": "Nur fehlgeschlagene Teile des Jobs wurden neu gestartet anstatt den ganzen Job neu zu starten."
       },
       "job": {
         "id": "Job ID: {{id}}",
@@ -144,8 +144,8 @@
     },
     "settings": "Protokoll-Ansicht",
     "trigger": {
-      "forbidden": "Sie haben keine Berechtigung die Logs des Triggerers zu lesen. Zu Lesen benötigt es Rechte zu den Task Logs, Callback oder Dag für das es läuft.",
-      "openOwnerLog": "Volle Lohgs öffnen"
+      "forbidden": "Sie haben keine Berechtigung, die Logs dieses Triggers zu lesen. Dafür benötigen Sie Zugriff auf die Logs des zugehörigen Tasks, Callbacks oder Dags.",
+      "openOwnerLog": "Vollständige Logs öffnen"
     },
     "tryNotStarted": "Dieser Versuch ist nicht gestartet.",
     "viewFailedTry": "Logs ansehen für fehlgeschlagenen Versuch {{tryNumber}}",
