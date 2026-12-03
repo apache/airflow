@@ -118,7 +118,7 @@ class CalendarService:
                 sa.func.max(DagRun.partition_date).label("partition_date"),
                 sa.func.count("*").label("count"),
             )
-            .where(DagRun.dag_id == dag_id)
+            .where(DagRun.dag_id == dag_id, effective_date.is_not(None))
             .group_by(time_expression, DagRun.state, is_backfill_expression)
             .order_by(time_expression.asc())
         )
