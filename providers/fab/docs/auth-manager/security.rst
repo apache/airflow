@@ -96,8 +96,19 @@ You can also configure other rate limit settings in ``webserver_config.py`` - fo
 The token endpoints use ``RATELIMIT_STORAGE_URI``, ``RATELIMIT_STORAGE_OPTIONS``, ``RATELIMIT_KEY_PREFIX`` and
 ``RATELIMIT_SWALLOW_ERRORS``, but not ``RATELIMIT_KEY_FUNC``: they always count by the client address the API
 server sees. They fail when the storage is unreachable unless ``RATELIMIT_SWALLOW_ERRORS`` is set, and such an
-error does not switch them to the in-memory fallback storage. Behind a reverse proxy, run the API server with
-``--proxy-headers`` so that this is the address of the client rather than of the proxy.
+error does not switch them to the in-memory fallback storage.
+
+Behind a reverse proxy, the API server sees the address of the proxy for every request, so all clients share
+one counter. Run the API server with ``--proxy-headers`` and set the ``FORWARDED_ALLOW_IPS`` environment
+variable to the addresses of your proxies, as described in :doc:`apache-airflow:howto/run-behind-proxy`. The
+API server then counts by the client address that your proxies send in ``X-Forwarded-For``.
+
+Any client can send ``X-Forwarded-For``, so trust it only from your proxies. A client whose header is trusted
+can send a different address with each login and is never limited. With ``FORWARDED_ALLOW_IPS`` set to ``*``,
+or not set while ``[api] server_type`` is ``gunicorn``, the API server takes the first address in the header,
+which a client can choose unless your proxies replace the header rather than add to it, or the client can
+reach the API server directly. Before Airflow 3.3.2, ``gunicorn`` trusts every client when ``--proxy-headers``
+is set, whatever ``FORWARDED_ALLOW_IPS`` is.
 
 This limit makes password guessing slower, but it is not a replacement for the rate limiting that the
 Deployment Manager applies in front of Airflow, as described in
