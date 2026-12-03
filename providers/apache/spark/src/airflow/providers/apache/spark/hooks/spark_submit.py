@@ -48,7 +48,7 @@ with contextlib.suppress(ImportError, NameError):
     from airflow.providers.cncf.kubernetes import kube_client
 
 if TYPE_CHECKING:
-    from kubernetes.client import V1PodStatus
+    from kubernetes.client import V1PodSpec, V1PodStatus
     from requests.auth import AuthBase
 
 DEFAULT_SPARK_BINARY = "spark-submit"
@@ -1314,7 +1314,8 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                 driver_container = None
 
                 status = cast("V1PodStatus", pod.status)
-                for container in pod.spec.containers:
+                pod_spec = cast("V1PodSpec", pod.spec)
+                for container in pod_spec.containers:
                     if kubernetes_driver_container_name:
                         if kubernetes_driver_container_name.lower() == container.name.lower():
                             driver_container = container
@@ -1325,7 +1326,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         break
                     if "spark" in container.name.lower():
                         driver_container = container
-                    if len(pod.spec.containers) == 1:
+                    if len(pod_spec.containers) == 1:
                         driver_container = container
                 if kubernetes_driver_container_name and not driver_container:
                     with contextlib.suppress(Exception):
@@ -1336,7 +1337,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         "for a typo.",
                         kubernetes_driver_container_name,
                         kubernetes_driver_pod_name,
-                        [container.name for container in pod.spec.containers],
+                        [container.name for container in pod_spec.containers],
                     )
                     raise ValueError(
                         f"The driver container name provided does not match any of the containers in pod "
