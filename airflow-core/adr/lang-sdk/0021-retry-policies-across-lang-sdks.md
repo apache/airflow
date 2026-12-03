@@ -52,8 +52,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 [Go](../../../go-sdk/adr/0012-retry-policy-authoring-interface.md) and
 [Java](../../../java-sdk/adr/0006-retry-policy-authoring-interface.md). It builds on two ADRs
 still in review: [ADR-0019][adr-0019] (the `python` module of Python references) and
-[ADR-0020][adr-0020] (the `error` field on `TaskState` and `RetryTask`, and `[sdk]
-sidecar_hook_timeout`).
+[ADR-0020][adr-0020] (the `error` field on `TaskState` and `RetryTask`).
 
 ## Decision
 
@@ -64,7 +63,9 @@ sidecar_hook_timeout`).
    returning a `RetryPolicy`, which the sidecar calls with `kwargs`, or a module-level `RetryPolicy`
    instance, which takes no `kwargs`. `kwargs` is plain JSON, so a policy whose arguments are
    Python objects, such as `ClassifierRetryPolicy`'s `categories`, is built by a factory function
-   in the deployment's Python environment. ADR-0020 keeps a Lang SDK Dag's task callbacks to SDK
+   in the deployment's Python environment. The sidecar reads the connections and variables a
+   policy asks for, such as `LLMRetryPolicy`'s `llm_conn_id`, as it does for the XCom backend.
+   ADR-0020 keeps a Lang SDK Dag's task callbacks to SDK
    functions, but retry policies keep Python references, since the Common AI provider's
    model-backed policies have no SDK equivalent.
 2. **The decision has the same four actions as Python.** `retry` (optional delay), `fail`,
@@ -119,13 +120,32 @@ sidecar_hook_timeout`).
    `has_retry_policy`, and the Language SDKs docs state the limitation. The Rejected alternatives
    section says why.
 10. **Evaluation errors fall back to `default`.** A policy that throws, a sidecar that is not
-    running, fails, or passes `[sdk] sidecar_hook_timeout`, and a supervisor that does not know
+    running, fails, or passes its deadline (decision 13), and a supervisor that does not know
     `EvaluateRetryPolicy` all give `default`, with the cause in the task log. This is what Python's
     [`_evaluate_retry_policy`][evaluate] does when a policy raises. Failing the task instead would
     let an outage of a policy's own dependency, such as a model endpoint, use up a task's retries.
 11. **`retry_reason` carries only the policy's reason.** The TypeScript and Go runtimes stop
     copying the error message into it. The message goes into ADR-0020's `error` field. With no
     policy, or with a `default` decision, `retry_reason` is empty, as in Python.
+12. **The supervisor masks secrets in both directions.** It holds every secret the task used: it
+    masks connection and variable values when it serves them, and registers every `MaskSecret` the
+    runtime sends. The sidecar knows only what it fetched itself. So the supervisor masks the
+    error's `message` and `stack` before it forwards `EvaluateRetryPolicy`, and the decision's
+    `reason` before it returns `RetryDecisionResult`, as it masks a loop gate's reason today. A
+    secret does not reach a model even when the policy sets `redact_exception=False`, and the
+    policy's own masking still runs in the sidecar.
+13. **Evaluation has its own timeout, which the supervisor owns.** The sidecar runs each
+    `EvaluateRetryPolicy` under a new `[sdk] retry_policy_timeout`, 60 seconds by default, separate
+    from ADR-0020's `[sdk] sidecar_hook_timeout` for listener hooks. A policy call is network bound
+    and can make several model calls, such as a `ClassifierRetryPolicy` that falls back to an
+    `LLMRetryPolicy`. The supervisor waits until `retry_policy_timeout` plus a few seconds have
+    passed, or until a few seconds before its next `execution_timeout` signal, whichever comes
+    first. That signal is SIGTERM `[core] killed_task_cleanup_time` after `execution_timeout`, or
+    SIGKILL once SIGTERM is sent. When the wait ends, the supervisor restarts the sidecar and
+    replies `default` with the reason `retry policy timed out`, so ADR-0019's rule that a sidecar
+    timeout fails the task does not apply to this call. The runtime has no timeout of its own for
+    this request, since the supervisor always replies. Without the cap, a kill during evaluation
+    would end the task with the state inferred from its exit code, and no reason or error.
 
 ## Schemas
 
@@ -207,10 +227,10 @@ sequenceDiagram
     RT->>RT: task throws UpstreamError
     RT->>RT: rule policy: no rule matches, default
     RT->>SV: EvaluateRetryPolicy(error, ref=LLMRetryPolicy, kwargs)
-    SV->>HP: forward, with the task instance and Dag run
+    SV->>HP: forward with the error masked, plus the task instance and Dag run
     HP->>HP: build the policy once per run, evaluate on LangSdkTaskError
     HP-->>SV: RetryDecisionResult(fail, "schema mismatch, not transient")
-    SV-->>RT: RetryDecisionResult
+    SV-->>RT: RetryDecisionResult, with the reason masked
     RT->>SV: TaskState(failed, retry_reason="LLMRetryPolicy: schema mismatch, not transient (after rules: no decision)", error)
 ```
 
@@ -237,6 +257,8 @@ Dag.
   - `EvaluateRetryPolicy`, `RetryDecisionResult` and their parts in the supervisor schema, which
     each SDK regenerates, and the supervisor forwards the request to the sidecar;
   - the sidecar builds and caches Python references for the run and evaluates them;
+  - the supervisor masks the request and the reply, and owns the evaluation deadline of decision 13;
+  - the `[sdk] retry_policy_timeout` setting;
   - `LangSdkTaskError` in the task SDK;
   - `has_retry_policy` in the core serialization schema, so the SDK schemas generated from it carry
     the flag;
@@ -245,6 +267,12 @@ Dag.
 - `LLMRetryPolicy` and `ClassifierRetryPolicy` work unchanged on a `LangSdkTaskError`. With
   `include_traceback=True` the model sees the runtime's stack, since it is a note on the exception.
 - A Lang SDK task that fails uses the sidecar only when its policy has a Python reference.
+- `retry_policy_timeout` must be longer than a policy's own `timeout` times the model calls it can
+  make, or the policy always gives `default`. The Language SDKs docs say so.
+- No runtime stops a task at `execution_timeout` itself; the supervisor's SIGTERM does. A Go task
+  cancelled by SIGTERM fails through the normal path, so its policy runs, with SIGKILL as the
+  deadline. A TypeScript or Java task is killed and gets the state inferred from its exit code, as
+  today, so its policy does not see an `execution_timeout`.
 - Each SDK's `capabilities.yaml` adds a `retry-policy` capability, which goes into the compat
   matrix script and the Language SDKs docs.
 - An older supervisor rejects `EvaluateRetryPolicy`, so a Python reference falls back to `default`

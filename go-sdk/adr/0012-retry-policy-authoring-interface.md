@@ -192,3 +192,5 @@ func fetchOrders(ctx context.Context) (Orders, error) {
   and the message, so a policy that must recognize `context.DeadlineExceeded` is an SDK policy.
 - `retry.On[T]` needs an explicit type argument, which Go has supported since 1.18.
 - The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).
+- The runtime waits on `EvaluateRetryPolicy` with no timeout of its own, since the supervisor always
+  replies (core ADR-0021 decision 13).
