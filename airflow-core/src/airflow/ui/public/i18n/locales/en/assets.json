@@ -46,6 +46,24 @@
     },
     "title": "Create Asset Event for {{name}}"
   },
+  "deadlines": {
+    "consumerBadge": "Consumer",
+    "contractBadge": "Contract",
+    "cronLabel": "Cron: {{cron}}",
+    "emptyState": "No deadlines configured for this asset.",
+    "intervalLabel": "Interval: {{interval}}",
+    "late": "Late",
+    "missed": "Missed",
+    "nextEvaluation": "Next evaluation",
+    "partitionKey": "Partition: {{key}}",
+    "pending": "Pending",
+    "resolved": "Resolved",
+    "resolvedAt": "Resolved at",
+    "rulesHeading": "Configured Deadlines",
+    "scheduledHeading": "Scheduled & Missed Windows",
+    "title": "Deadlines",
+    "unknownDag": "Unknown Dag"
+  },
   "events": "Events",
   "filters": {
     "groupPlaceholder": "Search group",

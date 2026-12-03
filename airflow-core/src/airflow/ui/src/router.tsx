@@ -42,6 +42,7 @@ const lazyRoute =
   };
 
 const loadAsset = lazyRoute(() => import("src/pages/Asset"), "Asset");
+const loadAssetDeadlines = lazyRoute(() => import("src/pages/Asset/AssetDeadlines"), "AssetDeadlines");
 const loadAssetEvents = lazyRoute(() => import("src/pages/Asset/AssetEvents"), "AssetEvents");
 const loadAssetPartitions = lazyRoute(() => import("src/pages/Asset/AssetPartitions"), "AssetPartitions");
 const loadAssetStateStore = lazyRoute(() => import("src/pages/Asset/AssetStateStore"), "AssetStateStore");
@@ -211,6 +212,7 @@ export const routerConfig = [
           { index: true, lazy: loadAssetEvents },
           { lazy: loadAssetPartitions, path: "partitions" },
           { lazy: loadAssetStateStore, path: "asset-state-store" },
+          { lazy: loadAssetDeadlines, path: "deadlines" },
           pluginRoute,
         ],
         lazy: loadAsset,
