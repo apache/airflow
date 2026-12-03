@@ -90,7 +90,7 @@ const dagIdTags: Record<string, Array<string>> = {
   test_dag: [],
 };
 
-const buildDagRun = (dagId: string, dagRunId: string) => ({
+export const buildDagRun = (dagId: string, dagRunId: string) => ({
   ...dagRunInRange,
   bundle_version: null,
   conf: null,

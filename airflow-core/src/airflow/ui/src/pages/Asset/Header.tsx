@@ -24,10 +24,14 @@ import type { AssetResponse } from "openapi/requests/types.gen";
 import { AliasesPopover, WatchersPopover } from "src/components/Assets/ListPopover";
 import { HeaderCard } from "src/components/HeaderCard";
 
+import { useLastProducingTaskRun } from "src/queries/useLastProducingTaskRun";
+
 import { DependencyPopover } from "../AssetsList/DependencyPopover";
+import { LastProducingTaskRun } from "./LastProducingTaskRun";
 
 export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
   const { t: translate } = useTranslation("assets");
+  const lastProducingTaskRun = useLastProducingTaskRun(asset?.producing_tasks ?? []);
 
   const aliases = asset?.aliases ?? [];
   const watchers = asset?.watchers ?? [];
@@ -38,6 +42,14 @@ export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
       label: translate("producingTasks"),
       value: <DependencyPopover dependencies={asset?.producing_tasks ?? []} type="Task" />,
     },
+    ...(lastProducingTaskRun === undefined
+      ? []
+      : [
+          {
+            label: translate("lastProducingTaskRun"),
+            value: <LastProducingTaskRun taskInstance={lastProducingTaskRun} />,
+          },
+        ]),
     {
       label: translate("consumingTasks"),
       value: <DependencyPopover dependencies={asset?.consuming_tasks ?? []} type="Task" />,

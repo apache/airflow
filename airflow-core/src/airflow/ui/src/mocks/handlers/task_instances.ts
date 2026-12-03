@@ -18,7 +18,7 @@
  */
 import { http, HttpResponse, type HttpHandler, type PathParams } from "msw";
 
-const buildTaskInstance = (params: PathParams, mapIndex: number) => {
+export const buildTaskInstance = (params: PathParams, mapIndex: number) => {
   const dagId = String(params.dagId);
   const taskId = String(params.taskId);
 

@@ -54,6 +54,7 @@
   },
   "group": "Group",
   "lastAssetEvent": "Last Asset Event",
+  "lastProducingTaskRun": "Last Producing Task Run",
   "name": "Name",
   "partitions": {
     "consumerRuns": "Consumer Runs",
