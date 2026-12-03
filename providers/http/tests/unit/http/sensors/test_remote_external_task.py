@@ -707,3 +707,269 @@ class TestRemoteExternalTaskSensorErrors:
         poke(sensor)
 
         assert dag.call_count == 1
+
+
+# --- the same public semantics as ExternalTaskSensor -------------------------------------------------
+#
+# The sensor does not subclass ExternalTaskSensor (Airflow 3 would record the remote DAG as a local
+# dependency), so these tests run both sensors on the same input and expect the same result wherever the
+# semantics are meant to match. Differences on purpose are pinned in test_known_differences.
+
+
+def external_task_sensor_class():
+    module = pytest.importorskip("airflow.providers.standard.sensors.external_task")
+    return module.ExternalTaskSensor
+
+
+def make_both(**kwargs):
+    remote = make_sensor(**kwargs)
+    local_kwargs = {k: v for k, v in kwargs.items() if k not in {"http_conn_id", "api_version"}}
+    local = external_task_sensor_class()(task_id="wait_local", external_dag_id="remote_dag", **local_kwargs)
+    return remote, local
+
+
+def construction_outcome(build) -> str:
+    try:
+        build()
+    except (ValueError, TypeError, AirflowException) as e:
+        return f"error: {type(e).__name__}"
+    return "ok"
+
+
+def same_outcome(remote: str, local: str) -> bool:
+    # The exception classes may differ (ValueError vs DuplicateStateError); both must fail or both pass.
+    return remote.startswith("error") == local.startswith("error")
+
+
+def poke_outcome(sensor, context) -> bool | str:
+    try:
+        return sensor.poke(context)
+    except AirflowSkipException:
+        return "skip"
+    except AirflowException:
+        return "fail"
+
+
+class TestSameSemanticsAsExternalTaskSensor:
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="dag"),
+            pytest.param({"external_task_id": "a"}, id="one-task"),
+            pytest.param({"external_task_ids": ["a", "b"]}, id="tasks"),
+            pytest.param({"external_task_id": "a", "external_task_ids": ["b"]}, id="task-id-and-task-ids"),
+            pytest.param(
+                {"execution_delta": datetime.timedelta(days=1), "execution_date_fn": two_days},
+                id="delta-and-date-fn",
+            ),
+            pytest.param(
+                {"allowed_states": ["success"], "failed_states": ["success"]}, id="allowed-is-failed"
+            ),
+            pytest.param({"skipped_states": ["failed"], "failed_states": ["failed"]}, id="skipped-is-failed"),
+            pytest.param({"allowed_states": ["queued", "running"]}, id="dag-states"),
+            pytest.param({"failed_states": ["upstream_failed"]}, id="task-state-for-dag"),
+            pytest.param({"skipped_states": ["skipped"]}, id="skipped-for-dag"),
+            pytest.param(
+                {"external_task_id": "a", "failed_states": ["upstream_failed", "removed"]},
+                id="task-states-for-task",
+            ),
+            pytest.param(
+                {"external_task_id": "a", "allowed_states": ["not_a_state"]}, id="unknown-task-state"
+            ),
+            pytest.param(
+                {"external_task_id": "a", "allowed_states": [TaskInstanceState.SUCCESS]}, id="enum-state"
+            ),
+            pytest.param({"allowed_states": [], "failed_states": None}, id="empty-states-mean-default"),
+        ],
+    )
+    def test_validates_the_same_arguments(self, kwargs):
+        cls = external_task_sensor_class()
+        local_kwargs = {"external_dag_id": "remote_dag", **kwargs}
+
+        remote = construction_outcome(lambda: make_sensor(**kwargs))
+        local = construction_outcome(lambda: cls(task_id="wait_local", **local_kwargs))
+
+        assert same_outcome(remote, local), f"remote: {remote}, ExternalTaskSensor: {local}"
+
+    def test_same_default_states(self):
+        remote, local = make_both()
+
+        assert remote.allowed_states == [str(s) for s in local.allowed_states] == ["success"]
+        assert remote.failed_states == local.failed_states == []
+        assert remote.skipped_states == local.skipped_states == []
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="same-date"),
+            pytest.param({"execution_delta": datetime.timedelta(days=1, hours=2)}, id="delta"),
+            pytest.param({"execution_delta": datetime.timedelta(0)}, id="zero-delta"),
+            pytest.param({"execution_date_fn": lambda dt: dt - DAY}, id="fn-one-date"),
+            pytest.param({"execution_date_fn": two_days}, id="fn-list"),
+            pytest.param(
+                {"execution_date_fn": lambda dt, context: [context["logical_date"]]}, id="fn-context"
+            ),
+            pytest.param(
+                {"execution_date_fn": lambda dt, params: dt - datetime.timedelta(days=params["days"])},
+                id="fn-context-variable",
+            ),
+            pytest.param({"execution_date_fn": lambda dt, **kwargs: dt - DAY}, id="fn-kwargs"),
+        ],
+    )
+    def test_same_dates_to_wait_for(self, kwargs):
+        remote, local = make_both(**kwargs)
+        context = cast("Context", {**context_for(LOGICAL_DATE), "params": {"days": 3}})
+
+        assert remote._get_remote_dates(context) == list(local._get_dttm_filter(context))
+
+    def test_same_date_for_a_run_without_logical_date(self):
+        # Airflow 3: an asset-triggered or manual run without a logical date waits relative to run_after.
+        pytest.importorskip("airflow.sdk")
+        remote, local = make_both(execution_delta=DAY)
+        context = cast("Context", {"logical_date": None, "dag_run": mock.Mock(run_after=LOGICAL_DATE)})
+
+        assert remote._get_remote_dates(context) == list(local._get_dttm_filter(context)) == [DAY_BEFORE]
+
+
+# Remote states per date for the outcome tests: a DAG run state, or {task_id: state} of unmapped tasks.
+DAG_SCENARIOS = [
+    pytest.param(["success"], {}, id="success"),
+    pytest.param(["running"], {}, id="running"),
+    pytest.param(["failed"], {}, id="failed-not-watched"),
+    pytest.param(["failed"], {"failed_states": ["failed"]}, id="failed"),
+    pytest.param(["failed"], {"failed_states": ["failed"], "soft_fail": True}, id="failed-soft-fail"),
+    pytest.param(["failed"], {"skipped_states": ["failed"]}, id="failed-to-skip"),
+    pytest.param(
+        ["failed", "queued"],
+        {"execution_date_fn": two_days, "failed_states": ["failed"], "skipped_states": ["queued"]},
+        id="fail-before-skip",
+    ),
+    pytest.param(
+        ["failed"], {"allowed_states": ["failed"], "failed_states": ["success"]}, id="flipped-green"
+    ),
+    pytest.param(["success"], {"allowed_states": ["failed"], "failed_states": ["success"]}, id="flipped-red"),
+    pytest.param(["queued"], {"allowed_states": ["success", "queued"]}, id="several-allowed"),
+    pytest.param(["success", "running"], {"execution_date_fn": two_days}, id="two-dates-one-running"),
+    pytest.param(["success", "success"], {"execution_date_fn": two_days}, id="two-dates-done"),
+    pytest.param([None], {}, id="no-run"),
+]
+TASK_SCENARIOS = [
+    pytest.param([{"a": "success", "b": "success"}], {}, id="all-done"),
+    pytest.param([{"a": "success", "b": "running"}], {}, id="one-running"),
+    pytest.param([{"a": "success"}], {}, id="one-not-started"),
+    pytest.param([{"a": "failed", "b": "success"}], {"failed_states": ["failed"]}, id="one-failed"),
+    pytest.param(
+        [{"a": "failed", "b": "running"}],
+        {"failed_states": ["failed"], "soft_fail": True},
+        id="failed-soft-fail",
+    ),
+    pytest.param([{"a": "skipped", "b": "running"}], {"skipped_states": ["skipped"]}, id="one-skipped"),
+    pytest.param(
+        [{"a": "skipped", "b": "failed"}],
+        {"failed_states": ["failed"], "skipped_states": ["skipped"]},
+        id="fail-before-skip",
+    ),
+    pytest.param(
+        [{"a": "upstream_failed", "b": "success"}],
+        {"allowed_states": ["success", "upstream_failed"]},
+        id="several-allowed",
+    ),
+    pytest.param(
+        [{"a": "success", "b": "success"}, {"a": "success", "b": "running"}],
+        {"execution_date_fn": two_days},
+        id="two-dates-one-running",
+    ),
+]
+
+
+def date_dates(kwargs) -> list[str]:
+    return [DAY_BEFORE_ISO, LOGICAL_DATE_ISO] if "execution_date_fn" in kwargs else [LOGICAL_DATE_ISO]
+
+
+class TestSameOutcomeAsExternalTaskSensor:
+    """Run both sensors against the same remote states; ExternalTaskSensor reads them through a mocked ti."""
+
+    @pytest.fixture(autouse=True)
+    def airflow_3_only(self):
+        # On Airflow 2 ExternalTaskSensor queries the metadata database instead of the ti.
+        from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_0_PLUS
+
+        if not AIRFLOW_V_3_0_PLUS:
+            pytest.skip("ExternalTaskSensor reads states through the ti on Airflow 3 only")
+
+    @staticmethod
+    def local_context(ti) -> Context:
+        return cast("Context", {**context_for(LOGICAL_DATE), "ti": ti})
+
+    @pytest.mark.parametrize(("states_by_date", "kwargs"), DAG_SCENARIOS)
+    def test_dag_run(self, requests_mock, states_by_date, kwargs):
+        run_state = dict(zip(date_dates(kwargs), states_by_date))
+
+        def remote_total(request, context):
+            params = query(request)
+            state = run_state.get(params["execution_date_gte"][0])
+            return {"total_entries": int(state in params["state"])}
+
+        requests_mock.get(DAG_RUNS_V1, json=remote_total)
+        ti = mock.Mock()
+        ti.get_dr_count.side_effect = lambda dag_id, logical_dates, states: sum(
+            run_state.get(date.isoformat()) in states for date in logical_dates
+        )
+        remote, local = make_both(**kwargs)
+
+        assert poke_outcome(remote, context_for(LOGICAL_DATE)) == poke_outcome(local, self.local_context(ti))
+
+    @pytest.mark.parametrize(("states_by_date", "kwargs"), TASK_SCENARIOS)
+    def test_unmapped_tasks(self, requests_mock, states_by_date, kwargs):
+        # Mapped tasks are left out on purpose: ExternalTaskSensor counts every map index (see #77116).
+        task_states = dict(zip(date_dates(kwargs), states_by_date))
+
+        def remote_task_instances(request, context):
+            states = task_states.get(request.json()["execution_date_gte"], {})
+            instances = [{"task_id": t, "map_index": -1, "state": s} for t, s in states.items()]
+            return {"task_instances": instances, "total_entries": len(instances)}
+
+        requests_mock.post(TASK_INSTANCES_V1, json=remote_task_instances)
+        ti = mock.Mock()
+        ti.get_ti_count.side_effect = lambda dag_id, task_ids, logical_dates, states: sum(
+            state in states
+            for date in logical_dates
+            for task_id, state in task_states.get(date.isoformat(), {}).items()
+            if task_id in task_ids
+        )
+        remote, local = make_both(external_task_ids=["a", "b"], **kwargs)
+
+        assert poke_outcome(remote, context_for(LOGICAL_DATE)) == poke_outcome(local, self.local_context(ti))
+
+    def test_same_dates_for_listeners(self, requests_mock):
+        requests_mock.get(DAG_RUNS_V1, **total(1))
+        ti = mock.Mock(get_dr_count=mock.Mock(return_value=1))
+        remote, local = make_both(execution_date_fn=two_days)
+
+        remote.poke(context_for(LOGICAL_DATE))
+        local.poke(self.local_context(ti))
+
+        assert remote.external_dates_filter == local.external_dates_filter
+
+
+class TestKnownDifferencesFromExternalTaskSensor:
+    def test_mapped_task_must_have_every_map_index_done(self, requests_mock):
+        # ExternalTaskSensor divides the task instance count by the number of task ids (#77116).
+        requests_mock.post(
+            TASK_INSTANCES_V1,
+            **task_instances(("a", 0, "success"), ("a", 1, "success"), ("b", -1, "running")),
+        )
+
+        assert poke(make_sensor(external_task_ids=["a", "b"])) is False
+
+    def test_empty_external_task_ids_is_an_error_not_the_dag(self, requests_mock):
+        # ExternalTaskSensor reads [] as "wait for the DAG". Templates are rendered after __init__, so this
+        # sensor only checks there whether the argument is passed; an empty list fails at the first poke.
+        with pytest.raises(AirflowFailException, match="external_task_ids is empty"):
+            poke(make_sensor(external_task_ids=[]))
+
+        assert requests_mock.call_count == 0
+
+    def test_no_task_groups(self):
+        with pytest.raises((TypeError, AirflowException), match="external_task_group_id"):
+            make_sensor(external_task_group_id="group")
