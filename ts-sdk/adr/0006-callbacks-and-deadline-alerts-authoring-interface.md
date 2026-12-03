@@ -35,7 +35,10 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    `onFailureCallback`; `TaskSpec` gets `onExecuteCallback`, `onSuccessCallback`,
    `onFailureCallback`, `onRetryCallback` and `onSkippedCallback`. Each takes one callback or an
    array. They are hand-written fields, since the schema keys are the `has_on_*_callback` flags,
-   which the serializer sets when a field is non-empty.
+   which the serializer sets when a field is non-empty. The serializer keeps copying the Dag's
+   `queue` into each task that sets none, and also writes it as `default_args.queue`, the queue its
+   Dag callbacks and function deadline callbacks run on. It rejects a Dag that has such a callback but
+   no `queue`. `DagSpec` still has no `defaultArgs` field.
 2. **A callback is a function or a `PythonCallbackRef`.** The function takes a `CallbackContext` and
    may be async, since it runs in the runtime. `getClient()` works inside it. On a task end an error
    it throws is logged. When the callback runs through `execute_callback`, the error also fails the
@@ -159,10 +162,10 @@ dag.task(async function load() { /* ... */ }, {
   cycle and one ref can appear more than once in a spec. Today it throws "refers back to itself"
   for a repeated plain object.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
-  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
-  `RetryTask` carry the failure message in their new `error`.
-- `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
-  `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
+  sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
+  carry the failure message in their new `error`.
+- `capabilities.yaml` marks `dag-callbacks`, the `dag-definition` entry of `task-callbacks` and
+  `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
+  `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
   its group and tier, and is marked supported.

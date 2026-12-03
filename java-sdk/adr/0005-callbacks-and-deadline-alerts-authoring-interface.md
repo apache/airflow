@@ -249,12 +249,14 @@ public class DailyReport {
   its container, and reads them with `getAnnotationsByType`. It rejects a `task` that names no task
   of the Dag, a callback method with other arguments, and a duplicate deadline name.
 - The serializer writes `has_on_*_callback` from these calls and the deadline alerts into
-  `deadline`, which it writes as `null` today.
+  `deadline`, which it writes as `null` today. It keeps copying the Dag's `queue` into each task
+  that sets none, and also writes it as `default_args.queue`, the queue its Dag callbacks and
+  function deadline callbacks run on. It rejects a Dag that has such a callback but no `queue`.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
-  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
-  `RetryTask` carry the failure message in their new `error`.
-- `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
-  `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
+  sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
+  carry the failure message in their new `error`.
+- `capabilities.yaml` marks `dag-callbacks`, the `dag-definition` entry of `task-callbacks` and
+  `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
+  `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
   its group and tier, and is marked supported.
