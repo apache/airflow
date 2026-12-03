@@ -956,6 +956,8 @@ class TestSameOutcomeAsExternalTaskSensor:
             return {"task_instances": instances, "total_entries": len(instances)}
 
         requests_mock.post(TASK_INSTANCES_V1, json=remote_task_instances)
+        # ExternalTaskSensor counts task instances (get_ti_count) or, in newer standard providers, reads
+        # their states per run (get_task_states); both answer from the same remote states.
         ti = mock.Mock()
         ti.get_ti_count.side_effect = lambda dag_id, task_ids, logical_dates, states: sum(
             state in states
@@ -963,6 +965,15 @@ class TestSameOutcomeAsExternalTaskSensor:
             for task_id, state in task_states.get(date.isoformat(), {}).items()
             if task_id in task_ids
         )
+        ti.get_task_states.side_effect = lambda dag_id, task_ids=None, logical_dates=(), **_: {
+            date.isoformat(): {
+                task_id: state
+                for task_id, state in task_states.get(date.isoformat(), {}).items()
+                if task_id in (task_ids or [])
+            }
+            for date in logical_dates
+            if date.isoformat() in task_states
+        }
         remote, local = make_both(external_task_ids=["a", "b"], **kwargs)
 
         assert poke_outcome(remote, context_for(LOGICAL_DATE)) == poke_outcome(local, self.local_context(ti))
