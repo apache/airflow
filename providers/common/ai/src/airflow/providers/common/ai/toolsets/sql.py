@@ -314,11 +314,11 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         through an alias. Every column is resolved to its table before the query runs, and
         anything that cannot be resolved is rejected rather than allowed: a ``*`` or ``t.*`` in
         a query over a restricted table, wherever it sits (only a plain ``COUNT(*)`` is exempt),
-        a bare column name that matches no table or more than one, a quoted column identifier, a
-        ``NATURAL JOIN``, a whole-row reference such as ``row_to_json(t)``, and ``DESCRIBE`` or
-        any write that reaches a restricted table. Such a query may also use only the syntax and
-        functions the check is known to follow; anything else, such as a positional column
-        (``$1``, DuckDB ``#3``), a DuckDB ``COLUMNS(...)`` expression, a column alias list on a
+        a ``t.*`` whose ``t`` names no table or subquery in the query, a bare column name that
+        matches no table or more than one, a quoted column identifier, a ``NATURAL JOIN``, a
+        whole-row reference such as ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches
+        a restricted table. Such a query may also use only the syntax and functions the check is
+        known to follow; anything else, such as a positional column (``$1``, DuckDB ``#3``), a DuckDB ``COLUMNS(...)`` expression, a column alias list on a
         restricted table, ``PIVOT``, or, outside Snowflake, BigQuery, SQL Server and MySQL, a
         date function that takes a date part (only ``EXTRACT(year FROM x)`` passes), is refused by
         name. The rejection names the offending column so the
@@ -330,8 +330,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         table, CTE or ``LATERAL`` subquery included: it passes only as a bare ``ORDER BY`` name on
         PostgreSQL, MySQL, SQLite and DuckDB, and in the ``ORDER BY`` of a set operation. Anywhere
         else, on any dialect, write the expression or its position (``GROUP BY 1``, ``ORDER BY 2``).
-        Only an unquoted ``AS`` alias or a column written in the select list names an output
-        column; a literal or ``CAST`` without an alias, or a quoted alias, does not.
+        Only an unquoted ``AS`` alias or a column written in the select list (on SQLite only an
+        ``AS`` alias) names an output column; a literal or ``CAST`` without an alias, or a quoted alias, does not.
         A bare column name, a ``JOIN ... USING`` name and the column of a struct field
         (``address.city``) are refused when a restricted table they could be read from does not
         allow them, even if another table has that column: qualify it with that table's alias.

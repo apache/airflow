@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 import sqlglot
+from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify as real_qualify
 
@@ -1027,6 +1028,8 @@ class TestFindColumnViolations:
             "SELECT count(*) AS n, region FROM customers GROUP BY region HAVING count(*) > 1",
             "SELECT id FROM customers WHERE EXISTS (SELECT 1 FROM products GROUP BY id HAVING max(sku) > '')",
             "SELECT (SELECT count(*) FROM products HAVING max(sku) > '') FROM customers",
+            "SELECT C.*, x.id FROM orders c JOIN customers x ON x.id = c.customer_id",
+            "SELECT K.* FROM (SELECT id FROM customers) k",
         ],
         ids=[
             "count_star",
@@ -1057,6 +1060,8 @@ class TestFindColumnViolations:
             "having_count_star",
             "correlated_having_on_inner_column",
             "scalar_having_on_inner_column",
+            "upper_case_qualifier_of_unrestricted_table",
+            "upper_case_qualifier_of_derived_table",
         ],
     )
     def test_accepts(self, sql):
@@ -1249,6 +1254,15 @@ class TestFindColumnViolations:
             ("SELECT id FROM customers WHERE COLUMNS('em.*') LIKE 'a%'", "duckdb"),
             ("SELECT COLUMNS(c -> c LIKE 'e%') FROM customers", "duckdb"),
             ("SELECT COLUMNS('.*') FROM customers", "postgres"),
+            ("SELECT array_agg(C.*) FROM customers c", "postgres"),
+            ("SELECT coalesce(C.*) FROM customers c", "postgres"),
+            ('SELECT array_agg(C.*) FROM customers c JOIN orders "C" ON true', "postgres"),
+            ("SELECT array_agg(CUSTOMERS.*) FROM customers", "postgres"),
+            ("SELECT C.*::text FROM customers c", "postgres"),
+            ("SELECT list(C.*) FROM customers c", "duckdb"),
+            ("SELECT count(C.*) FROM customers c", "mysql"),
+            ('SELECT ARRAY_AGG(C.*) FROM customers "C" JOIN orders "c" ON TRUE', "snowflake"),
+            ('SELECT ARRAY_AGG(C.*) FROM customers "C" JOIN orders "c" ON TRUE', "oracle"),
         ],
         ids=[
             "object_construct_star",
@@ -1265,6 +1279,15 @@ class TestFindColumnViolations:
             "columns_in_where",
             "columns_lambda",
             "columns_regex_in_postgres",
+            "upper_case_qualifier_in_function",
+            "upper_case_qualifier_in_coalesce",
+            "qualifier_matching_a_quoted_alias_as_written",
+            "upper_case_table_name_qualifier",
+            "upper_case_qualifier_cast",
+            "upper_case_qualifier_duckdb",
+            "qualifier_in_another_case_on_a_case_sensitive_dialect",
+            "qualifier_folded_upper_case_snowflake",
+            "qualifier_folded_upper_case_oracle",
         ],
     )
     def test_rejects_a_wildcard_inside_an_expression(self, sql, dialect):
@@ -1527,6 +1550,59 @@ class TestFindColumnViolations:
                 "snowflake",
                 ["customers.email"],
             ),
+            # A column list names the columns for the query outside the CTE or derived table only.
+            (
+                "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) SELECT * FROM d",
+                "postgres",
+                ["customers.email"],
+            ),
+            (
+                "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) SELECT * FROM d",
+                "sqlite",
+                ["customers.email"],
+            ),
+            (
+                "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) SELECT * FROM d",
+                "duckdb",
+                ["customers.email"],
+            ),
+            (
+                "SELECT * FROM (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) AS d(email)",
+                "duckdb",
+                ["customers.email"],
+            ),
+            (
+                "WITH d(n) AS (SELECT id AS n FROM customers ORDER BY n) SELECT n FROM d",
+                "postgres",
+                [],
+            ),
+            (
+                "WITH d(email) AS (SELECT id FROM customers UNION SELECT id FROM customers ORDER BY email) "
+                "SELECT * FROM d",
+                "postgres",
+                ["email"],
+            ),
+            # SQLite reads a bare ORDER BY name as an input column unless it is an AS alias.
+            (
+                "SELECT (SELECT id FROM (SELECT o.email, customers.id FROM customers ORDER BY email LIMIT 1 OFFSET 1)) FROM orders o",
+                "sqlite",
+                ["customers.email"],
+            ),
+            (
+                "SELECT o.email FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY email",
+                "sqlite",
+                ["customers.email"],
+            ),
+            (
+                "SELECT (SELECT id FROM (SELECT o.email, customers.id FROM customers ORDER BY email LIMIT 1 OFFSET 1)) FROM orders o",
+                "duckdb",
+                [],
+            ),
+            (
+                "SELECT o.email AS email FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY email",
+                "sqlite",
+                [],
+            ),
         ],
         ids=[
             "other_alias",
@@ -1540,6 +1616,16 @@ class TestFindColumnViolations:
             "quoted_derived_column_list",
             "quoted_cte_column_list",
             "quoted_alias_snowflake",
+            "cte_column_list_in_own_order_by",
+            "cte_column_list_in_own_order_by_sqlite",
+            "cte_column_list_in_own_order_by_duckdb",
+            "derived_column_list_in_own_order_by",
+            "alias_in_body_of_cte_with_column_list",
+            "cte_column_list_in_own_set_operation_order_by",
+            "qualified_outer_column_in_order_by_sqlite",
+            "qualified_column_in_join_sqlite",
+            "qualified_outer_column_in_order_by_duckdb",
+            "alias_in_order_by_sqlite",
         ],
     )
     def test_only_names_written_in_the_sql_are_output_columns(self, sql, dialect, denied):
@@ -1837,6 +1923,95 @@ class TestFindColumnViolations:
         assert _find_violations(sql).denied == [entry]
 
     @pytest.mark.parametrize(
+        ("sql", "dialect", "column", "denied"),
+        [
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "postgres",
+                ["Email"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, l.e FROM customers c, LATERAL (SELECT max(email) AS e FROM products) l",
+                "postgres",
+                ["Email"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products p WHERE p.id = c.id) FROM customers c",
+                "postgres",
+                ["Email"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "postgres",
+                [quoted_name("email", True)],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "snowflake",
+                [quoted_name("email", True)],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "oracle",
+                [quoted_name("email", True)],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "sqlite",
+                ["Email"],
+                [],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "duckdb",
+                ["Email"],
+                [],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "mysql",
+                ["Email"],
+                [],
+            ),
+            (
+                "SELECT c.id, (SELECT max(email) FROM products) FROM customers c",
+                "postgres",
+                ["Email", "email"],
+                [],
+            ),
+        ],
+        ids=[
+            "scalar_subquery",
+            "lateral_subquery",
+            "correlated_subquery",
+            "quoted_lower_case_postgres",
+            "quoted_lower_case_snowflake",
+            "quoted_lower_case_oracle",
+            "sqlite_is_case_insensitive",
+            "duckdb_is_case_insensitive",
+            "mysql_is_case_insensitive",
+            "lower_case_twin_stays_visible",
+        ],
+    )
+    def test_a_case_sensitive_column_of_another_table_is_not_its_lower_case_name(
+        self, sql, dialect, column, denied
+    ):
+        table_columns = {
+            **{(None, None, table): columns for table, columns in _COLUMNS.items()},
+            (None, None, "products"): ["id", *column],
+        }
+
+        found = _find_violations(sql, dialect=dialect, table_columns=table_columns)
+
+        assert found == (denied, [], [], [])
+
+    @pytest.mark.parametrize(
         "sql",
         [
             "SELECT o.amount FROM customers c JOIN orders o ON o.customer_id = c.id",
@@ -2109,6 +2284,17 @@ _OUTSIDE_THE_MATRIX = {
     "column_alias_list": ("postgres", "SELECT id FROM customers AS t(x, y, {c})", True),
     "count_star_exclude": ("snowflake", "SELECT COUNT(* EXCLUDE ({c})) FROM customers", True),
     "date_part_column": ("duckdb", "SELECT date_trunc({c}, created_at) FROM customers", True),
+    "order_by_cte_column_list": (
+        "postgres",
+        "WITH k({c}) AS (SELECT id FROM customers ORDER BY {c}) SELECT count(*) FROM k",
+        True,
+    ),
+    "order_by_plain_column_sqlite": (
+        "sqlite",
+        "SELECT o.{c}, c.id FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY {c}",
+        True,
+    ),
+    "star_qualifier_case": ("postgres", "SELECT array_agg(C.*) FROM customers c WHERE c.{c} IS NULL", True),
 }
 
 

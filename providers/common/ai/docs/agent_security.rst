@@ -285,11 +285,13 @@ database may read it as a column; write the expression or its position, which pa
 every dialect (a bare ``ORDER BY`` name passes only on dialects verified to read it as the
 output column, and after a set operation, where it can only name a result column). Only an
 unquoted name the query writes, an ``AS`` alias or a column written directly in the select
-list, counts as an output name; a literal or ``CAST`` without an alias, or a quoted alias, does
+list (on SQLite only an ``AS`` alias), counts as an output name; a CTE's or derived table's column
+list names nothing inside its own body; a literal or ``CAST`` without an alias, or a quoted alias, does
 not, because the database may then read the name as a column. A bare
 column name is refused when a restricted table it could be read from does not allow it, even
 if another table has that column; qualify it. A ``*`` in a query over a
-restricted table is refused wherever it sits, apart from a plain ``COUNT(*)``. Such a query may
+restricted table is refused wherever it sits, apart from a plain ``COUNT(*)``, and so is a
+``t.*`` whose ``t`` names no table or subquery. Such a query may
 also use only the syntax and functions the check is known to follow; anything else, such as a
 DuckDB ``#3`` or ``COLUMNS(...)``, a column alias list on a restricted table, ``PIVOT`` or a
 lambda, is refused by name. So is, outside Snowflake, BigQuery, SQL Server and MySQL, any date

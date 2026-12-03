@@ -31,6 +31,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects import Dialects
 from sqlglot.errors import ErrorLevel
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 from sqlglot.schema import MappingSchema
@@ -432,6 +433,14 @@ _WRITTEN_COLUMN = "airflow_written_column"
 # Key in ``Expression.meta`` under which every SELECT carries the names its output columns were
 # given as written (see ``_build_written_output_names``), set before qualification.
 _WRITTEN_OUTPUT_NAMES = "airflow_written_output_names"
+
+# Key in ``Expression.meta`` under which every SELECT carries the names a bare name in its own
+# ORDER BY may stand for (see ``_build_order_by_output_names``), set before qualification.
+_ORDER_BY_OUTPUT_NAMES = "airflow_order_by_output_names"
+
+# Key in ``Expression.meta`` under which every SELECT carries the names its own select list gives,
+# which the ORDER BY of a set operation it leads may use (see ``_get_set_operation_output_names``).
+_SELECT_LIST_OUTPUT_NAMES = "airflow_select_list_output_names"
 
 
 class _WrittenColumn(NamedTuple):
@@ -1000,6 +1009,23 @@ def _list_alias_column_names(select: exp.Select) -> list[str | None]:
     return []
 
 
+def _list_projection_names(select: exp.Select, *, include_columns: bool) -> list[str | None]:
+    """Return the name each projection of ``select`` is given as written, or ``None`` for none."""
+    names: list[str | None] = []
+    for projection in select.expressions:
+        if isinstance(projection, exp.Alias):
+            names.append(_get_unquoted_name(projection.args.get("alias")))
+        elif (
+            include_columns
+            and isinstance(projection, exp.Column)
+            and not isinstance(projection.this, exp.Star)
+        ):
+            names.append(_get_unquoted_name(projection.this))
+        else:
+            names.append(None)
+    return names
+
+
 def _build_written_output_names(select: exp.Select) -> frozenset[str]:
     """
     Return the case-folded names the SQL as written gives the output columns of ``select``.
@@ -1009,16 +1035,48 @@ def _build_written_output_names(select: exp.Select) -> frozenset[str]:
     ``CAST`` or function without an alias gets none, though sqlglot and the databases make one up,
     and neither does a quoted name.
     """
-    names: list[str | None] = []
-    for projection in select.expressions:
-        if isinstance(projection, exp.Alias):
-            names.append(_get_unquoted_name(projection.args.get("alias")))
-        elif isinstance(projection, exp.Column) and not isinstance(projection.this, exp.Star):
-            names.append(_get_unquoted_name(projection.this))
-        else:
-            names.append(None)
+    names = _list_projection_names(select, include_columns=True)
     listed = _list_alias_column_names(select)
     return frozenset(name.casefold() for name in [*listed, *names[len(listed) :]] if name)
+
+
+def _build_order_by_output_names(select: exp.Select, *, dialect: str | None) -> frozenset[str]:
+    """
+    Return the case-folded output names a bare name in the ``ORDER BY`` of ``select`` may stand for.
+
+    Only the select list gives them. A column list on the derived table or CTE around ``select``
+    names its columns for the query outside, not inside: in
+    ``WITH d(email) AS (SELECT id FROM customers ORDER BY email)`` the ``email`` is the table's.
+    On SQLite only an ``AS`` alias counts, since a column written in the select list is read as an
+    input column there.
+    """
+    names = _list_projection_names(select, include_columns=dialect not in _ORDER_BY_ALIAS_ONLY_DIALECTS)
+    return frozenset(name.casefold() for name in names if name)
+
+
+def _get_order_by_output_names(query: exp.Expr) -> frozenset[str]:
+    """Return the names recorded for ``query``; a SELECT that qualification replaced names nothing."""
+    return (
+        frozenset(query.meta.get(_ORDER_BY_OUTPUT_NAMES, ()))
+        if isinstance(query, exp.Select)
+        else frozenset()
+    )
+
+
+def _get_set_operation_output_names(scope: Scope) -> frozenset[str] | set[str]:
+    """
+    Return the names a bare name in the ``ORDER BY`` of a set operation may stand for.
+
+    A set operation is named by the select list of its leftmost SELECT, not by a column list on the
+    derived table or CTE around it. A SELECT that qualification replaced has no record of its names,
+    so it names nothing.
+    """
+    expression = scope.expression
+    while isinstance(expression, (exp.SetOperation, exp.Subquery)):
+        expression = expression.this
+    if isinstance(expression, exp.Select):
+        return frozenset(expression.meta.get(_SELECT_LIST_OUTPUT_NAMES, ()))
+    return _get_sqlglot_output_names(scope)
 
 
 def _get_written_output_names(scope: Scope) -> frozenset[str] | set[str]:
@@ -1036,8 +1094,15 @@ def _get_written_output_names(scope: Scope) -> frozenset[str] | set[str]:
     return _get_sqlglot_output_names(scope)
 
 
+_UNMATCHED_STAR_QUALIFIER = "a qualified * whose qualifier names no table or subquery in the query"
+
+
 def _find_star_reads(
-    statement: exp.Expr, column_policy: Mapping[_TableKey, frozenset[str]], default_schema: str | None
+    statement: exp.Expr,
+    column_policy: Mapping[_TableKey, frozenset[str]],
+    default_schema: str | None,
+    *,
+    dialect: str | None,
 ) -> list[str]:
     """
     Describe every wildcard that expands to the columns of a restricted table.
@@ -1046,15 +1111,19 @@ def _find_star_reads(
     ``OBJECT_CONSTRUCT(*)``) and a filter can read through it. The one exception is the
     argument of a plain ``COUNT(*)``, which reads no column; ``COUNT(* EXCLUDE (...))`` or
     ``COUNT(* ILIKE ...)`` is not plain.
+
+    A ``t.*`` qualifier is matched the way the dialect folds names. A qualified ``*`` whose
+    qualifier names no table or subquery in the query is refused, because there is no telling which
+    table it expands (a struct field's ``s.*`` is included).
     """
     found: set[str] = set()
-    copy = statement.copy()
+    copy = normalize_identifiers(statement.copy(), dialect=dialect)
     scopes = traverse_scope(copy)
     scope_by_node = {id(scope.expression): scope for scope in scopes}
 
     def list_restricted(sources: Sequence[exp.Table | Scope | None]) -> list[str]:
         return [
-            source.name
+            source.name.casefold()
             for source in sources
             if isinstance(source, exp.Table) and _get_table_key(source, default_schema) in column_policy
         ]
@@ -1066,7 +1135,10 @@ def _find_star_reads(
         if isinstance(parent, exp.Count) and parent.this is node and not any(node.args.values()):
             continue
         if isinstance(parent, exp.Column):
-            sources = [_find_source(scope, parent.table)] if scope is not None else []
+            source = _find_source(scope, parent.table) if scope is not None else None
+            if scope is not None and source is None:
+                found.add(_UNMATCHED_STAR_QUALIFIER)
+            sources = [source]
         else:
             sources = [source for _, source in scope.selected_sources.values()] if scope is not None else []
         found.update(f"SELECT * on {name}" for name in list_restricted(sources))
@@ -1083,9 +1155,45 @@ def _get_qualified_key(table: exp.Table) -> _TableKey:
 
 # Dialects where a bare name in ORDER BY is the output column of that name, not an input column.
 # PostgreSQL and MySQL document it; SQLite and DuckDB were run against a table with a same-named
-# column. The sqlglot name of an unresolved dialect is ``None``, which is not in the set: the
-# name is then read as a column, so a restricted table's column is not hidden behind an alias.
+# column; SQLite only for an ``AS`` alias, see ``_ORDER_BY_ALIAS_ONLY_DIALECTS``. The sqlglot name
+# of an unresolved dialect is ``None``, which is not in the set: the name is then read as a column,
+# so a restricted table's column is not hidden behind an alias.
 _ORDER_BY_OUTPUT_NAME_DIALECTS: frozenset[str] = frozenset({"postgres", "mysql", "sqlite", "duckdb"})
+
+# Dialects where a bare ORDER BY name matches only an AS alias, not a column written in the select
+# list: SQLite resolves that name as an input column (run with a same-named column of another table).
+_ORDER_BY_ALIAS_ONLY_DIALECTS: frozenset[str] = frozenset({"sqlite"})
+
+# Dialects whose databases match a column name case-insensitively even when it was quoted, so a
+# reflected "Email" is the column email there. SQLite and DuckDB were run; MySQL documents it.
+_CASE_INSENSITIVE_COLUMN_DIALECTS: frozenset[str] = frozenset({"sqlite", "duckdb", "mysql"})
+
+
+def is_case_sensitive_column_name(name: str, *, dialect: str | None) -> bool:
+    """
+    Report whether the database tells reflected column ``name`` apart from its lower-case spelling.
+
+    SQLAlchemy reflects a case-insensitive name in lower case. A name with an upper-case letter is
+    case-sensitive, and so is a ``quoted_name`` with ``quote`` set, which Oracle and Snowflake
+    return for a column created as ``"email"``.
+    """
+    if dialect in _CASE_INSENSITIVE_COLUMN_DIALECTS:
+        return False
+    return getattr(name, "quote", None) is True or name != name.lower()
+
+
+def find_visible_column_names(
+    names: Sequence[str], allowed: frozenset[str] | None, *, dialect: str | None
+) -> list[str]:
+    """
+    Return the reflected ``names`` the check may resolve a column to.
+
+    Of an unrestricted table (``allowed`` is ``None``), every name but a case-sensitive one: a bare
+    ``email`` does not read a column ``"Email"``. Of a restricted table, the allowed names.
+    """
+    if allowed is None:
+        return [name for name in names if not is_case_sensitive_column_name(name, dialect=dialect)]
+    return [name for name in names if name.casefold() in allowed]
 
 
 class _ColumnReadFinder:
@@ -1198,21 +1306,21 @@ class _ColumnReadFinder:
 
         A column qualification added names a projection it named itself. Otherwise only a name the
         SQL as written gives an output column counts: the database reads ``ORDER BY email`` after
-        ``SELECT 'email'`` as a column of the table, not as the literal sqlglot calls ``email``.
+        ``SELECT 'email'`` as a column of the table, not as the literal sqlglot calls ``email``. The
+        column list of a derived table or CTE around the query does not count.
         """
         query = scope.expression
         if added:
             return name in _get_sqlglot_output_names(scope)
-        if name not in _get_written_output_names(scope):
-            return False
         if isinstance(query, exp.SetOperation):
-            return True
+            return name in _get_set_operation_output_names(scope)
         ordered = column.parent
         return (
             self._orders_by_output_name
             and isinstance(ordered, exp.Ordered)
             and isinstance(ordered.parent, exp.Order)
             and ordered.parent.parent is query
+            and name in _get_order_by_output_names(query)
         )
 
     def _resolve_bare_column(self, name: str, scope: Scope) -> None:
@@ -1279,7 +1387,7 @@ class _ColumnReadFinder:
                 and not written.in_projection
                 and scope is not None
                 and isinstance(scope.expression, exp.Select)
-                and name in _get_written_output_names(scope)
+                and name in _get_order_by_output_names(scope.expression)
             ):
                 aliases.add(name)
         return aliases
@@ -1419,7 +1527,8 @@ def find_column_violations(
     A bare name resolves only to a column of a table or to an output column of a derived
     table, CTE or ``LATERAL`` subquery it reads from, named as the SQL is written (a column
     list, an ``AS`` alias or a column written directly), never to an output alias of its own query
-    or of a query around it. Wherever the name is looked up, a restricted table that does not
+    or of a query around it, nor to a column list of the derived table or CTE its own ``ORDER BY``
+    sits in. Wherever the name is looked up, a restricted table that does not
     allow it reports it, whether or not the table (or the cached column list) has such a
     column. So a denied column, a column the restricted table lacks, and an output alias read
     in any clause at any depth are reported the same way, and the result never tells whether
@@ -1435,7 +1544,9 @@ def find_column_violations(
     :param statement: One parsed statement. It is not modified; the work runs on copies.
     :param column_policy: Allowed column names (case-folded) of each restricted table.
     :param table_columns: Every column of each table the statement reaches, restricted or
-        not (resolving an unqualified column needs all the tables in scope).
+        not (resolving an unqualified column needs all the tables in scope). A case-sensitive name
+        of an unrestricted table (see :func:`is_case_sensitive_column_name`) is not matched by a
+        bare name.
     :param default_schema: Schema of an unqualified table reference, or ``None``.
     :param dialect: sqlglot dialect used to normalize identifiers.
     :param sql: The SQL text ``statement`` was parsed from. It shows whether an ``EXTRACT`` was
@@ -1466,7 +1577,7 @@ def find_column_violations(
     # unrestricted tables only, never on whether a restricted table has some other column: no
     # error, rewrite or refusal can tell the agent that.
     visible_columns = {
-        key: [name for name in names if key not in column_policy or name.casefold() in column_policy[key]]
+        key: find_visible_column_names(names, column_policy.get(key), dialect=dialect)
         for key, names in table_columns.items()
     }
     if using_denied := _find_denied_using_names(statement, column_policy, default_schema):
@@ -1484,10 +1595,12 @@ def find_column_violations(
     # Broad on purpose: whatever sqlglot raises, its text may name a column, so none of it is
     # passed on, and the query is refused.
     try:
-        unverifiable = set(_find_star_reads(statement, column_policy, default_schema))
+        unverifiable = set(_find_star_reads(statement, column_policy, default_schema, dialect=dialect))
         written = statement.copy()
         for query in written.find_all(exp.Select):
             query.meta[_WRITTEN_OUTPUT_NAMES] = _build_written_output_names(query)
+            query.meta[_ORDER_BY_OUTPUT_NAMES] = _build_order_by_output_names(query, dialect=dialect)
+            query.meta[_SELECT_LIST_OUTPUT_NAMES] = _build_order_by_output_names(query, dialect=None)
         written_columns: list[tuple[exp.Column, list[exp.Expr]]] = []
         for column in written.find_all(exp.Column):
             select = column.find_ancestor(exp.Select)
