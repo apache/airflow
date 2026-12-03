@@ -108,10 +108,8 @@ populate those variables on task-running workers using the Kubernetes Downward A
 identify the worker, not the launched workload; do not substitute scheduler or triggerer pod
 variables. Workload tags do not enable worker environment-variable collection globally.
 
-The source baseline for this contract is Airflow ``3.5.0-dev``, Kubernetes provider ``11.0.0-dev``,
-and OpenLineage provider ``2.21.0-dev``; this is not an older-version compatibility matrix.
-This contract does not claim support for Kubernetes Job or Spark operators, or provide Datadog
-ingestion mappings, UI links, or infrastructure discovery.
+Workload pod tags apply to ``KubernetesPodOperator`` and its pod-launching subclasses.
+These tags do not apply to ``KubernetesJobOperator`` or ``SparkKubernetesOperator``.
 
 Debugging KubernetesPodOperator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
