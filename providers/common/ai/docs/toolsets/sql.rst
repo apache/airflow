@@ -232,7 +232,10 @@ which table a column belongs to, it refuses the query instead of guessing:
 - A ``*`` or ``t.*`` in a query over a restricted table, wherever it sits: in the select
   list, in a function such as Snowflake ``OBJECT_CONSTRUCT(*)`` or in a filter. The only
   exception is the argument of a plain ``COUNT(*)``; ``COUNT(* EXCLUDE (...))`` and
-  ``COUNT(* ILIKE ...)`` are not plain. Name the allowed columns instead.
+  ``COUNT(* ILIKE ...)`` are not plain. Name the allowed columns instead. A ``t.*``
+  qualifier is matched the way the dialect folds names, so ``C.*`` is ``c.*`` on PostgreSQL;
+  a ``t.*`` whose qualifier names no table or subquery in the query is refused, a struct
+  field's ``s.*`` (BigQuery, DuckDB) included. List the fields instead.
 - A bare column name that matches no table in the query, or more than one. Qualify it with
   its table or alias.
 - A quoted column identifier (``"email"``), because the allow-list is matched
@@ -294,10 +297,14 @@ refused too, because the check cannot tell them from a read:
 - A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
   DuckDB, which read it as the output column, and is refused on a dialect where that was not
   verified, or when the dialect is unknown. Only an unquoted name the query writes is an output
-  name: an ``AS`` alias, or a column written directly in the select list (``SELECT c.id ...
-  ORDER BY id``). A quoted alias such as ``AS "EMAIL"`` names nothing here, because the
-  database matches it case-sensitively. A literal, a ``CAST`` or any other expression without an alias names no output
-  column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is refused: the database
+  name: an ``AS`` alias, or, except on SQLite, a column written directly in the select list
+  (``SELECT c.id ... ORDER BY id``). SQLite reads such a name as a column of the tables in
+  ``FROM``, so there only an ``AS`` alias counts. A column list on a CTE or derived table,
+  ``WITH d(email) AS (...)``, names its columns for the query outside it only, so an
+  ``ORDER BY`` inside its body cannot use those names, and neither can the ``ORDER BY`` of a set
+  operation in that body. A quoted alias such as ``AS "EMAIL"`` names nothing here, because the
+  database matches it case-sensitively. A literal, a ``CAST`` or any other expression without an
+  alias names no output column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is refused: the database
   sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
   refused everywhere, because it reads the column. The ``ORDER BY`` of a set operation
   (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited by
@@ -377,6 +384,13 @@ column's contents in a table comment.
     Column names are matched with Unicode case folding, which can be wider than the database's
     own rule (PostgreSQL folds only ASCII), so two columns that differ only in such a case
     count as one name.
+    On dialects other than SQLite, DuckDB and MySQL, a column whose reflected name is
+    case-sensitive (it has an upper-case letter, or on Oracle and Snowflake it was created
+    quoted in lower case, ``"email"``) is not taken as its lower-case spelling, so a bare
+    ``email`` in a subquery over such a table is looked up further out, and a restricted table
+    that does not allow ``email`` refuses it. A database that matches column names
+    case-insensitively on one of those dialects would read it as that column, so the query is
+    refused there too. Qualify the column with its table alias (``p.Email``) instead.
     Identifiers are normalized through sqlglot's dialect; on a dialect other than
     PostgreSQL and Snowflake a query may be refused or reach the database where a different
     reading would have decided otherwise.

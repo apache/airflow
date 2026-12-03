@@ -2107,6 +2107,19 @@ class TestSQLToolsetAllowedColumns:
         assert expected in result["error"]
         ts._hook.run.assert_not_called()
 
+    def test_a_case_sensitive_column_of_an_unrestricted_table_does_not_hide_a_denied_read(self):
+        ts = _make_column_toolset()
+        columns = {
+            "customers": _CUSTOMER_COLUMNS,
+            "orders": [{"name": "id"}, {"name": "customer_id"}, {"name": "amount"}, {"name": "Email"}],
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        result = _run_check(ts, "SELECT c.id, (SELECT email FROM orders LIMIT 1) FROM customers c")
+
+        assert result["valid"] is False
+        assert "customers.email" in result["error"]
+
     @pytest.mark.parametrize(
         ("denied", "missing"),
         [
