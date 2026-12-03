@@ -800,7 +800,8 @@ class KubernetesPodOperator(BaseOperator):
 
         self.log.debug("Starting pod:\n%s", yaml.safe_dump(pod_request_obj.to_dict()))
         created_pod = self.pod_manager.create_pod(pod=pod_request_obj)
-        self._capture_openlineage_pod_identity(created_pod.metadata.name, created_pod.metadata.namespace)
+        if created_pod is not None and created_pod.metadata is not None:
+            self._capture_openlineage_pod_identity(created_pod.metadata.name, created_pod.metadata.namespace)
         if self.reattach_on_restart:
             self._persist_pod_identity_to_task_state_store(context, created_pod)
         return created_pod

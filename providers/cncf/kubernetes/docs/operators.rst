@@ -86,6 +86,9 @@ custom facet. The initial ``START`` event omits workload identity because pod su
 yet happened. Normal worker-side ``COMPLETE`` and ``FAIL`` extraction includes these tags only
 when both the actual pod name and namespace are known. Failed creation does not report the
 requested pod name or a namespace default as if a pod had been created.
+If the creation response has no pod or no metadata, optional OpenLineage capture omits workload
+identity. This does not make an incomplete response valid for execution or required durable
+identity persistence.
 
 Execution uses the pod returned by Kubernetes, including server-generated names, for polling,
 XCom pod identity, cleanup, and deferral. The original request manifest remains separate.

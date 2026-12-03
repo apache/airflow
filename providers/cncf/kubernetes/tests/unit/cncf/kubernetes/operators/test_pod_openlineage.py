@@ -368,16 +368,40 @@ def test_failed_creation_does_not_reuse_another_attempts_identity(
 
 
 @pytest.mark.parametrize(
-    ("name", "namespace"), [(None, "namespace"), ("name", None), ("", "namespace"), ("name", "")]
+    "created_pod",
+    [
+        None,
+        k8s.V1Pod(),
+        make_pod(None, "namespace"),
+        make_pod("name", None),
+        make_pod("", "namespace"),
+        make_pod("name", ""),
+    ],
+    ids=["no-pod", "no-metadata", "no-name", "no-namespace", "empty-name", "empty-namespace"],
 )
-def test_incomplete_creation_identity_is_not_reported(
-    make_operator, context, extract_facets, name, namespace
-):
+def test_incomplete_creation_identity_is_not_reported(make_operator, context, extract_facets, created_pod):
     operator = make_operator()
-    operator.pod_manager.create_pod.return_value = make_pod(name, namespace)
+    operator.pod_manager.create_pod.return_value = created_pod
     operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
 
     assert extract_facets(operator) == {}
+
+
+@pytest.mark.parametrize("created_pod", [None, k8s.V1Pod()], ids=["no-pod", "no-metadata"])
+def test_incomplete_creation_still_fails_required_persistence(
+    make_operator, context, extract_facets, created_pod
+):
+    operator = make_operator(durable=True)
+    operator.find_pod.return_value = None
+    operator.pod_manager.create_pod.return_value = created_pod
+    store = mock.Mock(spec=["get", "set"])
+    store.get.return_value = None
+    context["task_state_store"] = store
+
+    with pytest.raises(AttributeError):
+        operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
+
+    assert extract_facets(operator, "failure") == {}
 
 
 def test_import_and_execution_without_optional_openlineage(make_operator, context):
