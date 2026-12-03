@@ -2555,6 +2555,72 @@ class TestSQLToolsetAllowedColumns:
         with pytest.raises(ModelRetry, match="v_cust.secret"):
             _run_query(ts, "SELECT secret FROM v_cust")
 
+    @pytest.mark.parametrize(
+        "view_method", ["get_view_names", "get_materialized_view_names"], ids=["view", "materialized_view"]
+    )
+    def test_view_joined_with_restricted_table_is_found(self, view_method):
+        ts = _make_column_toolset(allowed_tables=["customers", "v_cust"])
+        # Assigned rather than taken from the spec: SQLAlchemy 1.4's Inspector has no materialized views.
+        setattr(ts._hook.inspector, view_method, MagicMock(return_value=["v_cust"]))
+        columns = {
+            "customers": _CUSTOMER_COLUMNS,
+            "v_cust": [{"name": "customer_id", "type": "INTEGER"}, {"name": "label", "type": "VARCHAR"}],
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+        sql = "SELECT customers.id, v_cust.label FROM customers JOIN v_cust ON customers.id = v_cust.customer_id"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+
+    def test_materialized_view_in_allowed_tables_is_narrowed(self):
+        columns = [
+            {"name": "id", "type": "INTEGER"},
+            {"name": "label", "type": "VARCHAR"},
+            {"name": "secret", "type": "VARCHAR"},
+        ]
+        ts = _make_column_toolset(allowed_tables=["mv_cust"], allowed_columns={"mv_cust": ["id", "label"]})
+        ts._hook.inspector.get_materialized_view_names = MagicMock(return_value=["mv_cust"])
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "mv_cust"}))
+        _run_query(ts, "SELECT label FROM mv_cust")
+
+        assert [c["name"] for c in data["columns"]] == ["id", "label"]
+        with pytest.raises(ModelRetry, match="mv_cust.secret"):
+            _run_query(ts, "SELECT secret FROM mv_cust")
+
+    @pytest.mark.parametrize(
+        "lacks_method",
+        [True, False],
+        ids=["sqlalchemy_1_4_has_no_method", "dialect_not_implemented"],
+    )
+    def test_inspector_without_materialized_views_still_finds_views(self, lacks_method):
+        ts = _make_column_toolset(allowed_tables=["v_cust"], allowed_columns={"v_cust": ["id"]})
+        ts._hook.inspector.get_view_names.return_value = ["v_cust"]
+        if lacks_method:
+            del ts._hook.inspector.get_materialized_view_names
+        else:
+            ts._hook.inspector.get_materialized_view_names = MagicMock(side_effect=NotImplementedError)
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: [
+            {"name": "id", "type": "INTEGER"},
+            {"name": "secret", "type": "VARCHAR"},
+        ]
+
+        _run_query(ts, "SELECT id FROM v_cust")
+
+        with pytest.raises(ModelRetry, match="v_cust.secret"):
+            _run_query(ts, "SELECT secret FROM v_cust")
+
+    def test_list_tables_leaves_out_views_and_materialized_views(self):
+        ts = _make_column_toolset(allowed_tables=["customers", "v_cust", "mv_cust"])
+        ts._hook.inspector.get_view_names.return_value = ["v_cust"]
+        ts._hook.inspector.get_materialized_view_names = MagicMock(return_value=["mv_cust"])
+
+        data = json.loads(_call(ts, "list_tables", {}))
+
+        assert data == ["customers"]
+
     def test_introspection_connection_lost_raises(self):
         ts = _make_column_toolset()
         ts._hook.get_table_columns_with_comments.side_effect = OperationalError(
