@@ -218,3 +218,9 @@ class TestPerCommit:
     ):
         # CI checks pushes with ``--files``: nothing is staged and the tree is HEAD itself.
         assert _run(monkeypatch, *SCHEMA_FILES) == 1
+
+    def test_unrelated_staged_file_does_not_make_head_the_base(self, repo, monkeypatch, snapshot_commit):
+        # As with ``prek run --files`` while something outside the schema is staged.
+        repo.write(Path("README.md"), "readme\n")
+        _git(repo.path, "add", "README.md")
+        assert _run(monkeypatch, *SCHEMA_FILES) == 1
