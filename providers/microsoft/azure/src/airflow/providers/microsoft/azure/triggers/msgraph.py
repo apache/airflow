@@ -34,7 +34,7 @@ from uuid import UUID
 import pendulum
 
 from airflow.providers.common.compat.module_loading import import_string
-from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
+from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook, ThrottledRequestError
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
@@ -237,6 +237,16 @@ class MSGraphTrigger(BaseTrigger):
                         "response": None,
                     }
                 )
+        except ThrottledRequestError as e:
+            self.log.exception("The request was throttled: %s", e)
+            yield TriggerEvent(
+                {
+                    "status": "failure",
+                    "message": str(e),
+                    "status_code": e.status_code.value,
+                    "retry_after": e.retry_after,
+                }
+            )
         except Exception as e:
             self.log.exception("An error occurred: %s", e)
             yield TriggerEvent({"status": "failure", "message": str(e)})

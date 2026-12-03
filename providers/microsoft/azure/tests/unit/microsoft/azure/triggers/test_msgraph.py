@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import pendulum
 import pytest
+from httpx import Headers
 from kiota_http.httpx_request_adapter import HttpxRequestAdapter
 from msgraph_core import APIVersion
 
@@ -98,6 +99,19 @@ class TestMSGraphTrigger:
             assert isinstance(actual, TriggerEvent)
             assert actual.payload["status"] == "failure"
             assert actual.payload["message"] == ""
+
+    def test_run_when_throttled(self):
+        response = mock_json_response(429, {"error": {"code": "TooManyRequests"}})
+        response.headers = Headers({"Retry-After": "120"})
+
+        with patch_hook_and_request_adapter(response):
+            trigger = MSGraphTrigger("users/delta", conn_id="msgraph_api")
+            actual = next(iter(run_trigger(trigger)))
+
+        assert isinstance(actual, TriggerEvent)
+        assert actual.payload["status"] == "failure"
+        assert actual.payload["status_code"] == 429
+        assert actual.payload["retry_after"] == 120
 
     def test_run_when_response_is_bytes(self):
         content = load_file_from_resources(

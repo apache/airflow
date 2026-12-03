@@ -17,7 +17,7 @@
 """
 Wait for the ``Retry-After`` Microsoft Graph sent before running a throttled task again.
 
-Needs Airflow 3.3 or later: retry policies were added in 3.3, async tasks in 3.2.
+Needs Airflow 3.3 or later, which added retry policies.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook, ThrottledRequestError
+from airflow.providers.microsoft.azure.operators.msgraph import MSGraphAsyncOperator
 from airflow.sdk import DAG, Context, RetryDecision, RetryPolicy, task
 
 
@@ -61,6 +62,17 @@ with DAG(
     schedule=None,
     tags=["example"],
 ) as dag:
+    # [START howto_operator_graph_retry_after]
+    site_lists_task = MSGraphAsyncOperator(
+        task_id="site_lists",
+        conn_id="msgraph_api",
+        url="sites/root/lists",
+        retries=3,
+        retry_delay=timedelta(minutes=1),
+        retry_policy=RetryAfterPolicy(),
+    )
+    # [END howto_operator_graph_retry_after]
+
     # [START howto_msgraph_retry_after_task]
     @task(retries=3, retry_delay=timedelta(minutes=1), retry_policy=RetryAfterPolicy())
     async def list_site_lists():
@@ -69,7 +81,7 @@ with DAG(
 
     # [END howto_msgraph_retry_after_task]
 
-    list_site_lists()
+    site_lists_task >> list_site_lists()
 
     from tests_common.test_utils.watcher import watcher
 
