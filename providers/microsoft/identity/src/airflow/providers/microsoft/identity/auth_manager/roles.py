@@ -15,25 +15,25 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Map AD FS claims to an Airflow user name and role."""
+"""Map token claims to an Airflow user name and roles."""
 
 from __future__ import annotations
 
 import fnmatch
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import Enum, IntEnum
 from typing import Any, NamedTuple
 
-from airflow.providers.microsoft.identity.auth_manager.oidc import AdfsAuthenticationError
+from airflow.providers.microsoft.identity.auth_manager.oidc import OidcAuthenticationError
 
 log = logging.getLogger(__name__)
 
 
-class AdfsAuthManagerRole(IntEnum):
+class OidcAuthManagerRole(IntEnum):
     """
-    Airflow roles of the AD FS auth manager.
+    Airflow roles of the OpenID Connect auth manager.
 
     Each role grants the permissions of the roles below it.
     """
@@ -44,25 +44,25 @@ class AdfsAuthManagerRole(IntEnum):
     ADMIN = 3
 
 
-def get_role_by_name(name: str) -> AdfsAuthManagerRole:
+def get_role_by_name(name: str) -> OidcAuthManagerRole:
     """
     Return the role with the given name, case-insensitively.
 
     :param name: role name, e.g. ``ADMIN``
     """
     try:
-        return AdfsAuthManagerRole[name.strip().upper()]
+        return OidcAuthManagerRole[name.strip().upper()]
     except KeyError:
         raise ValueError(
-            f"Unknown Airflow role {name!r}, expected one of {', '.join(AdfsAuthManagerRole.__members__)}"
+            f"Unknown Airflow role {name!r}, expected one of {', '.join(OidcAuthManagerRole.__members__)}"
         ) from None
 
 
-def parse_role_mapping(raw: str) -> dict[str, AdfsAuthManagerRole]:
+def parse_role_mapping(raw: str) -> dict[str, OidcAuthManagerRole]:
     """
     Parse the ``role_mapping`` option.
 
-    Keys are case-folded because Active Directory group names are case-insensitive.
+    Keys are case-folded because group names are case-insensitive in Active Directory and LDAP.
 
     :param raw: JSON object mapping claim values to role names
     :return: mapping of case-folded claim values to roles
@@ -73,7 +73,7 @@ def parse_role_mapping(raw: str) -> dict[str, AdfsAuthManagerRole]:
         raise ValueError(f"role_mapping is not valid JSON: {e.msg} (position {e.pos})") from None
     if not isinstance(loaded, dict):
         raise ValueError("role_mapping must be a JSON object")
-    mapping: dict[str, AdfsAuthManagerRole] = {}
+    mapping: dict[str, OidcAuthManagerRole] = {}
     for key, role_name in loaded.items():
         if not isinstance(role_name, str):
             raise ValueError(f"The role of role_mapping key {key!r} must be a string")
@@ -90,7 +90,7 @@ def parse_role_mapping(raw: str) -> dict[str, AdfsAuthManagerRole]:
     return mapping
 
 
-def parse_team_role_mapping(raw: str) -> dict[str, tuple[str, AdfsAuthManagerRole]]:
+def parse_team_role_mapping(raw: str) -> dict[str, tuple[str, OidcAuthManagerRole]]:
     """
     Parse the ``team_role_mapping`` option.
 
@@ -103,7 +103,7 @@ def parse_team_role_mapping(raw: str) -> dict[str, tuple[str, AdfsAuthManagerRol
         raise ValueError(f"team_role_mapping is not valid JSON: {e.msg} (position {e.pos})") from None
     if not isinstance(loaded, dict):
         raise ValueError("team_role_mapping must be a JSON object")
-    mapping: dict[str, tuple[str, AdfsAuthManagerRole]] = {}
+    mapping: dict[str, tuple[str, OidcAuthManagerRole]] = {}
     for key, value in loaded.items():
         team, _, role_name = value.rpartition(":") if isinstance(value, str) else ("", "", "")
         if not team.strip():
@@ -122,15 +122,15 @@ def parse_team_role_mapping(raw: str) -> dict[str, tuple[str, AdfsAuthManagerRol
 
 
 def resolve_team_roles(
-    values: Sequence[str], mapping: Mapping[str, tuple[str, AdfsAuthManagerRole]]
-) -> dict[str, AdfsAuthManagerRole]:
+    values: Sequence[str], mapping: Mapping[str, tuple[str, OidcAuthManagerRole]]
+) -> dict[str, OidcAuthManagerRole]:
     """
     Return the highest role of the user in each team mapped from the claim values.
 
     :param values: group or role claim values
     :param mapping: mapping returned by :func:`parse_team_role_mapping`
     """
-    teams: dict[str, AdfsAuthManagerRole] = {}
+    teams: dict[str, OidcAuthManagerRole] = {}
     for value in values:
         if (team_role := mapping.get(value.casefold())) is not None:
             team, role = team_role
@@ -148,11 +148,11 @@ class ResourceKind(Enum):
 
 
 # Lowest role that gives any access to a resource of each kind: a grant below it would give nothing.
-MIN_GRANT_ROLES: dict[ResourceKind, AdfsAuthManagerRole] = {
-    ResourceKind.DAGS: AdfsAuthManagerRole.VIEWER,
-    ResourceKind.CONNECTIONS: AdfsAuthManagerRole.OP,
-    ResourceKind.VARIABLES: AdfsAuthManagerRole.OP,
-    ResourceKind.POOLS: AdfsAuthManagerRole.VIEWER,
+MIN_GRANT_ROLES: dict[ResourceKind, OidcAuthManagerRole] = {
+    ResourceKind.DAGS: OidcAuthManagerRole.VIEWER,
+    ResourceKind.CONNECTIONS: OidcAuthManagerRole.OP,
+    ResourceKind.VARIABLES: OidcAuthManagerRole.OP,
+    ResourceKind.POOLS: OidcAuthManagerRole.VIEWER,
 }
 
 
@@ -169,7 +169,7 @@ class ResourceGrant(NamedTuple):
 
     kind: ResourceKind
     pattern: str
-    role: AdfsAuthManagerRole
+    role: OidcAuthManagerRole
     team: str | None
 
 
@@ -256,7 +256,7 @@ def get_grant_role(
     kind: ResourceKind,
     resource_id: str,
     team_name: str | None,
-) -> AdfsAuthManagerRole | None:
+) -> OidcAuthManagerRole | None:
     """
     Return the highest role the user's grants of a kind give on one resource, if any.
 
@@ -277,7 +277,7 @@ def get_grant_role(
 
 def get_highest_grant_role(
     grant_groups: Sequence[str], mapping: Mapping[str, list[ResourceGrant]], kind: ResourceKind
-) -> AdfsAuthManagerRole | None:
+) -> OidcAuthManagerRole | None:
     """
     Return the highest role the user's grants of a kind give on any resource, of any team, if any.
 
@@ -289,33 +289,38 @@ def get_highest_grant_role(
     return max(roles) if roles else None
 
 
-def resolve_username(claims: Mapping[str, Any], claim_names: Sequence[str], *, strip_domain: bool) -> str:
-    r"""
+def resolve_username(
+    claims: Mapping[str, Any],
+    claim_names: Sequence[str],
+    *,
+    normalize: Callable[[str], str] | None = None,
+) -> str:
+    """
     Return the user name from the first claim holding a non-blank string.
 
     :param claims: token claims
     :param claim_names: claims to look at, in order of preference
-    :param strip_domain: whether to remove a ``DOMAIN\`` prefix. AD FS emits ``unique_name`` with or
-        without the prefix depending on the claim rule.
+    :param normalize: function applied to each candidate, after stripping blanks; a candidate it
+        turns into an empty string is skipped
     """
     for claim_name in claim_names:
         value = claims.get(claim_name)
         if not isinstance(value, str):
             continue
         username = value.strip()
-        if strip_domain:
-            username = username.rpartition("\\")[2].strip()
+        if normalize is not None:
+            username = normalize(username).strip()
         if username:
             return username
-    raise AdfsAuthenticationError("No user name claim found in the token")
+    raise OidcAuthenticationError("No user name claim found in the token")
 
 
 def get_claim_values(claims: Mapping[str, Any], claim_names: Sequence[str]) -> list[str]:
     """
     Return the string values of the given claims.
 
-    AD FS emits a multi-valued claim as a single string when it has one value and as a list
-    otherwise.
+    A claim may hold a single string or a list; AD FS, for example, emits a multi-valued claim as a
+    single string when it has one value and as a list otherwise.
 
     :param claims: token claims
     :param claim_names: claims to read
@@ -332,9 +337,9 @@ def get_claim_values(claims: Mapping[str, Any], claim_names: Sequence[str]) -> l
 
 def resolve_role(
     values: Sequence[str],
-    mapping: Mapping[str, AdfsAuthManagerRole],
-    default_role: AdfsAuthManagerRole | None,
-) -> AdfsAuthManagerRole | None:
+    mapping: Mapping[str, OidcAuthManagerRole],
+    default_role: OidcAuthManagerRole | None,
+) -> OidcAuthManagerRole | None:
     """
     Return the highest role mapped from the claim values.
 

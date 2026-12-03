@@ -24,10 +24,12 @@ from fastapi.testclient import TestClient
 
 from airflow.api_fastapi.app import create_app
 from airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager import AdfsAuthManager
-from airflow.providers.microsoft.identity.auth_manager.oidc import AdfsOidcClient
+from airflow.providers.microsoft.identity.auth_manager.oidc import OidcClient
+from airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager import OidcAuthManager
 
 from tests_common.test_utils.config import conf_vars
 from unit.microsoft.identity.auth_manager.adfs_fixtures import (
+    ADFS_AUTH_MANAGER_CONF,
     AUTH_MANAGER_CONF,
     BASE_URL,
     CLIENT_ID,
@@ -37,9 +39,8 @@ from unit.microsoft.identity.auth_manager.adfs_fixtures import (
 
 @pytest.fixture
 def oidc_client():
-    client = Mock(spec=AdfsOidcClient)
+    client = Mock(spec=OidcClient)
     client.client_id = CLIENT_ID
-    client.resource = None
     client.end_session_endpoint = METADATA["end_session_endpoint"]
     client.build_authorization_url.return_value = (
         f"{METADATA['authorization_endpoint']}?client_id={CLIENT_ID}"
@@ -47,17 +48,23 @@ def oidc_client():
     return client
 
 
-@pytest.fixture
-def client(oidc_client):
+def _create_test_client(auth_manager_class, auth_manager_conf, oidc_client):
     with conf_vars(
         {
-            (
-                "core",
-                "auth_manager",
-            ): "airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager.AdfsAuthManager",
+            ("core", "auth_manager"): f"{auth_manager_class.__module__}.{auth_manager_class.__name__}",
             ("api", "base_url"): BASE_URL,
-            **AUTH_MANAGER_CONF,
+            **auth_manager_conf,
         }
     ):
-        with patch.object(AdfsAuthManager, "get_oidc_client", autospec=True, return_value=oidc_client):
+        with patch.object(auth_manager_class, "get_oidc_client", autospec=True, return_value=oidc_client):
             yield TestClient(create_app())
+
+
+@pytest.fixture
+def client(oidc_client):
+    yield from _create_test_client(OidcAuthManager, AUTH_MANAGER_CONF, oidc_client)
+
+
+@pytest.fixture
+def adfs_client(oidc_client):
+    yield from _create_test_client(AdfsAuthManager, ADFS_AUTH_MANAGER_CONF, oidc_client)

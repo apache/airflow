@@ -28,7 +28,6 @@ from airflow.providers.microsoft.identity.auth_manager.constants import (
     CONF_CLIENT_ID_KEY,
     CONF_ISSUER_KEY,
     CONF_ROLE_MAPPING_KEY,
-    CONF_SECTION_NAME,
 )
 
 if TYPE_CHECKING:
@@ -63,11 +62,20 @@ ROLE_MAPPING = json.dumps(
     }
 )
 
-AUTH_MANAGER_CONF = {
-    (CONF_SECTION_NAME, CONF_ISSUER_KEY): ISSUER,
-    (CONF_SECTION_NAME, CONF_CLIENT_ID_KEY): CLIENT_ID,
-    (CONF_SECTION_NAME, CONF_ROLE_MAPPING_KEY): ROLE_MAPPING,
-}
+OIDC_SECTION = "oidc_auth_manager"
+ADFS_SECTION = "adfs_auth_manager"
+
+
+def get_auth_manager_conf(section: str) -> dict[tuple[str, str], str]:
+    return {
+        (section, CONF_ISSUER_KEY): ISSUER,
+        (section, CONF_CLIENT_ID_KEY): CLIENT_ID,
+        (section, CONF_ROLE_MAPPING_KEY): ROLE_MAPPING,
+    }
+
+
+AUTH_MANAGER_CONF = get_auth_manager_conf(OIDC_SECTION)
+ADFS_AUTH_MANAGER_CONF = get_auth_manager_conf(ADFS_SECTION)
 
 
 def build_jwk(private_key: rsa.RSAPrivateKey, kid: str) -> dict[str, Any]:

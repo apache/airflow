@@ -24,10 +24,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager import AdfsAuthManager
+from airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager import OidcAuthManager
 
 from tests_common.test_utils.config import conf_vars
 from unit.microsoft.identity.auth_manager.adfs_fixtures import (
     ACCESS_TOKEN_ISSUER,
+    ADFS_AUTH_MANAGER_CONF,
     AUTH_MANAGER_CONF,
     CLIENT_ID,
     ISSUER,
@@ -95,4 +97,10 @@ def access_token_claims() -> dict[str, Any]:
 @pytest.fixture
 def auth_manager():
     with conf_vars(AUTH_MANAGER_CONF):
+        yield OidcAuthManager()
+
+
+@pytest.fixture
+def adfs_auth_manager():
+    with conf_vars(ADFS_AUTH_MANAGER_CONF):
         yield AdfsAuthManager()

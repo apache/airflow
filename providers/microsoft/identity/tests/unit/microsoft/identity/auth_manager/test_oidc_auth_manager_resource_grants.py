@@ -37,31 +37,30 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
 )
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.exceptions import AirflowProviderDeprecationWarning
-from airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager import AdfsAuthManager
 from airflow.providers.microsoft.identity.auth_manager.constants import (
     CONF_RESOURCE_ROLE_MAPPING_KEY,
     CONF_ROLE_MAPPING_KEY,
-    CONF_SECTION_NAME,
     CONF_TEAM_ROLE_MAPPING_KEY,
 )
+from airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager import OidcAuthManager
 from airflow.providers.microsoft.identity.auth_manager.roles import (
-    AdfsAuthManagerRole,
+    OidcAuthManagerRole,
     ResourceGrant,
     ResourceKind,
 )
-from airflow.providers.microsoft.identity.auth_manager.user import AdfsAuthManagerUser
+from airflow.providers.microsoft.identity.auth_manager.user import OidcAuthManagerUser
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_4_PLUS
-from unit.microsoft.identity.auth_manager.adfs_fixtures import AUTH_MANAGER_CONF
+from unit.microsoft.identity.auth_manager.adfs_fixtures import AUTH_MANAGER_CONF, OIDC_SECTION
 
-VIEWER = AdfsAuthManagerRole.VIEWER
-USER = AdfsAuthManagerRole.USER
-OP = AdfsAuthManagerRole.OP
-ADMIN = AdfsAuthManagerRole.ADMIN
+VIEWER = OidcAuthManagerRole.VIEWER
+USER = OidcAuthManagerRole.USER
+OP = OidcAuthManagerRole.OP
+ADMIN = OidcAuthManagerRole.ADMIN
 
 AIRFLOW_V_3_2_PLUS_PATH = (
-    "airflow.providers.microsoft.identity.auth_manager.adfs_auth_manager.AIRFLOW_V_3_2_PLUS"
+    "airflow.providers.microsoft.identity.auth_manager.oidc_auth_manager.AIRFLOW_V_3_2_PLUS"
 )
 
 RESOURCE_ROLE_MAPPING = json.dumps(
@@ -81,7 +80,7 @@ RESOURCE_ROLE_MAPPING = json.dumps(
 )
 GRANTS_CONF = {
     **AUTH_MANAGER_CONF,
-    (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): RESOURCE_ROLE_MAPPING,
+    (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): RESOURCE_ROLE_MAPPING,
 }
 
 TEAM_ROLE_MAPPING = json.dumps({"Team A Viewers": "team_a:VIEWER", "Team B Users": "team_b:USER"})
@@ -103,17 +102,17 @@ TEAM_RESOURCE_ROLE_MAPPING = json.dumps(
 TEAM_GRANTS_CONF = {
     **AUTH_MANAGER_CONF,
     ("core", "multi_team"): "True",
-    (CONF_SECTION_NAME, CONF_TEAM_ROLE_MAPPING_KEY): TEAM_ROLE_MAPPING,
-    (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): TEAM_RESOURCE_ROLE_MAPPING,
+    (OIDC_SECTION, CONF_TEAM_ROLE_MAPPING_KEY): TEAM_ROLE_MAPPING,
+    (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): TEAM_RESOURCE_ROLE_MAPPING,
 }
 
 
 def _user(
-    role: AdfsAuthManagerRole | None = None,
-    teams: dict[str, AdfsAuthManagerRole] | None = None,
+    role: OidcAuthManagerRole | None = None,
+    teams: dict[str, OidcAuthManagerRole] | None = None,
     grant_groups: list[str] | None = None,
-) -> AdfsAuthManagerUser:
-    return AdfsAuthManagerUser(
+) -> OidcAuthManagerUser:
+    return OidcAuthManagerUser(
         user_id="jdoe@example.com",
         name="John Doe",
         role=role,
@@ -141,13 +140,13 @@ def _airflow_3_2_plus():
 @pytest.fixture
 def auth_manager():
     with conf_vars(GRANTS_CONF):
-        yield AdfsAuthManager()
+        yield OidcAuthManager()
 
 
 @pytest.fixture
 def team_auth_manager():
     with conf_vars(TEAM_GRANTS_CONF):
-        yield AdfsAuthManager()
+        yield OidcAuthManager()
 
 
 def _is_authorized_dag(auth_manager, method, user, dag_id=None, team_name=None, access_entity=None):
@@ -200,15 +199,15 @@ class TestResourceRoleMappingConfig:
 
     def test_get_resource_role_mapping_unset(self):
         with conf_vars(AUTH_MANAGER_CONF):
-            assert AdfsAuthManager().get_resource_role_mapping() == {}
+            assert OidcAuthManager().get_resource_role_mapping() == {}
 
     def test_init_with_only_resource_role_mapping(self):
-        with conf_vars({**GRANTS_CONF, (CONF_SECTION_NAME, CONF_ROLE_MAPPING_KEY): None}):
-            auth_manager = AdfsAuthManager()
+        with conf_vars({**GRANTS_CONF, (OIDC_SECTION, CONF_ROLE_MAPPING_KEY): None}):
+            auth_manager = OidcAuthManager()
             auth_manager.init()
 
             user = auth_manager.get_user_from_claims(
-                {"upn": "jdoe@example.com", "name": "John Doe", "groups": ["Finance Ops"]}
+                {"preferred_username": "jdoe@example.com", "name": "John Doe", "groups": ["Finance Ops"]}
             )
 
         assert user == FINANCE_OPS
@@ -218,7 +217,7 @@ class TestResourceRoleMappingConfig:
         [
             (
                 None,
-                "^\\[adfs_auth_manager\\] role_mapping, team_role_mapping or resource_role_mapping must be set$",
+                "^\\[oidc_auth_manager\\] role_mapping, team_role_mapping or resource_role_mapping must be set$",
             ),
             ("{not json", "^resource_role_mapping is not valid JSON"),
             ("[]", "^resource_role_mapping must be a JSON object$"),
@@ -252,11 +251,11 @@ class TestResourceRoleMappingConfig:
     )
     def test_init_invalid_config(self, raw, match):
         overrides = {
-            (CONF_SECTION_NAME, CONF_ROLE_MAPPING_KEY): None,
-            (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): raw,
+            (OIDC_SECTION, CONF_ROLE_MAPPING_KEY): None,
+            (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): raw,
         }
         with conf_vars({**AUTH_MANAGER_CONF, **overrides}):
-            auth_manager = AdfsAuthManager()
+            auth_manager = OidcAuthManager()
             with pytest.raises(ValueError, match=match):
                 auth_manager.init()
 
@@ -266,13 +265,13 @@ class TestResourceRoleMappingConfig:
             {"Finance Ops": [{"dags": "finance_*", "role": "USER"}, {kind: "a", "role": "OP"}]}
         )
         with (
-            conf_vars({**AUTH_MANAGER_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): mapping}),
+            conf_vars({**AUTH_MANAGER_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): mapping}),
             patch(AIRFLOW_V_3_2_PLUS_PATH, False),
         ):
-            auth_manager = AdfsAuthManager()
+            auth_manager = OidcAuthManager()
             with pytest.raises(
                 ValueError,
-                match="^\\[adfs_auth_manager\\] resource_role_mapping grants on connections, variables or "
+                match="^\\[oidc_auth_manager\\] resource_role_mapping grants on connections, variables or "
                 "pools require Airflow 3\\.2\\.0 or later$",
             ):
                 auth_manager.init()
@@ -280,10 +279,10 @@ class TestResourceRoleMappingConfig:
     def test_init_accepts_dag_grants_before_airflow_3_2(self):
         mapping = json.dumps({"Finance Ops": [{"dags": "finance_*", "role": "USER"}]})
         with (
-            conf_vars({**AUTH_MANAGER_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): mapping}),
+            conf_vars({**AUTH_MANAGER_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): mapping}),
             patch(AIRFLOW_V_3_2_PLUS_PATH, False),
         ):
-            auth_manager = AdfsAuthManager()
+            auth_manager = OidcAuthManager()
             auth_manager.init()
 
             assert auth_manager.get_resource_role_mapping() == {
@@ -294,9 +293,9 @@ class TestResourceRoleMappingConfig:
         assert team_auth_manager._get_teams() == {"team_a", "team_b", "team_c"}
 
     def test_get_teams_from_grants_only(self):
-        conf = {**TEAM_GRANTS_CONF, (CONF_SECTION_NAME, CONF_TEAM_ROLE_MAPPING_KEY): None}
+        conf = {**TEAM_GRANTS_CONF, (OIDC_SECTION, CONF_TEAM_ROLE_MAPPING_KEY): None}
         with conf_vars(conf):
-            assert AdfsAuthManager()._get_teams() == {"team_a", "team_c"}
+            assert OidcAuthManager()._get_teams() == {"team_a", "team_c"}
 
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
@@ -327,7 +326,7 @@ class TestResourceRoleMappingConfig:
 class TestGetUserFromClaimsGrants:
     def test_stores_grant_groups(self, auth_manager):
         claims = {
-            "upn": "jdoe@example.com",
+            "preferred_username": "jdoe@example.com",
             "name": "John Doe",
             "groups": ["FINANCE OPS", "Domain Users", "finance auditors", "Finance Ops"],
         }
@@ -338,29 +337,35 @@ class TestGetUserFromClaimsGrants:
 
     def test_global_role_and_grant_groups(self, auth_manager):
         claims = {
-            "upn": "jdoe@example.com",
+            "preferred_username": "jdoe@example.com",
             "name": "John Doe",
-            "role": ["Airflow Viewers", "Payroll Admins"],
+            "roles": ["Airflow Viewers", "Payroll Admins"],
         }
 
         assert auth_manager.get_user_from_claims(claims) == _user(VIEWER, grant_groups=["payroll admins"])
 
     def test_global_role_without_grant_groups(self, auth_manager):
-        claims = {"upn": "jdoe@example.com", "name": "John Doe", "role": "Airflow Users"}
+        claims = {"preferred_username": "jdoe@example.com", "name": "John Doe", "roles": "Airflow Users"}
 
         assert auth_manager.get_user_from_claims(claims) == _user(USER)
 
     def test_connection_grant_only(self, auth_manager):
-        claims = {"upn": "jdoe@example.com", "name": "John Doe", "groups": ["Conn Only"]}
+        claims = {"preferred_username": "jdoe@example.com", "name": "John Doe", "groups": ["Conn Only"]}
 
         assert auth_manager.get_user_from_claims(claims) == CONN_ONLY
 
     def test_no_role_nor_grant(self, auth_manager):
         with pytest.raises(PermissionError, match="^User jdoe@example.com is not mapped to an Airflow role$"):
-            auth_manager.get_user_from_claims({"upn": "jdoe@example.com", "groups": ["Domain Users"]})
+            auth_manager.get_user_from_claims(
+                {"preferred_username": "jdoe@example.com", "groups": ["Domain Users"]}
+            )
 
     def test_team_grant_groups(self, team_auth_manager):
-        claims = {"upn": "jdoe@example.com", "name": "John Doe", "groups": ["Team A Finance", "Team B Users"]}
+        claims = {
+            "preferred_username": "jdoe@example.com",
+            "name": "John Doe",
+            "groups": ["Team A Finance", "Team B Users"],
+        }
 
         assert team_auth_manager.get_user_from_claims(claims) == _user(
             teams={"team_b": USER}, grant_groups=["team a finance"]
@@ -525,18 +530,18 @@ class TestIsAuthorizedDagWithGrants:
 
     def test_removed_rule_revokes_access_of_existing_token(self):
         with conf_vars(GRANTS_CONF):
-            auth_manager = AdfsAuthManager()
+            auth_manager = OidcAuthManager()
             token = auth_manager.serialize_user(
                 auth_manager.get_user_from_claims(
-                    {"upn": "jdoe@example.com", "name": "John Doe", "groups": ["Finance Ops"]}
+                    {"preferred_username": "jdoe@example.com", "name": "John Doe", "groups": ["Finance Ops"]}
                 )
             )
             user = auth_manager.deserialize_user(token)
             assert _is_authorized_dag(auth_manager, "POST", user, "finance_daily") is True
 
         reduced = json.dumps({"Finance Auditors": [{"dags": "finance_*", "role": "VIEWER"}]})
-        with conf_vars({**GRANTS_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): reduced}):
-            auth_manager = AdfsAuthManager()
+        with conf_vars({**GRANTS_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): reduced}):
+            auth_manager = OidcAuthManager()
             user = auth_manager.deserialize_user(token)
 
             assert user.grant_groups == ["finance ops"]
@@ -549,8 +554,8 @@ class TestIsAuthorizedDagWithGrants:
     def test_downgraded_rule_applies_to_existing_token(self):
         token = {"sub": "jdoe@example.com", "name": "John Doe", "role": None, "grant_groups": ["finance ops"]}
         downgraded = json.dumps({"Finance Ops": [{"dags": "finance_*", "role": "VIEWER"}]})
-        with conf_vars({**GRANTS_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): downgraded}):
-            auth_manager = AdfsAuthManager()
+        with conf_vars({**GRANTS_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): downgraded}):
+            auth_manager = OidcAuthManager()
             user = auth_manager.deserialize_user(token)
 
             assert _is_authorized_dag(auth_manager, "GET", user, "finance_daily") is True
@@ -713,15 +718,15 @@ class TestResourceGrantKinds:
     def test_removed_connection_grant_revokes_access_of_existing_token(self):
         token = {"sub": "jdoe@example.com", "name": "John Doe", "role": None, "grant_groups": ["conn only"]}
         with conf_vars(GRANTS_CONF):
-            auth_manager = AdfsAuthManager()
+            auth_manager = OidcAuthManager()
             user = auth_manager.deserialize_user(token)
             assert auth_manager.is_authorized_connection(
                 method="GET", user=user, details=_connection("finance_db")
             )
 
         reduced = json.dumps({"Finance Auditors": [{"dags": "finance_*", "role": "VIEWER"}]})
-        with conf_vars({**GRANTS_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): reduced}):
-            auth_manager = AdfsAuthManager()
+        with conf_vars({**GRANTS_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): reduced}):
+            auth_manager = OidcAuthManager()
             user = auth_manager.deserialize_user(token)
 
             assert (
@@ -737,8 +742,8 @@ class TestResourceGrantKinds:
     def test_downgraded_pool_grant_applies_to_existing_token(self):
         token = {"sub": "jdoe@example.com", "name": "John Doe", "role": None, "grant_groups": ["finance ops"]}
         downgraded = json.dumps({"Finance Ops": [{"pools": "finance", "role": "VIEWER"}]})
-        with conf_vars({**GRANTS_CONF, (CONF_SECTION_NAME, CONF_RESOURCE_ROLE_MAPPING_KEY): downgraded}):
-            auth_manager = AdfsAuthManager()
+        with conf_vars({**GRANTS_CONF, (OIDC_SECTION, CONF_RESOURCE_ROLE_MAPPING_KEY): downgraded}):
+            auth_manager = OidcAuthManager()
             user = auth_manager.deserialize_user(token)
 
             assert auth_manager.is_authorized_pool(method="GET", user=user, details=_pool("finance")) is True
