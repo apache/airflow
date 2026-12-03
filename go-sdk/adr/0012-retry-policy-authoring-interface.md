@@ -56,7 +56,7 @@ Python has no equivalent of the second, but a Go rule policy needs both.
    `*airflow.FailTaskError`, which the runtime finds with `errors.As`, so it can be wrapped again
    on the way up.
 7. **A TaskHandler takes no policy.** `airflow.TaskHandler(dagID, taskID, fn)` has no spec
-   argument, so there is nowhere to set one. A stub task's policy belongs to its Python Dag (core
+   argument, so there is nowhere to set one. A stub TaskHandler gets no retry policy for now (core
    ADR-0021 decision 9).
 8. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
    the type of each error on the `errors.Unwrap` chain as its package path and type name, such as
@@ -188,7 +188,7 @@ func fetchOrders(ctx context.Context) (Orders, error) {
 
 ## Consequences
 
-- Sentinel errors work in an SDK policy through `retry.OnIs`. A Python policy sees only types, so a
-  stub task that must tell `context.DeadlineExceeded` from other errors matches on the message.
+- Sentinel errors work in an SDK policy through `retry.OnIs`. A Python reference sees only types
+  and the message, so a policy that must recognize `context.DeadlineExceeded` is an SDK policy.
 - `retry.On[T]` needs an explicit type argument, which Go has supported since 1.18.
 - The runtime stops copying the error message into `retry_reason` (core ADR-0021 decision 11).
