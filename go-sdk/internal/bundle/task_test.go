@@ -530,17 +530,44 @@ func (s *TaskSuite) TestPushesANilCollectionResultAsEmpty() {
 	}
 }
 
-// A type with its own MarshalJSON decides how its nil value is written, so it is pushed as it is.
+// textIDs writes itself with MarshalText, and writes a nil value differently from an empty one.
+type textIDs []int
+
+func (ids textIDs) MarshalText() ([]byte, error) {
+	if ids == nil {
+		return []byte("none"), nil
+	}
+	return fmt.Appendf(nil, "%d ids", len(ids)), nil
+}
+
+// A type with its own MarshalJSON or MarshalText decides how its nil value is written, so it is
+// pushed as it is.
 func (s *TaskSuite) TestPushesANilMarshalerResultUnchanged() {
-	task, err := NewTaskFunction(
-		func(contexttest.Context) (json.RawMessage, error) { return nil, nil },
-	)
-	s.Require().NoError(err)
+	tests := map[string]struct {
+		fn   any
+		want any
+	}{
+		"MarshalJSON": {
+			fn:   func(contexttest.Context) (json.RawMessage, error) { return nil, nil },
+			want: json.RawMessage(nil),
+		},
+		"MarshalText": {
+			fn:   func(contexttest.Context) (textIDs, error) { return nil, nil },
+			want: textIDs(nil),
+		},
+	}
 
-	client := &recordingClient{}
-	s.Require().NoError(runTask(task, client, true, false))
+	for name, tt := range tests {
+		s.Run(name, func() {
+			task, err := NewTaskFunction(tt.fn)
+			s.Require().NoError(err)
 
-	s.Equal(json.RawMessage(nil), client.values[sdk.XComReturnValueKey])
+			client := &recordingClient{}
+			s.Require().NoError(runTask(task, client, true, false))
+
+			s.Equal(tt.want, client.values[sdk.XComReturnValueKey])
+		})
+	}
 }
 
 // A function that returns only an error has no result, so it pushes nothing.

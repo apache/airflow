@@ -19,6 +19,7 @@ package bundle
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,7 +100,8 @@ func NewPositionalTaskFunction(fn any) (Task, error) {
 // DecideFunc takes the result of the function of a task from NewPositionalBranchFunction. It
 // returns value, which the task pushes as its return_value XCom, and the task_ids of the tasks to
 // skip. value is always pushed: a nil pointer or nil interface stores null, and a nil slice or map
-// is pushed as an empty one unless it has its own MarshalJSON method. A non-nil error fails the task.
+// is pushed as an empty one unless it has its own MarshalJSON or MarshalText method. A non-nil error
+// fails the task.
 type DecideFunc func(result any) (value any, skipped []string, err error)
 
 // NewPositionalBranchFunction is like NewPositionalTaskFunction, but the Task also skips tasks
@@ -291,9 +293,10 @@ func pushReturnValue(ctx context.Context, value any, c sdk.XComClient) error {
 // uses a nil slice as its empty slice, so a task that, say, filters out every
 // row means an empty list, not null.
 func emptyIfNilCollection(value any) any {
-	// A type with its own MarshalJSON, such as json.RawMessage, decides how its nil
-	// value is written, and its empty value may not be valid JSON.
-	if _, ok := value.(json.Marshaler); ok {
+	// A type with its own MarshalJSON or MarshalText decides how its nil value is written,
+	// and may not accept an empty one. json.RawMessage does not.
+	switch value.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
 		return value
 	}
 	rv := reflect.ValueOf(value)
