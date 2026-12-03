@@ -78,6 +78,9 @@ export interface TaskClient {
    * and `dagId` and `runId` to the current task's context. See
    * {@link GetXComOpts.mapIndex} for what the map index selects.
    *
+   * Reading a loop task's XCom from outside the loop fails. Wire `LoopRef.all()`
+   * as an input to read every iteration.
+   *
    * The generic `T` lets callers narrow the return type when the shape is
    * known:
    *

@@ -97,6 +97,7 @@
       "downstream": "En aval",
       "existingTasks": "Réinitialiser les tâches existantes",
       "future": "Futur",
+      "includeDependentDags": "Réinitialiser les tâches des Dags dépendants",
       "keepTaskState": "Conserver l'état des tâches et reprendre",
       "laterIterations": "Itérations suivantes",
       "onlyFailed": "Réinitialiser uniquement les tâches échouées",

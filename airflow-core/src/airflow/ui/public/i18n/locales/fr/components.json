@@ -63,13 +63,16 @@
   "dagWarnings": {
     "error_one": "1 erreur",
     "errorAndWarning": "1 erreur et {{warningText}}",
+    "failingWatcher": "L'observateur {{watcherName}} sur {{assetName}} est en échec",
     "types": {
       "asset conflict": "Conflit d'Asset",
+      "asset partition pending": "Exécutions de Dag partitionnées en attente",
       "duplicate dag id": "Dag ID en double",
       "non-existent pool": "Pool inexistant",
       "runtime varying value": "Valeur variable à l'exécution",
       "task group cycle": "Cycle dans le groupe de tâches"
     },
+    "viewTrigger": "Voir le déclencheur",
     "warning_many": "{{count, number}} avertissements",
     "warning_one": "1 avertissement",
     "warning_other": "{{count, number}} avertissements"

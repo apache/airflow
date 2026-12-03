@@ -20,7 +20,7 @@ import csv
 import glob
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -31,8 +31,11 @@ from airflow.providers.common.compat.sdk import (
 
 if TYPE_CHECKING:
     from docx.oxml.exceptions import InvalidXmlError
+    from docx.oxml.text.paragraph import CT_P
+    from docx.oxml.text.run import CT_R
+    from docx.oxml.xmlchemy import BaseOxmlElement
     from docx.table import Table, _Cell
-    from docx.text.paragraph import Paragraph
+    from docx.types import ProvidesStoryPart
 
     from airflow.sdk import Context
 
@@ -55,6 +58,92 @@ _DOCX_TABLE_MAX_COLUMNS = 1000
 # characters. The count includes about 3 characters of separators per cell, so padded empty
 # cells count too. 1M characters is about 6000 rows of 10 columns; longer tables are skipped.
 _DOCX_TABLE_MAX_CHARS = 1_000_000
+
+# Unlike the table limits above, these end the whole document: the text read so far is kept and
+# the rest is left out with a warning. Each paragraph, run, hyperlink, table, row and cell, and each
+# text, tab and break element in a run, is handled in Python at up to about 10 us even when it holds
+# no text, so each is counted as an element. The largest of about 2,300 real documents has 102,000.
+_DOCX_MAX_CHARS = 10_000_000
+_DOCX_MAX_ELEMENTS = 1_000_000
+
+
+class _DocxLimitReachedError(Exception):
+    """Stop reading a DOCX. Not a ValueError, which only skips the table being read."""
+
+
+class _DocxBudget:
+    """
+    Read the paragraphs of a DOCX, counting characters and elements against the document limits.
+
+    python-docx finds the children of the body, a cell, a paragraph and a run with an XPath union
+    such as ``w:r | w:hyperlink``, which libxml2 merges in quadratic time: 40,000 ``w:t`` and
+    ``w:tab`` pairs in one run took about 1 s, and a body of alternating ``w:p`` and ``w:tbl``
+    grows the same way. So the children are walked here with ``iterchildren``, in the same
+    document order, and each run element gives the text python-docx gives it.
+    """
+
+    def __init__(self) -> None:
+        from docx.oxml.ns import nsmap, qn
+        from docx.table import Table
+        from lxml import etree
+
+        self._table_cls = Table
+        self.chars = 0
+        self.elements = 0
+        # Set when a table is skipped or reading stops, so the text is not the whole document.
+        self.truncated = False
+        self._p_tag = qn("w:p")
+        self._tbl_tag = qn("w:tbl")
+        self._r_tag = qn("w:r")
+        self._hyperlink_tag = qn("w:hyperlink")
+        self._run_content_tags = tuple(
+            qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab")
+        )
+        # Rows and their cells are walked before any is read: once to find the column count of a
+        # table without w:tblGrid, and once per row to sum the w:gridSpan of its cells.
+        self._count_rows_and_cells = etree.XPath("count(w:tr) + count(w:tr/w:tc)", namespaces=nsmap)
+
+    def charge(self, *, chars: int = 0, elements: int = 0) -> None:
+        self.chars += chars
+        self.elements += elements
+        if self.chars > _DOCX_MAX_CHARS:
+            raise _DocxLimitReachedError(f"its text exceeds {_DOCX_MAX_CHARS} characters")
+        if self.elements > _DOCX_MAX_ELEMENTS:
+            raise _DocxLimitReachedError(
+                f"it has more than {_DOCX_MAX_ELEMENTS} elements, "
+                "such as paragraphs, runs, tables, rows and cells"
+            )
+
+    def charge_table(self, table: Table) -> None:
+        self.charge(elements=1 + int(self._count_rows_and_cells(table._tbl)))
+
+    def iter_blocks(self, element: BaseOxmlElement, parent: ProvidesStoryPart) -> Iterator[CT_P | Table]:
+        """Yield the paragraphs and tables of the body or a cell, like ``iter_inner_content()``."""
+        for child in element.iterchildren(self._p_tag, self._tbl_tag):
+            yield self._table_cls(child, parent) if child.tag == self._tbl_tag else child
+
+    def get_paragraph_text(self, p: CT_P) -> str:
+        """Return the text of a paragraph, like ``Paragraph.text``."""
+        self.charge(elements=1)
+        parts = []
+        for child in p.iterchildren(self._r_tag, self._hyperlink_tag):
+            self.charge(elements=1)
+            if child.tag == self._r_tag:
+                parts.append(self._get_run_text(child))
+                continue
+            for run in child.iterchildren(self._r_tag):
+                self.charge(elements=1)
+                parts.append(self._get_run_text(run))
+        text = "".join(parts)
+        self.charge(chars=len(text))
+        return text
+
+    def _get_run_text(self, run: CT_R) -> str:
+        parts = []
+        for item in run.iterchildren(*self._run_content_tags):
+            self.charge(elements=1)
+            parts.append(str(item))
+        return "".join(parts)
 
 
 class DocumentLoaderOperator(BaseOperator):
@@ -483,21 +572,26 @@ class DocumentLoaderOperator(BaseOperator):
             raise AirflowOptionalProviderFeatureException(e)
 
         doc = Document(stream)
+        budget = _DocxBudget()
         blocks = []
-        for block in doc.iter_inner_content():
-            if isinstance(block, Table):
-                rows = self._get_docx_table_rows_or_none(
-                    block, Table, _Cell, InvalidXmlError, source_hint=source_hint
-                )
-                if rows is None:
-                    continue
-                text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
-            else:
-                text = block.text
-            if text.strip():
-                blocks.append(text)
-        text = "\n\n".join(blocks)
-        return [{"text": text, "metadata": {}}]
+        try:
+            for block in budget.iter_blocks(doc.element.body, doc):
+                if isinstance(block, Table):
+                    rows = self._get_docx_table_rows_or_none(
+                        block, Table, _Cell, InvalidXmlError, budget=budget, source_hint=source_hint
+                    )
+                    if rows is None:
+                        continue
+                    text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
+                else:
+                    text = budget.get_paragraph_text(block)
+                if text.strip():
+                    blocks.append(text)
+        except _DocxLimitReachedError as e:
+            self.log.warning("Stopped reading %s because %s; the rest is left out.", source_hint, e)
+            budget.truncated = True
+        metadata = {"truncated": True} if budget.truncated else {}
+        return [{"text": "\n\n".join(blocks), "metadata": metadata}]
 
     def _get_docx_table_rows_or_none(
         self,
@@ -506,11 +600,12 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> list[list[str]] | None:
         try:
             return self._get_docx_table_rows(
-                table, table_cls, cell_cls, invalid_xml_error_cls, source_hint=source_hint
+                table, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
             )
         except (ValueError, invalid_xml_error_cls) as e:
             # ValueError covers a w:vMerge continuation that does not line up with a cell above,
@@ -520,6 +615,7 @@ class DocumentLoaderOperator(BaseOperator):
             # parses without huge_tree, so libxml2 refuses a file nested more than 256 elements
             # deep (83 tables) and the recursion stays far below Python's limit.
             self.log.warning("Skipping a table in %s: %r", source_hint, e)
+            budget.truncated = True
             return None
 
     def _get_docx_table_rows(
@@ -529,8 +625,10 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> list[list[str]]:
+        budget.charge_table(table)
         # w:gridBefore and w:gridAfter come straight from the XML and can be any integer, so the
         # empty cells added for them only fill the row up to the column count.
         try:
@@ -582,12 +680,15 @@ class DocumentLoaderOperator(BaseOperator):
                             f"w:vMerge continuation of cell {index} does not line up with a cell above it"
                         )
                     text = above[offset][0]
+                    # The repeated text was counted where it was read, but appears again here.
+                    budget.charge(chars=len(text))
                 else:
                     text = self._get_docx_cell_text(
                         cell_cls(tc, table),
                         table_cls,
                         cell_cls,
                         invalid_xml_error_cls,
+                        budget=budget,
                         source_hint=source_hint,
                     )
                 current[offset] = (text, span)
@@ -596,9 +697,13 @@ class DocumentLoaderOperator(BaseOperator):
                 cells += [text] + [""] * (span - 1)
                 offset += span
             cells += [""] * grid_after
+            # The padding and the extra columns of a w:gridSpan are built as empty cells, so they
+            # count as cells too; the w:tc elements were counted with the table.
+            budget.charge(elements=len(cells) - len(tcs))
             # Merges starting in a row that is left out for being empty still continue below it.
             above = current
             if any(cells):
+                budget.charge(chars=3 * len(cells))
                 char_count += sum(map(len, cells)) + 3 * len(cells)
                 if char_count > _DOCX_TABLE_MAX_CHARS:
                     raise ValueError(
@@ -614,21 +719,22 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> str:
         parts = []
-        for item in cell.iter_inner_content():
+        for item in budget.iter_blocks(cell._tc, cell):
             if isinstance(item, table_cls):
                 rows = self._get_docx_table_rows_or_none(
-                    item, table_cls, cell_cls, invalid_xml_error_cls, source_hint=source_hint
+                    item, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
                 )
                 if rows is None:
                     continue
                 text = "; ".join(" / ".join(cells) for cells in rows)
             else:
                 if TYPE_CHECKING:
-                    assert isinstance(item, Paragraph)
-                text = " ".join(item.text.split())
+                    assert isinstance(item, CT_P)
+                text = " ".join(budget.get_paragraph_text(item).split())
             if text:
                 parts.append(text)
         return " ".join(parts)

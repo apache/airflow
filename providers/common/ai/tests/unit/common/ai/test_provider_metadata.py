@@ -536,19 +536,20 @@ class TestToolsetExternalServices:
     def test_toolset_table_entries_match_supported_services_rst(self):
         """
         Guard `supported_services.rst`'s hand-written Toolsets table against drifting from
-        `TOOLSET_TABLE_ENTRIES`, in both directions: every entry's `:doc:` target must appear in
-        the Toolsets section, and no *other* `:doc:` target may appear there either.
+        `TOOLSET_TABLE_ENTRIES`, in both directions: every entry's `:doc:` target must open a
+        row of the table, and no row may open with any *other* `:doc:` target. Only the first
+        column names a toolset: the "External services" column is free to link to other pages.
         """
         rst_text = (PROVIDER_YAML_PATH.parent / "docs" / "supported_services.rst").read_text()
         start = rst_text.index("Toolsets\n--------")
         end = rst_text.index("Notes\n-----", start)
         toolsets_section = rst_text[start:end]
 
-        rendered_targets = set(re.findall(r":doc:`[^<]*<([^>]+)>`", toolsets_section))
+        row_targets = set(re.findall(r"^\s*\* - :doc:`[^<]*<([^>]+)>`", toolsets_section, re.MULTILINE))
         expected_targets = {doc_target for _, doc_target in TOOLSET_TABLE_ENTRIES.values()}
 
-        assert rendered_targets == expected_targets, (
-            f"supported_services.rst's Toolsets section links to {sorted(rendered_targets)}, "
+        assert row_targets == expected_targets, (
+            f"supported_services.rst's Toolsets table has rows for {sorted(row_targets)}, "
             f"expected {sorted(expected_targets)}"
         )
 
