@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.ai.hooks.mcp import MCPHook, content_text
+from airflow.providers.common.ai.hooks.mcp import MCPHook, join_text_blocks
 from airflow.providers.common.compat.sdk import BaseOperator, determine_kwargs
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
 
 
-def _tool_result_to_xcom(result: CallToolResult) -> Any:
+def _build_xcom_value(result: CallToolResult) -> Any:
     """
     Return the value ``MCPToolOperator`` pushes to XCom when no ``response_filter`` is set.
 
@@ -46,7 +46,7 @@ def _tool_result_to_xcom(result: CallToolResult) -> Any:
     if result.structured_content is not None:
         return result.structured_content
     if all(isinstance(block, TextContent) for block in result.content):
-        return content_text(result.content)
+        return join_text_blocks(result.content)
     return [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in result.content]
 
 
@@ -83,8 +83,9 @@ class MCPToolOperator(BaseOperator):
     :param env_provider: A callable that returns environment variables for a ``stdio`` server,
         merged over the connection's ``Extra.env``. It runs once per task attempt.
     :param timeout: Seconds to wait for each response from the server. For HTTP and SSE it also
-        bounds the handshake; a ``stdio`` server's startup is bounded by the connection's
-        ``Extra.timeout``. ``None`` sets no limit.
+        bounds opening the session, and the task fails with ``TimeoutError`` when that takes
+        longer; a ``stdio`` server's startup is bounded by the connection's ``Extra.timeout``.
+        ``None`` or ``0`` sets no limit.
     :param response_filter: A callable that takes FastMCP's ``CallToolResult``, and the task
         context values it names as keyword arguments, and returns the value to push to XCom.
     :param log_response: Log the value pushed to XCom. Off by default, since a result can be
@@ -129,7 +130,7 @@ class MCPToolOperator(BaseOperator):
         self.log.info("Calling MCP tool %r on connection %r", self.tool_name, self.mcp_conn_id)
         result = self.hook.call_tool(self.tool_name, self.arguments, timeout=self.timeout)
         if self.response_filter is None:
-            value = _tool_result_to_xcom(result)
+            value = _build_xcom_value(result)
         else:
             value = self.response_filter(result, **determine_kwargs(self.response_filter, [result], context))
         if self.log_response:

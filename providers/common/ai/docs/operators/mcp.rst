@@ -51,6 +51,12 @@ are templated. This task files an issue only when the load fails:
 ``retries=0`` is set because ``create_issue`` is not idempotent: a retry after a timeout could file
 the same issue twice.
 
+``publish`` is what keeps a failed load visible. Airflow sets a run's state from its leaf tasks, so
+if ``file_issue`` were the only task after ``load``, a run whose load failed and whose issue was
+filed would end as ``success``. With ``publish`` downstream of ``load`` as well, that run has an
+``upstream_failed`` leaf and ends as ``failed``. When a Dag has nothing else to put after the task
+that can fail, add an empty task with the default trigger rule.
+
 What the task pushes to XCom
 ----------------------------
 
@@ -64,7 +70,7 @@ A server that publishes an output schema wraps a plain value, so a tool that ret
 as ``{"result": 3}``. A server that starts to send ``structuredContent`` changes the XCom value from
 a string to a dict. Pass ``response_filter`` when a downstream task needs one fixed shape. It
 receives FastMCP's ``CallToolResult``, and any task context values it names as keyword arguments,
-such as ``ds`` here:
+such as ``run_id`` here:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_mcp_tool.py
     :language: python
@@ -77,8 +83,10 @@ Errors, timeouts and credentials
 - When the server answers with ``isError: true``, the task fails with
   :class:`~airflow.providers.common.ai.exceptions.MCPToolCallError`, which carries the server's
   message. The task's ``retries`` apply as usual.
-- ``timeout`` bounds each response from the server. For HTTP and SSE it also bounds the handshake.
-  A ``stdio`` server's startup is bounded by the connection's ``Extra.timeout`` instead.
+- ``timeout`` bounds each response from the server. For HTTP and SSE it also bounds opening the
+  session: a server that accepts the connection and then goes quiet fails the task with a
+  ``TimeoutError`` after ``timeout`` seconds. A ``stdio`` server's startup is bounded by the
+  connection's ``Extra.timeout`` instead. ``None`` or ``0`` sets no limit.
 - ``token_provider`` and ``env_provider`` work as they do on ``MCPToolset``: they mint a bearer
   token for an HTTP or SSE server, or environment variables for a ``stdio`` server, once per task
   attempt. See :doc:`../toolsets/mcp`.
@@ -110,9 +118,13 @@ For anything beyond one call, such as listing tools or several calls in one sess
         async def required_fields() -> list[str]:
             async with client:
                 tools = {tool.name: tool for tool in await client.list_tools()}
-                return tools["get_forecast"].inputSchema.get("required", [])
+                schema = tools["get_forecast"].model_dump(by_alias=True)["inputSchema"]
+                return schema.get("required", [])
 
         if "city" not in asyncio.run(required_fields()):
             raise ValueError("get_forecast no longer requires a city")
 
 Build the client before the event loop starts, as above: reading the connection is a blocking call.
+
+Both methods are experimental like the operator, and ``get_client``'s ``timeout`` covers less than
+the operator's for an SSE server: see :ref:`howto/hook:mcp:direct`.

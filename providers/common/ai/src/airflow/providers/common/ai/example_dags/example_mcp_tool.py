@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
+import httpx2
+
 from airflow.providers.common.ai.operators.mcp import MCPToolOperator
-from airflow.providers.common.compat.sdk import dag, task
+from airflow.providers.common.compat.sdk import BaseHook, dag, task
 
 # ---------------------------------------------------------------------------
 # 1. Call a tool when an upstream task fails
@@ -35,11 +37,17 @@ def example_mcp_tool_on_failure():
     def load() -> None:
         print("Loading the warehouse...")
 
-    load() >> MCPToolOperator(
+    @task
+    def publish() -> None:
+        print("Publishing the refreshed tables...")
+
+    loaded = load()
+    loaded >> publish()
+    loaded >> MCPToolOperator(
         task_id="file_issue",
         mcp_conn_id="tracker_mcp",
         tool_name="create_issue",
-        arguments={"team": "DATA", "title": "{{ dag.dag_id }} failed on {{ ds }}"},
+        arguments={"team": "DATA", "title": "{{ dag.dag_id }} failed in run {{ run_id }}"},
         trigger_rule="one_failed",
         retries=0,
     )
@@ -57,16 +65,26 @@ example_mcp_tool_on_failure()
 
 # [START howto_operator_mcp_tool_response_filter]
 def _mint_token() -> str:
-    from airflow.providers.common.compat.sdk import BaseHook
+    """
+    Trade the client credentials on ``warehouse_oauth`` for a short-lived access token.
 
-    password = BaseHook.get_connection("warehouse_mcp_key").password
-    if not password:
-        raise ValueError("warehouse_mcp_key connection has no password set")
-    return password
+    The connection's host is the full URL of the token endpoint.
+    """
+    oauth = BaseHook.get_connection("warehouse_oauth")
+    if not (oauth.host and oauth.login and oauth.password):
+        raise ValueError("Connection 'warehouse_oauth' needs a host, a login and a password.")
+    response = httpx2.post(
+        oauth.host,
+        data={"grant_type": "client_credentials"},
+        auth=(oauth.login, oauth.password),
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()["access_token"]
 
 
-def _upstream_tables(result, ds) -> dict[str, object]:
-    return {"date": ds, "upstream": result.structured_content["upstream"]}
+def _extract_upstream_tables(result, run_id) -> dict[str, object]:
+    return {"run_id": run_id, "upstream": result.structured_content["upstream"]}
 
 
 @dag(schedule=None, tags=["example"])
@@ -79,13 +97,13 @@ def example_mcp_tool_response_filter():
         arguments={"table": "PROD.CORE.ORDERS"},
         token_provider=_mint_token,
         timeout=30,
-        response_filter=_upstream_tables,
+        response_filter=_extract_upstream_tables,
     )
 
     @task
     def report(lineage: dict) -> None:
         upstream = lineage["upstream"]
-        print(f"On {lineage['date']}, ORDERS reads from {len(upstream)} tables: {', '.join(upstream)}")
+        print(f"In {lineage['run_id']}, ORDERS reads from {len(upstream)} tables: {', '.join(upstream)}")
 
     report(lineage.output)
 

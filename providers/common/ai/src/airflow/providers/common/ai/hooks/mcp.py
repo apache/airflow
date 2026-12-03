@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -38,16 +39,11 @@ if TYPE_CHECKING:
 _MCP_MISSING = 'MCP support requires the `mcp` package. Install it with: pip install "pydantic-ai-slim[mcp]"'
 
 
-def content_text(content: Sequence[ContentBlock]) -> str:
+def join_text_blocks(content: Sequence[ContentBlock]) -> str:
     """Join the text blocks of an MCP result, one per line, skipping every other kind of block."""
     from mcp.types import TextContent
 
     return "\n".join(block.text for block in content if isinstance(block, TextContent))
-
-
-async def _call_tool(client: Client, tool_name: str, arguments: dict[str, Any] | None) -> CallToolResult:
-    async with client:
-        return await client.call_tool(tool_name, arguments, raise_on_error=False)
 
 
 class MCPHook(BaseHook):
@@ -243,6 +239,11 @@ class MCPHook(BaseHook):
         """
         Return a new FastMCP ``Client`` for calling the server directly, without an agent.
 
+        .. note::
+
+            Experimental: this returns FastMCP's own ``Client``, so it can change or be removed
+            in a minor release of this provider. See :ref:`howto/stability`.
+
         Build the client before entering the event loop that uses it, since reading the
         connection is a blocking call. Then use it as an async context manager, which connects
         on entry and disconnects on exit::
@@ -260,14 +261,35 @@ class MCPHook(BaseHook):
 
         :param timeout: Seconds to wait for each response from the server. For HTTP and SSE it
             also bounds the ``initialize`` handshake; a ``stdio`` server's startup is bounded by
-            the connection's ``Extra.timeout`` instead. ``None`` sets no limit.
+            the connection's ``Extra.timeout`` instead. ``None`` or ``0`` sets no limit. The handshake
+            starts once the transport has connected, and an SSE server that accepts the request
+            and never sends its ``endpoint`` event does not get that far, so put
+            ``asyncio.timeout()`` around ``async with client`` for an SSE server.
+            :meth:`call_tool` does that itself.
+        """
+        return self._build_client(timeout)[0]
+
+    def _build_client(self, timeout: float | None) -> tuple[Client, float | None]:
+        """
+        Build a FastMCP ``Client``, and the seconds :meth:`call_tool` gives it to connect.
+
+        The second value is ``None`` when ``timeout`` sets no limit, and for ``stdio``, whose
+        startup the connection's ``Extra.timeout`` already bounds.
         """
         transport, stdio_init_timeout = self._build_transport(keep_alive=False)
 
         from fastmcp import Client
 
-        init_timeout = timeout if stdio_init_timeout is None else stdio_init_timeout
-        return Client(transport, timeout=timeout, init_timeout=init_timeout)
+        is_stdio = stdio_init_timeout is not None
+        # ``None`` and ``0`` both mean "no limit". FastMCP 3 reads ``timeout=0`` as a zero read
+        # timeout, and FastMCP replaces ``init_timeout=None`` with its ``client_init_timeout``
+        # setting, so each argument gets the value FastMCP reads as "no limit".
+        client = Client(
+            transport,
+            timeout=timeout or None,
+            init_timeout=stdio_init_timeout if is_stdio else timeout or 0,
+        )
+        return client, None if is_stdio else timeout or None
 
     def call_tool(
         self,
@@ -279,22 +301,54 @@ class MCPHook(BaseHook):
         """
         Call one tool on the server and return FastMCP's ``CallToolResult``.
 
+        .. note::
+
+            Experimental: this returns FastMCP's own ``CallToolResult``, so it can change or be
+            removed in a minor release of this provider. See :ref:`howto/stability`.
+
         Opens a session, calls the tool, and closes the session, all on a new event loop.
 
         :param tool_name: The name of the tool, as the server lists it.
         :param arguments: The tool's arguments. The server validates them against the
             tool's input schema.
-        :param timeout: Seconds to wait for each response from the server.
+        :param timeout: Seconds to wait for an HTTP or SSE server to open the session, and then
+            for each response from the server. A ``stdio`` server's startup is bounded by the
+            connection's ``Extra.timeout`` instead. ``None`` or ``0`` sets no limit.
         :raises MCPToolCallError: If the server reports the call as an error (``isError``).
+        :raises TimeoutError: If an HTTP or SSE server does not open the session within
+            ``timeout`` seconds.
         """
-        client = self.get_client(timeout=timeout)
-        result = run_coroutine_sync(_call_tool(client, tool_name, arguments))
+        client, connect_timeout = self._build_client(timeout)
+        result = run_coroutine_sync(self._call_tool(client, tool_name, arguments, connect_timeout))
         if result.is_error:
             raise MCPToolCallError(
                 f"MCP tool {tool_name!r} on connection {self.mcp_conn_id!r} returned an error: "
-                f"{content_text(result.content) or '(no message)'}"
+                f"{join_text_blocks(result.content) or '(no message)'}"
             )
         return result
+
+    async def _call_tool(
+        self,
+        client: Client,
+        tool_name: str,
+        arguments: dict[str, Any] | None,
+        connect_timeout: float | None,
+    ) -> CallToolResult:
+        try:
+            # FastMCP's own timeout starts with the handshake. An SSE stream that opens and
+            # never sends its endpoint event does not get that far, so the connect is bounded here
+            # and the limit is lifted once the session is open.
+            async with asyncio.timeout(connect_timeout) as connect:
+                async with client:
+                    connect.reschedule(None)
+                    return await client.call_tool(tool_name, arguments, raise_on_error=False)
+        except TimeoutError as e:
+            if not connect.expired():
+                raise
+            raise TimeoutError(
+                f"MCP server on connection {self.mcp_conn_id!r} did not open a session "
+                f"within {connect_timeout} seconds."
+            ) from e
 
     def _build_transport(self, *, keep_alive: bool | None) -> tuple[ClientTransport, float | None]:
         """
@@ -326,7 +380,7 @@ class MCPHook(BaseHook):
                 raise ValueError(
                     f"Connection {self.mcp_conn_id!r} requires 'command' in extra for stdio transport."
                 )
-            args = self._stdio_args(extra)
+            args = self._parse_stdio_args(extra)
             timeout = extra.get("timeout", 10)
             # ``None`` and ``0`` are both valid "no timeout" values, but fastmcp replaces
             # ``init_timeout=None`` with its global ``client_init_timeout`` setting, so ``None``
@@ -340,16 +394,16 @@ class MCPHook(BaseHook):
                     f"'timeout' in extra for connection {self.mcp_conn_id!r} must be a non-negative "
                     f"finite number of seconds, got {timeout!r}."
                 )
-            stdio_kwargs: dict[str, Any] = {"command": command, "args": args, "env": self._stdio_env(extra)}
-            if keep_alive is not None:
-                stdio_kwargs["keep_alive"] = keep_alive
-            return StdioTransport(**stdio_kwargs), 0 if timeout is None else timeout
+            return (
+                StdioTransport(command=command, args=args, env=self._stdio_env(extra), keep_alive=keep_alive),
+                0 if timeout is None else timeout,
+            )
         raise ValueError(
             f"Unknown transport {transport!r} in connection {self.mcp_conn_id!r}. "
             "Supported: 'http', 'sse', 'stdio'."
         )
 
-    def _stdio_args(self, extra: dict[str, Any]) -> list[str]:
+    def _parse_stdio_args(self, extra: dict[str, Any]) -> list[str]:
         args = extra.get("args")
         if args is None:
             return []

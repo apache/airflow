@@ -31,7 +31,7 @@ from mcp.types import ImageContent, TextContent
 from airflow.models.connection import Connection
 from airflow.providers.common.ai.exceptions import MCPToolCallError
 from airflow.providers.common.ai.hooks.mcp import MCPHook
-from airflow.providers.common.ai.operators.mcp import MCPToolOperator, _tool_result_to_xcom
+from airflow.providers.common.ai.operators.mcp import MCPToolOperator, _build_xcom_value
 
 _STDIO_SERVER = Path(__file__).parents[1] / "mcp_stdio_server.py"
 
@@ -42,19 +42,19 @@ def _result(*content, structured=None):
     )
 
 
-class TestToolResultToXcom:
+class TestBuildXcomValue:
     def test_prefers_structured_content(self):
         result = _result(TextContent(type="text", text='{"id": "LIN-1"}'), structured={"id": "LIN-1"})
 
-        assert _tool_result_to_xcom(result) == {"id": "LIN-1"}
+        assert _build_xcom_value(result) == {"id": "LIN-1"}
 
     def test_joins_text_blocks_without_structured_content(self):
         result = _result(TextContent(type="text", text="first"), TextContent(type="text", text="second"))
 
-        assert _tool_result_to_xcom(result) == "first\nsecond"
+        assert _build_xcom_value(result) == "first\nsecond"
 
     def test_empty_content_is_an_empty_string(self):
-        assert _tool_result_to_xcom(_result()) == ""
+        assert _build_xcom_value(_result()) == ""
 
     def test_keeps_every_block_when_one_is_not_text(self):
         result = _result(
@@ -62,7 +62,7 @@ class TestToolResultToXcom:
             ImageContent(type="image", data="aGk=", mimeType="image/png"),
         )
 
-        assert _tool_result_to_xcom(result) == [
+        assert _build_xcom_value(result) == [
             {"type": "text", "text": "chart"},
             {"type": "image", "data": "aGk=", "mimeType": "image/png"},
         ]
