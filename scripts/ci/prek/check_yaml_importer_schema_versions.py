@@ -202,8 +202,8 @@ def main() -> int:
         reason = f"No ``Version(...)`` entry was found in [cyan]{VERSIONS_INIT_PATH}[/]."
     elif release is None:
         reason = (
-            f"No dated ``Airflow X.Y.Z (YYYY-MM-DD)`` header was found in [cyan]{RELEASE_NOTES_PATH}[/] on [cyan]{ref}[/],\n"
-            f"so whether head version {head} is released cannot be told."
+            f"No dated ``Airflow X.Y.Z (YYYY-MM-DD)`` header was found in [cyan]{RELEASE_NOTES_PATH}[/]\n"
+            f"on [cyan]{ref}[/], so whether head version {head} is released cannot be told."
         )
     else:
         reason = f"Head version {head} is released: Airflow {release.version} shipped on {release.date}."
