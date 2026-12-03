@@ -6372,13 +6372,13 @@
                     }
                 },
                 "env": {
-                    "description": "Add additional env vars to API server. When running behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to specify which IPs are trusted to send X-Forwarded-* headers. Use `\"*\"` for trusted environments, or specify proxy IP ranges for production.",
+                    "description": "Add additional env vars to API server. When running behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the addresses of your proxies, such as the range of your ingress controller pods kept as narrow as you can, which are then trusted to send X-Forwarded-* headers. Do not use `\"*\"`: clients could then choose their own address.",
                     "type": "array",
                     "default": [],
                     "examples": [
                         {
                             "name": "FORWARDED_ALLOW_IPS",
-                            "value": "*"
+                            "value": "10.0.0.0/8"
                         }
                     ],
                     "items": {
