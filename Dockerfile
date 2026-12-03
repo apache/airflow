@@ -149,7 +149,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -465,6 +466,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -490,9 +493,11 @@ function install_debian_dev_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -787,9 +792,11 @@ function install_debian_runtime_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -1132,6 +1139,56 @@ common::get_colors
 declare -a packages
 
 : "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
+INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
+pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
+
+if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
+    echo
+    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
+    echo
+    exit 1
+fi
+
+install_from_hardened_repository() {
+    if [[ -f "${pgdg_sources_list}" ]]; then
+        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
+        return 1
+    fi
+    local name
+    local client=""
+    while read -r name; do
+        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
+            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
+        fi
+    done < <(apt-cache pkgnames postgresql-client-)
+    if [[ -z "${client}" ]]; then
+        return 1
+    fi
+    local -a hardened_packages=("${client}")
+    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
+        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
+            return 1
+        fi
+        hardened_packages+=("libpq-dev")
+    fi
+    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
+    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
+}
+
+remove_hardened_postgres_clients() {
+    local -a installed=()
+    local package version
+    while read -r package version; do
+        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
+            installed+=("${package}")
+        fi
+    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
+        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
+    if [[ ${#installed[@]} -gt 0 ]]; then
+        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
+        apt-get remove --purge -y "${installed[@]}"
+    fi
+}
 
 install_postgres_client() {
     echo
@@ -1149,10 +1206,18 @@ install_postgres_client() {
         exit 1
     fi
 
+    apt-get update
+    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
+        apt-get autoremove -yqq --purge
+        apt-get clean && rm -rf /var/lib/apt/lists/*
+        return
+    fi
+    remove_hardened_postgres_clients
+
     common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
 
     echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        /etc/apt/sources.list.d/pgdg.list
+        "${pgdg_sources_list}"
     # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
     # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
     # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
@@ -2816,11 +2881,13 @@ ARG INSTALL_MYSQL_CLIENT="true"
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 
 ENV INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
-    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT}
+    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
+    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
 
 # The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
@@ -3069,6 +3136,7 @@ ARG INSTALL_MYSQL_CLIENT="true"
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
 ARG AIRFLOW_IMAGE_FLAVOR
 
@@ -3080,6 +3148,7 @@ ENV RUNTIME_APT_DEPS=${RUNTIME_APT_DEPS} \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
     INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
+    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE} \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
     AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
