@@ -33,7 +33,7 @@ description = "Development tools for Apache Airflow"
 classifiers = [
     "Private :: Do Not Upload",
 ]
-requires-python = ">=3.11,!=3.15"
+requires-python = ">=3.11,!=3.15.*"
 authors = [
     { name = "Apache Software Foundation", email = "dev@airflow.apache.org" },
 ]
@@ -76,6 +76,7 @@ warn_unused_ignores = false
 plugins = [
     "airflow_mypy.plugins.decorators",
     "airflow_mypy.plugins.outputs",
+    "airflow_mypy.plugins.sqlalchemy_version",
 ]
 pretty = true
 show_error_codes = true

@@ -149,7 +149,8 @@ export class Bundle {
   }
 
   /** Look up a registered handler, the way the runtime dispatches a task.
-   *  Returns `undefined` when no handler exists. */
+   *  Returns `undefined` when no handler exists, as for a task the SDK runs itself,
+   *  such as a loop's gate. */
   getTaskHandler(dagId: string, taskId: string): TaskFunction | undefined {
     const dag = this.#dags.get(dagId);
     return dag === undefined
@@ -215,14 +216,28 @@ export function validateOwnBundle(value: unknown, accessor: string): asserts val
 /**
  * Internal: what kind of task the runtime is to run, and what it needs to run it.
  *
- * A `handler` runs the author's function. An `operator` is one the SDK runs itself,
- * with no handler: its options come from the factory the task was declared with.
+ * A `handler` runs the author's function; `dag` is absent for a handler of a Python Dag's task. An
+ * `operator` is one the SDK runs itself, such as a loop's gate: its options come from the factory
+ * the task was declared with.
  */
 export type BundleTask =
-  | { readonly kind: "handler"; readonly fn: TaskFunction }
-  | { readonly kind: "operator"; readonly operator: Operator<never, unknown>; readonly dag: Dag };
+  | { readonly kind: typeof BundleTaskKind.HANDLER; readonly fn: TaskFunction; readonly dag?: Dag }
+  | {
+      readonly kind: typeof BundleTaskKind.OPERATOR;
+      readonly operator: Operator<never, unknown>;
+      readonly dag: Dag;
+    };
 
-/** Internal: the task `taskId` of Dag `dagId`, or `undefined` when this bundle does not provide it. */
+/** Internal: the kinds of {@link BundleTask}. */
+export const BundleTaskKind = {
+  HANDLER: "handler",
+  OPERATOR: "operator",
+} as const;
+
+/**
+ * Internal: the task `taskId` of Dag `dagId`, or `undefined` when this bundle does not provide it.
+ * Throws what {@link finalizeDag} throws for a Dag that cannot be read.
+ */
 export function getBundleTask(
   bundle: Bundle,
   dagId: string,
@@ -232,13 +247,15 @@ export function getBundleTask(
   if (dag === undefined) {
     // A Dag declared in Python: the bundle holds only handlers for its stub tasks.
     const fn = taskHandlersOf(bundle).get(dagId)?.get(taskId);
-    return fn === undefined ? undefined : { kind: "handler", fn };
+    return fn === undefined ? undefined : { kind: BundleTaskKind.HANDLER, fn };
   }
-  // A Dag declared in TypeScript: the task's record says what runs it.
+  // A Dag declared in TypeScript: the task's record says what runs it. A loop's gate is only added
+  // when the Dag is read.
+  finalizeDag(dag);
   const record = getDagTaskRecords(dag).get(taskId);
   if (record === undefined) return undefined;
-  if (record.operator) return { kind: "operator", operator: record.operator, dag };
-  return { kind: "handler", fn: record.fn };
+  if (record.operator) return { kind: BundleTaskKind.OPERATOR, operator: record.operator, dag };
+  return { kind: BundleTaskKind.HANDLER, fn: record.fn, dag };
 }
 
 /** Internal: finalize every Dag this bundle declared in TypeScript, so no task
@@ -258,10 +275,18 @@ export function bundleDags(bundle: Bundle): ReadonlyMap<string, Dag> {
 
 /** Internal: the task IDs this bundle can dispatch, per Dag: the Dags declared
  *  in TypeScript first, then the Dags its task handlers name, each in
- *  registration order. A Dag declared in TypeScript with no tasks is included. */
+ *  registration order. A Dag declared in TypeScript with no tasks is included.
+ *
+ *  Reads each Dag declared in TypeScript, so a loop's gate is listed. A Dag that
+ *  cannot be read lists the tasks it has, and fails again for whoever uses it. */
 export function bundleDagTaskIds(bundle: Bundle): Map<string, string[]> {
   const byDag = new Map<string, string[]>();
   for (const [dagId, dag] of dagsOf(bundle)) {
+    try {
+      finalizeDag(dag);
+    } catch {
+      // Reported where the Dag is used: a parse request, or a task of that Dag.
+    }
     byDag.set(dagId, [...dag.taskIds]);
   }
   for (const [dagId, handlers] of taskHandlersOf(bundle)) {

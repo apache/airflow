@@ -140,7 +140,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
     Wrap the spark-submit binary to kick off a spark-submit job; requires "spark-submit" binary in the PATH.
 
     :param conf: Arbitrary Spark configuration properties
-    :param spark_conn_id: The :ref:`spark connection id <howto/connection:spark>` as configured
+    :param conn_id: The :ref:`spark connection id <howto/connection:spark>` as configured
         in Airflow administration. When an invalid connection_id is supplied, it will default
         to yarn.
     :param files: Upload additional files to the executor running the job, separated by a
@@ -1244,6 +1244,8 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         f"Failed to poll for the driver status {max_missed_job_status_reports} times: "
                         f"returncode = {returncode}"
                     )
+            else:
+                missed_job_status_reports = 0
 
     def _poll_k8s_driver_via_api(self) -> str | None:
         """
