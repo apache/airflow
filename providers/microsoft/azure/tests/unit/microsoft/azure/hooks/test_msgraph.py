@@ -29,6 +29,7 @@ from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+import time_machine
 from httpx import AsyncClient, Headers, Response
 from httpx._utils import URLPattern
 from kiota_abstractions.method import Method
@@ -1267,16 +1268,17 @@ class TestParseRetryAfter:
     def test_parse_retry_after(self, retry_after, expected):
         assert _parse_retry_after(retry_after) == expected
 
+    NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+    @time_machine.travel(NOW, tick=False)
     def test_parse_retry_after_when_http_date(self):
-        moment = datetime.now(UTC) + timedelta(minutes=5)
+        moment = self.NOW + timedelta(minutes=5)
 
-        actual = _parse_retry_after(format_datetime(moment, usegmt=True))
+        assert _parse_retry_after(format_datetime(moment, usegmt=True)) == 300
 
-        assert actual is not None
-        assert 290 <= actual <= 300
-
+    @time_machine.travel(NOW, tick=False)
     def test_parse_retry_after_when_http_date_has_passed(self):
-        moment = datetime.now(UTC) - timedelta(minutes=5)
+        moment = self.NOW - timedelta(minutes=5)
 
         assert _parse_retry_after(format_datetime(moment, usegmt=True)) == 0
 

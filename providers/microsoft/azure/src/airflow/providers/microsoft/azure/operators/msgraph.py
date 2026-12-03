@@ -29,15 +29,13 @@ from typing import (
 )
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
-from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, AirflowException, BaseOperator, TaskDeferred
-from airflow.providers.microsoft.azure.exceptions import (
-    MSGraphPageNotInTaskStateStoreError,
-    ThrottledRequestError,
-)
+from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, BaseOperator, TaskDeferred
+from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.triggers.msgraph import (
     MSGraphTrigger,
     ResponseSerializer,
+    failure_from_event,
 )
 from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.triggers.base import StartTriggerArgs
@@ -118,13 +116,7 @@ def build_start_trigger_args(
 def default_event_handler(event: dict[Any, Any] | None = None, **context) -> Any:
     if event:
         if event.get("status") == "failure":
-            if "status_code" in event:
-                raise ThrottledRequestError(
-                    event.get("message"),
-                    status_code=event["status_code"],
-                    retry_after=event.get("retry_after"),
-                )
-            raise AirflowException(event.get("message"))
+            raise failure_from_event(event)
 
         return event.get("response")
 

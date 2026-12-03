@@ -219,7 +219,7 @@ class DefaultResponseHandler(ResponseHandler):
                 raise PermissionError(message)
             if status_code == HTTPStatus.NOT_FOUND:
                 raise AirflowNotFoundException(message)
-            if status_code in {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE}:
+            if status_code in ThrottledRequestError.STATUS_CODES:
                 raise ThrottledRequestError(
                     message,
                     status_code=resp.status_code,
