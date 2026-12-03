@@ -1237,6 +1237,60 @@ Usage:
 {{- end -}}
 
 {{/*
+Names of the Dag bundles in the `dag_bundle_config_list` the chart writes to `airflow.cfg`. It is generated
+from `dagProcessor.dagBundleConfigList` unless `config.dag_processor.dag_bundle_config_list` is set
+directly. `known` is false when the value is not a JSON list of bundles that each have a `name`; Airflow
+reports such a value when it starts.
+
+Usage:
+  {{- $configuredBundles := include "dagProcessor.configuredBundles" . | fromYaml }}
+*/}}
+{{- define "dagProcessor.configuredBundles" -}}
+  {{- $value := "" -}}
+  {{- with .Values.config -}}
+    {{- with .dag_processor -}}
+      {{- $value = .dag_bundle_config_list | default "" | toString -}}
+    {{- end -}}
+  {{- end -}}
+  {{- /* On invalid JSON, `fromJsonArray` returns a list holding the error message instead of failing */ -}}
+  {{- $known := true -}}
+  {{- $names := list -}}
+  {{- range tpl $value . | fromJsonArray -}}
+    {{- if and (kindIs "map" .) (hasKey . "name") -}}
+      {{- $names = append $names (toString .name) -}}
+    {{- else -}}
+      {{- $known = false -}}
+    {{- end -}}
+  {{- end -}}
+  {{- toYaml (dict "known" $known "names" $names) -}}
+{{- end -}}
+
+{{/*
+`dagProcessor.configuredBundles` for one Dag processor, with `known` set to false when `env`, `secret` or its
+own `env` sets `AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`: the variable overrides `airflow.cfg`. A
+variable in `extraEnv` or `extraEnvFrom` cannot be seen here.
+
+Usage:
+  {{- $knownBundles := include "dagProcessor.knownBundles" (list $ $dagProcessor) | fromYaml }}
+*/}}
+{{- define "dagProcessor.knownBundles" -}}
+  {{- $root := index . 0 -}}
+  {{- $dagProcessor := index . 1 -}}
+  {{- $knownBundles := include "dagProcessor.configuredBundles" $root | fromYaml -}}
+  {{- $envNames := list -}}
+  {{- range concat ($root.Values.env | default list) ($dagProcessor.env | default list) -}}
+    {{- $envNames = append $envNames .name -}}
+  {{- end -}}
+  {{- range $root.Values.secret | default list -}}
+    {{- $envNames = append $envNames .envName -}}
+  {{- end -}}
+  {{- if has "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST" $envNames -}}
+    {{- $_ := set $knownBundles "known" false -}}
+  {{- end -}}
+  {{- toYaml $knownBundles -}}
+{{- end -}}
+
+{{/*
 Values of every Dag processor Deployment: the default one (named `default`) when enabled, followed by
 each item of `dagProcessor.sets` merged over `dagProcessor`. Fails on an invalid set configuration.
 Call it only when `dagProcessor.enabled` is true.
@@ -1246,10 +1300,6 @@ Usage:
 */}}
 {{- define "dagProcessor.expandSets" -}}
   {{- $sets := .Values.dagProcessor.sets | default list -}}
-  {{- $definedBundles := list -}}
-  {{- range .Values.dagProcessor.dagBundleConfigList | default list -}}
-    {{- $definedBundles = append $definedBundles .name -}}
-  {{- end -}}
   {{- $seenSetNames := dict -}}
   {{- range $sets -}}
     {{- $setName := .name | default "" | toString -}}
@@ -1288,9 +1338,12 @@ Usage:
       {{- $_ := set $dagProcessor "strategy" $set.strategy -}}
     {{- end -}}
     {{- $_ := unset $dagProcessor "sets" -}}
-    {{- range $dagProcessor.bundleNames | default list -}}
-      {{- if not (has . $definedBundles) -}}
-        {{- fail (printf "Bundle %q is not defined in `dagProcessor.dagBundleConfigList`" .) -}}
+    {{- $knownBundles := include "dagProcessor.knownBundles" (list $ $dagProcessor) | fromYaml -}}
+    {{- if $knownBundles.known -}}
+      {{- range $dagProcessor.bundleNames | default list -}}
+        {{- if not (has . $knownBundles.names) -}}
+          {{- fail (printf "Bundle %q is not defined in `config.dag_processor.dag_bundle_config_list`, which is generated from `dagProcessor.dagBundleConfigList` unless set directly" .) -}}
+        {{- end -}}
       {{- end -}}
     {{- end -}}
     {{- $dagProcessors = append $dagProcessors $dagProcessor -}}
@@ -1312,20 +1365,28 @@ Usage:
 
 {{/*
 Dag bundles parsed by more than one Dag processor Deployment, as a map of bundle name to the names of
-those Deployments (`default` for the default Dag processor). Call it only when `dagProcessor.enabled` is true.
+those Deployments (`default` for the default Dag processor). A Dag processor without `bundleNames` parses
+every bundle; when its bundle list is not known (see `dagProcessor.knownBundles`), only the bundles that
+some Dag processor selects are counted for it. Call it only when `dagProcessor.enabled` is true.
 
 Usage:
   {{- range $bundle, $names := include "dagProcessor.bundleOverlaps" . | fromYaml }}
 */}}
 {{- define "dagProcessor.bundleOverlaps" -}}
-  {{- $definedBundles := list -}}
-  {{- range .Values.dagProcessor.dagBundleConfigList | default list -}}
-    {{- $definedBundles = append $definedBundles .name -}}
+  {{- $dagProcessors := (include "dagProcessor.expandSets" . | fromYaml).dagProcessors -}}
+  {{- $selectedBundles := list -}}
+  {{- range $dagProcessors -}}
+    {{- $selectedBundles = concat $selectedBundles (.bundleNames | default list) -}}
   {{- end -}}
   {{- $claims := dict -}}
-  {{- range (include "dagProcessor.expandSets" . | fromYaml).dagProcessors -}}
+  {{- range $dagProcessor := $dagProcessors -}}
     {{- $dagProcessorName := .name -}}
-    {{- range (.bundleNames | default $definedBundles) | uniq -}}
+    {{- $allBundles := $selectedBundles -}}
+    {{- $knownBundles := include "dagProcessor.knownBundles" (list $ $dagProcessor) | fromYaml -}}
+    {{- if $knownBundles.known -}}
+      {{- $allBundles = concat $knownBundles.names $selectedBundles -}}
+    {{- end -}}
+    {{- range (.bundleNames | default $allBundles) | uniq -}}
       {{- $_ := set $claims . (append (get $claims . | default list) $dagProcessorName) -}}
     {{- end -}}
   {{- end -}}

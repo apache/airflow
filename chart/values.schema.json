@@ -4528,7 +4528,7 @@
                     "default": null
                 },
                 "bundleNames": {
-                    "description": "Names of the bundles from `dagBundleConfigList` this Dag processor parses. If empty, the Dag processor parses all the bundles. A set inherits the parent `bundleNames` when it does not set them or sets an empty list.",
+                    "description": "Names of the bundles from `config.dag_processor.dag_bundle_config_list` (generated from `dagBundleConfigList` unless set directly) this Dag processor parses. If empty, the Dag processor parses all the bundles. A set inherits the parent `bundleNames` when it does not set them or sets an empty list.",
                     "type": "array",
                     "default": [],
                     "items": {

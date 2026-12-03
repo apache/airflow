@@ -34,6 +34,11 @@ BUNDLES = [
     {"name": "bundle1", "classpath": "a.B", "kwargs": {}},
     {"name": "bundle2", "classpath": "a.B", "kwargs": {}},
 ]
+CONFIG_BUNDLES = [
+    {"name": "team-a", "classpath": "a.B", "kwargs": {}},
+    {"name": "team-b", "classpath": "a.B", "kwargs": {}},
+]
+BUNDLE_LIST_ENV = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
 SIMILAR_BUNDLES = [
     {"name": "b1", "classpath": "a.B", "kwargs": {}},
     {"name": "b10", "classpath": "a.B", "kwargs": {}},
@@ -250,6 +255,84 @@ class TestDagProcessorSets:
             render_chart(values={"dagProcessor": dag_processor}, show_only=[DEPLOYMENT])
 
         assert re.search(message, ex_ctx.value.stderr.decode())
+
+    def test_bundle_names_are_checked_against_bundles_set_in_config(self):
+        docs = render_chart(
+            values={
+                "config": {"dag_processor": {"dag_bundle_config_list": json.dumps(CONFIG_BUNDLES)}},
+                "dagProcessor": {
+                    "enableDefault": False,
+                    "sets": [
+                        {"name": "team-a", "bundleNames": ["team-a"]},
+                        {"name": "team-b", "bundleNames": ["team-b"]},
+                    ],
+                },
+            },
+            show_only=[DEPLOYMENT],
+        )
+
+        assert [jmespath.search("spec.template.spec.containers[0].args[2]", doc) for doc in docs] == [
+            "exec airflow dag-processor --bundle-name 'team-a'",
+            "exec airflow dag-processor --bundle-name 'team-b'",
+        ]
+
+    def test_bundle_missing_from_bundles_set_in_config_fails(self):
+        with pytest.raises(CalledProcessError) as ex_ctx:
+            render_chart(
+                values={
+                    "config": {"dag_processor": {"dag_bundle_config_list": json.dumps(CONFIG_BUNDLES)}},
+                    "dagProcessor": {"sets": [{"name": "one", "bundleNames": ["dags-folder"]}]},
+                },
+                show_only=[DEPLOYMENT],
+            )
+
+        assert 'Bundle "dags-folder" is not defined' in ex_ctx.value.stderr.decode()
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            pytest.param(
+                {"config": {"dag_processor": {"dag_bundle_config_list": "not json"}}}, id="not-json"
+            ),
+            pytest.param(
+                {"config": {"dag_processor": {"dag_bundle_config_list": '[{"classpath": "a.B"}]'}}},
+                id="bundle-without-name",
+            ),
+            pytest.param({"env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}]}, id="env"),
+            pytest.param(
+                {"secret": [{"envName": BUNDLE_LIST_ENV, "secretName": "bundles", "secretKey": "list"}]},
+                id="secret",
+            ),
+            pytest.param(
+                {"dagProcessor": {"env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}]}}, id="dag-processor-env"
+            ),
+            pytest.param(
+                {
+                    "dagProcessor": {
+                        "sets": [{"name": "one", "env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}]}]
+                    }
+                },
+                id="set-env",
+            ),
+        ],
+    )
+    def test_bundle_names_are_not_checked_when_bundles_are_unknown(self, values):
+        dag_processor = values.get("dagProcessor", {})
+        sets = dag_processor.get("sets", [{"name": "one"}])
+        docs = render_chart(
+            values={
+                **values,
+                "dagProcessor": {
+                    **dag_processor,
+                    "sets": [{**sets[0], "bundleNames": ["unknown"]}],
+                },
+            },
+            show_only=[DEPLOYMENT],
+        )
+
+        assert jmespath.search("spec.template.spec.containers[0].args[2]", docs[0]) == (
+            "exec airflow dag-processor --bundle-name 'unknown'"
+        )
 
     def test_pdb_per_set(self):
         docs = render_chart(
@@ -650,6 +733,45 @@ class TestDagProcessorBundleOverlaps:
     def test_bundle_overlaps(self, chart_with_bundle_overlaps, dag_processor, expected):
         docs = render_chart(
             values={"dagProcessor": {"dagBundleConfigList": BUNDLES, **dag_processor}},
+            show_only=["templates/bundle-overlaps.yaml"],
+            chart_dir=chart_with_bundle_overlaps,
+        )
+
+        assert json.loads(docs[0]["data"]["overlaps"]) == expected
+
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            pytest.param(
+                {"config": {"dag_processor": {"dag_bundle_config_list": json.dumps(CONFIG_BUNDLES)}}},
+                {"team-a": ["default", "one", "all"], "team-b": ["default", "all"]},
+                id="config",
+            ),
+            # The bundles parsed by every Dag processor are unknown, so only the selected ones are reported
+            pytest.param(
+                {"config": {"dag_processor": {"dag_bundle_config_list": "not json"}}},
+                {"team-a": ["default", "one", "all"]},
+                id="not-json",
+            ),
+            pytest.param(
+                {
+                    "config": {"dag_processor": {"dag_bundle_config_list": json.dumps(CONFIG_BUNDLES)}},
+                    "env": [{"name": BUNDLE_LIST_ENV, "value": "[]"}],
+                },
+                {"team-a": ["default", "one", "all"]},
+                id="env",
+            ),
+        ],
+    )
+    def test_bundle_overlaps_use_bundles_set_in_config(self, chart_with_bundle_overlaps, values, expected):
+        docs = render_chart(
+            values={
+                **values,
+                "dagProcessor": {
+                    "enableDefault": True,
+                    "sets": [{"name": "one", "bundleNames": ["team-a"]}, {"name": "all"}],
+                },
+            },
             show_only=["templates/bundle-overlaps.yaml"],
             chart_dir=chart_with_bundle_overlaps,
         )

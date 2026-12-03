@@ -309,6 +309,14 @@ empty list, inherits ``dagProcessor.bundleNames``. If you set custom ``command``
 as they are, so pass the flags yourself; the chart fails to render when ``bundleNames`` is set but
 ``command`` and ``args`` do not contain a ``--bundle-name`` (or ``-B``) flag for each bundle.
 
+The chart also fails to render when ``bundleNames`` names a bundle that is not in
+``config.dag_processor.dag_bundle_config_list``, which is generated from ``dagProcessor.dagBundleConfigList``
+unless you set it directly. The check is skipped when that value is not a JSON list of bundles with a
+``name``, or when ``env``, ``secret`` or the Dag processor's ``env`` sets
+``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST``. If you set that variable through ``extraEnv`` or
+``extraEnvFrom``, the chart cannot see it, so keep ``config.dag_processor.dag_bundle_config_list`` in line
+with it.
+
 A set's values are merged over ``dagProcessor`` the same way as for ``workers.celery.sets``: most nested
 settings are merged, while settings such as ``resources``, ``affinity`` or ``nodeSelector`` are replaced as a
 whole. ``strategy`` is also replaced as a whole, so a set can use ``strategy: {type: Recreate}`` without
