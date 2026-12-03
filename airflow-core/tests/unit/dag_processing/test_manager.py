@@ -8031,42 +8031,44 @@ def test_internal_api_manager_leaves_requested_work_for_activation(method, mocke
 
 
 def test_manager_exit_gracefully_does_not_log_in_signal_handler():
-    """Signal handler must not log while structlog's WriteLogger lock may be held."""
+    """Signal handler must raise SystemExit without acquiring structlog's WriteLogger lock."""
+    from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
+    from airflow.jobs.job import Job
+
+    class _ForbidLock:
+        def __enter__(self):
+            raise AssertionError("WriteLogger lock acquired inside signal handler")
+
+        def __exit__(self, *args):
+            return False
 
     client = mock.create_autospec(DagProcessorAPIClient, instance=True)
     manager = DagFileProcessorManager(max_runs=1, api_client=client)
     write_logger = structlog.WriteLogger(file=mock.MagicMock())
+    write_logger._lock = _ForbidLock()  # type: ignore[assignment]
     manager._log = structlog.wrap_logger(write_logger)
 
-    with write_logger._lock:
+    with pytest.raises(SystemExit) as exc_info:
         manager._exit_gracefully(signal.SIGTERM, None)
 
+    assert exc_info.value.code == os.EX_OK
     assert manager._exit_signal == signal.SIGTERM
 
+    processor = mock.MagicMock()
+    manager._processors["test.py"] = processor
+    manager._exit_gracefully(signal.SIGTERM, None)
+    processor.send_signal.assert_called_once_with(signal.SIGKILL)
+
+    runner = DagProcessorJobRunner(job=Job(), processor=manager)
     with (
-        mock.patch.object(manager, "heartbeat") as mock_heartbeat,
+        mock.patch.object(manager, "run", side_effect=SystemExit(os.EX_OK)),
         mock.patch.object(manager, "terminate") as mock_terminate,
         mock.patch.object(manager, "end") as mock_end,
-        mock.patch.object(manager.log, "info") as mock_log_info,
+        mock.patch.object(runner.log, "info") as mock_log_info,
+        pytest.raises(SystemExit),
     ):
-        manager._run_parsing_loop()
+        runner._execute()
 
-    mock_heartbeat.assert_not_called()
     mock_terminate.assert_called_once()
     mock_end.assert_called_once()
     mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)
-
-    # Second signal: SIGKILLs child processors directly and hard-exits via os._exit(os.EX_SOFTWARE).
-    dummy_proc = mock.MagicMock(pid=424242)
-    manager._processors[mock.MagicMock()] = dummy_proc
-    with (
-        mock.patch("os.kill") as mock_os_kill,
-        mock.patch("os._exit", side_effect=SystemExit(os.EX_SOFTWARE)) as mock_os_exit,
-        write_logger._lock,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        manager._exit_gracefully(signal.SIGTERM, None)
-
-    assert exc_info.value.code == os.EX_SOFTWARE
-    mock_os_kill.assert_called_once_with(424242, signal.SIGKILL)
-    mock_os_exit.assert_called_once_with(os.EX_SOFTWARE)

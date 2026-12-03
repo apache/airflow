@@ -6644,9 +6644,15 @@ class TestEncryptPlaintextTriggerKwargs:
         assert refreshed.encrypted_kwargs == original_encrypted
 
 
-def test_triggerer_exit_gracefully_does_not_log_in_signal_handler(monkeypatch):
-    """Signal handler must not log or drain sockets while structlog's WriteLogger lock may be held."""
-    from airflow.jobs.triggerer_job_runner import TriggerRunnerSupervisor
+def test_triggerer_exit_gracefully_does_not_log_in_signal_handler():
+    """Signal handler must not log or drain sockets while structlog's WriteLogger lock is forbidden."""
+
+    class _ForbidLock:
+        def __enter__(self):
+            raise AssertionError("WriteLogger lock acquired inside signal handler")
+
+        def __exit__(self, *args):
+            return False
 
     class _DummyProcess:
         ProcessNotFound = ProcessLookupError
@@ -6673,20 +6679,16 @@ def test_triggerer_exit_gracefully_does_not_log_in_signal_handler(monkeypatch):
     runner = TriggererJobRunner(job=Job())
     runner.trigger_runner = subprocess_wrapper
     write_logger = structlog.WriteLogger(file=MagicMock())
+    write_logger._lock = _ForbidLock()  # type: ignore[assignment]
     runner._log = structlog.wrap_logger(write_logger)
 
     # First signal: sets flag and stops trigger_runner without acquiring WriteLogger._lock.
-    with write_logger._lock:
-        runner._exit_gracefully(signal.SIGTERM, None)
+    runner._exit_gracefully(signal.SIGTERM, None)
 
     assert runner._exit_signal == signal.SIGTERM
     assert subprocess_wrapper.stop is True
 
-    # Second signal: exercises real WatchedSubprocess.send_signal(SIGKILL) and hard-exits via os._exit.
-    monkeypatch.setattr(os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    # Second signal: sends SIGKILL without hard-exiting the parent process.
+    runner._exit_gracefully(signal.SIGTERM, None)
 
-    with write_logger._lock, pytest.raises(SystemExit) as exc_info:
-        runner._exit_gracefully(signal.SIGTERM, None)
-
-    assert exc_info.value.code == os.EX_SOFTWARE
     assert dummy_proc.sent_signals == [signal.SIGKILL]

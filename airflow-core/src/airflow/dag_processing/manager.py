@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import gc
 import logging
@@ -27,9 +26,10 @@ import os
 import random
 import selectors
 import signal
+import sys
 import time
 from collections import Counter, OrderedDict, defaultdict, deque
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -431,21 +431,17 @@ class DagFileProcessorManager(LoggingMixin):
         return self._get_team_names({bundle_name}).get(bundle_name)
 
     def _exit_gracefully(self, signum, frame):
-        """Record shutdown signal so the parsing loop terminates child processors outside any log lock."""
-        if self._exit_signal is None:
-            self._exit_signal = signum
-        else:
+        """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
+        if self._exit_signal is not None:
             for processor in list(self._processors.values()):
-                with contextlib.suppress(OSError):
-                    os.kill(processor.pid, signal.SIGKILL)
-            os._exit(os.EX_SOFTWARE)
+                with suppress(Exception):
+                    processor.send_signal(signal.SIGKILL)
+            return
 
-    def _shutdown_on_signal(self) -> None:
-        """Log and clean up DAG file processors after receiving an exit signal."""
-        self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
-        self.terminate()
-        self.end()
-        self.log.debug("Finished terminating DAG processors.")
+        self._exit_signal = signum
+        # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
+        # from here would carry that credential, be refused, and the callbacks would be delivered again.
+        sys.exit(os.EX_OK)
 
     def _create_bundle_manager(self) -> DagBundlesManager:
         if self.api_client is None:
@@ -744,10 +740,6 @@ class DagFileProcessorManager(LoggingMixin):
         known_files: dict[str, set[DagFileInfo]] = {}
 
         while True:
-            if self._exit_signal is not None:
-                self._shutdown_on_signal()
-                break
-
             loop_start_time = time.monotonic()
 
             self.heartbeat()
@@ -766,17 +758,9 @@ class DagFileProcessorManager(LoggingMixin):
                 # cleared all files added as a result of callbacks
                 self.prepare_file_queue(known_files=known_files)
 
-            if self._exit_signal is not None:
-                self._shutdown_on_signal()
-                break
-
             self._start_new_processes()
 
             self._service_processor_sockets(timeout=poll_time)
-
-            if self._exit_signal is not None:
-                self._shutdown_on_signal()
-                break
 
             self._collect_results()
 

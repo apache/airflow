@@ -931,23 +931,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         return team_name
 
     def _exit_gracefully(self, signum: int, frame: FrameType | None) -> None:
-        """Record shutdown signal so the main scheduler loop exits cleanly outside any log lock."""
+        """Initiate graceful shutdown without logging inside the signal handler."""
         if not _is_parent_process():
             # Only the parent process should perform the cleanup.
             return
 
-        if self._exit_signal is None:
-            self._exit_signal = signum
-        else:
-            os._exit(os.EX_SOFTWARE)
-
-    def _log_and_cleanup_exit_signal(self) -> None:
-        """Perform non-reentrant cleanup and logging once outside the signal frame."""
+        if self._exit_signal is not None:
+            return
+        self._exit_signal = signum
         if self._enable_tracemalloc:
             import tracemalloc
 
             tracemalloc.stop()
-        self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
+        sys.exit(os.EX_OK)
 
     def _log_memory_usage(self, signum: int, frame: FrameType | None) -> None:
         import tracemalloc
@@ -2540,6 +2536,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             except Exception:
                 self.log.exception("Failed to close this scheduler's ExecutorJob rows")
 
+            if self._exit_signal is not None:
+                self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
+
             # Under normal execution, this doesn't matter, but by resetting signals it lets us run more things
             # in the same process under testing without leaking global state
             reset_signals.close()
@@ -2755,10 +2754,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         idle_count = 0
 
         for loop_count in itertools.count(start=1):
-            if self._exit_signal is not None:
-                self._log_and_cleanup_exit_signal()
-                break
-
             # Reset per-loop team name cache so changes to bundle-team assignments
             # are picked up each iteration without requiring a scheduler restart.
             self._dag_id_to_team_name = {}
@@ -2835,25 +2830,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             self.log.debug("Ran scheduling loop in %.2f ms", timer.duration)
 
-            if self._exit_signal is not None:
-                self._log_and_cleanup_exit_signal()
-                break
-
             idle_in_this_run = not num_queued_tis and not num_finished_events
             if not is_unit_test and idle_in_this_run:
                 # If the scheduler is doing things, don't sleep. This means when there is work to do, the
                 # scheduler will run "as quick as possible", but when it's stopped, it can sleep, dropping CPU
                 # usage when "idle"
-                sleep_deadline = time.monotonic() + min(self._scheduler_idle_sleep_time, next_event or 0)
-                while self._exit_signal is None:
-                    remaining = sleep_deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    time.sleep(min(0.1, remaining))
-
-            if self._exit_signal is not None:
-                self._log_and_cleanup_exit_signal()
-                break
+                time.sleep(min(self._scheduler_idle_sleep_time, next_event or 0))
 
             if idle_in_this_run:
                 idle_count += 1
