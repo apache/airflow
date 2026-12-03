@@ -174,19 +174,17 @@ class S3KeySensor(AwsBaseSensor[S3Hook]):
                         metadata[key] = obj.get(key, None)
             files = [metadata]
 
-        if self.check_fn is not None:
-            return self._call_check_fn(files, context)
-
-        return True
+        return self._call_check_fn(files, context)
 
     def _call_check_fn(self, files: list, context: Context) -> bool:
-        check_fn = cast("Callable[..., bool]", self.check_fn)
+        if self.check_fn is None:
+            return True
         # For backwards compatibility, check if the function takes a context argument
-        signature = inspect.signature(check_fn)
+        signature = inspect.signature(self.check_fn)
         if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values()):
-            return check_fn(files, **context)
+            return self.check_fn(files, **context)
         # Otherwise, just pass the files
-        return check_fn(files)
+        return self.check_fn(files)
 
     def poke(self, context: Context):
         if isinstance(self.bucket_key, str):

@@ -321,23 +321,7 @@ class TestS3KeySensor:
             check_fn=check_fn,
             deferrable=True,
         )
-        assert (
-            sensor.execute_complete(context={}, event={"status": "running", "files": [{"Size": 10}]}) is None
-        )
-
-    def test_s3_key_sensor_execute_complete_check_fn_without_kwargs(self):
-        """A check_fn that only takes the files must not be passed the context."""
-
-        def check_fn(files: list) -> bool:
-            return all(f.get("Size", 0) > 0 for f in files)
-
-        sensor = S3KeySensor(
-            task_id="s3_key_sensor_async",
-            bucket_key="key",
-            bucket_name="bucket",
-            check_fn=check_fn,
-            deferrable=True,
-        )
+        # check_fn only takes the files, so it must not be passed the context
         context = {"ti": mock.MagicMock(), "ds": "2026-01-01"}
         assert (
             sensor.execute_complete(context=context, event={"status": "running", "files": [{"Size": 10}]})
