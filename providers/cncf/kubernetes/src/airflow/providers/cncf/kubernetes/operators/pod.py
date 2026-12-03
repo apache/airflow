@@ -812,8 +812,7 @@ class KubernetesPodOperator(BaseOperator):
 
     def get_openlineage_facets_on_complete(self, task_instance) -> OperatorLineage:
         """Report the confirmed workload pod separately from the Airflow worker environment."""
-        from openlineage.client.facet_v2 import tags_run
-
+        from airflow.providers.common.compat.openlineage.facet import TagsRunFacet, TagsRunFacetFields
         from airflow.providers.openlineage.extractors.base import OperatorLineage
 
         if not self._supports_openlineage_pod_tags or self._openlineage_pod_identity is None:
@@ -822,12 +821,12 @@ class KubernetesPodOperator(BaseOperator):
         name, namespace = self._openlineage_pod_identity
         return OperatorLineage(
             run_facets={
-                "tags": tags_run.TagsRunFacet(
+                "tags": TagsRunFacet(
                     tags=[
-                        tags_run.TagsRunFacetFields(
+                        TagsRunFacetFields(
                             key="airflow.workload.pod.name", value=name, source=self.task_type
                         ),
-                        tags_run.TagsRunFacetFields(
+                        TagsRunFacetFields(
                             key="airflow.workload.pod.namespace",
                             value=namespace,
                             source=self.task_type,
