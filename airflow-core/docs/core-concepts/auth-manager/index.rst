@@ -107,7 +107,8 @@ Authentication related methods
 * ``get_url_logout``: Return the URL the user is redirected to when logging out. This is an optional method,
   this redirection is usually needed to invalidate resources when logging out, such as a session.
 * ``get_cli_login_methods``: Return the login methods offered to command-line clients such as ``airflowctl``.
-  This is an optional method; by default, no method is advertised. See :ref:`auth-manager-cli-login`.
+  This is an optional method; by default, the browser login the API server provides itself is advertised.
+  See :ref:`auth-manager-cli-login`.
 * ``serialize_user``: Serialize a user instance to a dict. This dict is the actual content of the JWT token.
   It should contain all the information needed to identify the user and make an authorization request.
 * ``deserialize_user``: Create a user instance from a dict. The dict is the payload of the JWT token.
@@ -139,6 +140,26 @@ to ``token_endpoint`` returns ``201`` with ``{"access_token": ...}``, valid for 
   user approves.
 * ``refresh_token``: the client sends the current CLI token as ``token``. Expired or revoked tokens are refused,
   and the new token never expires later than the old one.
+
+Browser login provided by the API server
+''''''''''''''''''''''''''''''''''''''''
+
+Unless an auth manager overrides ``get_cli_login_methods``, the API server advertises an ``authorization_code``
+grant of its own, so clients can log in through the browser with any auth manager:
+
+* ``authorization_endpoint`` is the page ``/cli/authorize`` of the UI. A user without a session goes through the
+  auth manager's login first, via the UI's usual ``next`` redirect. The page asks who is signed in to approve or
+  deny the login, then redirects the browser to the client's loopback callback with a one-time code.
+* ``token_endpoint`` is ``POST /api/v2/auth/cli/token``, which exchanges the code and the PKCE verifier for the
+  CLI token.
+
+The token is minted with ``generate_api_jwt`` for the user who approved the login, with the lifetime of
+``[api_auth] jwt_cli_expiration_time``: the same token the user could create with **Generate Token** in the UI.
+It travels to the client encrypted with ``[core] fernet_key`` inside the code, so the approval refuses with ``403``
+when no Fernet key is configured. A code is valid for one minute and for one exchange.
+
+An auth manager that offers flows of its own, like the Keycloak auth manager, overrides ``get_cli_login_methods``
+and advertises those instead. Returning ``CliLoginMethods()`` offers command-line clients no login at all.
 
 Authorization related methods
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
