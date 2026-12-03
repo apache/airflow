@@ -300,7 +300,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         """Upload the given log path to the remote storage."""
         # No batch upload — logs stream in real-time. Close the completed stream and clean up.
         if self._streaming_by_path:
-            stream_name = Path(path).as_posix().replace(":", "_")
+            stream_path = Path(path)
+            if stream_path.is_absolute():
+                base = self.base_log_folder.absolute()
+                try:
+                    resolved_relative_path = stream_path.resolve().relative_to(base.resolve())
+                except ValueError:
+                    self.log.warning("Skipping upload: path %s is outside base_log_folder %s", path, base)
+                    return
+                # The SDK derives stream keys from the logger's path without resolving symlinks.
+                stream_path = (
+                    stream_path.relative_to(base)
+                    if stream_path.is_relative_to(base)
+                    else resolved_relative_path
+                )
+            stream_name = stream_path.as_posix().replace(":", "_")
             self._close_stream(stream_name)
         else:
             self.close()

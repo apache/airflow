@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import textwrap
@@ -297,17 +298,25 @@ class TestCloudRemoteLogIO:
             self.subject.handler.close()
 
     def test_upload_handles_absolute_path(self):
-        """upload() resolves an absolute path to the correct parent directory."""
-        dag_dir = self.local_log_location / "dag_id=a"
-        assert dag_dir.exists()
         absolute_path = self.local_log_location / self.task_log_path
-
-        with mock.patch.object(self.subject, "close"):
-            self.subject.upload(absolute_path, self.ti)
-
-        assert not dag_dir.exists()
+        stream_name = self.task_log_path.replace(":", "_")
         with conf_vars({("logging", "base_log_folder"): self.local_log_location.as_posix()}):
-            self.subject.handler.close()
+            handler = self.subject.handler
+            try:
+                structlog.get_logger().info("Pending record")
+                (sender,) = handler.threads
+
+                self.subject.upload(absolute_path, self.ti)
+
+                sender.join(timeout=1)
+                assert not sender.is_alive()
+                assert stream_name not in self.subject._stream_handlers
+                _, logs = self.subject.read(stream_name, self.ti)
+                (log,) = logs
+                assert json.loads(log)["event"] == "Pending record"
+                assert not absolute_path.parent.exists()
+            finally:
+                handler.close()
 
     def test_upload_skips_deletion_outside_base_log_folder(self):
         """upload() logs a warning and skips deletion for paths outside base_log_folder."""
