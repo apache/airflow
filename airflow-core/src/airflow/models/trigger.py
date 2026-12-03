@@ -380,7 +380,7 @@ class Trigger(Base):
     @classmethod
     def _failed_trigger_retention(cls) -> int:
         """Seconds an unreferenced, failed trigger is kept (marked finished) before it is deleted."""
-        retention = conf.getint("triggerer", "failed_trigger_retention", fallback=7 * 24 * 3600)
+        retention = conf.getint("triggerer", "failed_trigger_retention")
         if retention < 0:
             raise ValueError("[triggerer] failed_trigger_retention must be at least 0")
         return retention
@@ -420,7 +420,7 @@ class Trigger(Base):
         if finished:
             session.execute(
                 update(cls)
-                .where(cls.id.in_(finished), cls.finished_at.is_(None))
+                .where(cls.id.in_(finished), cls.finished_at.is_(None), *unreferenced)
                 .values(finished_at=now, triggerer_id=None)
                 .execution_options(synchronize_session=False)
             )
