@@ -324,8 +324,9 @@ The columns of a restricted table that ``allowed_columns`` does not list are dro
 the query is checked: neither sqlglot nor the check ever sees their names. Whether a query
 is refused, and the sentence it gets, therefore depends only on the query, the allowed
 columns and the columns of the unrestricted tables, never on which other columns a restricted
-table has. When sqlglot cannot analyze a query that reaches a restricted table, the refusal is
-one fixed sentence, ``Query could not be checked against allowed_columns``, not sqlglot's
+table has, except that an allowed name may have a case-sensitive spelling on that table (see
+``get_schema`` below). When sqlglot cannot analyze a query that reaches a restricted table,
+the refusal is one fixed sentence, ``Query could not be checked against allowed_columns``, not sqlglot's
 message, which could name a column. It appears when sqlglot cannot parse or qualify a
 construct, for example some ``LATERAL`` forms, the same alias used twice in one ``FROM``, or
 a ``JOIN ... USING`` name that one side does not have.
@@ -361,9 +362,16 @@ every table it reaches from the database, and the toolset keeps them. So ``check
 needs a reachable database for such a query, and reports it invalid when it is not.
 
 ``get_schema`` shows only the allowed columns of a restricted table. Its summary of a wide
-table counts, groups and samples only those. Table comments are not filtered, and neither
-is ``search_tables``, which returns table names and table comments only. Do not put a
-column's contents in a table comment.
+table counts, groups and samples only those. On dialects other than SQLite, DuckDB and
+MySQL, a name in ``allowed_columns`` that a column of the table also has in another case
+(``"Email"`` beside ``email``, or on Oracle and Snowflake a column created as ``"email"``)
+allows neither: ``allowed_columns`` is matched case-insensitively, so it cannot say which
+one it means. Rename one of the columns, or rely on the database's own grants. On those
+dialects a column whose name is case-sensitive (``"CustomerId"``) cannot be read through the
+toolset at all, since a quoted identifier is refused and a bare name is folded to another
+spelling, so it is not shown by ``get_schema`` even when it is listed. Table comments are
+not filtered, and neither is ``search_tables``, which returns table names and table
+comments only. Do not put a column's contents in a table comment.
 
 .. warning::
 

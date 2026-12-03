@@ -2602,6 +2602,56 @@ class TestSQLToolsetAllowedColumns:
         assert "email" not in raw
         assert "SENTINEL-EMAIL" not in raw
 
+    def test_get_schema_hides_an_allowed_name_a_case_sensitive_column_spells_differently(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "name", "region", "email"]})
+        columns = {
+            "customers": [{"name": name} for name in ["id", "name", "Email", "email", "region"]],
+            "orders": _ORDER_COLUMNS,
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+
+        assert [c["name"] for c in data["columns"]] == ["id", "name", "region"]
+
+    def test_an_allowed_name_with_upper_case_does_not_open_its_lower_case_twin(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "Email"]})
+        columns = {
+            "customers": [{"name": name} for name in ["id", "name", "Email", "email", "region"]],
+            "orders": _ORDER_COLUMNS,
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        result = _run_check(ts, "SELECT email FROM customers")
+
+        assert result["valid"] is False
+        assert "customers.email" in result["error"]
+
+    def test_an_allowed_name_a_case_sensitive_column_spells_differently_is_refused_in_a_subquery(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "Email"]})
+        columns = {
+            "customers": [{"name": name} for name in ["id", "name", "Email", "email", "region"]],
+            "orders": _ORDER_COLUMNS,
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        result = _run_check(ts, "SELECT o.id, (SELECT max(email) FROM customers) FROM orders o")
+
+        assert result["valid"] is False
+        assert "customers.email" in result["error"]
+
+    def test_get_schema_hides_a_case_sensitive_column_even_when_it_is_allowed(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "CustomerId"]})
+        columns = {
+            "customers": [{"name": name} for name in ["id", "CustomerId"]],
+            "orders": _ORDER_COLUMNS,
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+
+        assert [c["name"] for c in data["columns"]] == ["id"]
+
     def test_get_schema_leaves_unrestricted_tables_whole(self):
         ts = _make_column_toolset()
 

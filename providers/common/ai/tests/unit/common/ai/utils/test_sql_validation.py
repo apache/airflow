@@ -2017,6 +2017,96 @@ class TestFindColumnViolations:
         assert found == (denied, [], [], [])
 
     @pytest.mark.parametrize(
+        ("sql", "dialect", "columns", "denied"),
+        [
+            (
+                "SELECT email FROM customers",
+                "postgres",
+                ["id", "name", "Email", "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT c.email FROM customers c",
+                "postgres",
+                ["id", "name", "Email", "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT email FROM customers",
+                "snowflake",
+                ["id", "name", quoted_name("email", True), "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT email FROM customers",
+                "oracle",
+                ["id", "name", quoted_name("email", True), "email", "region"],
+                ["customers.email"],
+            ),
+            ("SELECT email FROM customers", "sqlite", ["id", "name", "Email", "region"], []),
+            ("SELECT email FROM customers", "duckdb", ["id", "name", "Email", "region"], []),
+            ("SELECT email FROM customers", "mysql", ["id", "name", "Email", "region"], []),
+            ("SELECT id FROM customers", "postgres", ["id", "name", "Email", "email", "region"], []),
+            ("SELECT email FROM customers", "postgres", ["id", "name", "email", "region"], []),
+            (
+                "SELECT o.id, (SELECT max(email) FROM customers) FROM orders o",
+                "postgres",
+                ["id", "name", "Email", "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers WHERE email = 'x')",
+                "postgres",
+                ["id", "name", "Email", "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT o.id, (SELECT max(email) FROM customers) FROM orders o",
+                "snowflake",
+                ["id", "name", quoted_name("email", True), "email", "region"],
+                ["customers.email"],
+            ),
+            (
+                "SELECT email FROM customers",
+                "postgres",
+                ["id", "name", "Email", "region"],
+                ["customers.email"],
+            ),
+            ("SELECT email FROM customers", "snowflake", ["id", "name", "email", "region"], []),
+        ],
+        ids=[
+            "bare_name",
+            "qualified_name",
+            "quoted_lower_case_snowflake",
+            "quoted_lower_case_oracle",
+            "sqlite_is_case_insensitive",
+            "duckdb_is_case_insensitive",
+            "mysql_is_case_insensitive",
+            "other_allowed_column_is_unaffected",
+            "no_case_sensitive_spelling_is_unaffected",
+            "scalar_subquery_beside_unrestricted_table",
+            "exists_subquery_beside_unrestricted_table",
+            "quoted_lower_case_subquery_snowflake",
+            "only_the_case_sensitive_spelling",
+            "upper_case_column_folded_by_snowflake",
+        ],
+    )
+    def test_an_allowed_name_a_case_sensitive_column_spells_differently_is_not_readable(
+        self, sql, dialect, columns, denied
+    ):
+        found = _find_violations(
+            sql,
+            dialect=dialect,
+            column_policy={(None, None, "customers"): _ALLOWED_CUSTOMER_COLUMNS | {"email"}},
+            table_columns={
+                **{(None, None, t): c for t, c in _COLUMNS.items()},
+                (None, None, "customers"): columns,
+            },
+        )
+
+        assert found == (denied, [], [], [])
+
+    @pytest.mark.parametrize(
         "sql",
         [
             "SELECT o.amount FROM customers c JOIN orders o ON o.customer_id = c.id",

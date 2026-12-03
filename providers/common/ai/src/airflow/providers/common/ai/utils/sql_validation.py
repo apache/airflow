@@ -1189,11 +1189,33 @@ def find_visible_column_names(
     Return the reflected ``names`` the check may resolve a column to.
 
     Of an unrestricted table (``allowed`` is ``None``), every name but a case-sensitive one: a bare
-    ``email`` does not read a column ``"Email"``. Of a restricted table, the allowed names.
+    ``email`` does not read a column ``"Email"``. Of a restricted table, the allowed names that no
+    case-sensitive column of the table spells another way.
     """
     if allowed is None:
         return [name for name in names if not is_case_sensitive_column_name(name, dialect=dialect)]
-    return [name for name in names if name.casefold() in allowed]
+    # allowed_columns is case-folded and cannot say which of "Email" and email it names: neither is
+    # readable.
+    spelled = {name.casefold() for name in names if is_case_sensitive_column_name(name, dialect=dialect)}
+    return [name for name in names if name.casefold() in allowed and name.casefold() not in spelled]
+
+
+def _drop_case_sensitive_names(
+    column_policy: Mapping[_TableKey, frozenset[str]],
+    table_columns: Mapping[_TableKey, Sequence[str]],
+    *,
+    dialect: str | None,
+) -> dict[_TableKey, frozenset[str]]:
+    """Return ``column_policy`` without the names ``find_visible_column_names`` leaves out of a table."""
+    return {
+        key: allowed
+        - {
+            name.casefold()
+            for name in table_columns.get(key, ())
+            if is_case_sensitive_column_name(name, dialect=dialect)
+        }
+        for key, allowed in column_policy.items()
+    }
 
 
 class _ColumnReadFinder:
@@ -1522,7 +1544,9 @@ def find_column_violations(
 
     The columns of a restricted table that the policy does not allow are dropped from
     ``table_columns`` first, so nothing below, sqlglot included, can depend on them: the report
-    is a function of the statement, the allowed columns and the unrestricted tables' columns.
+    is a function of the statement, the allowed columns and the unrestricted tables' columns, and of
+    whether an allowed name has a case-sensitive spelling on its restricted table, which involves
+    only names the policy allows.
 
     A bare name resolves only to a column of a table or to an output column of a derived
     table, CTE or ``LATERAL`` subquery it reads from, named as the SQL is written (a column
@@ -1559,6 +1583,9 @@ def find_column_violations(
     if not restricted:
         return ColumnScan([], [], [], [])
     where = ", ".join(restricted)
+    # The names the check cannot resolve are not allowed either: a restricted table that does not
+    # allow a name must block it from being looked up further out, as it does a name it lacks.
+    column_policy = _drop_case_sensitive_names(column_policy, table_columns, dialect=dialect)
 
     # DESCRIBE, EXPLAIN and DML can read a column (``UPDATE t SET a = secret``) through scopes
     # qualification is not verified to cover, so they are refused outright.
