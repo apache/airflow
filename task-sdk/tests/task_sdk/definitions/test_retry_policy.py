@@ -317,13 +317,6 @@ class TestExceptionRetryPolicy:
         assert restored.evaluate(ConnectionError("x"), 1, 3).action == RetryAction.RETRY
         assert restored.evaluate(TypeError("x"), 1, 3).action == RetryAction.DEFAULT
 
-    def test_find_rule_returns_the_first_match(self):
-        first = RetryRule(exception=OSError, action=RetryAction.FAIL)
-        policy = ExceptionRetryPolicy(rules=[first, RetryRule(exception=ConnectionError)])
-
-        assert policy.find_rule(ConnectionError("x")) is first
-        assert policy.find_rule(ValueError("x")) is None
-
 
 class ThrottledError(Exception):
     """A failure carrying the wait a service asked for, as a hook would raise it."""

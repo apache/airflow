@@ -294,16 +294,6 @@ class RetryRule:
             return isinstance(exc, tuple(resolved))
         return type(exc) in resolved
 
-    def decide(self, exc: BaseException) -> RetryDecision:
-        """Return the decision this rule stands for, for an exception it matched."""
-        return RetryDecision(
-            action=self.action,
-            retry_delay=self.retry_delay,
-            reason=self.reason or f"Matched rule for {type(exc).__name__}",
-            max_reschedules=self.max_reschedules,
-            reschedule_timeout=self.reschedule_timeout,
-        )
-
     _resolved_classes: list[type[BaseException]] | None | object = field(
         default=object, init=False, repr=False, compare=False
     )
@@ -415,14 +405,16 @@ class ExceptionRetryPolicy(RetryPolicy):
         max_tries: int,
         context: Context | None = None,
     ) -> RetryDecision:
-        rule = self.find_rule(exception)
-        if rule is None:
-            return RetryDecision(action=self.default)
-        return rule.decide(exception)
-
-    def find_rule(self, exception: BaseException) -> RetryRule | None:
-        """Return the first rule that matches *exception*, or ``None``."""
-        return next((rule for rule in self.rules if rule.matches(exception)), None)
+        for rule in self.rules:
+            if rule.matches(exception):
+                return RetryDecision(
+                    action=rule.action,
+                    retry_delay=rule.retry_delay,
+                    reason=rule.reason or f"Matched rule for {type(exception).__name__}",
+                    max_reschedules=rule.max_reschedules,
+                    reschedule_timeout=rule.reschedule_timeout,
+                )
+        return RetryDecision(action=self.default)
 
     # -- Serialization -------------------------------------------------------
 
@@ -438,6 +430,10 @@ class ExceptionRetryPolicy(RetryPolicy):
         rules = [RetryRule.deserialize(r) for r in data["rules"]]
         default = RetryAction(data.get("default", "default"))
         return cls(rules=rules, default=default)
+
+
+_WAITING_ACTIONS = frozenset({RetryAction.RETRY, RetryAction.RESCHEDULE})
+"""The actions after which the task waits, and so can wait the service's ``retry_after``."""
 
 
 def _walk_exceptions(exception: BaseException) -> Iterator[BaseException]:
@@ -519,15 +515,13 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
         max_tries: int,
         context: Context | None = None,
     ) -> RetryDecision:
-        rule = self.find_rule(exception)
+        decision = super().evaluate(exception, try_number, max_tries, context)
         found = _find_retry_after(exception)
-        if rule is not None:
-            decision = rule.decide(exception)
-        elif found is not None:
+        if found is None:
+            return decision
+        if not any(rule.matches(exception) for rule in self.rules):
             decision = RetryDecision.retry()
-        else:
-            return RetryDecision(action=self.default)
-        if found is None or decision.action not in (RetryAction.RETRY, RetryAction.RESCHEDULE):
+        elif decision.action not in _WAITING_ACTIONS:
             return decision
 
         source, seconds = found
