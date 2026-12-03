@@ -33,7 +33,7 @@ from airflow.providers.cncf.kubernetes.operators import pod as pod_module
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.operators.spark_kubernetes import SparkKubernetesOperator
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager, PodNotFoundException
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, task
 
 
 def make_pod(name="actual-pod", namespace="actual-namespace", phase="Succeeded"):
@@ -151,6 +151,21 @@ def assert_workload_tags(
     assert facets["tags"]["_schemaURL"] == (
         "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
     )
+
+
+@pytest.mark.parametrize(
+    ("decorator_name", "source"),
+    [("kubernetes", "@task.kubernetes"), ("kubernetes_cmd", "@task.kubernetes_cmd")],
+)
+def test_decorated_pod_reports_public_source(decorator_name, source, extract_facets):
+    @getattr(task, decorator_name)(image="busybox", durable=False)
+    def workload():
+        return ["echo", "hello"]
+
+    operator = workload().operator
+    operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
+
+    assert_workload_tags(extract_facets(operator), source=source)
 
 
 def test_pod_subclass_reports_its_own_source(make_operator, context, extract_facets):
