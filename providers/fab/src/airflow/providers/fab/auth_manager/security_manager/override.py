@@ -504,7 +504,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # Security APIs
         security_api = self.appbuilder.add_api(self.security_api)
-        self._rate_limit_logins(security_api, only_endpoint="login")
+        self._rate_limit_logins(security_api, only_endpoint="login", count_only_failures=True)
 
         if self.auth_user_registration:
             if self.auth_type == AUTH_DB:
@@ -703,12 +703,14 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
 
-    def _rate_limit_logins(self, view: AbstractViewApi, only_endpoint: str | None = None) -> None:
+    def _rate_limit_logins(
+        self, view: AbstractViewApi, only_endpoint: str | None = None, count_only_failures: bool = False
+    ) -> None:
         """
         Apply ``[fab] auth_rate_limit`` to the POST requests of a view that logs users in.
 
         Each endpoint of the view gets its own counter. With ``only_endpoint``, the other endpoints of the
-        view are not limited.
+        view are not limited. With ``count_only_failures``, only the requests answered with 401 are counted.
         """
         if not self.is_auth_limited:
             return
@@ -716,28 +718,46 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if only_endpoint:
             limited_endpoint = f"{view.blueprint.name}.{only_endpoint}"
             exempt_when = lambda: request.endpoint != limited_endpoint
-        self.limiter.limit(self.auth_rate_limit, methods=["POST"], exempt_when=exempt_when)(view.blueprint)
+        deduct_when = None
+        if count_only_failures:
+            deduct_when = lambda response: response.status_code == 401
+        self.limiter.limit(
+            self.auth_rate_limit, methods=["POST"], exempt_when=exempt_when, deduct_when=deduct_when
+        )(view.blueprint)
 
-    def check_api_login_rate_limit(self, client: str) -> bool:
+    def is_api_login_allowed(self, client: str) -> bool:
         """
-        Count a login to the API token endpoints from ``client`` against ``[fab] auth_rate_limit``.
+        Check whether ``client`` may log in to the API token endpoints under ``[fab] auth_rate_limit``.
 
-        Flask-Limiter only limits Flask views, so the attempt is counted directly in its storage, in a counter
+        Only failed logins count against the limit, see :meth:`count_failed_api_login`. Logins sent at the
+        same time are all checked before any of them fails, so together they can go over the limit.
+        """
+        return self._apply_api_login_rate_limit(client, count=False)
+
+    def count_failed_api_login(self, client: str) -> None:
+        """Count a failed login from ``client`` to the API token endpoints against ``[fab] auth_rate_limit``."""
+        self._apply_api_login_rate_limit(client, count=True)
+
+    def _apply_api_login_rate_limit(self, client: str, *, count: bool) -> bool:
+        """
+        Check, or with ``count`` also count, a login to the API token endpoints from ``client``.
+
+        Flask-Limiter only limits Flask views, so the login is checked directly in its storage, in a counter
         that both token endpoints share, under ``RATELIMIT_KEY_PREFIX`` as Flask-Limiter does. As for the Flask
         views, a storage error is raised unless ``RATELIMIT_SWALLOW_ERRORS`` is set. Such an error does not
         switch Flask-Limiter to its in-memory fallback storage, but once a Flask view has switched it, the
-        attempt is counted there.
+        login is checked there.
 
-        :return: whether the login may go ahead.
+        :return: whether the login is within the limit.
         """
         if not (self.is_auth_limited and self.limiter.enabled):
             return True
         key_prefix = current_app.config.get("RATELIMIT_KEY_PREFIX", "")
         identifiers = [key_prefix, "fab_api_token", client] if key_prefix else ["fab_api_token", client]
+        apply_limit = self.limiter.limiter.hit if count else self.limiter.limiter.test
         try:
-            return all(
-                self.limiter.limiter.hit(limit, *identifiers) for limit in parse_many(self.auth_rate_limit)
-            )
+            # A list, not a generator: a failed login is counted against every limit, even one already reached.
+            return all([apply_limit(limit, *identifiers) for limit in parse_many(self.auth_rate_limit)])
         except Exception:
             if not current_app.config.get("RATELIMIT_SWALLOW_ERRORS", False):
                 raise

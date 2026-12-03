@@ -97,10 +97,19 @@ def _release_scoped_session() -> Generator[None, None, None]:
                 log.warning("Failed to remove the scoped session after a FAB API call", exc_info=True)
 
 
-def _check_login_rate_limit(request: Request) -> None:
+@contextmanager
+def _rate_limit_failed_logins(request: Request) -> Generator[None, None, None]:
+    """Reject the login with 429 once the client has reached ``[fab] auth_rate_limit``, and count it if it fails."""
     client = request.client.host if request.client else ""
-    if not get_fab_auth_manager().security_manager.check_api_login_rate_limit(client):
+    security_manager = get_fab_auth_manager().security_manager
+    if not security_manager.is_api_login_allowed(client):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts")
+    try:
+        yield
+    except HTTPException as e:
+        if e.status_code == status.HTTP_401_UNAUTHORIZED:
+            security_manager.count_failed_api_login(client)
+        raise
 
 
 @auth_router.post(
@@ -113,8 +122,7 @@ def _check_login_rate_limit(request: Request) -> None:
 )
 def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new API token."""
-    with _get_flask_app().app_context(), _release_scoped_session():
-        _check_login_rate_limit(request)
+    with _get_flask_app().app_context(), _release_scoped_session(), _rate_limit_failed_logins(request):
         return FABAuthManagerLogin.create_token(headers=dict(request.headers), body=body)
 
 
@@ -128,8 +136,7 @@ def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginRes
 )
 def create_token_cli(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new CLI API token."""
-    with _get_flask_app().app_context(), _release_scoped_session():
-        _check_login_rate_limit(request)
+    with _get_flask_app().app_context(), _release_scoped_session(), _rate_limit_failed_logins(request):
         return FABAuthManagerLogin.create_token(
             headers=dict(request.headers),
             body=body,

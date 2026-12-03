@@ -38,12 +38,12 @@ class TestLogin:
     dummy_token = LoginResponse(access_token="DUMMY_TOKEN")
 
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.login._check_login_rate_limit", autospec=True
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.login._rate_limit_failed_logins", autospec=True
     )
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin")
     def test_create_token(
-        self, mock_fab_auth_manager_login, mock_get_flask_app, mock_check_login_rate_limit, test_client
+        self, mock_fab_auth_manager_login, mock_get_flask_app, mock_rate_limit_failed_logins, test_client
     ):
         mock_fab_auth_manager_login.create_token.return_value = self.dummy_token
         mock_get_flask_app.return_value.app_context.return_value.__enter__.return_value = None
@@ -56,12 +56,12 @@ class TestLogin:
         assert response.json()["access_token"] == self.dummy_token.access_token
 
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.login._check_login_rate_limit", autospec=True
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.login._rate_limit_failed_logins", autospec=True
     )
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login._get_flask_app")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.FABAuthManagerLogin")
     def test_create_token_cli(
-        self, mock_fab_auth_manager_login, mock_get_flask_app, mock_check_login_rate_limit, test_client
+        self, mock_fab_auth_manager_login, mock_get_flask_app, mock_rate_limit_failed_logins, test_client
     ):
         mock_fab_auth_manager_login.create_token.return_value = LoginResponse(access_token="DUMMY_TOKEN")
         mock_get_flask_app.return_value.app_context.return_value.__enter__.return_value = None
@@ -143,6 +143,16 @@ class TestLoginRateLimit:
     """With the default ``[fab] auth_rate_limit`` of 5 requests per 40 seconds."""
 
     wrong_login_body = {"username": "test_rate_limit_user", "password": "wrong"}
+    right_login_body = {"username": "test_rate_limit_user", "password": "test_rate_limit_user"}
+
+    @pytest.fixture
+    def rate_limit_user(self, real_app_client):
+        auth_manager, _ = real_app_client
+        with auth_manager.flask_app.app_context():
+            create_user(auth_manager.flask_app, "test_rate_limit_user")
+        yield
+        with auth_manager.flask_app.app_context():
+            delete_user(auth_manager.flask_app, "test_rate_limit_user")
 
     def test_token_endpoints_share_the_login_rate_limit(self, real_app_client):
         _, client = real_app_client
@@ -152,6 +162,28 @@ class TestLoginRateLimit:
         ]
 
         assert statuses == [401] * 5 + [429]
+
+    @pytest.mark.usefixtures("rate_limit_user")
+    def test_token_endpoints_do_not_count_successful_logins(self, real_app_client):
+        _, client = real_app_client
+
+        successes = [
+            client.post(path, json=self.right_login_body).status_code for path in ["/token", "/token/cli"] * 3
+        ]
+        failures = [client.post("/token", json=self.wrong_login_body).status_code for _ in range(6)]
+
+        assert successes == [201] * 6
+        assert failures == [401] * 5 + [429]
+
+    def test_token_endpoints_do_not_count_invalid_requests(self, real_app_client):
+        _, client = real_app_client
+
+        statuses = [
+            client.post("/token", json={"username": "test_rate_limit_user"}).status_code for _ in range(6)
+        ]
+        statuses.append(client.post("/token", json=self.wrong_login_body).status_code)
+
+        assert statuses == [400] * 6 + [401]
 
     def test_token_endpoints_count_under_the_key_prefix(self, real_app_client):
         auth_manager, client = real_app_client
@@ -188,12 +220,12 @@ class TestLoginRateLimit:
         with (
             patch.dict(auth_manager.flask_app.config, {"RATELIMIT_SWALLOW_ERRORS": True}),
             patch.object(
-                limiter, "hit", autospec=True, side_effect=ConnectionError("storage is down")
-            ) as mock_hit,
+                limiter, "test", autospec=True, side_effect=ConnectionError("storage is down")
+            ) as mock_test,
         ):
             response = client.post("/token", json=self.wrong_login_body)
 
-        mock_hit.assert_called_once()
+        mock_test.assert_called_once()
         assert response.status_code == 401
 
     def test_token_endpoints_raise_storage_errors_by_default(self, real_app_client):
@@ -202,7 +234,7 @@ class TestLoginRateLimit:
             limiter = auth_manager.security_manager.limiter.limiter
 
         with (
-            patch.object(limiter, "hit", autospec=True, side_effect=ConnectionError("storage is down")),
+            patch.object(limiter, "test", autospec=True, side_effect=ConnectionError("storage is down")),
             pytest.raises(ConnectionError, match="storage is down"),
         ):
             client.post("/token", json=self.wrong_login_body)
@@ -214,6 +246,18 @@ class TestLoginRateLimit:
         statuses = [client.post("/api/v1/security/login", json=body).status_code for _ in range(6)]
 
         assert statuses == [401] * 5 + [429]
+
+    @pytest.mark.usefixtures("rate_limit_user")
+    def test_security_api_login_does_not_count_successful_logins(self, real_app_client):
+        _, client = real_app_client
+        right_body = {**self.right_login_body, "provider": "db"}
+        wrong_body = {**self.wrong_login_body, "provider": "db"}
+
+        successes = [client.post("/api/v1/security/login", json=right_body).status_code for _ in range(6)]
+        failures = [client.post("/api/v1/security/login", json=wrong_body).status_code for _ in range(6)]
+
+        assert successes == [200] * 6
+        assert failures == [401] * 5 + [429]
 
     def test_security_api_refresh_is_not_rate_limited(self, real_app_client):
         _, client = real_app_client

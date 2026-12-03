@@ -69,11 +69,15 @@ using `Flask-Limiter <https://flask-limiter.readthedocs.io/en/stable/>`_. ``[fab
 it on or off (on by default), and ``[fab] auth_rate_limit`` sets the limit (by default 5 requests per 40 second
 fixed window). The limit applies to the ``POST`` requests of:
 
-* the login form, ``/auth/login/``;
-* the token endpoints, ``/auth/token`` and ``/auth/token/cli``, which share one counter;
-* the Flask-AppBuilder security API login, ``/auth/api/v1/security/login``.
+* the login form, ``/auth/login/``, where every request counts;
+* the token endpoints, ``/auth/token`` and ``/auth/token/cli``, which share one counter and count only failed
+  logins;
+* the Flask-AppBuilder security API login, ``/auth/api/v1/security/login``, which counts only failed logins.
 
-Each of these three has its own counter, so a client can make up to the limit in each of them.
+Each of these three has its own counter, so a client can make up to the limit in each of them. Scripts that
+log in to the API often are not limited as long as their logins succeed. The API logins are checked against
+the limit before the password is, and counted once they fail, so logins sent at the same time can together go
+over the limit, up to the number of requests the API server handles at once.
 
 By default the counters are kept in the memory of each API server process, so with ``[api] workers`` set to 4
 and requests spread randomly across them, the effective limit is about 5 x 4 = 20 requests per 40 second
