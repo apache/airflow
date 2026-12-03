@@ -159,10 +159,10 @@ Three facts about the Java SDK shape it.
     not one of them. An offset runs from 0 to `length() - 1`, as a `List` index does. It is valid only
     in the task call that received it, because it reads through that call's client.
 12. **A mapped instance that returns null gives no downstream instance.** It pushes null, as any Java
-    task does, and a later `expand` and a reduce both leave it out, as they leave out a Python instance
-    that returned `None`. That needs core to leave null rows out of the map length and the sequence,
-    which ADR-0016 (*Read path*) notes it does not do yet
-    ([#77281](https://github.com/apache/airflow/pull/77281)). `MappedTaskRef<R>` holds the boxed return
+    task does since [#77281](https://github.com/apache/airflow/pull/77281), and a later `expand` and a
+    reduce both leave it out, as they leave out a Python instance that returned `None`. That needs core
+    to leave null rows out of the map length and the sequence, which ADR-0016 (*Read path*) notes it
+    does not do yet. `MappedTaskRef<R>` holds the boxed return
     type, which can already be null, so the type needs no change for it.
 13. **A mapped task in a loop body is a `MappedTaskRef<E>` too.** Inside the loop, `expand` reads one
     iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
