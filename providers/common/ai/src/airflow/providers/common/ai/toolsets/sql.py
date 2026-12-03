@@ -31,6 +31,7 @@ try:
         collect_table_references,
         find_column_violations,
         find_qualifiers_read_as_columns,
+        find_visible_column_names,
         has_bare_column_beside_other_sources,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
@@ -338,7 +339,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         With no ``schema``, a table listed both bare and schema-qualified in ``allowed_tables``
         needs an entry for each spelling with the same columns, or ``ValueError`` is raised.
         ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
-        only those.
+        only those. On dialects other than SQLite, DuckDB and MySQL, an allowed name that a
+        column of the table also has in another case (``"Email"`` beside ``email``) allows
+        neither, and a column whose name is case-sensitive (``"CustomerId"``) is not shown even
+        when it is listed, because the toolset cannot read it.
 
         The first query that reaches a restricted table reads the columns of every table it
         reaches from the database, and the toolset keeps them. ``check_query`` therefore needs
@@ -845,7 +849,11 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         hook = self._get_db_hook()
         columns = hook.get_table_columns_with_comments(table, schema=schema)
         if (allowed := self._column_policy.get(self._build_canonical_ref("", schema, table))) is not None:
-            columns = [column for column in columns if column["name"].casefold() in allowed]
+            visible = find_visible_column_names(
+                [column["name"] for column in columns], allowed, dialect=self._dialect_for_validation()
+            )
+            kept = {name.casefold() for name in visible}
+            columns = [column for column in columns if column["name"].casefold() in kept]
         table_comment: str | None = None
         # Broad on purpose: a hook-level failure reading only the comment must not
         # take get_schema down when the columns were read fine.

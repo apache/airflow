@@ -276,7 +276,8 @@ restricted table, an ambiguous bare column, a quoted column identifier, a ``NATU
 a whole-row reference, and ``DESCRIBE`` or a write that reaches a restricted table. The
 rejection reads the same whether a column is denied or does not exist: the names of the
 columns a restricted table does not allow are dropped before the check, so nothing the check
-or sqlglot says can depend on them, and an error sqlglot raises is replaced with a fixed
+or sqlglot says can depend on them (apart from whether an allowed name has a case-sensitive
+spelling on that table), and an error sqlglot raises is replaced with a fixed
 sentence (the tested positions, nested queries and dialects are listed in
 :ref:`sql-toolset-allowed-columns`). In a query that reaches a
 restricted table, an output alias used anywhere but a bare ``ORDER BY`` is refused, at any
