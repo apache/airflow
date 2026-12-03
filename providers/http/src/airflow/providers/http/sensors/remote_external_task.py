@@ -209,6 +209,8 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         self.execution_date_fn = execution_date_fn
         self.check_existence = check_existence
         self._has_checked_existence = False
+        # The dates of the last poke, as in ExternalTaskSensor: listeners (OpenLineage) read this attribute.
+        self.external_dates_filter: str | None = None
         self._access_token: str | None = None
         self._request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
 
@@ -550,6 +552,7 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
     def poke(self, context: Context) -> bool:
         self._validate_rendered_ids()
         dates = self._get_remote_dates(context)
+        self.external_dates_filter = ",".join(date.isoformat() for date in dates)
         target = f"tasks {self._task_ids}" if self._task_ids else "DAG run"
         self.log.info(
             "Poking remote Airflow (connection %s, API %s) for %s of DAG %s on %s",
