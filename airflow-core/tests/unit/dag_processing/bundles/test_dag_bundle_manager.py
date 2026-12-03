@@ -766,6 +766,40 @@ def test_multiple_bundles_one_fails(clear_db, session):
         assert bundle_names == {"my-test-bundle"}
 
 
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(FAILING_BUNDLE_CONFIG),
+    }
+)
+def test_sync_bundles_to_db_when_another_processor_inserts_a_bundle_whose_template_fails_here(clear_db):
+    """Another Dag processor commits the bundle after this one, which cannot create it, read the bundles."""
+    with create_session() as session:
+        scalars = session.scalars
+        calls = 0
+
+        def _scalars_then_other_processor_commits(*args, **kwargs):
+            nonlocal calls
+            result = scalars(*args, **kwargs)
+            calls += 1
+            # The second read loads the stored bundles; the name check comes after it.
+            if calls == 2:
+                with create_session(scoped=False) as other_session:
+                    other_session.add(DagBundleModel(name="failing-bundle"))
+            return result
+
+        with patch.object(
+            session, "scalars", autospec=True, side_effect=_scalars_then_other_processor_commits
+        ):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(DagBundleModel.name, DagBundleModel.active)).all() == [
+            ("failing-bundle", True)
+        ]
+
+
 class BundleReadingConnection(BasicBundle):
     """Read a connection during construction or URL-template generation."""
 
