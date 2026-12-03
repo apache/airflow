@@ -1399,12 +1399,12 @@ class TestCliDagsReserialize:
         self, configure_dag_bundles, session
     ):
         bulk_write_to_db = SerializedDAG.bulk_write_to_db
-        bundles_written: list[str] = []
+        bundles_attempted: list[str] = []
 
         def _fail_first_write_of_second_bundle(bundle_name, *args, **kwargs):
-            if bundle_name not in bundles_written:
-                bundles_written.append(bundle_name)
-                if len(bundles_written) == 2:
+            if bundle_name not in bundles_attempted:
+                bundles_attempted.append(bundle_name)
+                if len(bundles_attempted) == 2:
                     raise IntegrityError(statement="INSERT INTO dag", params={}, orig=Exception("dag_pkey"))
             return bulk_write_to_db(bundle_name, *args, **kwargs)
 
@@ -1415,10 +1415,17 @@ class TestCliDagsReserialize:
                 "bulk_write_to_db",
                 autospec=True,
                 side_effect=_fail_first_write_of_second_bundle,
-            ),
+            ) as mock_bulk_write_to_db,
         ):
             dag_command.dag_reserialize(self.parser.parse_args(["dags", "reserialize"]))
 
+        # One write per bundle, and the retry of the second one
+        assert [call.args[0] for call in mock_bulk_write_to_db.call_args_list] == [
+            bundles_attempted[0],
+            bundles_attempted[1],
+            bundles_attempted[1],
+            bundles_attempted[2],
+        ]
         serialized_dag_ids = set(session.execute(select(SerializedDagModel.dag_id)).scalars())
         assert serialized_dag_ids == {"test_example_bash_operator", "test_dag_with_no_tags", "test_sensor"}
 
