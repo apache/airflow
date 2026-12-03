@@ -63,6 +63,7 @@ from airflow.api_fastapi.core_api.security import (
     requires_access_trigger_logs,
 )
 from airflow.models.asset import AssetModel, AssetWatcherModel
+from airflow.models.callback import Callback
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.dynamic_region import SENTINEL_REGION_ID
@@ -77,7 +78,6 @@ from airflow.utils.log.trigger_log_reader import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterable
-    from uuid import UUID
 
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement, Select
@@ -134,9 +134,12 @@ def _build_triggers_select() -> Select:
     )
 
 
-def _get_callback_dag_run_ids(triggers: Iterable[Trigger], *, session: Session) -> dict[UUID, str]:
+def _get_callback_dag_run_ids(
+    triggers: Iterable[Trigger], *, session: Session, finished_callbacks: Iterable[Callback] = ()
+) -> dict[UUID, str]:
     """Return the run id of each callback's Dag run; a callback names its run only through its deadline."""
     callback_ids = [trigger.callback.id for trigger in triggers if trigger.callback is not None]
+    callback_ids.extend(callback.id for callback in finished_callbacks)
     if not callback_ids:
         return {}
     rows = session.execute(
@@ -237,6 +240,30 @@ def _get_finished_task_instances(triggers: Iterable[Trigger], *, session: Sessio
     }
 
 
+def _get_finished_callbacks(triggers: Iterable[Trigger], *, session: Session) -> dict[int, Callback]:
+    """Return the callback each finished callback trigger recorded, as it no longer points at the trigger."""
+    recorded: dict[int, UUID] = {}
+    for trigger in triggers:
+        callback_id = (trigger.used_by_ref or {}).get("callback_id")
+        if trigger.finished_at is None or trigger.callback is not None or not isinstance(callback_id, str):
+            continue
+        try:
+            recorded[trigger.id] = UUID(callback_id)
+        except ValueError:
+            continue
+    if not recorded:
+        return {}
+    callbacks = {
+        callback.id: callback
+        for callback in session.scalars(select(Callback).where(Callback.id.in_(set(recorded.values()))))
+    }
+    return {
+        trigger_id: callbacks[callback_id]
+        for trigger_id, callback_id in recorded.items()
+        if callback_id in callbacks
+    }
+
+
 def _get_public_map_indexes(
     triggers: Iterable[Trigger],
     *,
@@ -266,6 +293,7 @@ def _build_response(
     scheduled_dag_ids: dict[int, list[str]],
     finished_asset_watchers: dict[int, list[TriggerAssetWatcherReferenceResponse]],
     finished_task_instances: dict[int, TaskInstance],
+    finished_callbacks: dict[int, Callback],
 ) -> TriggerDetailResponse | None:
     """
     Describe a trigger and what it is used by, the same way for every kind; ``None`` if that just let go.
@@ -294,6 +322,9 @@ def _build_response(
             # trigger outlives it and is still shown, with no task instance to name.
             return None
     callback = trigger.callback if kind == TriggerKind.CALLBACK else None
+    if callback is None and kind == TriggerKind.CALLBACK:
+        # A finished callback no longer points at its trigger; use the one it recorded.
+        callback = finished_callbacks.get(trigger.id)
     job = trigger.triggerer_job
     asset_watchers = [
         TriggerAssetWatcherReferenceResponse(
@@ -403,7 +434,10 @@ def get_triggers(
         session=session,
     )
     triggers = session.scalars(triggers_select).unique().all()
-    callback_dag_run_ids = _get_callback_dag_run_ids(triggers, session=session)
+    finished_callbacks = _get_finished_callbacks(triggers, session=session)
+    callback_dag_run_ids = _get_callback_dag_run_ids(
+        triggers, session=session, finished_callbacks=finished_callbacks.values()
+    )
     finished_task_instances = _get_finished_task_instances(triggers, session=session)
     public_map_indexes = _get_public_map_indexes(
         triggers, session=session, extra_task_instances=finished_task_instances.values()
@@ -429,6 +463,7 @@ def get_triggers(
             scheduled_dag_ids=scheduled_dag_ids,
             finished_asset_watchers=finished_asset_watchers,
             finished_task_instances=finished_task_instances,
+            finished_callbacks=finished_callbacks,
         )
         for trigger in triggers
     )
@@ -463,10 +498,13 @@ def get_trigger(
             session=session,
         )
         finished_task_instances = _get_finished_task_instances([trigger], session=session)
+        finished_callbacks = _get_finished_callbacks([trigger], session=session)
         response = _build_response(
             trigger,
             readable_asset_ids=readable_triggers_filter.asset_ids,
-            callback_dag_run_ids=_get_callback_dag_run_ids([trigger], session=session),
+            callback_dag_run_ids=_get_callback_dag_run_ids(
+                [trigger], session=session, finished_callbacks=finished_callbacks.values()
+            ),
             public_map_indexes=_get_public_map_indexes(
                 [trigger], session=session, extra_task_instances=finished_task_instances.values()
             ),
@@ -478,6 +516,7 @@ def get_trigger(
                 session=session,
             ),
             finished_task_instances=finished_task_instances,
+            finished_callbacks=finished_callbacks,
         )
     if response is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The trigger with ID `{trigger_id}` was not found")
