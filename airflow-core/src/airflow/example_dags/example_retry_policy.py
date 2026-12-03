@@ -27,7 +27,15 @@ from __future__ import annotations
 # [START retry_policy_definition]
 from datetime import timedelta
 
-from airflow.sdk import DAG, ChainRetryPolicy, ExceptionRetryPolicy, RetryAction, RetryRule, task
+from airflow.sdk import (
+    DAG,
+    ChainRetryPolicy,
+    ExceptionRetryPolicy,
+    RetryAction,
+    RetryAfterPolicy,
+    RetryRule,
+    task,
+)
 
 API_RETRY_POLICY = ExceptionRetryPolicy(
     rules=[
@@ -115,3 +123,23 @@ WAREHOUSE_RETRY_POLICY = ExceptionRetryPolicy(
     ],
 )
 # [END retry_policy_reschedule]
+
+# [START retry_policy_retry_after]
+
+
+class ServiceThrottledError(Exception):
+    """Raised by a hook when the service throttles it, with the seconds the service asked to wait."""
+
+    def __init__(self, retry_after: float) -> None:
+        super().__init__(f"Throttled, retry after {retry_after}s")
+        self.retry_after = retry_after
+
+
+# Retry a throttled call once the service's wait has passed, at most 30 minutes later, within the
+# task's retries. A failure without a retry_after keeps the task's retry_delay; a permission error
+# fails at once, whatever it carries.
+RETRY_AFTER_POLICY = RetryAfterPolicy(
+    rules=[RetryRule(exception=PermissionError, action=RetryAction.FAIL)],
+    max_delay=timedelta(minutes=30),
+)
+# [END retry_policy_retry_after]

@@ -27,6 +27,7 @@ from airflow.sdk.definitions.retry_policy import (
     ChainRetryPolicy,
     ExceptionRetryPolicy,
     RetryAction,
+    RetryAfterPolicy,
     RetryDecision,
     RetryPolicy,
     RetryRule,
@@ -315,6 +316,207 @@ class TestExceptionRetryPolicy:
         assert restored.evaluate(ValueError("x"), 1, 3).action == RetryAction.FAIL
         assert restored.evaluate(ConnectionError("x"), 1, 3).action == RetryAction.RETRY
         assert restored.evaluate(TypeError("x"), 1, 3).action == RetryAction.DEFAULT
+
+    def test_find_rule_returns_the_first_match(self):
+        first = RetryRule(exception=OSError, action=RetryAction.FAIL)
+        policy = ExceptionRetryPolicy(rules=[first, RetryRule(exception=ConnectionError)])
+
+        assert policy.find_rule(ConnectionError("x")) is first
+        assert policy.find_rule(ValueError("x")) is None
+
+
+class ThrottledError(Exception):
+    """A failure carrying the wait a service asked for, as a hook would raise it."""
+
+    def __init__(self, retry_after):
+        super().__init__("throttled")
+        self.retry_after = retry_after
+
+
+def _raise_wrapped(inner: BaseException, *, explicit: bool) -> BaseException:
+    """Return a RuntimeError raised while handling *inner*, from it when *explicit*."""
+    try:
+        try:
+            raise inner
+        except BaseException as e:
+            if explicit:
+                raise RuntimeError("wrapped") from e
+            raise RuntimeError("wrapped")
+    except RuntimeError as wrapped:
+        return wrapped
+
+
+class TestRetryAfterPolicy:
+    def test_without_rules_retries_after_the_wait_the_exception_carries(self):
+        decision = RetryAfterPolicy().evaluate(ThrottledError(120), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RETRY
+        assert decision.retry_delay == timedelta(seconds=120)
+        assert decision.reason == "ThrottledError asked to retry after 120s"
+
+    def test_a_wait_of_zero_retries_at_once(self):
+        decision = RetryAfterPolicy().evaluate(ThrottledError(0), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RETRY
+        assert decision.retry_delay == timedelta(0)
+
+    @pytest.mark.parametrize(
+        ("default", "expected"),
+        [(RetryAction.DEFAULT, RetryAction.DEFAULT), (RetryAction.FAIL, RetryAction.FAIL)],
+    )
+    def test_without_a_wait_and_a_rule_the_default_applies(self, default, expected):
+        decision = RetryAfterPolicy(default=default).evaluate(ValueError("x"), try_number=1, max_tries=3)
+
+        assert decision == RetryDecision(action=expected)
+
+    @pytest.mark.parametrize(
+        "retry_after",
+        [
+            pytest.param(None, id="none"),
+            pytest.param("120", id="string"),
+            pytest.param(True, id="bool"),
+            pytest.param(-1, id="negative"),
+            pytest.param(float("nan"), id="nan"),
+            pytest.param(float("inf"), id="infinite"),
+        ],
+    )
+    def test_an_unusable_wait_is_ignored(self, retry_after):
+        decision = RetryAfterPolicy().evaluate(ThrottledError(retry_after), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.DEFAULT
+
+    @pytest.mark.parametrize(
+        ("rule_delay", "expected"),
+        [
+            pytest.param(None, timedelta(seconds=120), id="rule without delay"),
+            pytest.param(timedelta(seconds=30), timedelta(seconds=120), id="shorter rule delay"),
+            pytest.param(timedelta(minutes=5), timedelta(minutes=5), id="longer rule delay"),
+        ],
+    )
+    def test_a_retry_rule_waits_the_longer_of_its_delay_and_the_wait(self, rule_delay, expected):
+        policy = RetryAfterPolicy(
+            rules=[RetryRule(exception=ThrottledError, retry_delay=rule_delay, reason="throttled")]
+        )
+
+        decision = policy.evaluate(ThrottledError(120), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RETRY
+        assert decision.retry_delay == expected
+        assert decision.reason == "throttled; ThrottledError asked to retry after 120s"
+
+    def test_a_reschedule_rule_waits_the_wait_and_keeps_its_bounds(self):
+        policy = RetryAfterPolicy(
+            rules=[
+                RetryRule(
+                    exception=ThrottledError,
+                    action=RetryAction.RESCHEDULE,
+                    reschedule_timeout=timedelta(hours=1),
+                )
+            ]
+        )
+
+        decision = policy.evaluate(ThrottledError(120), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RESCHEDULE
+        assert decision.retry_delay == timedelta(seconds=120)
+        assert decision.reschedule_timeout == timedelta(hours=1)
+
+    @pytest.mark.parametrize("action", [RetryAction.FAIL, RetryAction.DEFAULT])
+    def test_a_rule_that_does_not_wait_applies_as_it_is(self, action):
+        rule = RetryRule(exception=ThrottledError, action=action, reason="by rule")
+
+        decision = RetryAfterPolicy(rules=[rule]).evaluate(ThrottledError(120), try_number=1, max_tries=3)
+
+        assert decision == RetryDecision(action=action, reason="by rule")
+
+    def test_a_retry_rule_without_a_wait_applies_as_it_is(self):
+        rule = RetryRule(exception=ConnectionError, retry_delay=timedelta(seconds=30), reason="refused")
+
+        decision = RetryAfterPolicy(rules=[rule]).evaluate(ConnectionError("x"), try_number=1, max_tries=3)
+
+        assert decision == RetryDecision.retry(delay=timedelta(seconds=30), reason="refused")
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["raised from", "raised while handling"])
+    def test_finds_the_wait_of_the_exception_it_was_raised_from(self, explicit):
+        wrapped = _raise_wrapped(ThrottledError(60), explicit=explicit)
+
+        decision = RetryAfterPolicy().evaluate(wrapped, try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(seconds=60)
+        assert decision.reason == "ThrottledError asked to retry after 60s"
+
+    def test_finds_the_wait_inside_an_exception_group(self):
+        group = ExceptionGroup("several", [ValueError("x"), ThrottledError(45)])
+
+        decision = RetryAfterPolicy().evaluate(group, try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(seconds=45)
+
+    def test_the_outermost_wait_wins(self):
+        try:
+            raise ThrottledError(10) from ThrottledError(99)
+        except ThrottledError as outer:
+            decision = RetryAfterPolicy().evaluate(outer, try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(seconds=10)
+
+    def test_a_cycle_in_the_chain_ends(self):
+        first, second = ValueError("first"), ValueError("second")
+        first.__context__, second.__context__ = second, first
+
+        decision = RetryAfterPolicy().evaluate(first, try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.DEFAULT
+
+    def test_max_delay_caps_the_wait(self):
+        policy = RetryAfterPolicy(max_delay=timedelta(minutes=10))
+
+        decision = policy.evaluate(ThrottledError(86400), try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(minutes=10)
+        assert decision.reason == ("ThrottledError asked to retry after 86400s, capped at max_delay=0:10:00")
+
+    def test_max_delay_does_not_shorten_a_rule_delay(self):
+        policy = RetryAfterPolicy(
+            rules=[RetryRule(exception=ThrottledError, retry_delay=timedelta(minutes=20))],
+            max_delay=timedelta(minutes=10),
+        )
+
+        decision = policy.evaluate(ThrottledError(86400), try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(minutes=20)
+
+    @pytest.mark.parametrize("max_delay", [timedelta(0), timedelta(seconds=-1)])
+    def test_max_delay_must_be_positive(self, max_delay):
+        with pytest.raises(ValueError, match="max_delay must be positive"):
+            RetryAfterPolicy(max_delay=max_delay)
+
+    def test_default_cannot_reschedule(self):
+        with pytest.raises(ValueError, match="cannot be RESCHEDULE"):
+            RetryAfterPolicy(default=RetryAction.RESCHEDULE)
+
+    def test_serialization_roundtrip_preserves_evaluate_behaviour(self):
+        policy = RetryAfterPolicy(
+            rules=[RetryRule(exception=ValueError, action=RetryAction.FAIL)],
+            default=RetryAction.FAIL,
+            max_delay=timedelta(minutes=10),
+        )
+
+        data = policy.serialize()
+        restored = RetryAfterPolicy.deserialize(data)
+
+        assert data["__type"] == "RetryAfterPolicy"
+        assert restored.evaluate(ValueError("x"), 1, 3).action == RetryAction.FAIL
+        assert restored.evaluate(TypeError("x"), 1, 3).action == RetryAction.FAIL
+        assert restored.evaluate(ThrottledError(3600), 1, 3).retry_delay == timedelta(minutes=10)
+
+    def test_runs_through_the_task_runner(self):
+        ti = _make_mock_ti(policy=RetryAfterPolicy())
+
+        result = _evaluate_retry_policy(ti, ThrottledError(90), log)
+
+        assert result.action == RetryAction.RETRY
+        assert result.retry_delay == timedelta(seconds=90)
 
 
 # ---------------------------------------------------------------------------

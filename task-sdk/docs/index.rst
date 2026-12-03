@@ -96,6 +96,7 @@ Why use ``airflow.sdk``?
 - :class:`airflow.sdk.ObjectStoragePath`
 - :class:`airflow.sdk.Param`
 - :class:`airflow.sdk.RetryAction`
+- :class:`airflow.sdk.RetryAfterPolicy`
 - :class:`airflow.sdk.RetryDecision`
 - :class:`airflow.sdk.RetryPolicy`
 - :class:`airflow.sdk.RetryRule`
