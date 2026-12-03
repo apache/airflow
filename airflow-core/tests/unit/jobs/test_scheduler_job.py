@@ -6179,6 +6179,44 @@ class TestSchedulerJob:
         mock_executors[0].fail.assert_called()
 
     @conf_vars({("scheduler", "num_stuck_in_queued_retries"): "2"})
+    @mock.patch("airflow.jobs.scheduler_job_runner._STUCK_IN_QUEUED_CHUNK_SIZE", 2)
+    def test_handle_stuck_queued_tasks_is_bounded_per_check(self, dag_maker, session, mock_executors):
+        """
+        One check handles at most the chunk size, and the following checks take the rest.
+
+        The check runs on a timer in the scheduler's main loop, and every row it takes costs a
+        revoke call to the executor, two queries against ``log`` to count earlier requeues, a
+        ``log`` row and a commit of its own. A backlog big enough to matter is what a broker or
+        worker fleet outage leaves behind, when every queued task passes ``task_queued_timeout``
+        together, and a check that took all of it would hold the loop for the whole lot.
+        """
+        task_count = 5
+        with dag_maker("test_handle_stuck_queued_tasks_is_bounded_per_check"):
+            for i in range(task_count):
+                EmptyOperator(task_id=f"op{i}")
+
+        dr = dag_maker.create_dagrun(run_id=str(uuid4()))
+        for ti in dr.get_task_instances(session=session):
+            ti.state = TaskInstanceState.QUEUED
+            ti.queued_dttm = timezone.utcnow()
+        session.commit()
+
+        scheduler = SchedulerJobRunner(job=Job(), num_runs=0)
+        scheduler._task_queued_timeout = -300  # every queued task is already past its timeout
+
+        def count_queued():
+            # The check commits on its own session, so drop what this one still holds.
+            session.expire_all()
+            return sum(ti.state == TaskInstanceState.QUEUED for ti in dr.get_task_instances(session=session))
+
+        # Two per check against five rows, so the backlog has to step down 5, 3, 1, 0.
+        assert count_queued() == task_count
+        for expected_remaining in (3, 1, 0):
+            with _loader_mock(mock_executors):
+                scheduler._handle_tasks_stuck_in_queued()
+            assert count_queued() == expected_remaining
+
+    @conf_vars({("scheduler", "num_stuck_in_queued_retries"): "2"})
     def test_handle_stuck_queued_tasks_reschedule_sensors(self, dag_maker, session, mock_executors):
         """Reschedule sensors go in and out of running repeatedly using the same try_number
         Make sure that they get three attempts per reschedule, not 3 attempts per try_number"""
