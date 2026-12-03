@@ -24,6 +24,7 @@ from airflow.providers.microsoft.identity.auth_manager.roles import (
     OidcAuthManagerRole,
     ResourceGrant,
     ResourceKind,
+    get_claim,
     get_claim_values,
     get_grant_role,
     get_highest_grant_role,
@@ -72,9 +73,32 @@ class TestResolveUsername:
             == expected
         )
 
+    def test_nested_claim(self):
+        claims = {"sub": "opaque", "user": {"login": "jdoe"}}
+
+        assert resolve_username(claims, ["user.login", "sub"]) == "jdoe"
+
     def test_no_username_claim(self):
         with pytest.raises(OidcAuthenticationError):
             resolve_username({"name": "Doe John", "upn": ""}, USERNAME_CLAIMS)
+
+
+class TestGetClaim:
+    @pytest.mark.parametrize(
+        ("claims", "name", "expected"),
+        [
+            pytest.param({"roles": ["a"]}, "roles", ["a"], id="top_level"),
+            pytest.param({"realm_access": {"roles": ["a"]}}, "realm_access.roles", ["a"], id="nested"),
+            pytest.param({"a": {"b": {"c": "x"}}}, "a.b.c", "x", id="deeply_nested"),
+            pytest.param({ROLE_URI_CLAIM: "x"}, ROLE_URI_CLAIM, "x", id="dotted_name"),
+            pytest.param({"a.b": "literal", "a": {"b": "nested"}}, "a.b", "literal", id="literal_name_first"),
+            pytest.param({"realm_access": {"groups": ["a"]}}, "realm_access.roles", None, id="missing"),
+            pytest.param({"realm_access": ["roles"]}, "realm_access.roles", None, id="not_an_object"),
+            pytest.param({}, "roles", None, id="empty"),
+        ],
+    )
+    def test_get_claim(self, claims, name, expected):
+        assert get_claim(claims, name) == expected
 
 
 class TestGetClaimValues:
@@ -91,6 +115,14 @@ class TestGetClaimValues:
     )
     def test_get_claim_values(self, claims, expected):
         assert get_claim_values(claims, ROLES_CLAIMS) == expected
+
+    def test_nested_claims(self):
+        claims = {"realm_access": {"roles": ["Airflow Users"]}, "groups": "Airflow Admins"}
+
+        assert get_claim_values(claims, ["realm_access.roles", "groups"]) == [
+            "Airflow Users",
+            "Airflow Admins",
+        ]
 
 
 class TestParseRoleMapping:

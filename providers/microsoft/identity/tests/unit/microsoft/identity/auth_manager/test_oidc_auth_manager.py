@@ -49,6 +49,7 @@ from airflow.providers.microsoft.identity.auth_manager.constants import (
     CONF_LEEWAY_SECONDS_KEY,
     CONF_REQUEST_TIMEOUT_SECONDS_KEY,
     CONF_ROLE_MAPPING_KEY,
+    CONF_ROLES_CLAIMS_KEY,
     CONF_SCOPE_KEY,
     CONF_TEAM_ROLE_MAPPING_KEY,
     CONF_USERNAME_CLAIMS_KEY,
@@ -512,6 +513,23 @@ class TestGetUserFromClaims:
         user = auth_manager.get_user_from_claims(claims)
 
         assert (user.get_id(), user.role) == ("jdoe", USER)
+
+    @conf_vars(
+        {
+            (OIDC_SECTION, CONF_USERNAME_CLAIMS_KEY): "unique_name",
+            (OIDC_SECTION, CONF_ROLES_CLAIMS_KEY): "realm_access.roles",
+        }
+    )
+    def test_nested_claims(self, auth_manager):
+        claims = {
+            "unique_name": "EXAMPLE\\jdoe",
+            "realm_access": {"roles": ["Airflow Operators", "offline_access"]},
+            "groups": ["Airflow Admins"],
+        }
+
+        user = auth_manager.get_user_from_claims(claims)
+
+        assert (user.get_id(), user.role) == ("EXAMPLE\\jdoe", OP)
 
     def test_no_username(self, auth_manager):
         with pytest.raises(OidcAuthenticationError):
