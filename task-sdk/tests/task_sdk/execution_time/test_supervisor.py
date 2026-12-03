@@ -58,7 +58,7 @@ from uuid6 import uuid7
 
 from airflow.executors.workloads import BundleInfo
 from airflow.sdk import DAG, BaseOperator, task_group, timezone
-from airflow.sdk._shared.secrets_masker import mask_secret
+from airflow.sdk._shared.secrets_masker import mask_secret, redact
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
@@ -481,6 +481,20 @@ class TestSuperviseTaskLaunchError:
 
         assert client.task_instances.finish.call_args.kwargs["retry_reason"] == expected
         assert "hunter2" not in (tmp_path / "etl/extract.log").read_text()
+
+    @pytest.mark.enable_redact
+    def test_masks_sensitive_config_values(self, client, ti, upload_to_remote):
+        secret = "jwt-secret-from-config"
+        seen = []
+
+        def record_redaction(**kwargs):
+            seen.append(redact(secret))
+            raise TaskLaunchError("no jar")
+
+        with conf_vars({("api_auth", "jwt_secret"): secret}):
+            self._supervise(client, ti, record_redaction)
+
+        assert seen == ["***"]
 
     def test_uploads_the_task_log(self, client, ti, upload_to_remote):
         self._supervise(client, ti, TaskLaunchError("no jar"))

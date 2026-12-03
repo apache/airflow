@@ -3288,6 +3288,8 @@ def supervise_task(
         )
 
         reset_secrets_masker()
+        # The reset drops config secrets registered at import time.
+        conf.mask_secrets()
 
         try:
             result = coordinator.execute_task(
