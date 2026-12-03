@@ -130,6 +130,34 @@ Keep the following in mind when you enable it:
 * The task goes straight from scheduled to deferred, so the first request does not wait for a pool
   slot or for a worker.
 
+Throttled requests
+------------------
+
+Microsoft Graph and SharePoint answer throttling with ``429 Too Many Requests`` or
+``503 Service Unavailable`` and a ``Retry-After`` header. Once the HTTP client's own retries are spent,
+:class:`~airflow.providers.microsoft.azure.hooks.msgraph.KiotaRequestAdapterHook` raises
+:class:`~airflow.providers.microsoft.azure.hooks.msgraph.ThrottledRequestError`, whose ``retry_after``
+holds the seconds that header asked for, or ``None`` without one.
+
+A :ref:`retry policy <apache-airflow:concepts:retry-policies>` can read it and have the scheduler run the
+task again after that wait, without the task holding a worker slot and without using one of its retries:
+
+.. exampleinclude:: /../tests/system/microsoft/azure/example_msgraph_retry_after.py
+    :language: python
+    :dedent: 0
+    :start-after: [START howto_msgraph_retry_after_policy]
+    :end-before: [END howto_msgraph_retry_after_policy]
+
+.. exampleinclude:: /../tests/system/microsoft/azure/example_msgraph_retry_after.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_msgraph_retry_after_task]
+    :end-before: [END howto_msgraph_retry_after_task]
+
+This needs Airflow 3.3 or later, which added retry policies; async tasks need Airflow 3.2 or later. The
+policy sees the exception only when the task calls the hook itself: ``MSGraphAsyncOperator`` sends its
+requests from the triggerer and fails the task with a plain ``AirflowException``.
+
 Cross-References
 ----------------
 
