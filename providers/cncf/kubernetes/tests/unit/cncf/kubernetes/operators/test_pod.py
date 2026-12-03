@@ -22,6 +22,7 @@ import json
 import logging
 import re
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import MagicMock, mock_open, patch
@@ -212,6 +213,7 @@ class TestKubernetesPodOperator:
         self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
         self.watch_pod_events_mock = self.watch_pod_events.start()
         self.create_mock = self.create_pod_patch.start()
+        self.create_mock.side_effect = lambda pod: deepcopy(pod)
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
         self._default_client_mock = self._default_client_patch.start()
@@ -991,6 +993,9 @@ class TestKubernetesPodOperator:
         context = create_context(k)
         mock_pod_request_obj = MagicMock()
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
+        mock_create_pod.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="created-pod", namespace="created-namespace")
+        )
 
         mock_found_pod = MagicMock()
         mock_found_pod.status.phase = pod_phase
@@ -1006,7 +1011,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert result == mock_pod_request_obj
+            assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
 
     @pytest.mark.parametrize(
         ("pod_phase", "pod_reason", "should_reuse"),
@@ -1043,6 +1048,9 @@ class TestKubernetesPodOperator:
         context = create_context(k)
         mock_pod_request_obj = MagicMock()
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
+        mock_create_pod.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="created-pod", namespace="created-namespace")
+        )
 
         mock_found_pod = MagicMock()
         mock_found_pod.status.phase = pod_phase
@@ -1061,7 +1069,7 @@ class TestKubernetesPodOperator:
         else:
             mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
             mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
-            assert result == mock_pod_request_obj
+            assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
 
     def test_xcom_sidecar_container_image_custom(self):
         image = "private.repo/alpine:3.24.4"
@@ -2800,7 +2808,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "test-pod", "namespace": "default"},
         )
-        assert result == mock_pod_request_obj
+        assert (result.metadata.name, result.metadata.namespace) == ("test-pod", "default")
 
     def test_durable_reconnects_directly_via_task_state_store(self):
         k = KubernetesPodOperator(
@@ -2861,6 +2869,9 @@ class TestKubernetesPodOperatorDurableExecution:
 
         mock_pod_request_obj = MagicMock()
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "new-pod"}}
+        self.create_mock.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="created-pod", namespace="created-namespace")
+        )
 
         with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod") as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
@@ -2868,7 +2879,7 @@ class TestKubernetesPodOperatorDurableExecution:
         mock_find.assert_not_called()
         mock_process_pod_deletion.assert_called_once_with(terminal_pod)
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert result == mock_pod_request_obj
+        assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
 
     def test_durable_reconnect_skips_already_checked_pod_and_creates_fresh(self):
         k = KubernetesPodOperator(
@@ -2913,7 +2924,7 @@ class TestKubernetesPodOperatorDurableExecution:
             POD_IDENTIFIER_STATE_KEY,
             {"name": "new-pod", "namespace": "default"},
         )
-        assert result == mock_pod_request_obj
+        assert (result.metadata.name, result.metadata.namespace) == ("new-pod", "default")
 
     def test_durable_true_without_state_store_fallsback(self):
         """No task_state_store key in context (e.g. Airflow <3.3): unchanged label-search behavior."""
@@ -2956,6 +2967,9 @@ class TestKubernetesPodOperatorDurableExecution:
 
         mock_pod_request_obj = MagicMock()
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
+        self.create_mock.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="created-pod", namespace="created-namespace")
+        )
 
         with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod") as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
@@ -2964,7 +2978,7 @@ class TestKubernetesPodOperatorDurableExecution:
         task_state_store.get.assert_not_called()
         task_state_store.set.assert_not_called()
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
-        assert result == mock_pod_request_obj
+        assert (result.metadata.name, result.metadata.namespace) == ("created-pod", "created-namespace")
 
     @pytest.mark.parametrize("reattach_value", [True, False])
     def test_reattach_on_restart_deprecation_maps_to_durable(self, reattach_value):

@@ -803,7 +803,7 @@ class KubernetesPodOperator(BaseOperator):
         self._capture_openlineage_pod_identity(created_pod.metadata.name, created_pod.metadata.namespace)
         if self.reattach_on_restart:
             self._persist_pod_identity_to_task_state_store(context, created_pod)
-        return pod_request_obj
+        return created_pod
 
     def _capture_openlineage_pod_identity(self, name: str | None, namespace: str | None) -> None:
         if isinstance(name, str) and name and isinstance(namespace, str) and namespace:

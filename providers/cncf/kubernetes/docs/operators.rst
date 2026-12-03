@@ -87,6 +87,9 @@ yet happened. Normal worker-side ``COMPLETE`` and ``FAIL`` extraction includes t
 when both the actual pod name and namespace are known. Failed creation does not report the
 requested pod name or a namespace default as if a pod had been created.
 
+Execution uses the pod returned by Kubernetes, including server-generated names, for polling,
+XCom pod identity, cleanup, and deferral. The original request manifest remains separate.
+
 Identity is captured from the successful Kubernetes creation response, an actual reattachment,
 or the existing trigger event on deferrable re-entry. It remains available after normal pod cleanup
 and when a pod has already been deleted before re-entry (including a ``404`` response). The feature

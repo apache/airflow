@@ -94,7 +94,7 @@ def make_operator(monkeypatch):
         actual_pod = make_pod()
         request = make_pod("requested-pod", "requested-namespace", "Pending")
         operator.pod_manager = mock.create_autospec(PodManager, instance=True)
-        operator.pod_manager.create_pod.return_value = actual_pod
+        operator.pod_manager.create_pod.return_value = make_pod(phase="Running")
         operator.pod_manager.await_pod_completion.return_value = actual_pod
         operator.hook = mock.Mock(spec=KubernetesHook)
         operator.hook.get_pod.return_value = actual_pod
@@ -179,24 +179,33 @@ def test_deferred_spark_reentry_has_no_pod_tags(make_operator, context, extract_
     assert extract_facets(operator) == {}
 
 
+@pytest.mark.parametrize("generated_name", [False, True], ids=["named", "server-generated"])
 @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
-def test_sync_terminal_identity_survives_cleanup(make_operator, context, extract_facets, failed):
+def test_sync_terminal_identity_survives_cleanup(
+    make_operator, context, extract_facets, failed, generated_name
+):
     operator = make_operator()
     actual_pod = make_pod(phase="Failed" if failed else "Succeeded")
     operator.pod_manager.create_pod.return_value = actual_pod
     operator.pod_manager.await_pod_completion.return_value = actual_pod
     operator.find_pod.return_value = actual_pod
+    request = operator.build_pod_request_obj.return_value
+    if generated_name:
+        request.metadata.name = None
+        request.metadata.generate_name = "workload-"
+    request_before = request.to_dict()
 
     assert extract_facets(operator, "start") == {}
     with pytest.raises(AirflowException) if failed else nullcontext():
         operator.execute(context)
 
-    request = operator.build_pod_request_obj.return_value
+    context["ti"].xcom_push.assert_any_call(key="pod_name", value="actual-pod")
+    context["ti"].xcom_push.assert_any_call(key="pod_namespace", value="actual-namespace")
+    assert operator.pod_request_obj.to_dict() == request_before
     operator.pod_manager.create_pod.assert_called_once_with(pod=request)
     operator.pod_manager.delete_pod.assert_called_once_with(actual_pod)
-    # get_or_create_pod deliberately retains its existing request-object return value.
-    assert operator.pod is request
-    operator.find_pod.assert_called_once_with("requested-namespace", context=context)
+    operator.await_pod_start.assert_called_once_with(pod=actual_pod)
+    operator.find_pod.assert_called_once_with("actual-namespace", context=context)
     actual_pod.metadata.name = "mutated-after-cleanup"
     request.metadata.namespace = "mutated-request"
     operator.pod = operator.remote_pod = operator.pod_request_obj = None
@@ -212,13 +221,26 @@ def test_sync_terminal_identity_survives_cleanup(make_operator, context, extract
     context["ti"].xcom_pull.assert_not_called()
 
 
+@pytest.mark.parametrize("generated_name", [False, True], ids=["named", "server-generated"])
 @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
-def test_deferrable_terminal_identity_after_reconstruction(make_operator, context, extract_facets, failed):
+def test_deferrable_terminal_identity_after_reconstruction(
+    make_operator, context, extract_facets, failed, generated_name
+):
     operator = make_operator(deferrable=True)
+    request = operator.build_pod_request_obj.return_value
+    if generated_name:
+        request.metadata.name = None
+        request.metadata.generate_name = "workload-"
+    request_before = request.to_dict()
     assert extract_facets(operator, "start") == {}
     with pytest.raises(TaskDeferred) as deferred:
         operator.execute(context)
     assert deferred.value.method_name == "trigger_reentry"
+    trigger = deferred.value.trigger
+    assert (trigger.pod_name, trigger.pod_namespace) == ("actual-pod", "actual-namespace")
+    context["ti"].xcom_push.assert_any_call(key="pod_name", value=trigger.pod_name)
+    context["ti"].xcom_push.assert_any_call(key="pod_namespace", value=trigger.pod_namespace)
+    assert operator.pod_request_obj.to_dict() == request_before
     assert_workload_tags(extract_facets(operator))
     assert extract_facets(operator, "start") == {}
 
@@ -227,8 +249,8 @@ def test_deferrable_terminal_identity_after_reconstruction(make_operator, contex
     resumed.hook.get_pod.return_value = actual_pod
     resumed.pod_manager.await_pod_completion.return_value = actual_pod
     event = {
-        "name": "actual-pod",
-        "namespace": "actual-namespace",
+        "name": trigger.pod_name,
+        "namespace": trigger.pod_namespace,
         "status": "failed" if failed else "success",
         "message": "Pod finished",
     }
@@ -297,7 +319,9 @@ def test_identity_comes_from_actual_reattachment_or_replacement(
 
     result = operator.get_or_create_pod(request, context)
 
-    assert result is (existing if reused else request)
+    assert (result.metadata.name, result.metadata.namespace) == (
+        ("reattached-pod", "reattached-namespace") if reused else ("actual-pod", "actual-namespace")
+    )
     if reused:
         operator.pod_manager.create_pod.assert_not_called()
         assert_workload_tags(extract_facets(operator), "reattached-pod", "reattached-namespace")
