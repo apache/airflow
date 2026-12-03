@@ -781,17 +781,29 @@ def git_repo(tmp_path, monkeypatch):
 class TestGetCommitBaseRef:
     def test_from_ref_is_used(self, git_repo, monkeypatch):
         monkeypatch.setenv("PRE_COMMIT_FROM_REF", "main~1")
+        assert get_commit_base_ref("file.txt") == "main~1"
         assert get_commit_base_ref() == "main~1"
 
     def test_staged_change_means_head(self, git_repo):
         git_repo.joinpath("file.txt").write_text("three")
         _git(git_repo, "add", "file.txt")
-        assert get_commit_base_ref() == "HEAD"
+        assert get_commit_base_ref("file.txt") == "HEAD"
+
+    def test_unrelated_staged_change_has_no_base(self, git_repo):
+        # As with ``prek run --files file.txt`` while something else is staged.
+        git_repo.joinpath("other.txt").write_text("other")
+        _git(git_repo, "add", "other.txt")
+        assert get_commit_base_ref("file.txt") is None
+
+    def test_no_paths_has_no_base(self, git_repo):
+        git_repo.joinpath("file.txt").write_text("three")
+        _git(git_repo, "add", "file.txt")
+        assert get_commit_base_ref() is None
 
     def test_committed_tree_has_no_base(self, git_repo):
         # As when CI checks a list of files: the tree is HEAD itself.
         git_repo.joinpath("file.txt").write_text("unstaged")
-        assert get_commit_base_ref() is None
+        assert get_commit_base_ref("file.txt") is None
 
 
 class TestResolveCommit:

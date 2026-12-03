@@ -37,7 +37,7 @@ class Schemas:
         monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "generate_schema", lambda cwd: current)
         monkeypatch.setattr(hook, "schema_at", self._schema_at)
-        monkeypatch.setattr(hook, "get_commit_base_ref", lambda: base)
+        monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
 
     def _schema_at(self, ref: str) -> dict:

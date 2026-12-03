@@ -122,7 +122,7 @@ def main() -> int:
 
     # A commit that keeps the schema of its base passes, so a follow-up commit
     # is not blamed for an earlier commit's schema change.
-    base_ref = get_commit_base_ref()
+    base_ref = get_commit_base_ref(*datamodel_files)
     base_schema = None
     if base_ref is not None:
         try:

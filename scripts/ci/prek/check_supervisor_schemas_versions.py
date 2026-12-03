@@ -173,7 +173,7 @@ def main() -> int:
         console.print(f"[bold red]ERROR:[/] Failed to generate current snapshot: {e}")
         return 1
 
-    base_ref = get_commit_base_ref()
+    base_ref = get_commit_base_ref(*schema_source_files)
     base_snapshot = None
     if base_ref is not None and _has_schema(base_ref):
         try:

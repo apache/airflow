@@ -963,18 +963,23 @@ def get_remote_for_main() -> str:
     return apache_remote or origin_remote or "origin"
 
 
-def get_commit_base_ref() -> str | None:
+def get_commit_base_ref(*paths: str) -> str | None:
     """
     Return the ref the checked commit is based on, or ``None`` if it is unknown.
 
     prek passes ``--from-ref`` to hooks as ``PRE_COMMIT_FROM_REF``. Without it,
-    staged changes mean a commit is being made on top of ``HEAD``. Otherwise the
-    checked-out tree is already committed (as when CI checks a list of files),
-    so comparing it with ``HEAD`` would always find it unchanged.
+    staged changes to *paths* mean a commit is being made on top of ``HEAD``.
+    Otherwise the checked-out tree is already committed (as when CI checks a list
+    of files), so comparing it with ``HEAD`` would always find it unchanged.
+    Without *paths*, no staged change counts.
     """
     if from_ref := os.environ.get("PRE_COMMIT_FROM_REF"):
         return from_ref
-    staged = subprocess.run(["git", "diff", "--cached", "--quiet"], capture_output=True, check=False)
+    if not paths:
+        return None
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", *paths], capture_output=True, check=False
+    )
     return "HEAD" if staged.returncode == 1 else None
 
 

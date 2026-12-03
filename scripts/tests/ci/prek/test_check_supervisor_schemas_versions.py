@@ -33,7 +33,7 @@ class Snapshots:
         monkeypatch.setattr(hook, "_has_schema", lambda ref: True)
         monkeypatch.setattr(hook, "dump_snapshot", lambda cwd: current)
         monkeypatch.setattr(hook, "snapshot_at", self._snapshot_at)
-        monkeypatch.setattr(hook, "get_commit_base_ref", lambda: base)
+        monkeypatch.setattr(hook, "get_commit_base_ref", lambda *paths: base)
         monkeypatch.setattr(hook, "resolve_commit", lambda ref: ref)
 
     def _snapshot_at(self, ref: str) -> str:
