@@ -466,6 +466,9 @@ def clear_dag_runs(
 
     cleared_runs: list[DagRun] = []
     for run_dag_id, dag_run, dag in resolved_runs:
+        # Earlier runs were committed, and the scheduler may have moved this one since it was resolved. The
+        # session doesn't expire on commit, so drop the stale copy and let the clear read the current row.
+        session.expire(dag_run)
         cleared_runs.append(
             perform_clear_dag_run(
                 session=session,
