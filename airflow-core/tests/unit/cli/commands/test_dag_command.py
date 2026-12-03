@@ -152,7 +152,7 @@ class TestCliDags:
         assert "digraph" in out
         assert "graph [rankdir=LR]" in out
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag_dependencies")
+    @mock.patch("airflow.utils.dot_renderer.render_dag_dependencies")
     def test_show_dag_dependencies_save(self, mock_render_dag_dependencies, stdout_capture):
         with stdout_capture as temp_stdout:
             dag_command.dag_dependencies_show(
@@ -172,7 +172,7 @@ class TestCliDags:
         assert "graph [label=example_bash_operator labelloc=t rankdir=LR]" in out
         assert "runme_2 -> run_after_loop" in out
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag")
+    @mock.patch("airflow.utils.dot_renderer.render_dag")
     def test_show_dag_save(self, mock_render_dag, stdout_capture):
         with stdout_capture as temp_stdout:
             dag_command.dag_show(
@@ -185,7 +185,7 @@ class TestCliDags:
         assert "File awesome.png saved" in out
 
     @mock.patch("airflow.cli.commands.dag_command.subprocess.Popen")
-    @mock.patch("airflow.cli.commands.dag_command.render_dag")
+    @mock.patch("airflow.utils.dot_renderer.render_dag")
     def test_show_dag_imgcat(self, mock_render_dag, mock_popen, stdout_capture):
         mock_render_dag.return_value.pipe.return_value = b"DOT_DATA"
         mock_proc = mock.MagicMock()
@@ -1081,7 +1081,7 @@ class TestCliDags:
             ]
         )
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag", return_value=MagicMock(source="SOURCE"))
+    @mock.patch("airflow.utils.dot_renderer.render_dag", return_value=MagicMock(source="SOURCE"))
     @mock.patch("airflow.cli.commands.dag_command.get_bagged_dag", autospec=True)
     def test_dag_test_show_dag(self, mock_get_dag, mock_render_dag, stdout_capture):
         mock_get_dag.return_value.test.return_value.run_id = "__test_dag_test_show_dag_fake_dag_run_run_id__"
@@ -1110,7 +1110,7 @@ class TestCliDags:
         mock_render_dag.assert_has_calls([mock.call(mock_get_dag.return_value, tis=[])])
         assert "SOURCE" in output
 
-    @mock.patch("airflow.cli.commands.dag_command.render_dag", autospec=True)
+    @mock.patch("airflow.utils.dot_renderer.render_dag", autospec=True)
     @mock.patch.object(DAG, "test", autospec=True)
     def test_dag_test_show_dag_from_dag_cli(self, mock_test, mock_render_dag, dag_maker, stdout_capture):
         """``DAG.cli()`` passes the Dag positionally and its parser drops ``dag_id``."""
