@@ -1603,6 +1603,11 @@ class TestFindColumnViolations:
                 "sqlite",
                 [],
             ),
+            (
+                "SELECT (SELECT email FROM (SELECT 'email' UNION SELECT 'x') d LIMIT 1) FROM customers",
+                "sqlite",
+                ["customers.email"],
+            ),
         ],
         ids=[
             "other_alias",
@@ -1626,6 +1631,7 @@ class TestFindColumnViolations:
             "qualified_column_in_join_sqlite",
             "qualified_outer_column_in_order_by_duckdb",
             "alias_in_order_by_sqlite",
+            "set_operation_in_derived_table",
         ],
     )
     def test_only_names_written_in_the_sql_are_output_columns(self, sql, dialect, denied):
