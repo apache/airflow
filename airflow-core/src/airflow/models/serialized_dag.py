@@ -436,9 +436,9 @@ class SerializedDagModel(Base):
 
         return uuid_mapping
 
-    @staticmethod
+    @classmethod
     def _resolve_deadline_references(
-        deadlines: list[str | dict], existing_serialized_dag: SerializedDagModel | None
+        cls, deadlines: list[str | dict], dag_id: str, session: Session
     ) -> list[dict]:
         """
         Swap deadline UUIDs for the alert definitions they point to.
@@ -447,14 +447,21 @@ class SerializedDagModel(Base):
         has no definitions to compare against.
 
         :param deadlines: The Dag's deadline alerts, as definitions or UUID references
-        :param existing_serialized_dag: The latest stored serialized Dag, which owns the alerts
+        :param dag_id: The Dag the alerts are stored for
+        :param session: ORM Session
         :return: The deadline alert definitions
         """
-        alerts = (
-            {str(alert.id): alert for alert in existing_serialized_dag.deadline_alerts}
-            if existing_serialized_dag
-            else {}
+        stored_alerts = session.scalars(
+            select(DeadlineAlertModel)
+            .join(cls, DeadlineAlertModel.serialized_dag_id == cls.id)
+            .where(
+                cls.dag_id == dag_id,
+                DeadlineAlertModel.id.in_(
+                    [UUID(deadline) for deadline in deadlines if isinstance(deadline, str)]
+                ),
+            )
         )
+        alerts = {str(alert.id): alert for alert in stored_alerts}
         definitions = []
         for deadline in deadlines:
             if not isinstance(deadline, str):
@@ -709,13 +716,13 @@ class SerializedDagModel(Base):
             dag = dag.model_copy(update={"data": copy.deepcopy(dag.data)})
             # Try to reuse existing deadline UUIDs if the deadline definitions haven't changed.
             # This preserves the hash and avoids unnecessary SerializedDagModel recreations.
+            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
+                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
+                    dag.data["dag"]["deadline"], dag.dag_id, session
+                )
             existing_serialized_dag = session.scalar(
                 select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
             )
-            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
-                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
-                    dag.data["dag"]["deadline"], existing_serialized_dag
-                )
 
             if (
                 existing_serialized_dag
