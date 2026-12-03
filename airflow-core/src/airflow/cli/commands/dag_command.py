@@ -915,3 +915,6 @@ def dag_reserialize(args, *, session: Session = NEW_SESSION) -> None:
         sync_bag_to_db(
             dag_bag, bundle.name, bundle_version=version, version_data=version_data, session=session
         )
+        # A database error writing a later bundle rolls the session back before it is retried, which
+        # would discard the bundles written so far.
+        session.commit()
