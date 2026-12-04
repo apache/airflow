@@ -22,7 +22,6 @@ from typing import Any
 
 from google.api_core.exceptions import (
     Aborted,
-    DeadlineExceeded,
     GatewayTimeout,
     InternalServerError,
     ResourceExhausted,
@@ -43,7 +42,6 @@ DEFAULT_BATCH_LOCATION = "us-central1"
 _RETRYABLE_GRPC_EXCEPTIONS = (
     ServiceUnavailable,  # 503 / UNAVAILABLE
     InternalServerError,  # 500 / INTERNAL
-    DeadlineExceeded,  # 504 / DEADLINE_EXCEEDED
     GatewayTimeout,  # 504 / gateway timeout
     ResourceExhausted,  # 429 / RESOURCE_EXHAUSTED
     Aborted,  # ABORTED
