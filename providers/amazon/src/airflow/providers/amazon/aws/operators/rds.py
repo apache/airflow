@@ -1084,6 +1084,16 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
             ) from error
         return arn
 
+    def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context):
+        try:
+            return super().resume_execution(next_method, next_kwargs, context)
+        except AirflowException as error:
+            if next_method != "__fail__":
+                raise
+            raise AirflowFailException(
+                f"Deferral failed after RDS accepted the resync for {self.integration_identifier}: {error}"
+            ) from error
+
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str:
         result = validate_execute_complete_event(event)
         if result["status"] != "success":

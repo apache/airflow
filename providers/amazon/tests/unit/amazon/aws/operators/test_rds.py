@@ -45,7 +45,7 @@ from airflow.providers.amazon.aws.operators.rds import (
     RdsStopDbOperator,
 )
 from airflow.providers.amazon.aws.triggers.rds import RdsDbAvailableTrigger, RdsDbStoppedTrigger
-from airflow.providers.common.compat.sdk import AirflowFailException, TaskDeferred
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, TaskDeferred
 
 from tests_common.test_utils.compat import timezone
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
@@ -1320,7 +1320,11 @@ class TestRdsResyncIntegrationOperator:
             "us-west-2",
         )
         assert (
-            op.execute_complete({}, {"status": "success", trigger_copy.return_key: trigger_copy.return_value})
+            op.resume_execution(
+                "execute_complete",
+                {"event": {"status": "success", trigger_copy.return_key: trigger_copy.return_value}},
+                {},
+            )
             == "integration-arn"
         )
 
@@ -1338,6 +1342,16 @@ class TestRdsResyncIntegrationOperator:
         event = {"status": "error", "message": "max attempts reached", "integration_arn": "integration-arn"}
         with pytest.raises(AirflowFailException, match="integration-arn.*max attempts reached"):
             op.execute_complete({}, event)
+
+    @pytest.mark.parametrize("reason", ["Trigger timeout", "Trigger failure"])
+    def test_deferral_failure_prevents_retry(self, reason):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="my-integration", full_resync=True, retries=1
+        )
+        with pytest.raises(AirflowFailException, match="my-integration") as exc:
+            op.resume_execution("__fail__", {"error": reason}, {})
+        assert isinstance(exc.value.__cause__, AirflowException)
+        assert str(exc.value.__cause__) == reason
 
     def test_template_fields(self):
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
