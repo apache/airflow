@@ -17,24 +17,24 @@
 from __future__ import annotations
 
 import pendulum
+import pytest
 
 from airflow.sdk.definitions.timetables.events import EventsTimetable
 
-
-def test_events_timetable_sorts_unsorted_dates_by_default():
-    d1 = pendulum.datetime(2026, 12, 31, tz="UTC")
-    d2 = pendulum.datetime(2026, 12, 24, tz="UTC")
-    d3 = pendulum.datetime(2026, 12, 28, tz="UTC")
-
-    timetable = EventsTimetable(event_dates=[d1, d2, d3])
-
-    assert timetable.event_dates == [d2, d3, d1]
+DEC_24 = pendulum.datetime(2026, 12, 24, tz="UTC")
+DEC_28 = pendulum.datetime(2026, 12, 28, tz="UTC")
+DEC_31 = pendulum.datetime(2026, 12, 31, tz="UTC")
 
 
-def test_events_timetable_presorted_true_preserves_order():
-    d1 = pendulum.datetime(2026, 12, 31, tz="UTC")
-    d2 = pendulum.datetime(2026, 12, 24, tz="UTC")
+@pytest.mark.parametrize(
+    ("event_dates", "presorted", "expected"),
+    [
+        pytest.param([DEC_31, DEC_24, DEC_28], False, [DEC_24, DEC_28, DEC_31], id="unsorted-list"),
+        pytest.param((d for d in [DEC_31, DEC_24]), False, [DEC_24, DEC_31], id="unsorted-generator"),
+        pytest.param([DEC_31, DEC_24], True, [DEC_31, DEC_24], id="presorted-kept-as-given"),
+    ],
+)
+def test_events_timetable_orders_event_dates(event_dates, presorted, expected):
+    timetable = EventsTimetable(event_dates=event_dates, presorted=presorted)
 
-    timetable = EventsTimetable(event_dates=[d1, d2], presorted=True)
-
-    assert timetable.event_dates == [d1, d2]
+    assert timetable.event_dates == expected
