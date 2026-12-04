@@ -24,7 +24,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from botocore.exceptions import WaiterError
+from botocore.exceptions import ReadTimeoutError, WaiterError
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -1274,6 +1274,17 @@ class TestRdsResyncIntegrationOperator:
             op.execute({})
         hook.conn.resync_integration.assert_not_called()
 
+    def test_submission_read_timeout_prevents_retry(self, hook):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        error = ReadTimeoutError(endpoint_url="https://rds.us-east-1.amazonaws.com")
+        hook.conn.resync_integration.side_effect = error
+        with pytest.raises(AirflowFailException, match="for id.*may have accepted") as exc:
+            op.execute({})
+        assert exc.value.__cause__ is error
+        hook.conn.resync_integration.assert_called_once_with(IntegrationIdentifier="id", FullResync=True)
+        hook.get_waiter.assert_not_called()
+
     def test_old_sdk(self, hook):
         hook.conn = mock.Mock(spec=[])
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
@@ -1371,4 +1382,5 @@ class TestRdsResyncIntegrationOperator:
 
     def test_template_fields(self):
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        assert {"integration_identifier", "tables"} <= set(op.template_fields)
         validate_template_fields(op)

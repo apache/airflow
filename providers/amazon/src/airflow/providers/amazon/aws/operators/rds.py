@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ReadTimeoutError
 
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
@@ -1052,10 +1052,16 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
         resync = getattr(client, "resync_integration", None)
         if resync is None:
             raise RuntimeError("Resynchronizing an RDS integration requires botocore >= 1.44.18.")
-        if self.tables is not None:
-            response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
-        else:
-            response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
+        try:
+            if self.tables is not None:
+                response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
+            else:
+                response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
+        except ReadTimeoutError as error:
+            raise AirflowFailException(
+                f"Timed out waiting for the resync response for {self.integration_identifier}. "
+                "RDS may have accepted the request. Check the integration before requesting another resync."
+            ) from error
         arn = response["IntegrationArn"]
         if not self.wait_for_completion:
             return arn
