@@ -24,6 +24,7 @@ from typing import Any
 from airflow.providers.anthropic.hooks.anthropic import (
     MAX_CONSECUTIVE_POLL_FAILURES,
     AnthropicHook,
+    AsyncAnthropicClient,
     BatchStatus,
     _is_permanent_poll_error,
 )
@@ -72,7 +73,7 @@ class AnthropicBatchTrigger(BaseTrigger):
         """
         hook = AnthropicHook(conn_id=self.conn_id)
         try:
-            await asyncio.to_thread(hook.cancel_batch, self.batch_id)
+            await hook.acancel_batch(self.batch_id)
             self.log.info("on_kill: cancelled Anthropic batch %s", self.batch_id)
         except Exception as e:
             self.log.warning("on_kill: failed to cancel batch %s: %s", self.batch_id, e)
@@ -81,54 +82,67 @@ class AnthropicBatchTrigger(BaseTrigger):
         """Poll the batch status and yield exactly one terminal event."""
         hook = AnthropicHook(conn_id=self.conn_id)
         consecutive_failures = 0
-        while True:
-            try:
-                # get_batch is a blocking SDK HTTP call; run it off the event loop so a
-                # single poll does not stall every other trigger on this triggerer.
-                batch = await asyncio.to_thread(hook.get_batch, self.batch_id)
-            except Exception as e:
-                # Tolerate transient polling errors rather than failing a (up to 24h) wait.
-                consecutive_failures += 1
-                if (
-                    _is_permanent_poll_error(e)
-                    or consecutive_failures >= MAX_CONSECUTIVE_POLL_FAILURES
-                    or time.time() > self.end_time
-                ):
-                    yield TriggerEvent({"status": "error", "batch_id": self.batch_id, "message": str(e)})
-                    return
-                self.log.warning("Polling batch %s failed (%s); retrying.", self.batch_id, e)
-                await asyncio.sleep(self.poll_interval)
-                continue
+        # One client for the whole wait: rebuilding per poll would open a new HTTP
+        # connection (and redo any workload-identity token exchange) every interval.
+        client: AsyncAnthropicClient | None = None
+        try:
+            while True:
+                try:
+                    if client is None:
+                        client = await hook.get_async_conn()
+                    batch = await hook.aget_batch(self.batch_id, client=client)
+                except Exception as e:
+                    # Tolerate transient polling errors rather than failing a (up to 24h) wait.
+                    consecutive_failures += 1
+                    if (
+                        _is_permanent_poll_error(e)
+                        or consecutive_failures >= MAX_CONSECUTIVE_POLL_FAILURES
+                        or time.time() > self.end_time
+                    ):
+                        yield TriggerEvent({"status": "error", "batch_id": self.batch_id, "message": str(e)})
+                        return
+                    self.log.warning("Polling batch %s failed (%s); retrying.", self.batch_id, e)
+                    await asyncio.sleep(self.poll_interval)
+                    continue
 
-            consecutive_failures = 0
-            self.log.debug("Batch %s status=%s", self.batch_id, batch.processing_status)
-            if not BatchStatus.is_in_progress(batch.processing_status):
-                counts = batch.request_counts
-                yield TriggerEvent(
-                    {
-                        "status": "success",
-                        "batch_id": self.batch_id,
-                        "message": f"Batch {self.batch_id} has ended.",
-                        "request_counts": {
-                            "succeeded": counts.succeeded,
-                            "errored": counts.errored,
-                            "canceled": counts.canceled,
-                            "expired": counts.expired,
-                            "processing": counts.processing,
-                        },
-                    }
-                )
-                return
-            if time.time() > self.end_time:
-                yield TriggerEvent(
-                    {
-                        "status": "timeout",
-                        "batch_id": self.batch_id,
-                        "message": (
-                            f"Batch {self.batch_id} did not reach a terminal status "
-                            "before the configured timeout."
-                        ),
-                    }
-                )
-                return
-            await asyncio.sleep(self.poll_interval)
+                consecutive_failures = 0
+                self.log.debug("Batch %s status=%s", self.batch_id, batch.processing_status)
+                if not BatchStatus.is_in_progress(batch.processing_status):
+                    counts = batch.request_counts
+                    yield TriggerEvent(
+                        {
+                            "status": "success",
+                            "batch_id": self.batch_id,
+                            "message": f"Batch {self.batch_id} has ended.",
+                            "request_counts": {
+                                "succeeded": counts.succeeded,
+                                "errored": counts.errored,
+                                "canceled": counts.canceled,
+                                "expired": counts.expired,
+                                "processing": counts.processing,
+                            },
+                        }
+                    )
+                    return
+                if time.time() > self.end_time:
+                    yield TriggerEvent(
+                        {
+                            "status": "timeout",
+                            "batch_id": self.batch_id,
+                            "message": (
+                                f"Batch {self.batch_id} did not reach a terminal status "
+                                "before the configured timeout."
+                            ),
+                        }
+                    )
+                    return
+                await asyncio.sleep(self.poll_interval)
+        finally:
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:
+                    # A failed close must not replace the terminal event or a cancellation.
+                    self.log.warning(
+                        "Failed to close Anthropic client for batch %s", self.batch_id, exc_info=True
+                    )

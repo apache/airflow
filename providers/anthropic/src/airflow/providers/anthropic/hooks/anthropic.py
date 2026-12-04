@@ -770,6 +770,32 @@ class AnthropicHook(BaseHook):
         self._require_first_party("The Message Batches API")
         return self.conn.messages.batches.cancel(batch_id)
 
+    async def aget_batch(self, batch_id: str, *, client: AsyncAnthropicClient | None = None) -> MessageBatch:
+        """
+        Retrieve a Message Batch by ID without blocking the event loop.
+
+        :param batch_id: The batch to retrieve.
+        :param client: An async client from :meth:`get_async_conn` to reuse across calls. The
+            caller keeps ownership and closes it. When omitted, a client is built for this
+            call and closed afterwards.
+        """
+        async with self._open_first_party_client_scope(client, "The Message Batches API") as scoped:
+            return await scoped.messages.batches.retrieve(batch_id)
+
+    async def acancel_batch(
+        self, batch_id: str, *, client: AsyncAnthropicClient | None = None
+    ) -> MessageBatch:
+        """
+        Request cancellation of a Message Batch without blocking the event loop.
+
+        :param batch_id: The batch to cancel.
+        :param client: An async client from :meth:`get_async_conn` to reuse. The caller keeps
+            ownership and closes it. When omitted, a client is built for this call and closed
+            afterwards.
+        """
+        async with self._open_first_party_client_scope(client, "The Message Batches API") as scoped:
+            return await scoped.messages.batches.cancel(batch_id)
+
     def list_batches(self, **kwargs: Any) -> Any:
         """Return a (paginated) list of Message Batches."""
         self._require_first_party("The Message Batches API")
