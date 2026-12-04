@@ -20,10 +20,12 @@
 from __future__ import annotations
 
 import enum
+import os
 import time
 from typing import TYPE_CHECKING, Any
 
 from google import genai
+from google.genai.types import HttpOptions
 
 from airflow.providers.google.common.hooks.base_google import (
     PROVIDE_PROJECT_ID,
@@ -65,6 +67,24 @@ class BatchJobStatus(enum.Enum):
     EXPIRED = "JOB_STATE_EXPIRED"
 
 
+def get_vertex_ai_http_options(location: str | None) -> HttpOptions | None:
+    """
+    Return the ``HttpOptions`` that point ``google-genai`` at Vertex AI in the configured universe.
+
+    The SDK only knows ``googleapis.com``: it derives the Vertex AI URL from ``location`` and ignores
+    ``GOOGLE_CLOUD_UNIVERSE_DOMAIN``. In another universe (for example a Trusted Partner Cloud) that sends
+    the request, and the universe's credentials, to Google's default universe. This mirrors the SDK's URL
+    scheme on the configured universe domain. Returns ``None`` in the default universe so the SDK keeps
+    its own defaults there.
+    """
+    if GoogleBaseHook.is_default_universe():
+        return None
+    universe_domain = os.environ["GOOGLE_CLOUD_UNIVERSE_DOMAIN"]
+    if not location or location == "global":
+        return HttpOptions(base_url=f"https://aiplatform.{universe_domain}/")
+    return HttpOptions(base_url=f"https://{location}-aiplatform.{universe_domain}/")
+
+
 class GenAIGenerativeModelHook(GoogleBaseHook):
     """Class for Google Cloud Generative AI Vertex AI hook."""
 
@@ -74,6 +94,7 @@ class GenAIGenerativeModelHook(GoogleBaseHook):
             project=project_id,
             location=location,
             credentials=self.get_credentials(),
+            http_options=get_vertex_ai_http_options(location),
         )
 
     @GoogleBaseHook.fallback_to_default_project_id
@@ -244,6 +265,7 @@ class GenAIGeminiAPIHook(GoogleBaseHook):
                 project=self._project_id or self.project_id,
                 location=self.location,
                 credentials=self.get_credentials(),
+                http_options=get_vertex_ai_http_options(self.location),
             )
         return genai.Client(
             api_key=self.gemini_api_key,
@@ -445,6 +467,7 @@ class GenAIGeminiAPIAsyncHook(GoogleBaseAsyncHook):
                 project=self.project_id or sync_hook.project_id,
                 location=self.location,
                 credentials=sync_hook.get_credentials(),
+                http_options=get_vertex_ai_http_options(self.location),
             ).aio
         return genai.Client(
             api_key=self.gemini_api_key,
