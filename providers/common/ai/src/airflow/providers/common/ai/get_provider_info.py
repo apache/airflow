@@ -50,6 +50,7 @@ def get_provider_info():
             {
                 "integration-name": "MCP Server",
                 "external-doc-url": "https://modelcontextprotocol.io/",
+                "how-to-guide": ["/docs/apache-airflow-providers-common-ai/operators/mcp.rst"],
                 "tags": ["ai"],
             },
             {
@@ -95,6 +96,7 @@ def get_provider_info():
                 "python-modules": [
                     "airflow.providers.common.ai.hooks.pydantic_ai",
                     "airflow.providers.common.ai.hooks.ollama",
+                    "airflow.providers.common.ai.hooks.lmstudio",
                 ],
             },
             {"integration-name": "MCP Server", "python-modules": ["airflow.providers.common.ai.hooks.mcp"]},
@@ -489,7 +491,11 @@ def get_provider_info():
                     "airflow.providers.common.ai.operators.llamaindex_embedding",
                     "airflow.providers.common.ai.operators.llamaindex_retrieval",
                 ],
-            }
+            },
+            {
+                "integration-name": "MCP Server",
+                "python-modules": ["airflow.providers.common.ai.operators.mcp"],
+            },
         ],
         "triggers": [
             {

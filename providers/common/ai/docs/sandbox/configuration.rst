@@ -194,7 +194,8 @@ on Modal, 3600 seconds by default. The clock runs while the model thinks between
 calls, so set it for the whole agent run.
 
 Modal's ``idle_timeout`` is off by default. The model generating its next step looks
-idle to Modal, and an idle timeout would delete the sandbox and the agent's files.
+idle to Modal, and the next tool call after an idle reclaim reaches a sandbox that is
+gone, which fails the task.
 
 Give two sandboxes to one agent
 -------------------------------
@@ -446,13 +447,14 @@ attached sandbox still has the earlier attempt's files. ``AgentOperator`` refuse
 two features
 that would assume otherwise, when the Dag is parsed. It cannot see a toolset built per
 run from a callable, so check that case yourself. ``durable=True`` is refused with any
-``SandboxToolset``:
+``SandboxToolset`` (under the default, the operator turns durable execution off for that
+task and logs why instead):
 
 .. code-block:: text
 
-    ValueError: durable=True cannot be used with a SandboxToolset: cached tool results
-    would be replayed without touching the sandbox, so the workspace would not match
-    the transcript. Drop durable=True, or move the sandbox work into its own task.
+    ValueError: durable execution cannot be used with a SandboxToolset: cached tool
+    results would be replayed without touching the sandbox, so the workspace would not
+    match the transcript. Move the sandbox work into its own task. Or drop durable=True.
 
 ``enable_hitl_review=True`` is refused unless every ``SandboxToolset`` is attached to a
 sandbox another task created:
