@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import re
 import threading
 import time
@@ -1161,6 +1162,146 @@ class TestSpecEnv:
 
     def test_env_is_opted_in_to_agent_rendering(self):
         assert "_spec_env" in SandboxToolset.agent_template_fields
+
+
+class _RefusingNetworkBackend(_RecordingBackend):
+    """A backend that cannot lift the network block, and says so before provisioning."""
+
+    name = "refusing"
+
+    def create(self, *, spec: SandboxSpec | None = None) -> str:
+        if spec is not None and not spec.block_network:
+            raise SandboxTerminalError("this backend cannot allow unrestricted network access")
+        return super().create(spec=spec)
+
+
+def _resolve(ts: SandboxToolset, **context) -> None:
+    """Do what AgentOperator's templater does to a callable template field."""
+    ts._spec_factory = ts._spec_factory(context=context, jinja_env=None)
+
+
+class TestCallableSpec:
+    """``spec`` as a callable, resolved with the task context when AgentOperator renders the task."""
+
+    def test_construction_rejects_a_callable_with_attach_to(self):
+        with pytest.raises(ValueError, match="spec cannot be combined with attach_to"):
+            SandboxToolset(_AttachableRecordingBackend(), spec=lambda ctx: SandboxSpec(), attach_to="sb-1")
+
+    @pytest.mark.parametrize("bad", [SandboxSpec, 42, "spec"], ids=["the-class", "int", "str"])
+    def test_construction_rejects_what_is_neither_a_spec_nor_a_callable(self, bad):
+        with pytest.raises(TypeError, match="spec must be a SandboxSpec instance or a callable"):
+            SandboxToolset(_RecordingBackend(), spec=bad)
+
+    def test_init_never_calls_the_callable(self):
+        calls = []
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: calls.append(ctx))
+
+        assert calls == []
+        assert ts._spec_env == {}
+
+    @pytest.mark.asyncio
+    async def test_unresolved_callable_fails_before_anything_is_provisioned(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec())
+
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            async with ts:
+                pass
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            await ts.get_tools(_ctx())
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            await ts.for_run(_ctx())
+        assert backend.created == []
+
+    @pytest.mark.asyncio
+    async def test_create_receives_what_the_callable_returned_and_env_is_not_rendered_again(self):
+        backend = _RecordingBackend()
+        seen = []
+
+        def build(context):
+            seen.append(context)
+            return SandboxSpec(env={"K": "{{ x }}"}, block_network=False, allow_egress_to=["pypi.org"])
+
+        ts = SandboxToolset(backend, spec=build)
+        _resolve(ts, marker="ctx")
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert seen == [{"marker": "ctx"}]
+        (spec,) = backend.created
+        assert spec.env == {"K": "{{ x }}"}
+        assert spec.block_network is False
+        assert spec.allow_egress_to == ["pypi.org"]
+
+    @pytest.mark.asyncio
+    async def test_for_run_copy_carries_the_resolved_spec(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(env={"A": "1"}, block_network=False))
+        _resolve(ts)
+
+        forked = await ts.for_run(_ctx())
+        async with forked:
+            await _call(forked, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {"A": "1"}
+        assert backend.created[0].block_network is False
+
+    def test_a_result_that_is_not_a_spec_names_the_callable_and_the_type(self):
+        def build_spec(context):
+            return {"block_network": False}
+
+        ts = SandboxToolset(_RecordingBackend(), spec=build_spec)
+
+        with pytest.raises(TypeError, match=r"build_spec.*dict"):
+            _resolve(ts)
+
+    def test_a_result_with_an_owner_is_refused(self):
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: SandboxSpec(owner="me"))
+
+        with pytest.raises(ValueError, match="SandboxSpec.owner"):
+            _resolve(ts)
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_refuses_the_resolved_spec_provisions_nothing(self):
+        backend = _RefusingNetworkBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(block_network=False))
+        _resolve(ts)
+
+        with pytest.raises(SandboxTerminalError, match="unrestricted network"):
+            async with ts:
+                await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created == []
+        assert backend.destroyed == []
+
+    @pytest.mark.asyncio
+    async def test_run_command_description_reflects_the_resolved_network_policy(self):
+        ts = SandboxToolset(_RecordingBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        _resolve(ts)
+
+        tools = await ts.get_tools(_ctx())
+
+        assert "outbound network access" in tools["run_command"].tool_def.description
+        assert "no network" not in tools["run_command"].tool_def.description.lower()
+
+    def test_the_resolution_log_names_the_network_policy_and_never_env(self, caplog):
+        ts = SandboxToolset(
+            _RecordingBackend(),
+            spec=lambda ctx: SandboxSpec(
+                env={"S": "sekrit"}, block_network=True, allow_egress_to_cidrs=["203.0.113.7/32"]
+            ),
+        )
+
+        with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
+            _resolve(ts)
+
+        assert "203.0.113.7/32" in caplog.text
+        assert "block_network=True" in caplog.text
+        assert "sekrit" not in caplog.text
+
+    def test_the_factory_is_opted_in_to_agent_rendering(self):
+        assert "_spec_factory" in SandboxToolset.agent_template_fields
 
 
 class TestAttachMode:
