@@ -962,9 +962,13 @@ class DbApiHook(BaseHook):
         commits.
 
         Nested blocks for the same cursor leave the tracking to the outermost one, so that ``run`` keeps the
-        cursor tracked from ``_run_command`` through the result handler.
+        cursor tracked from ``_run_command`` through the result handler. A nested block still raises on
+        entry after a call to ``cancel_query``: ``_run_command`` enters it right before ``cursor.execute``,
+        and a cancel sent to a cursor that has not started its statement yet does not stop that statement.
         """
         if self._running_cursor is cur:
+            if self._cancel_requested:
+                raise self._cancelled_before_start()
             yield
             return
         if self._cancel_requested:
