@@ -99,6 +99,7 @@ from airflow.providers.common.ai.sandbox.base import (
     AttachableSandboxBackend,
     SandboxBackend,
     SandboxExecResult,
+    SandboxSpec,
 )
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
@@ -471,6 +472,21 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._exports == {"out/report.csv": "s3://reports/acme/report.csv"}
         assert rendered._export_conn_id == "s3_acme"
         assert toolset._exports == {"out/report.csv": "s3://reports/{{ params.customer }}/report.csv"}
+
+    def test_sandbox_spec_env_values_are_rendered_on_a_copy(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"PREFIX": "{{ params.customer }}", "FIXED": "x"}, block_network=False),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._spec_env == {"PREFIX": "acme", "FIXED": "x"}
+        assert rendered._effective_spec.env == {"PREFIX": "acme", "FIXED": "x"}
+        assert rendered._effective_spec.block_network is False
+        assert toolset._spec_env == {"PREFIX": "{{ params.customer }}", "FIXED": "x"}
 
     def test_only_connection_ids_are_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
@@ -3090,6 +3106,52 @@ class TestAgentOperatorSandboxHandleTemplating:
         assert result == "done"
         assert backend.commands == [("sb-42", "ls")]
         assert HOLDER_TAG not in backend.tags["sb-42"], "the run must release its claim"
+
+
+class _EnvRecordingBackend(_AttachedRunBackend):
+    """Provisions a sandbox and keeps the spec it was asked to provision with."""
+
+    name = "env-recording"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.specs: list[SandboxSpec | None] = []
+
+    def create(self, *, spec=None):
+        self.specs.append(spec)
+        return "sb-new"
+
+    def destroy(self, sandbox):
+        pass
+
+
+class TestSandboxSpecEnvRenderToExecute:
+    def test_execute_provisions_with_the_rendered_env(self):
+        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
+                return ModelResponse(parts=[TextPart(content="done")])
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
+            )
+
+        backend = _EnvRecordingBackend()
+        toolset = SandboxToolset(
+            backend,
+            spec=SandboxSpec(env={"PREFIX": "{{ params.customer }}"}, allow_egress_to=["pypi.org"]),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        op.llm_hook = hook
+        op.render_template_fields({"params": {"customer": "acme"}})
+
+        result = op.execute(context=_make_context())
+
+        assert result == "done"
+        (spec,) = backend.specs
+        assert spec.env == {"PREFIX": "acme"}
+        assert list(spec.allow_egress_to) == ["pypi.org"]
+        assert toolset._spec_env == {"PREFIX": "{{ params.customer }}"}
 
 
 def _agent_op(model_fn, **kwargs: Any) -> AgentOperator:

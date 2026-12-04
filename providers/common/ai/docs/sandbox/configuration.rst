@@ -251,14 +251,34 @@ If the model only needs to query a system, not hold its key, use a
 :class:`~airflow.providers.common.ai.toolsets.hook.HookToolset`. They run the hook in
 the task and return only the result.
 
-``SandboxSpec`` is not templated, and it is built when the Dag file is parsed. To pass
-a secret from a connection or a secrets backend, create the sandbox in a task, where
-the lookup runs at run time, and attach the agent to it, which needs Modal
-(:ref:`sandbox-attach`). Where you can, use the secret in that task to fetch the data,
-write the data into the sandbox, and give the sandbox no secret at all.
+The values in ``SandboxSpec.env`` are Jinja templates that ``AgentOperator`` renders
+when the task runs, on the worker, the same way it renders ``attach_to``. A secret from
+a connection or a parameter is read then, not when the Dag file is parsed. This is for a
+sandbox the toolset provisions itself, so it works with every backend, including those
+that cannot be attached to; an attached toolset takes no spec:
 
-Without an agent, the same task does the whole job. In outline, letting the sandbox
-reach only the API's address:
+.. code-block:: python
+
+    SandboxToolset(
+        SbxSandboxBackend(),
+        spec=SandboxSpec(
+            env={
+                "API_TOKEN": "{{ conn.my_api.password }}",
+                "PREFIX": "{{ params.prefix }}",
+            },
+            allow_egress_to_cidrs=["203.0.113.10/32"],
+        ),
+    )
+
+Only the values are rendered. Keys and the other ``SandboxSpec`` fields are used as
+written, and the rendered values are not stored with the task's rendered fields.
+Where you can, use the secret in a task to fetch the data, write the data into the
+sandbox, and give the sandbox no secret at all.
+
+When the sandbox needs a field that has to be computed at run time, such as
+``block_network`` chosen by a parameter, create it in a task and attach the agent to
+it, which needs Modal (:ref:`sandbox-attach`). Without an agent, the same task does the
+whole job. In outline, letting the sandbox reach only the API's address:
 
 .. code-block:: python
 
@@ -353,7 +373,9 @@ to:
 - keep the files after a failed run;
 - let a second run, such as :ref:`HITL review <howto:hitl_review>`, see the first
   run's files;
-- give the sandbox a secret from a connection.
+- shape the sandbox at run time beyond what the ``SandboxSpec.env`` templates can
+  express, such as choosing ``block_network`` from a param (this needs a backend that
+  can be attached to, such as Modal).
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
