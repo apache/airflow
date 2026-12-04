@@ -158,7 +158,8 @@ Every LLM call goes through a Pydantic AI connection (``conn_type``
 - ``host`` -- the server's base URL.
 - ``password`` -- left empty for a keyless local server. That triggers two
   separate things: the Airflow hook forwards no key at all when ``password``
-  is empty (only ``base_url`` goes to the provider constructor); pydantic-ai's
+  is empty (only ``base_url`` goes to the provider constructor, renamed when
+  the class takes it under another name); pydantic-ai's
   provider class then fills in its own placeholder API key and does send
   that placeholder in the actual HTTP request. A server with no auth check
   doesn't care, so the request still succeeds either way.
@@ -453,10 +454,11 @@ to the server directly -- swap three fields on the ``pydanticai`` connection:
 - ``extra["model"]`` -- ``openai:<route>``, where ``<route>`` is the route
   name the gateway exposes for the model you want.
 
-Only ``api_key`` and ``base_url`` reach the provider class -- there is no
-extension point for custom headers. A gateway that authenticates with a
-bearer token works through this connection shape; one that requires
-additional custom headers does not.
+Besides ``api_key`` and ``base_url``, the other keys in ``extra`` reach the
+provider class as constructor arguments, but there is no dedicated setting
+for custom headers. A gateway that authenticates with a bearer
+token works through this connection shape; one that requires additional
+custom headers does not.
 
 If you use the ``list_models`` tool from the example above, point the ``my_api``
 connection at the gateway too, otherwise the tool keeps listing the models of the
@@ -512,13 +514,10 @@ its OpenAI provider, and there's no separate ``ollama`` extra.
 
 .. note::
 
-   ``LiteLLMProvider`` is an exception: its constructor takes ``api_base``
-   instead of ``base_url``, so passing ``host`` raises a ``TypeError`` that
-   the hook re-raises as a ``ValueError``: the connection is rejected rather
-   than falling back to environment-variable auth. Point a LiteLLM proxy's
-   OpenAI-compatible endpoint via ``openai:<model>`` instead -- this is the
-   same proxy role used in the gateway section above, just addressed through
-   the working prefix rather than the rejected ``litellm:`` one.
+   ``LiteLLMProvider`` takes ``api_base`` instead of ``base_url``, so the hook
+   sends ``host`` to it as ``api_base``. ``password`` is sent as ``api_key``.
+   Pointing a LiteLLM proxy's OpenAI-compatible endpoint via ``openai:<model>``
+   (the proxy role used in the gateway section above) works as well.
 
 .. _self_hosted_models_other_servers:
 

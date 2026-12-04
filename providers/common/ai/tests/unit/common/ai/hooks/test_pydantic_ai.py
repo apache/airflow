@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import inspect
 import json
 import logging
 import re
@@ -28,7 +29,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
-from unittest.mock import MagicMock, call, create_autospec, patch
+from unittest.mock import MagicMock, PropertyMock, call, create_autospec, patch
 
 import httpx2
 import pytest
@@ -1986,6 +1987,255 @@ class TestPydanticAIHookTestConnection:
         )
         assert "(fields passed: api_key)" in message
         assert "unexpected keyword argument 'api_key'" in message
+
+
+def _recording_provider(*params: str, var_keyword: bool = False):
+    """Build a stand-in provider class whose ``__init__`` takes *params* (and optionally ``**kwargs``)."""
+    built: list[dict] = []
+
+    def __init__(self, **kwargs):
+        unexpected = set(kwargs) - set(params)
+        if unexpected and not var_keyword:
+            raise TypeError(f"__init__() got an unexpected keyword argument '{sorted(unexpected)[0]}'")
+        built.append(kwargs)
+
+    args = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    args += [inspect.Parameter(p, inspect.Parameter.KEYWORD_ONLY, default=None) for p in params]
+    if var_keyword:
+        args.append(inspect.Parameter("kwargs", inspect.Parameter.VAR_KEYWORD))
+    __init__.__signature__ = inspect.Signature(args)  # type: ignore[attr-defined]
+    cls = type("_StandIn", (), {"__init__": __init__})
+    cls.built = built  # type: ignore[attr-defined]
+    return cls
+
+
+class _NoInitProvider:
+    """Stand-in for a provider class without a constructor of its own."""
+
+
+class TestPydanticAIHookProviderKwargs:
+    @staticmethod
+    def _build(registry, provider_cls, *, hook_cls=PydanticAIHook, **conn_fields):
+        registry.add("primary", **conn_fields)
+        with (
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class",
+                autospec=True,
+                return_value=provider_cls,
+            ),
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_model",
+                autospec=True,
+                side_effect=_call_provider_factory,
+            ),
+        ):
+            hook_cls(llm_conn_id="primary").get_conn()
+
+    @pytest.mark.parametrize("alias", ["api_base", "api_host", "azure_endpoint"])
+    def test_host_is_renamed_to_accepted_alias(self, registry, alias):
+        provider_cls = _recording_provider(alias, "api_key")
+        self._build(
+            registry,
+            provider_cls,
+            password="sk-key",
+            host="https://gw.example.com",
+            extra={"model": "openai:gpt-5.6-sol"},
+        )
+        assert provider_cls.built == [{"api_key": "sk-key", alias: "https://gw.example.com"}]
+
+    def test_password_is_renamed_to_token(self, registry):
+        provider_cls = _recording_provider("token")
+        self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
+        assert provider_cls.built == [{"token": "sk-key"}]
+
+    def test_host_without_target_is_dropped_with_warning(self, registry):
+        provider_cls = _recording_provider("api_key")
+        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                host="https://secret-host.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        assert provider_cls.built == [{"api_key": "sk-key"}]
+        mock_log.return_value.warning.assert_called_once()
+        warning_args = mock_log.return_value.warning.call_args.args
+        assert "base_url" in warning_args
+        assert "https://secret-host.example.com" not in warning_args
+
+    def test_extra_keys_are_passed_through(self, registry):
+        provider_cls = _recording_provider("api_key", "account")
+        self._build(
+            registry,
+            provider_cls,
+            password="sk-key",
+            extra={"model": "openai:gpt-5.6-sol", "account": "acme"},
+        )
+        assert provider_cls.built == [{"api_key": "sk-key", "account": "acme"}]
+
+    def test_extra_alone_is_enough_to_use_explicit_credentials(self, registry):
+        provider_cls = _recording_provider("account")
+        self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "account": "acme"})
+        assert provider_cls.built == [{"account": "acme"}]
+
+    def test_rejected_extra_key_raises(self, registry):
+        provider_cls = _recording_provider("api_key")
+        with pytest.raises(ValueError, match="Could not build provider") as exc_info:
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                extra={"model": "openai:gpt-5.6-sol", "account": "acme"},
+            )
+        assert isinstance(exc_info.value.__cause__, TypeError)
+
+    def test_extra_alias_target_wins_over_host(self, registry):
+        provider_cls = _recording_provider("api_base", "api_host")
+        self._build(
+            registry,
+            provider_cls,
+            host="https://from-host.example.com",
+            extra={"model": "openai:gpt-5.6-sol", "api_base": "https://from-extra.example.com"},
+        )
+        assert provider_cls.built == [{"api_base": "https://from-extra.example.com"}]
+
+    def test_hook_own_extra_keys_are_not_passed(self, registry):
+        provider_cls = _recording_provider(var_keyword=True)
+        registry.add("other", password="sk-other", extra={"model": "openai:gpt-5.6-sol"})
+        self._build(
+            registry,
+            provider_cls,
+            password="sk-key",
+            extra={
+                "model": "openai:gpt-5.6-sol",
+                "model_provider": "openai-chat",
+                "fallback_conn_ids": ["other"],
+                "account": "acme",
+            },
+        )
+        assert provider_cls.built[0] == {"api_key": "sk-key", "account": "acme"}
+
+    def test_class_without_own_init_drops_host_with_warning(self, registry):
+        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+            self._build(
+                registry,
+                _NoInitProvider,
+                host="https://gw.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        mock_log.return_value.warning.assert_called_once()
+
+    def test_class_without_own_init_rejects_password(self, registry):
+        with pytest.raises(ValueError, match="Could not build provider") as exc_info:
+            self._build(
+                registry,
+                _NoInitProvider,
+                password="sk-key",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        assert "(fields passed: api_key)" in str(exc_info.value)
+
+    def test_password_without_target_is_rejected(self, registry):
+        provider_cls = _recording_provider("base_url")
+        with pytest.raises(ValueError, match="Could not build provider") as exc_info:
+            self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
+        assert "api_key" in str(exc_info.value)
+
+    def test_var_keyword_provider_keeps_host_name(self, registry):
+        provider_cls = _recording_provider(var_keyword=True)
+        self._build(
+            registry,
+            provider_cls,
+            password="sk-key",
+            host="https://gw.example.com",
+            extra={"model": "openai:gpt-5.6-sol"},
+        )
+        assert provider_cls.built == [{"api_key": "sk-key", "base_url": "https://gw.example.com"}]
+
+    def test_extra_token_wins_over_password_with_warning(self, registry):
+        provider_cls = _recording_provider("token")
+        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                extra={"model": "openai:gpt-5.6-sol", "token": "from-extra"},
+            )
+        assert provider_cls.built == [{"token": "from-extra"}]
+        mock_log.return_value.warning.assert_called_once()
+        assert "sk-key" not in mock_log.return_value.warning.call_args.args
+
+    def test_extra_alias_target_wins_over_host_with_warning(self, registry):
+        provider_cls = _recording_provider("api_base")
+        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+            self._build(
+                registry,
+                provider_cls,
+                host="https://from-host.example.com",
+                extra={"model": "openai:gpt-5.6-sol", "api_base": "https://from-extra.example.com"},
+            )
+        mock_log.return_value.warning.assert_called_once()
+
+    def test_unintrospectable_signature_passes_kwargs_as_is(self, registry):
+        provider_cls = _recording_provider("api_key", "base_url")
+        with patch(
+            "airflow.providers.common.ai.hooks.pydantic_ai.inspect.signature",
+            side_effect=ValueError("no signature found"),
+        ):
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                host="https://gw.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        assert provider_cls.built == [{"api_key": "sk-key", "base_url": "https://gw.example.com"}]
+
+    def test_positional_only_parameter_is_not_accepted(self, registry):
+        class _PositionalOnly:
+            built: list[dict] = []
+
+            def __init__(self, base_url=None, /, *, api_base=None):
+                _PositionalOnly.built.append({"api_base": api_base})
+
+        self._build(
+            registry,
+            _PositionalOnly,
+            host="https://gw.example.com",
+            extra={"model": "openai:gpt-5.6-sol"},
+        )
+        assert _PositionalOnly.built == [{"api_base": "https://gw.example.com"}]
+
+    @pytest.mark.parametrize(
+        ("module", "class_name", "expected_param"),
+        [
+            pytest.param("pydantic_ai.providers.litellm", "LiteLLMProvider", "api_base", id="litellm"),
+            pytest.param("pydantic_ai.providers.xai", "XaiProvider", "api_host", id="xai"),
+            pytest.param("pydantic_ai.providers.snowflake", "SnowflakeProvider", "token", id="snowflake"),
+        ],
+    )
+    def test_aliases_exist_on_real_provider_classes(self, module, class_name, expected_param):
+        provider_module = pytest.importorskip(module, exc_type=ImportError)
+        provider_cls = getattr(provider_module, class_name)
+        assert expected_param in inspect.signature(provider_cls.__init__).parameters
+
+    def test_subclass_kwargs_are_left_alone(self, registry):
+        class _VendorHook(PydanticAIHook):
+            def _get_provider_kwargs(self, api_key, base_url, extra):
+                return {"base_url": base_url, "api_key": api_key}
+
+        provider_cls = _recording_provider("api_base", "token")
+        with pytest.raises(ValueError, match="Could not build provider") as exc_info:
+            self._build(
+                registry,
+                provider_cls,
+                hook_cls=_VendorHook,
+                password="sk-key",
+                host="https://gw.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        assert "(fields passed: base_url, api_key)" in str(exc_info.value)
 
 
 class TestPydanticAIHookEnsureModelReady:
