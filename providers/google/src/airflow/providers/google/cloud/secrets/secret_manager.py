@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections.abc import Sequence
 
 from google.auth.exceptions import DefaultCredentialsError
@@ -41,6 +42,17 @@ SECRET_ID_PATTERN = r"^[a-zA-Z0-9-_]*$"
 # Separator between the team name and the secret id in a team scoped secret name.
 # Matches the convention the other secrets backends use.
 TEAM_SEP = "--"
+
+_client_lock = threading.Lock()
+
+
+def _reset_client_lock() -> None:
+    # Another thread of the parent may have held the lock when it forked.
+    global _client_lock
+    _client_lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_reset_client_lock)
 
 
 class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
@@ -155,18 +167,23 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
         """
         Return the secrets client, created once per process.
 
-        Each client opens its own gRPC channel, which is only released when the client is
-        closed. A new client per lookup grows memory with every lookup when
-        ``GRPC_ENABLE_FORK_SUPPORT`` is set, because gRPC then keeps every channel until it is
-        closed. The client is rebuilt after a fork, since a gRPC channel must not be used
-        across ``fork()``.
+        Each client opens its own gRPC channel. A new client per lookup grows memory with
+        every lookup when ``GRPC_ENABLE_FORK_SUPPORT`` is set, because gRPC then keeps every
+        channel until it is closed. The client is rebuilt after a fork, since a gRPC channel
+        must not be used across ``fork()``.
 
         :return: Secrets client
         """
         pid = os.getpid()
         if self._client is None or self._client_pid != pid:
-            self._client = _SecretManagerClient(credentials=self.credentials)
-            self._client_pid = pid
+            with _client_lock:
+                if self._client is None or self._client_pid != pid:
+                    client = _SecretManagerClient(credentials=self.credentials)
+                    # Opened under the lock: ``cached_property`` has no lock on Python 3.12+,
+                    # so concurrent first lookups would each open a channel.
+                    _ = client.client
+                    self._client = client
+                    self._client_pid = pid
         return self._client
 
     def _is_valid_prefix_and_sep(self) -> bool:
