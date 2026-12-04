@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 from itertools import groupby
 from operator import itemgetter
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -82,6 +82,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement, Select
+
+    from airflow.api_fastapi.core_api.base import OrmClause
 
 triggers_router = AirflowRouter(tags=["Trigger"], prefix="/triggers")
 
@@ -296,7 +298,7 @@ def get_triggers(
     if asset_id.value is not None and asset_id.value not in readable_triggers_filter.asset_ids:
         # Which triggers watch an asset is the asset's to show.
         return TriggerCollectionResponse(triggers=[], total_entries=0)
-    filters = [
+    filters: list[OrmClause[Any] | None] = [
         kind,
         trigger_status,
         triggerer_hostname,
@@ -323,7 +325,7 @@ def get_triggers(
 
     candidate_rows = session.execute(candidates)
 
-    visible_ids = []
+    visible_ids: list[int] = []
     total_entries = 0
     page_offset = offset.value or 0
     page_limit = limit.value

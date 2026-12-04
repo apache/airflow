@@ -27,7 +27,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2Pas
 from itsdangerous import BadSignature, URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
-from sqlalchemy import and_, exists, false, or_, select
+from sqlalchemy import exists, false, or_, select
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
 from starlette.requests import cookie_parser
 
@@ -1309,6 +1309,14 @@ class PermittedTriggerFilter:
         if used_by_ref.get("callback_id") is not None:
             return dag_id in self.callback_dag_ids
         return bool(watched_asset_ids & self.asset_ids)
+
+    def permits(self, trigger: Trigger) -> bool:
+        """Check whether the caller can read the trigger."""
+        return self.allows(
+            dag_id=trigger.dag_id,
+            used_by_ref=trigger.used_by_ref,
+            watched_asset_ids={watcher.asset_id for watcher in trigger.asset_watchers},
+        )
 
 
 def readable_triggers_filter(user: GetUserDep, auth_manager: AuthManagerDep) -> PermittedTriggerFilter:
