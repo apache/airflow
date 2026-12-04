@@ -22,9 +22,41 @@ from typing import TYPE_CHECKING, cast
 from airflow.sdk.exceptions import AirflowException
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions._internal.mixins import DependencyMixin
     from airflow.sdk.definitions.xcom_arg import PlainXComArg
+
+
+def _find_nearest_tasks(
+    origin: AbstractOperator,
+    start: Iterable[AbstractOperator],
+    predicate: Callable[[AbstractOperator], bool],
+) -> list[AbstractOperator]:
+    """
+    Breadth-first search over upstream and downstream edges for the nearest tasks matching ``predicate``.
+
+    Edges are followed in both directions, so tasks must be tracked as visited or any connected
+    pair of non-matching tasks would be revisited forever.
+    """
+    visited = {origin.task_id}
+    frontier: list[AbstractOperator] = []
+    for task in start:
+        if task.task_id not in visited:
+            visited.add(task.task_id)
+            frontier.append(task)
+    while frontier:
+        if matches := [task for task in frontier if predicate(task)]:
+            return matches
+        next_frontier: list[AbstractOperator] = []
+        for task in frontier:
+            for neighbour in (*task.downstream_list, *task.upstream_list):
+                if neighbour.task_id not in visited:
+                    visited.add(neighbour.task_id)
+                    next_frontier.append(neighbour)
+        frontier = next_frontier
+    return []
 
 
 class BaseSetupTeardownContext:
@@ -181,28 +213,12 @@ class BaseSetupTeardownContext:
     @classmethod
     def _update_teardown_downstream(cls, operator: AbstractOperator | list[AbstractOperator]):
         """
-        Recursively go through the tasks downstream of the setup in the context manager.
+        Search outward from the setup in the context manager for the nearest teardown tasks.
 
         If found, update the _teardown_downstream_of_setup accordingly.
         """
         operator = operator[0] if isinstance(operator, list) else operator
-
-        def _get_teardowns(tasks):
-            teardowns = [i for i in tasks if i.is_teardown]
-            if not teardowns:
-                all_lists = [task.downstream_list + task.upstream_list for task in tasks]
-                new_list = [
-                    x
-                    for sublist in all_lists
-                    for x in sublist
-                    if (isinstance(operator, list) and x in operator) or x != operator
-                ]
-                if not new_list:
-                    return []
-                return _get_teardowns(new_list)
-            return teardowns
-
-        teardowns = _get_teardowns(operator.downstream_list)
+        teardowns = _find_nearest_tasks(operator, operator.downstream_list, lambda t: t.is_teardown)
         teardown_task = cls._teardown_downstream_of_setup
         if teardown_task and teardown_task != teardowns:
             cls._previous_teardown_downstream_of_setup.append(cls._teardown_downstream_of_setup)
@@ -211,28 +227,12 @@ class BaseSetupTeardownContext:
     @classmethod
     def _update_setup_upstream(cls, operator: AbstractOperator | list[AbstractOperator]):
         """
-        Recursively go through the tasks upstream of the teardown task in the context manager.
+        Search outward from the teardown in the context manager for the nearest setup tasks.
 
         If found, updates the _setup_upstream_of_teardown accordingly.
         """
         operator = operator[0] if isinstance(operator, list) else operator
-
-        def _get_setups(tasks):
-            setups = [i for i in tasks if i.is_setup]
-            if not setups:
-                all_lists = [task.downstream_list + task.upstream_list for task in tasks]
-                new_list = [
-                    x
-                    for sublist in all_lists
-                    for x in sublist
-                    if (isinstance(operator, list) and x in operator) or x != operator
-                ]
-                if not new_list:
-                    return []
-                return _get_setups(new_list)
-            return setups
-
-        setups = _get_setups(operator.upstream_list)
+        setups = _find_nearest_tasks(operator, operator.upstream_list, lambda t: t.is_setup)
         setup_task = cls._setup_upstream_of_teardown
         if setup_task and setup_task != setups:
             cls._previous_setup_upstream_of_teardown.append(cls._setup_upstream_of_teardown)
