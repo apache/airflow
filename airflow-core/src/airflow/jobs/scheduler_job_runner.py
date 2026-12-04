@@ -1810,7 +1810,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if max_tis == 0:
             return []
         queued_tis = self._select_task_instances_to_queue(max_tis, pools, starved_pools, session=session)
-        if self._team_parallelism > 0 and queued_tis:
+        if self._multi_team and self._team_parallelism > 0 and queued_tis:
             return self._filter_by_team_parallelism(queued_tis, session=session)
         return queued_tis
 
