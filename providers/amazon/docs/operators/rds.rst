@@ -219,7 +219,8 @@ all tables selected by the integration's data rules.
 
 By default, the task waits for the integration to return to ``active``. Individual tables have their
 own replication status. If RDS accepts the request without reporting ``syncing``, the task fails
-without retrying. Running the task again can submit another reload.
+without retrying. A waiter failure also ends the task without retrying. Clearing the task can submit
+another reload.
 
 The worker requires botocore 1.44.18 or later and ``rds:ResyncIntegration``. Waiting requires
 ``rds:DescribeIntegrations``. In deferrable mode, install the Amazon provider's ``aiobotocore`` extra

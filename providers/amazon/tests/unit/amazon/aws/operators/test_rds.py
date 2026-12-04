@@ -24,6 +24,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
+from botocore.exceptions import WaiterError
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -1323,7 +1324,21 @@ class TestRdsResyncIntegrationOperator:
             == "integration-arn"
         )
 
+    def test_wait_timeout_fails_without_retry(self, hook):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        error = WaiterError(name="integration_resynced", reason="Max attempts exceeded", last_response={})
+        hook.get_waiter.return_value.wait.side_effect = error
+        with pytest.raises(AirflowFailException, match="integration-arn") as exc:
+            op.execute({})
+        assert exc.value.__cause__ is error
+
     def test_resume_failure(self):
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
-        with pytest.raises(RuntimeError, match="resync"):
-            op.execute_complete({}, {"status": "error", "message": "waiter failed"})
+        event = {"status": "error", "message": "max attempts reached", "integration_arn": "integration-arn"}
+        with pytest.raises(AirflowFailException, match="integration-arn.*max attempts reached"):
+            op.execute_complete({}, event)
+
+    def test_template_fields(self):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        validate_template_fields(op)

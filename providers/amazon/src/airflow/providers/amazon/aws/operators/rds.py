@@ -22,6 +22,8 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
 from airflow.providers.amazon.aws.triggers.rds import (
@@ -1071,16 +1073,24 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
                 method_name="execute_complete",
                 timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts + 60),
             )
-        self.hook.get_waiter("integration_resynced").wait(
-            IntegrationIdentifier=arn,
-            WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
-        )
+        try:
+            self.hook.get_waiter("integration_resynced").wait(
+                IntegrationIdentifier=arn,
+                WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
+            )
+        except (BotoCoreError, ClientError) as error:
+            raise AirflowFailException(
+                f"Error waiting for integration {arn} to finish resynchronizing"
+            ) from error
         return arn
 
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str:
         result = validate_execute_complete_event(event)
         if result["status"] != "success":
-            raise RuntimeError(f"Error waiting for integration resync: {result['message']}")
+            raise AirflowFailException(
+                f"Error waiting for integration {result['integration_arn']} to finish resynchronizing: "
+                f"{result['message']}"
+            )
         return result["integration_arn"]
 
 
