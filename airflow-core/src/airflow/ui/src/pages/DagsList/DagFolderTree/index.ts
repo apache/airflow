@@ -16,4 +16,5 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+export { hasFolderTreeNodes } from "./buildFolderTree";
 export { DagFolderTree, type FolderSelection } from "./DagFolderTree";
