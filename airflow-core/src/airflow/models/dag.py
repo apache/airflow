@@ -601,7 +601,7 @@ class DagModel(Base):
         elif isinstance(value, list):
             self._deadline = [
                 item
-                if isinstance(item, dict)
+                if isinstance(item, (dict, str))
                 else {Encoding.TYPE: DAT.DEADLINE_ALERT, Encoding.VAR: encode_deadline_alert(item)}
                 for item in value
             ]
