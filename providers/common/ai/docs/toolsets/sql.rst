@@ -297,9 +297,10 @@ What changes for the agent
   name in another table of the query, or in an outer query. The query then succeeds and reads
   that other column. Qualify every column with its table alias (``c.email``, not ``email``),
   so a column that is not allowed fails instead.
-- A column qualified with its schema (``main.customers.id``, ``public.customers.id``) and
-  system columns such as ``rowid`` or ``ctid`` do not resolve on a restricted table.
-  Qualify with the table name or its alias.
+- System columns such as ``rowid`` or ``ctid`` do not resolve on a restricted table. A column
+  qualified with its schema (``main.customers.id``, ``public.customers.id``) does not resolve
+  on SQLite, DuckDB or PostgreSQL either, while MySQL still resolves it for an allowed column;
+  a column that is not allowed fails either way. Qualify with the table name or its alias.
 - ``NATURAL JOIN`` and ``JOIN ... USING`` match on the allowed columns only.
 
 What is refused before it runs
