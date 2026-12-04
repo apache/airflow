@@ -318,9 +318,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         and the rest of the query runs as written. The database resolves every column itself, so
         a column that is not allowed does not exist for the query. The database's error is passed
         back to the agent with a sentence saying why, and may show the narrowed query. ``*`` and
-        ``t.*`` expand to the allowed columns. A column qualified with its schema
-        (``main.customers.id``) and system columns such as ``rowid`` or ``ctid`` do not resolve,
-        and ``NATURAL JOIN`` matches on the allowed columns only. A bare column name that a
+        ``t.*`` expand to the allowed columns. System columns such as ``rowid`` or ``ctid`` do
+        not resolve. A column qualified with its schema (``main.customers.id``) does not resolve
+        on SQLite, DuckDB or PostgreSQL, while MySQL still resolves it for an allowed column.
+        ``NATURAL JOIN`` matches on the allowed columns only. A bare column name that a
         narrowed table does not expose can resolve to another table or to an outer query instead of
         failing, so qualify every column with its table alias. An empty list allows no column:
         ``COUNT(*)`` still counts the rows, and ``SELECT *`` returns one placeholder column,
