@@ -26,34 +26,40 @@ from botocore.stub import Stubber
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 
 
-@pytest.fixture
-def resync_waiter():
-    client = boto3.client(
-        "rds", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
-    )
-    with Stubber(client) as stub:
-        yield RdsHook().get_waiter("integration_resynced", client=client), stub
-        stub.assert_no_pending_responses()
+class TestCustomRdsWaiters:
+    @pytest.fixture
+    def hook(self, monkeypatch):
+        client = boto3.client(
+            "rds", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+        )
+        monkeypatch.setattr(RdsHook, "conn", client)
+        return RdsHook(aws_conn_id=None)
 
+    def test_service_waiters(self, hook):
+        assert "integration_resynced" in hook.list_waiters()
 
-def test_wait_for_integration_to_become_active(resync_waiter):
-    waiter, stub = resync_waiter
-    params = {"IntegrationIdentifier": "integration-id"}
-    for status in ["syncing", "active"]:
-        stub.add_response("describe_integrations", {"Integrations": [{"Status": status}]}, params)
-    waiter.wait(**params, WaiterConfig={"Delay": 0, "MaxAttempts": 2})
+    @pytest.fixture
+    def resync_waiter(self, hook):
+        with Stubber(hook.conn) as stub:
+            yield hook.get_waiter("integration_resynced"), stub
+            stub.assert_no_pending_responses()
 
+    def test_wait_for_integration_to_become_active(self, resync_waiter):
+        waiter, stub = resync_waiter
+        params = {"IntegrationIdentifier": "integration-id"}
+        for status in ["syncing", "active"]:
+            stub.add_response("describe_integrations", {"Integrations": [{"Status": status}]}, params)
+        waiter.wait(**params, WaiterConfig={"Delay": 0, "MaxAttempts": 2})
 
-@pytest.mark.parametrize("status", ["failed", "needs_attention", "deleting", "creating", "modifying"])
-def test_resync_failure(resync_waiter, status):
-    waiter, stub = resync_waiter
-    stub.add_response("describe_integrations", {"Integrations": [{"Status": status}]})
-    with pytest.raises(WaiterError, match="terminal failure state"):
-        waiter.wait(IntegrationIdentifier="id", WaiterConfig={"Delay": 0, "MaxAttempts": 2})
+    @pytest.mark.parametrize("status", ["failed", "needs_attention", "deleting", "creating", "modifying"])
+    def test_resync_failure(self, resync_waiter, status):
+        waiter, stub = resync_waiter
+        stub.add_response("describe_integrations", {"Integrations": [{"Status": status}]})
+        with pytest.raises(WaiterError, match="terminal failure state"):
+            waiter.wait(IntegrationIdentifier="id", WaiterConfig={"Delay": 0, "MaxAttempts": 2})
 
-
-def test_resync_timeout(resync_waiter):
-    waiter, stub = resync_waiter
-    stub.add_response("describe_integrations", {"Integrations": [{"Status": "syncing"}]})
-    with pytest.raises(WaiterError, match="Max attempts exceeded"):
-        waiter.wait(IntegrationIdentifier="id", WaiterConfig={"MaxAttempts": 1})
+    def test_resync_timeout(self, resync_waiter):
+        waiter, stub = resync_waiter
+        stub.add_response("describe_integrations", {"Integrations": [{"Status": "syncing"}]})
+        with pytest.raises(WaiterError, match="Max attempts exceeded"):
+            waiter.wait(IntegrationIdentifier="id", WaiterConfig={"MaxAttempts": 1})

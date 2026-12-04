@@ -1007,7 +1007,7 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
     :param tables: Source table selectors (templated). Defaults to None.
         A selector can match a table (``shop.public.sales``), schema (``database.schema.*``),
         or database (``database.*.*``).
-        Supply a nonempty list or set ``full_resync=True``.
+        Supply 1 to 100 selectors or set ``full_resync=True``.
     :param full_resync: Reload every table selected by the integration's data rules. Defaults to False.
     :param wait_for_completion: Wait for the integration to return to ``active``. Defaults to True.
     :param deferrable: Release the worker while waiting. Defaults to the ``[operators] default_deferrable``
@@ -1017,6 +1017,8 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
     """
 
     aws_hook_class = RdsHook
+    ui_color = RdsBaseOperator.ui_color
+    ui_fgcolor = RdsBaseOperator.ui_fgcolor
     template_fields: Sequence[str] = aws_template_fields("integration_identifier", "tables")
 
     def __init__(
@@ -1083,6 +1085,7 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
                     botocore_config=self.botocore_config,
                 ),
                 method_name="execute_complete",
+                # Give the trigger time to emit its final event before the deferral expires.
                 timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts + 60),
             )
         else:

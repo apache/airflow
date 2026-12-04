@@ -209,7 +209,8 @@ Resynchronize tables from Aurora PostgreSQL to Amazon S3 Tables
 
 Use :class:`~airflow.providers.amazon.aws.operators.rds.RdsResyncIntegrationOperator` to reload tables
 in an existing integration. Pass table selectors in ``tables``, or set ``full_resync=True`` to reload
-all tables selected by the integration's data rules.
+all tables selected by the integration's data rules. This integration is in preview. See the
+`Aurora resync guide <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/s3tables-integration.resyncing.html>`__.
 
 .. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_rds_resync_integration.py
     :language: python
