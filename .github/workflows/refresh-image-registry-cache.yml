@@ -67,7 +67,7 @@ concurrency:
   # is not the one you want.
   #
   # Each push to main has a group of its own: most of them refresh nothing, and one of those must
-  # not replace a pending run of an earlier push that does.
+  # not replace a pending run of an earlier push that does; the refresh jobs queue below.
   group: >-
     refresh-image-registry-cache-${{ github.ref }}-${{ github.event_name }}${{
     github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
@@ -136,9 +136,8 @@ jobs:
   refresh-ci-cache-amd:
     name: "Refresh cache linux/amd64"
     needs: [build-info]
-    # One cache writer per branch and platform: main's runs have groups of their own (see above), and
-    # an older refresh finishing last would overwrite a newer cache. A newer pending refresh replaces
-    # an older pending one, which is fine - it builds the newer commit.
+    # One refresh writes a branch's cache per platform at a time. A newer queued refresh replaces an
+    # older queued one, and whichever runs builds the branch head (see `push-image-cache.yml`).
     concurrency:
       group: refresh-image-registry-cache-write-${{ github.ref }}-linux-amd64
       cancel-in-progress: false
