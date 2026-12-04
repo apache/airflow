@@ -514,17 +514,17 @@ def workflow_run_release_constraints(
 )
 @click.option(
     "--trigger-upgrade-check/--no-trigger-upgrade-check",
-    default=True,
+    default=False,
     show_default=True,
-    help="Let the mirror run the main upgrade check when a tag moves past its pin. Turn it off when the "
-    "main upgrade check is what runs the mirror.",
+    help="Let the mirror run the main upgrade check when a tag moves past its pin or a new "
+    "OS-dependencies image is published. The upgrade checks run the mirror themselves, without it.",
 )
 @click.option(
     "--build-os-deps-images/--no-build-os-deps-images",
     default=True,
     show_default=True,
-    help="Also build the OS-dependencies images on the mirrored base images. Turn it off when the "
-    "upgrade check is what runs the mirror: it pins the images the daily build published.",
+    help="Also build the OS-dependencies images on the mirrored base images. Only main pins them, so a "
+    "release branch's upgrade check turns it off.",
 )
 def workflow_run_mirror_base_images(trigger_upgrade_check: bool, build_os_deps_images: bool):
     mirror_hardened_base_images(

@@ -146,9 +146,12 @@ images (a workflow run on `main`, as the mirror is shared by all branches) and w
   breeze workflow-run upgrade-check --branch main
   ```
 
-  It runs the upgrade check workflow for `main` and waits for it. When anything moved, the workflow
-  opens (or updates) the `[main] Upgrade important CI environment` PR as a draft. Mark it ready for
-  review, which starts its CI, and merge it once the CI has passed.
+  It runs the upgrade check workflow for `main` and waits for it - which can take up to a couple of
+  hours when the OS-dependencies images have to be rebuilt first. When anything moved, the workflow
+  opens (or updates) the `[main] Upgrade important CI environment` PR as a draft, and, when the
+  OS-dependencies image pins moved, also `[main] Move the pinned OS-dependencies images` with those
+  pins alone. Mark them ready for review, which starts their CI, and merge them once the CI has passed
+  - the pins PR first, as it does not depend on the rest of the upgrade.
 
 - **RC** - before you open the PR syncing `vX-Y-test` into `vX-Y-stable`, and before the full-run
   check in the next section:

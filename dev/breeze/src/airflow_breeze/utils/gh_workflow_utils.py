@@ -316,15 +316,16 @@ def check_can_dispatch_workflows(repo: str, hint: str) -> None:
 
 
 def mirror_hardened_base_images(
-    repo: str, hint: str = "", trigger_upgrade_check: bool = True, build_os_deps_images: bool = True
+    repo: str, hint: str = "", trigger_upgrade_check: bool = False, build_os_deps_images: bool = True
 ) -> None:
     """
     Mirror the latest hardened base images by running the mirror workflow on main, and wait for it.
 
     :param trigger_upgrade_check: whether the mirror runs the main upgrade check when a tag moves past
-        its pin - off when the caller is that upgrade, which would otherwise run twice.
-    :param build_os_deps_images: whether the run also builds the OS-dependencies images - off for the
-        upgrade check, which pins the ones the daily build published instead of waiting for new ones.
+        its pin or it publishes a new OS-dependencies image - only for a manual run: the mirror has no
+        schedule, an upgrade runs it.
+    :param build_os_deps_images: whether the run also builds the OS-dependencies images - only for
+        main's upgrade, as only main pins them.
     """
     check_can_dispatch_workflows(repo, hint)
     console_print("[blue]Mirroring the latest hardened base images[/blue]")
