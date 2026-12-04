@@ -465,22 +465,44 @@ PINNED_BASE_IMAGE_PATTERN = re.compile(
 )
 
 
-def get_ghcr_image_digest(repository: str, tag: str) -> str | None:
-    """Return the digest a public ghcr.io tag points at, or None if there is no such tag."""
-    token = requests.get(
+def get_ghcr_token(repository: str) -> str:
+    return requests.get(
         "https://ghcr.io/token",
         params={"scope": f"repository:{repository}:pull"},
         timeout=30,
     ).json()["token"]
+
+
+def get_ghcr_image_digest(repository: str, tag: str) -> str | None:
+    """Return the digest a public ghcr.io tag points at, or None if there is no such tag."""
     response = requests.head(
         f"https://ghcr.io/v2/{repository}/manifests/{tag}",
-        headers={"Authorization": f"Bearer {token}", "Accept": MANIFEST_LIST_MEDIA_TYPES},
+        headers={
+            "Authorization": f"Bearer {get_ghcr_token(repository)}",
+            "Accept": MANIFEST_LIST_MEDIA_TYPES,
+        },
         timeout=30,
     )
     if response.status_code == 404:
         return None
     response.raise_for_status()
     return response.headers["Docker-Content-Digest"]
+
+
+def get_ghcr_image_index(repository: str, tag: str) -> tuple[str, dict[str, str]] | None:
+    """Return the digest and the annotations of the index a public ghcr.io tag points at, or None."""
+    response = requests.get(
+        f"https://ghcr.io/v2/{repository}/manifests/{tag}",
+        headers={
+            "Authorization": f"Bearer {get_ghcr_token(repository)}",
+            "Accept": MANIFEST_LIST_MEDIA_TYPES,
+        },
+        timeout=30,
+    )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.headers["Docker-Content-Digest"], response.json().get("annotations", {})
 
 
 def get_mirrored_python_image_digest(tag: str) -> str:
@@ -526,44 +548,52 @@ OS_DEPS_IMAGE_DIGESTS_PATH = (
 )
 
 
+# Set by "breeze release-management publish-os-deps-images" - the same name as in
+# dev/breeze/src/airflow_breeze/utils/os_deps_images.py.
+OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION = "org.apache.airflow.os-deps.inputs-hash"
+
+
 def fetch_os_deps_image_digests(
-    python_image_digests: dict[str, str], current_pins: dict[str, str]
-) -> dict[str, str]:
+    python_image_digests: dict[str, str], current_pins: dict[str, dict[str, str]]
+) -> dict[str, dict[str, str]]:
     """
-    Fetch the digest to pin for every OS-dependencies image of the Python patch releases being pinned.
+    Fetch the pin of every OS-dependencies image of the Python patch releases being pinned.
 
     The mirror workflow builds the OS-dependencies images daily, while the base image pins move several
     times a day, so the latest published image of each Python patch release is pinned - whatever base
     image digest it was built on. It carries its own Python, so it need not share the base image pin's
-    digest. When none is published for a patch release yet - a new one, typically - the current pin
-    stays if it is for the same patch release, and the image is left unpinned otherwise.
+    digest. A pin is its digest and the hash of the inputs the image was built from, which breeze
+    compares with its own before it uses the image. When none is published for a patch release yet - a
+    new one, typically - the current pin stays if it is for the same patch release, and the image is
+    left unpinned otherwise. An image published without the hash counts as not published.
     """
-    pins: dict[str, str] = {}
+    pins: dict[str, dict[str, str]] = {}
     for python_tag in python_image_digests:
         if not python_tag.endswith(f"-debian{OS_DEPS_IMAGE_DEBIAN_RELEASE}-dev"):
             continue
         for image_type in OS_DEPS_IMAGE_TYPES:
             pin = f"{image_type}-{python_tag}"
-            digest = get_ghcr_image_digest(HARDENED_OS_DEPS_IMAGE_REPOSITORY, pin)
-            if digest:
-                pins[pin] = digest
+            index = get_ghcr_image_index(HARDENED_OS_DEPS_IMAGE_REPOSITORY, pin)
+            inputs_hash = index[1].get(OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION) if index else None
+            if index and inputs_hash:
+                pins[pin] = {"digest": index[0], "inputs_hash": inputs_hash}
             elif pin in current_pins:
                 console.print(
-                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published - "
+                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published with its inputs hash - "
                     "keeping the current pin."
                 )
                 pins[pin] = current_pins[pin]
             else:
                 console.print(
-                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published yet - "
+                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published with its inputs hash yet - "
                     "it stays unpinned and installs its OS dependencies from the apt repositories."
                 )
     return pins
 
 
 def compute_os_deps_image_pins(
-    python_image_digests: dict[str, str], current_pins: dict[str, str], branch: str
-) -> dict[str, str]:
+    python_image_digests: dict[str, str], current_pins: dict[str, dict[str, str]], branch: str
+) -> dict[str, dict[str, str]]:
     """Return the OS-dependencies image pins of a branch - none anywhere but on main."""
     if branch != "main":
         console.print(
@@ -573,7 +603,7 @@ def compute_os_deps_image_pins(
     return fetch_os_deps_image_digests(python_image_digests, current_pins)
 
 
-def write_pins_file(path: Path, pins: dict[str, str]) -> bool:
+def write_pins_file(path: Path, pins: dict) -> bool:
     """Write one of the JSON files breeze reads its pins from, returning whether they changed."""
     new_content = json.dumps(pins, indent=2) + "\n"
     if path.read_text() == new_content:

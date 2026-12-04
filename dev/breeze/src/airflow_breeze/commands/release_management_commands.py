@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import ast
 import glob
-import hashlib
 import itertools
 import json
 import operator
@@ -123,12 +122,10 @@ from airflow_breeze.global_constants import (
     get_hardened_python_image_retention_tag,
     get_hardened_python_image_tag,
     get_os_deps_image_python_tag,
-    get_pinned_os_deps_image,
     get_task_sdk_version,
     get_ts_sdk_version,
 )
 from airflow_breeze.params.build_ci_params import BuildCiParams
-from airflow_breeze.params.build_prod_params import BuildProdParams
 from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.prepare_providers.provider_distributions import (
     PrepareReleasePackageErrorBuildingPackageException,
@@ -163,6 +160,12 @@ from airflow_breeze.utils.docker_command_utils import (
 from airflow_breeze.utils.git_remotes import get_github_repo
 from airflow_breeze.utils.github import retrieve_github_token
 from airflow_breeze.utils.helm_chart_utils import chart_version
+from airflow_breeze.utils.os_deps_images import (
+    OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION,
+    compute_os_deps_image_inputs_hash,
+    get_os_deps_image_build_args,
+    get_pinned_os_deps_image,
+)
 from airflow_breeze.utils.packages import (
     PackageSuspendedException,
     apply_version_suffix_to_non_provider_pyproject_tomls,
@@ -5462,72 +5465,6 @@ def mirror_base_images(python: str | None):
 
 
 OS_DEPS_IMAGE_PLATFORMS = ["linux/amd64", "linux/arm64"]
-INSTALL_OS_DEPENDENCIES_SCRIPT_PATH = AIRFLOW_ROOT_PATH / "scripts" / "docker" / "install_os_dependencies.sh"
-
-
-def extract_dockerfile_stage(dockerfile_content: str, target: str) -> str:
-    """Return the text of one stage of a Dockerfile, from its FROM line to the next stage."""
-    match = re.search(
-        rf"^FROM \S+ as {re.escape(target)}\n.*?(?=^FROM |\Z)", dockerfile_content, re.MULTILINE | re.DOTALL
-    )
-    if not match:
-        raise ValueError(f"The Dockerfile has no stage named {target!r}")
-    return match.group(0)
-
-
-def get_os_deps_image_build_args(
-    image_type: OsDepsImageType, python_tag: str, python_digest: str
-) -> dict[str, str]:
-    """
-    Return the build args of an OS-dependencies image built on a mirrored base image tag.
-
-    They must give the installation the same environment the CI and PROD builds give it, or the
-    marker install_os_dependencies.sh writes would not match there and the installation would run again.
-    Those builds pass the Python patchlevel they are pinned to - the one in the base image tag - and
-    the database clients of their default parameters, which the images install too.
-    """
-    build_args = {
-        "BASE_IMAGE": f"{HARDENED_PYTHON_IMAGE_MIRROR}:{python_tag}@{python_digest}",
-        "AIRFLOW_PYTHON_VERSION": python_tag.split("-", 1)[0],
-    }
-    if image_type.dockerfile == "Dockerfile":
-        prod_params = BuildProdParams()
-        build_args.update(
-            {
-                "AIRFLOW_IMAGE_FLAVOR": "hardened",
-                "INSTALL_MYSQL_CLIENT": prod_params.install_mysql_client,
-                "INSTALL_MYSQL_CLIENT_TYPE": prod_params.install_mysql_client_type,
-                "INSTALL_MSSQL_CLIENT": prod_params.install_mssql_client,
-                "INSTALL_POSTGRES_CLIENT": prod_params.install_postgres_client,
-            }
-        )
-    else:
-        build_args["INSTALL_MYSQL_CLIENT_TYPE"] = BuildCiParams().install_mysql_client_type
-    return build_args
-
-
-OS_DEPS_DATABASE_CLIENT_SCRIPTS = ("common.sh", "install_mysql.sh", "install_mssql.sh", "install_postgres.sh")
-
-
-def compute_os_deps_image_inputs_hash(image_type: OsDepsImageType, build_args: dict[str, str]) -> str:
-    """Hash what an OS-dependencies image is built from apart from its base image, whose tag it gets."""
-    inputs = hashlib.sha256()
-    scripts_dir = INSTALL_OS_DEPENDENCIES_SCRIPT_PATH.parent
-    # The same files the marker in install_os_dependencies.sh hashes: a change to any of them must
-    # produce a new image, not only a reinstall on top of the pinned one.
-    for path in [
-        INSTALL_OS_DEPENDENCIES_SCRIPT_PATH,
-        *(scripts_dir / name for name in OS_DEPS_DATABASE_CLIENT_SCRIPTS),
-        *sorted((scripts_dir / "keys").glob("*")),
-    ]:
-        inputs.update(f"{path.relative_to(scripts_dir)}\n".encode())
-        inputs.update(path.read_bytes())
-    dockerfile_content = (AIRFLOW_ROOT_PATH / image_type.dockerfile).read_text()
-    inputs.update(extract_dockerfile_stage(dockerfile_content, image_type.target).encode())
-    for name, value in sorted(build_args.items()):
-        if name != "BASE_IMAGE":
-            inputs.update(f"{name}={value}\n".encode())
-    return inputs.hexdigest()
 
 
 class OsDepsImageBuild(NamedTuple):
@@ -5540,6 +5477,7 @@ class OsDepsImageBuild(NamedTuple):
     # Every input of the image is in this tag, so an image is built only once and the tag never moves -
     # it is what keeps a pinned digest tagged after the latest tag has moved on.
     content_tag: str
+    inputs_hash: str
 
 
 DRY_RUN_IMAGE_DIGEST = "sha256:" + "0" * 64
@@ -5591,6 +5529,7 @@ def get_os_deps_image_builds(
                             f"{get_os_deps_image_python_tag(image_type.name, python_tag, tag_digest)}"
                             f"-{inputs_hash[:12]}"
                         ),
+                        inputs_hash=inputs_hash,
                     )
                 )
     return builds
@@ -5757,7 +5696,20 @@ def publish_os_deps_images(
                 continue
             console_print(f"[info]Merging {', '.join(platform_images)} -> {image}[/]")
             result = run_command(
-                ["docker", "buildx", "imagetools", "create", "--tag", image, *platform_images], check=False
+                [
+                    "docker",
+                    "buildx",
+                    "imagetools",
+                    "create",
+                    # Breeze compares it with the hash of its own tree before starting from the pinned image.
+                    # The copy to the latest tag keeps it: a single index is copied as it is, digest and all.
+                    "--annotation",
+                    f"index:{OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION}={build.inputs_hash}",
+                    "--tag",
+                    image,
+                    *platform_images,
+                ],
+                check=False,
             )
             if result.returncode != 0:
                 failed.append(image)
