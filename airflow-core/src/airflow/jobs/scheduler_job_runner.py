@@ -1222,9 +1222,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 self.log.debug("No tasks to consider for execution.")
                 break
 
-            # Put one task instance on each line
-            task_instance_str = "\n".join(f"\t{x!r}" for x in task_instances_to_examine)
-            self.log.info("%s tasks up for execution:\n%s", len(task_instances_to_examine), task_instance_str)
+            self.log.info("%s tasks up for execution", len(task_instances_to_examine))
+            if self.log.isEnabledFor(logging.DEBUG):
+                self.log.debug(
+                    "Tasks up for execution:\n%s", "\n".join(f"\t{x!r}" for x in task_instances_to_examine)
+                )
 
             dag_id_to_team_name: dict[str, str | None] = {}
             if self._multi_team:
@@ -1324,7 +1326,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 dag_run_key = (dag_id, task_instance.run_id)
                 current_active_tasks_per_dag_run = concurrency_map.dag_run_active_tasks_map[dag_run_key]
                 dag_max_active_tasks = task_instance.dag_model.max_active_tasks
-                self.log.info(
+                self.log.debug(
                     "Dag run %s of Dag %s has %s/%s running and queued tasks",
                     task_instance.run_id,
                     dag_id,
