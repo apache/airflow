@@ -244,7 +244,7 @@ def _build_bash_block(*lines: str) -> str:
 
 
 _ENABLE_WORKFLOW = ("gh repo sync {fork} --branch main", "gh workflow enable ci-amd.yml -R {fork}")
-_PUSH_NEW_COMMIT = ("git commit --amend --no-edit", "git push --force-with-lease")
+_PUSH_NEW_COMMIT = ('git commit --allow-empty --only -m "Trigger CI"', "git push")
 _REBASE = ("git fetch upstream", "git rebase upstream/{base_ref}", "git push --force-with-lease")
 _ENABLE_IN_BROWSER = (
     "*(Or in your browser: open `https://github.com/{fork}/actions` and click 'Enable workflows')*"
@@ -263,10 +263,18 @@ _FREE_A_SLOT_TO_MARK_READY = (
     "Drafts do not count towards the limit of open pull requests, so marking one ready needs a free slot. "
     "A maintainer cannot mark it ready for you either."
 )
-_MARK_READY = "mark it ready for review"
+_MARK_READY_ACTION = "mark it ready for review"
 _REBASE_ACTION = "rebase and push"
-_ENABLE_THEN_REOPEN = "enable CI in your fork, then reopen"
-_CHECK_BYPASS_RUN = "check the project CI run that should not have run"
+_ENABLE_ACTION = "enable CI in your fork"
+_PUSH_ACTION = "push a new commit"
+_REMOVE_GATE_CHANGE_ACTION = "remove the change to the fork CI gate"
+_ENABLE_THEN_REOPEN_ACTION = f"{_ENABLE_ACTION}, then reopen"
+_SYNC_MAIN = "Sync your fork's `main` so that it has the current version of the workflow"
+_SYNC_ENABLE_AND_PUSH = (
+    f"{_SYNC_MAIN}, enable the workflow, then push a new commit to start a run:\n\n"
+    + _build_bash_block(*_ENABLE_WORKFLOW, *_PUSH_NEW_COMMIT)
+)
+_CHECK_BYPASS_RUN_ACTION = "check the project CI run that should not have run"
 _UNTIL_GREEN = "Nothing to do until CI is green."
 _UNTIL_FORK_RUN = "Nothing to do until CI has run in the fork."
 _WHILE_DRAFT = "Nothing to do while it is a draft."
@@ -274,16 +282,15 @@ _WHILE_DRAFT = "Nothing to do while it is a draft."
 TURNS = {
     TurnCase("setup_required"): Turn(
         Owner.AUTHOR,
-        "enable CI in your fork",
+        _ENABLE_ACTION,
         author="CI for this pull request runs in your fork, where the `Tests (AMD)` workflow is not "
-        "enabled. Enable it, then push a new commit to start a run:\n\n"
-        + _build_bash_block(*_ENABLE_WORKFLOW, *_PUSH_NEW_COMMIT),
+        "enabled. " + _SYNC_ENABLE_AND_PUSH,
         maintainers=_UNTIL_FORK_RUN,
         more=f"{_ENABLE_IN_BROWSER}\n\nA push made before the workflow was enabled starts no run. {_AUDIT}",
     ),
     TurnCase("awaiting_push"): Turn(
         Owner.AUTHOR,
-        "push a new commit",
+        _PUSH_ACTION,
         author="CI is enabled in your fork, but it has not run for `{sha}`, the latest commit of this "
         "pull request. Push a new commit to start it:\n\n" + _build_bash_block(*_PUSH_NEW_COMMIT),
         maintainers=_UNTIL_FORK_RUN,
@@ -335,7 +342,7 @@ TURNS = {
     ),
     TurnCase("green", author_draft=True): Turn(
         Owner.AUTHOR,
-        _MARK_READY,
+        _MARK_READY_ACTION,
         author="CI passed in your fork. Maintainers do not review drafts, so mark this pull request ready "
         f"for review when it is. {_AT_THE_LIMIT}",
         maintainers=_WHILE_DRAFT,
@@ -361,7 +368,7 @@ TURNS = {
     ),
     TurnCase("green_unverified", author_draft=True): Turn(
         Owner.AUTHOR,
-        _MARK_READY,
+        _MARK_READY_ACTION,
         author="CI passed in your fork. Maintainers do not review drafts, so mark this pull request ready "
         "for review when it is. It changes CI files, so a maintainer then runs project CI for it. "
         f"{_AT_THE_LIMIT}",
@@ -388,7 +395,7 @@ TURNS = {
     ),
     TurnCase("closed"): Turn(
         Owner.AUTHOR,
-        _ENABLE_THEN_REOPEN,
+        _ENABLE_THEN_REOPEN_ACTION,
         author="This pull request was closed because CI did not run in your fork in time. To continue, "
         "make sure the `Tests (AMD)` workflow is enabled in your fork, reopen this pull request, then "
         "push a new commit. The closing comment below has the commands.",
@@ -396,7 +403,7 @@ TURNS = {
     ),
     TurnCase("gate_modified"): Turn(
         Owner.AUTHOR,
-        "remove the change to the fork CI gate",
+        _REMOVE_GATE_CHANGE_ACTION,
         author="This pull request was closed because it changes the fork CI gate, which decides where its "
         "own CI runs. If that was not intended, push a commit that removes the change, then reopen this "
         "pull request. Do not force-push while it is closed: GitHub cannot reopen a pull request whose "
@@ -407,7 +414,7 @@ TURNS = {
     ),
     TurnCase("gate_bypassed"): Turn(
         Owner.MAINTAINERS,
-        _CHECK_BYPASS_RUN,
+        _CHECK_BYPASS_RUN_ACTION,
         author="Nothing to do. This pull request was closed because project CI ran for it although its CI "
         "runs in your fork. Only a maintainer can reopen it: if you reopen it yourself, it is closed again.",
         maintainers="Check the run linked under More. To continue with this pull request, add the "
@@ -571,12 +578,13 @@ def state_comment(
         f"**{turn.build_headline()}**",
         f"**Author:** {turn.author.format(**fields)}",
     ]
-    if case.state == "failed" and failed_jobs:
-        parts.append(build_failed_job_list(failed_jobs))
-    if case.state == "failed" and marker.failed_run and fork:
-        run_id = marker.failed_run.split(":", 1)[0]
-        rerun = _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
-        parts.append(f"To re-run only the failed jobs:\n\n{rerun}")
+    if case.state == "failed":
+        if failed_jobs:
+            parts.append(build_failed_job_list(failed_jobs))
+        if marker.failed_run and fork:
+            run_id = marker.failed_run.split(":", 1)[0]
+            rerun = _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
+            parts.append(f"To re-run only the failed jobs:\n\n{rerun}")
     parts.append(f"**Maintainers:** {turn.maintainers.format(**fields)}")
     more = [turn.more.format(**fields)] if turn.more else []
     if base is not None:
@@ -592,7 +600,7 @@ def state_comment(
 
 def gate_modified_close_comment(*, change: str | None) -> str:
     return (
-        f"**{Owner.AUTHOR.value}: remove the change to the fork CI gate, then reopen**\n\n"
+        f"**{Owner.AUTHOR.value}: {_REMOVE_GATE_CHANGE_ACTION}, then reopen**\n\n"
         f"Closing this pull request because it changes the fork CI gate{f': {change}' if change else ''}.\n\n"
         "The gate decides whether a pull request runs its CI in apache/airflow or in the contributor's "
         "fork. It is made of the `gate` job of `.github/workflows/ci-amd.yml`, "
@@ -608,7 +616,7 @@ def gate_modified_close_comment(*, change: str | None) -> str:
 
 def nudge_comment(*, fork: str) -> str:
     return (
-        f"**{Owner.AUTHOR.value}: push a new commit**\n\n"
+        f"**{Owner.AUTHOR.value}: {_PUSH_ACTION}**\n\n"
         f"The `Tests (AMD)` workflow is now enabled in {fork}. It only runs for pushes made after it was "
         "enabled, so push a new commit to start CI for this pull request:\n\n"
         + _build_bash_block(*_PUSH_NEW_COMMIT)
@@ -627,10 +635,10 @@ _DISABLED_REASONS = {
 def workflow_disabled_comment(*, fork: str, workflow_state: str | None) -> str:
     reason = _DISABLED_REASONS.get(workflow_state or "missing", "is not enabled in your fork")
     return (
-        f"**{Owner.AUTHOR.value}: enable CI in your fork again**\n\n"
+        f"**{Owner.AUTHOR.value}: {_ENABLE_ACTION} again**\n\n"
         f"The `Tests (AMD)` workflow {reason}, so pushes to this branch no longer run CI, and this pull "
-        "request stays a draft until they do. Enable it, then push a new commit to start a run:\n\n"
-        + _build_bash_block(*_ENABLE_WORKFLOW, *_PUSH_NEW_COMMIT).format(fork=fork)
+        "request stays a draft until they do. "
+        + _SYNC_ENABLE_AND_PUSH.format(fork=fork)
         + f"\n\n{_ENABLE_IN_BROWSER.format(fork=fork)}\n\n{_AUDIT} See [CI in your fork]({CONTRIBUTING_URL})."
         + FOOTER
     )
@@ -638,9 +646,9 @@ def workflow_disabled_comment(*, fork: str, workflow_state: str | None) -> str:
 
 def inactivity_close_comment(*, days: int, fork: str) -> str:
     return (
-        f"**{Owner.AUTHOR.value}: {_ENABLE_THEN_REOPEN}**\n\n"
+        f"**{Owner.AUTHOR.value}: {_ENABLE_THEN_REOPEN_ACTION}**\n\n"
         f"Closing this pull request because CI has not run in your fork for {days} days. {WHY_FORK_CI}\n\n"
-        "To continue, make sure the `Tests (AMD)` workflow is enabled in your fork:\n\n"
+        f"{_SYNC_MAIN} and make sure the `Tests (AMD)` workflow is enabled in your fork:\n\n"
         + _build_bash_block(*_ENABLE_WORKFLOW).format(fork=fork)
         + f"\n\n{_ENABLE_IN_BROWSER.format(fork=fork)}\n\n"
         f"Then reopen this pull request, which restarts the {days}-day period, and push a new commit:\n\n"
@@ -652,7 +660,7 @@ def inactivity_close_comment(*, days: int, fork: str) -> str:
 
 def tamper_close_comment(*, run_url: str) -> str:
     return (
-        f"**{Owner.MAINTAINERS.value}: {_CHECK_BYPASS_RUN}**\n\n"
+        f"**{Owner.MAINTAINERS.value}: {_CHECK_BYPASS_RUN_ACTION}**\n\n"
         "Closing this pull request because project CI ran for it in apache/airflow although it is "
         f"set to run its CI in the contributor's fork: {run_url}\n\n"
         "The pull request changes files under `.github/workflows/`. Such changes cannot be verified "

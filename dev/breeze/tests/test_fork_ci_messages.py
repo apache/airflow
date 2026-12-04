@@ -307,7 +307,7 @@ def test_ci_passed_asks_for_the_rebase_the_comment_asks_for():
     description = rebase_needed_description(OLD_BASE)
 
     assert description == "Author's turn: rebase and push - the tested base is 200 commits behind"
-    assert f"**{description.split(' - ')[0]}**" in comment
+    assert "**Author's turn: rebase and push**" in comment
 
 
 def test_state_comment_does_not_print_a_missing_fork_into_its_commands():
@@ -316,17 +316,20 @@ def test_state_comment_does_not_print_a_missing_fork_into_its_commands():
 
 
 @pytest.mark.parametrize(
-    ("failed_run", "startup_failure", "expected_commands"),
+    ("failed_run", "fork", "startup_failure", "expected_commands"),
     [
-        pytest.param("123:2", False, ["gh run rerun 123 --failed -R u/airflow"], id="listed-run"),
-        pytest.param(None, False, [], id="jobs-not-read"),
-        pytest.param("123:2", True, [], id="run-did-not-start"),
+        pytest.param(
+            "123:2", "u/airflow", False, ["gh run rerun 123 --failed -R u/airflow"], id="listed-run"
+        ),
+        pytest.param(None, "u/airflow", False, [], id="jobs-not-read"),
+        pytest.param("123:2", "u/airflow", True, [], id="run-did-not-start"),
+        pytest.param("123:2", None, False, [], id="fork-unknown"),
     ],
 )
-def test_failed_state_comment_gives_the_rerun_command(failed_run, startup_failure, expected_commands):
+def test_failed_state_comment_gives_the_rerun_command(failed_run, fork, startup_failure, expected_commands):
     marker = Marker("failed", "abc123", MARKER.since, failed_run=failed_run)
 
-    comment = state_comment(marker, fork="u/airflow", run_url="https://run", startup_failure=startup_failure)
+    comment = state_comment(marker, fork=fork, run_url="https://run", startup_failure=startup_failure)
 
     assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
 
@@ -456,7 +459,39 @@ def test_every_notice_opens_with_whose_turn_it_is_and_ends_with_footer(text):
 def test_setup_texts_give_the_exact_command(text):
     assert "gh repo sync u/fork --branch main" in text
     assert "gh workflow enable ci-amd.yml -R u/fork" in text
+    assert "Sync your fork's `main` so that it has the current version of the workflow" in text
     assert "`breeze ci audit`" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(
+            state_comment(Marker("setup_required", "a", MARKER.since), fork="u/fork", run_url=None),
+            id="setup-required",
+        ),
+        pytest.param(
+            state_comment(Marker("awaiting_push", "a", MARKER.since), run_url=None), id="awaiting-push"
+        ),
+        pytest.param(
+            state_comment(
+                Marker("failed", "a", MARKER.since), fork="u/fork", run_url=None, startup_failure=True
+            ),
+            id="startup-failure",
+        ),
+        pytest.param(state_comment(Marker("ungated", "a", MARKER.since), run_url=None), id="ungated"),
+        pytest.param(nudge_comment(fork="u/fork"), id="nudge"),
+        pytest.param(inactivity_close_comment(days=7, fork="u/fork"), id="inactivity"),
+        pytest.param(
+            workflow_disabled_comment(fork="u/fork", workflow_state="disabled_manually"), id="disabled"
+        ),
+    ],
+)
+def test_push_texts_give_the_empty_commit_command(text):
+    assert re.findall(r"^git .*$", text, re.MULTILINE) == [
+        'git commit --allow-empty --only -m "Trigger CI"',
+        "git push",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -158,9 +158,9 @@ Set up your checkout and fork once:
    GitHub Actions must also be enabled in your fork and allow all actions: ``Tests (AMD)`` uses
    actions from other repositories. When your fork's Actions settings block the workflow, its run
    ends in "Startup failure" before any job runs, and the fork CI monitor reports
-   ``Fork CI / Tests (AMD)`` as failed with "could not start". Open the run in your fork for GitHub's
-   error, which can also be an invalid workflow file, fix the settings under
-   **Settings > Actions > General** in your fork, and push again.
+   ``Fork CI / Tests (AMD)`` as failed with "Author's turn: check your fork's Actions settings".
+   Open the run in your fork for GitHub's error, which can also be an invalid workflow file, fix
+   the settings under **Settings > Actions > General** in your fork, and push a new commit.
 
    Keep the workflow enabled for as long as you have open pull requests. If it gets disabled, from
    your fork's Actions tab or by GitHub after 60 days without activity in your fork, the fork CI
@@ -216,7 +216,8 @@ The checks of your pull request:
 
 Pushing a branch that did not change starts no run in your fork. When the comment asks you to push
 without changing anything, for example after you enabled the workflow, it gives
-``git commit --amend --no-edit``, which makes a new commit, and ``git push --force-with-lease``.
+``git commit --allow-empty --only -m "Trigger CI"``, which makes an empty commit and leaves out the
+changes you staged, and ``git push``.
 When the comment lists the jobs that failed, it also gives the
 ``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
 failure that does not come from your change. The monitor picks up the result of the re-run.
@@ -252,7 +253,8 @@ If your pull request changes files that decide which CI jobs run and where (anyt
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a green fork run is not enough, because
 that run used the files you changed. The pull request is labelled ``needs project ci`` instead of
 ``ready for maintainer review``, ``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not
-reported. A maintainer reviews the CI change and adds ``use project ci`` to run project CI for it.
+reported. A maintainer reviews the CI change and adds ``use project ci``. Project CI then starts on
+the next push, or when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 
