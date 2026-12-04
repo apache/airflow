@@ -26,6 +26,7 @@ from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
 
 from airflow import settings
 from airflow.api_fastapi.app import create_app
@@ -48,6 +49,7 @@ from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.core_api.security import (
     PermittedAssetEventByAssetFilter,
     PermittedAssetFilter,
+    PermittedTriggerFilter,
     _build_dag_run_access_requests,
     get_user,
     is_safe_url,
@@ -66,9 +68,10 @@ from airflow.api_fastapi.core_api.security import (
     resolve_user_from_token,
 )
 from airflow.models import Connection, Pool, Variable
-from airflow.models.asset import AssetEvent, AssetModel
+from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.trigger import Trigger
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
@@ -230,7 +233,7 @@ class TestFastApiSecurity:
         # Trust marker deliberately not set — simulates a non-auth middleware
         # that wrote `state.user` without going through the auth path.
         request.state.user_authenticated_via = None
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         result = await get_user(request, None, None)
 
@@ -256,7 +259,7 @@ class TestFastApiSecurity:
         request = Mock()
         request.state.user = cookie_user
         request.state.user_authenticated_via = USER_INJECTED_BY_TRUSTED_MIDDLEWARE
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         bearer_credentials = Mock()
         bearer_credentials.scheme = "bearer"
@@ -269,22 +272,28 @@ class TestFastApiSecurity:
         mock_resolve_user_from_token.assert_called_once_with("bearer_token")
 
     @pytest.mark.parametrize(
-        ("bearer_credentials_creds", "cookies", "expected"),
+        ("bearer_credentials_creds", "cookie", "expected"),
         [
-            ("bearer_credentials_creds", {}, "bearer_credentials_creds"),
-            (None, {COOKIE_NAME_JWT_TOKEN: "cookie_token"}, "cookie_token"),
+            ("bearer_credentials_creds", "", "bearer_credentials_creds"),
+            (None, f"{COOKIE_NAME_JWT_TOKEN}=cookie_token", "cookie_token"),
+            # A stale ``_token`` at ``/`` comes after the subpath one the browser sends first.
+            (
+                None,
+                f"{COOKIE_NAME_JWT_TOKEN}=subpath_token; {COOKIE_NAME_JWT_TOKEN}=root_token",
+                "subpath_token",
+            ),
         ],
     )
     @patch("airflow.api_fastapi.core_api.security.resolve_user_from_token")
     async def test_get_user_with_token(
-        self, mock_resolve_user_from_token, bearer_credentials_creds, cookies, expected
+        self, mock_resolve_user_from_token, bearer_credentials_creds, cookie, expected
     ):
         user = Mock()
         mock_resolve_user_from_token.return_value = user
 
         request = Mock()
         request.state.user = None
-        request.cookies = cookies
+        request.headers = Headers({"Cookie": cookie})
         bearer_credentials = None
         if bearer_credentials_creds:
             bearer_credentials = Mock()
@@ -1831,3 +1840,31 @@ class TestAuthManagerDependency:
         assert auth_manager is not None
         assert hasattr(auth_manager, "get_url_login")
         assert hasattr(auth_manager, "get_url_logout")
+
+
+@pytest.mark.parametrize(
+    ("used_by_ref", "dag_id", "watched", "expected"),
+    [
+        pytest.param({"ti_id": "ti"}, "task_dag", [1], True, id="task-trigger-of-a-readable-dag"),
+        pytest.param({"ti_id": "ti"}, "other", [1], False, id="task-trigger-not-through-its-asset"),
+        pytest.param({"callback_id": "cb"}, "callback_dag", [], True, id="callback-of-a-readable-dag"),
+        pytest.param({"callback_id": "cb"}, "task_dag", [], False, id="callback-by-the-callback-rule"),
+        pytest.param(None, None, [2, 1], True, id="watcher-of-a-readable-asset"),
+        pytest.param(None, None, [2], False, id="watcher-of-another-asset"),
+    ],
+)
+def test_permitted_trigger_filter_permits_each_kind_by_its_own_rule(used_by_ref, dag_id, watched, expected):
+    trigger = Mock(
+        spec=Trigger,
+        used_by_ref=used_by_ref,
+        dag_id=dag_id,
+        asset_watchers=[Mock(spec=AssetWatcherModel, asset_id=asset_id) for asset_id in watched],
+    )
+    readable = PermittedTriggerFilter(
+        task_dag_ids={"task_dag"},
+        callback_dag_ids={"callback_dag"},
+        asset_ids={1},
+        can_read_what_uses_triggers=True,
+    )
+
+    assert readable.permits(trigger) is expected

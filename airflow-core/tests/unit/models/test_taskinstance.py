@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import json
 import operator
 import pathlib
@@ -37,8 +38,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, lazyload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.state import InstanceState
 
 from airflow import plugins_manager, settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
@@ -5510,6 +5512,79 @@ def test_get_dagrun_loaded_but_none_returns_dagrun(dag_maker, session):
 
     assert dr_from_ti is not None
     assert dr_from_ti == dr
+
+
+def _load_ti(dr, session, *, lazy=False):
+    query = select(TI).where(TI.dag_id == dr.dag_id, TI.run_id == dr.run_id)
+    if lazy:
+        query = query.options(lazyload(TI.dag_run))
+    return session.scalars(query).one()
+
+
+def _load_ti_and_lazy_load_dag_run(dr, session):
+    ti = _load_ti(dr, session, lazy=True)
+    assert ti.dag_run.run_id == dr.run_id
+    return ti
+
+
+def _load_ti_and_expire(dr, session):
+    ti = _load_ti(dr, session)
+    session.expire(ti)
+    return ti
+
+
+def _load_ti_and_detach(dr, session, *, lazy=False):
+    ti = _load_ti(dr, session, lazy=lazy)
+    session.expunge(ti)
+    return ti
+
+
+def _build_transient_ti(dr, session):
+    ti = _load_ti(dr, session)
+    return TI(dr.dag.get_task("test_task"), dag_version_id=ti.dag_version_id, run_id=dr.run_id)
+
+
+@pytest.mark.parametrize(
+    ("make_ti", "dag_run_selects"),
+    [
+        pytest.param(_load_ti, 0, id="joined"),
+        pytest.param(_load_ti_and_lazy_load_dag_run, 0, id="lazy-loaded"),
+        pytest.param(functools.partial(_load_ti, lazy=True), 1, id="not-loaded"),
+        pytest.param(_load_ti_and_expire, 1, id="expired"),
+        pytest.param(_load_ti_and_detach, 0, id="detached-loaded"),
+        pytest.param(functools.partial(_load_ti_and_detach, lazy=True), 1, id="detached-not-loaded"),
+        pytest.param(_build_transient_ti, 1, id="transient"),
+    ],
+)
+def test_get_dagrun_reads_the_loaded_dag_run_without_building_attribute_states(
+    dag_maker, session, make_ti, dag_run_selects
+):
+    """
+    ``get_dagrun()`` returns the loaded ``dag_run`` and queries the run only when it is not loaded.
+
+    The condition was rewritten, so every loader state is checked against the behaviour on main. It must
+    not build ``InstanceState.attrs``, a state for every attribute of the task instance.
+    """
+    with dag_maker(dag_id="test_get_dagrun_loaded_states", session=session):
+        EmptyOperator(task_id="test_task")
+    dr = dag_maker.create_dagrun(state=State.RUNNING)
+    session.commit()
+    session.expunge_all()
+    ti = make_ti(dr, session)
+
+    with (
+        capture_orm_selects("dag_run") as statements,
+        mock.patch.object(InstanceState, "attrs", new_callable=mock.PropertyMock) as mock_attrs,
+    ):
+        returned = ti.get_dagrun(session=session)
+
+    assert (returned.dag_id, returned.run_id) == (dr.dag_id, dr.run_id)
+    # Returned without a query when loaded, and kept on the task instance when queried.
+    assert returned is ti.__dict__["dag_run"]
+    # An expired task instance also reloads its own row, which joins dag_run.
+    run_selects = [sql for sql in statements if " FROM dag_run " in sql]
+    assert len(run_selects) == dag_run_selects, statements
+    mock_attrs.assert_not_called()
 
 
 class TestMakeTaskCarrier:

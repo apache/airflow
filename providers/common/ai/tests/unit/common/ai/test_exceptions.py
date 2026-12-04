@@ -25,6 +25,7 @@ from airflow.providers.common.ai.exceptions import (
     LLMFileAnalysisMultimodalRequiredError,
     LLMFileAnalysisUnsupportedFormatError,
     ManagedAgentInvocationError,
+    MCPToolCallError,
     ToolRunnerMaxIterationsError,
 )
 from airflow.providers.common.compat.sdk import AirflowException
@@ -36,6 +37,7 @@ EXCEPTION_CASES = [
     (LLMFileAnalysisLimitExceededError, LLMFileAnalysisError),
     (LLMFileAnalysisMultimodalRequiredError, LLMFileAnalysisUnsupportedFormatError),
     (ManagedAgentInvocationError, RuntimeError),
+    (MCPToolCallError, RuntimeError),
     (ToolRunnerMaxIterationsError, RuntimeError),
 ]
 
