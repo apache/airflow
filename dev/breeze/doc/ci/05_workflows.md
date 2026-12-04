@@ -590,15 +590,33 @@ unprivileged, which constrains what can go on it:
 When adding a job, reach for `ubuntu-slim` if it only shuffles metadata around, and
 `ubuntu-22.04` otherwise.
 
-The exception is the jobs at the start of `ci-amd.yml` and `ci-arm.yml` that decide what
-the run does — `check-run-needed`, `gate` and `build-info`. Every other job of the run
-waits for them, and the ASF-wide `ubuntu-slim` pool can queue for tens of minutes at busy
-times. In `apache/airflow` they take the smallest RunsOn runner (2-4 cores, 8-16 GB) of the
-same stack the test jobs use instead, with a timeout of at most 15 minutes, so a stuck job
-never holds an EC2 instance for longer. They stay on `ubuntu-slim` in forks, which have no
-RunsOn, and when the repository variable `USE_PUBLIC_RUNNERS` is `true`. Their label is
-written in the workflow because selective checks, which choose every later job's runner,
-have not run yet.
+In `apache/airflow`, though, the jobs that a pull request waits on take RunsOn runners
+instead: the ASF-wide `ubuntu-slim` and `ubuntu-22.04` pools can queue for tens of minutes
+at busy times. Jobs whose runner selective checks do not choose write the RunsOn label in
+the workflow, in one of two forms, both with public runners as the fallback:
+
+- **Bookkeeping jobs that run no code of the pull request** take the smallest RunsOn runner
+  (2-4 cores, 8-16 GB) for every event and every pull request, forks' included. These are
+  the jobs of `ci-amd.yml` and `ci-arm.yml` that decide what the run does
+  (`check-run-needed`, `gate`, `build-info`), which every other job waits for, and those
+  that report its result (`check-timed-out-jobs`, `ci-passed`, `notify-slack`), as well as
+  CodeQL's `detect-languages`, `dependency-review.yml` and `asf-allowlist-check.yml`. A change to a
+  workflow from an external contributor is never approved automatically, so these jobs
+  cannot be repurposed without review.
+- **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
+  `java-sdk-release-verify.yml`) follow the routing of selective checks'
+  `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,
+  schedules, dispatches and pull requests from `apache/airflow` branches, public runners for
+  pull requests from forks and for those labelled `non committer build`.
+
+Both stay public in forks, which have no RunsOn, while the repository variable
+`USE_PUBLIC_RUNNERS` is `true`, and for a pull request labelled `use public runners`. Each
+keeps the Ubuntu release of its public runner (`ubuntu24-full-x64` for `ubuntu-slim` and
+`ubuntu-latest`, whose Python 3.12 the fork CI gate's `tomllib` import needs), and each
+has a timeout, so a stuck job never holds an EC2 instance for hours. The one job a pull
+request from an `apache/airflow` branch still runs on a GitHub-hosted runner is
+`test-git-clone-on-windows` in `basic-tests.yml`, until RunsOn's Windows runners have been
+tried with it.
 
 ### Dependency upgrade diagnostics
 
