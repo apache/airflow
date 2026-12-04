@@ -106,7 +106,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Keycloak policies can match the claims pushed with each authorization request by these names, so
+# do not rename them. They are documented in ``auth-manager/manage/permissions.rst``.
 RESOURCE_ID_ATTRIBUTE_NAME = "resource_id"
+DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 
 # ``AccessView`` values showing records beyond the Dags a caller can read. In multi-team mode they
 # are checked against ``AdminView``, which only ``SuperAdmin`` holds. Compared by value because
@@ -348,7 +351,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             user=user,
             resource_id=dag_id,
             team_name=team_name,
-            attributes={"dag_entity": access_entity_str},
+            attributes={DAG_ENTITY_ATTRIBUTE_NAME: access_entity_str},
         )
 
     def is_authorized_backfill(

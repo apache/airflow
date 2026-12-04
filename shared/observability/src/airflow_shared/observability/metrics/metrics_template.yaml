@@ -39,6 +39,24 @@ metrics:
     legacy_name: "-"
     name_variables: ["job_name"]
 
+  - name: "job_start"
+    description: "Number of started jobs."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "job_end"
+    description: "Number of ended jobs."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "job_heartbeat_failure"
+    description: "Number of failed job heartbeats through the metadata database or Execution API."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "operator_failures"
     description: "Operator ``{operator_name}`` failures."
     type: "counter"
@@ -70,6 +88,22 @@ metrics:
     description: "Number of times a ResumableJobMixin operator found a stored run ID
     whose job was in a terminal (failed) state and submitted a fresh job. Metric with operator,
     dag_id and task_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "resumable_job.resumed"
+    description: "Number of times a ResumableJobMixin operator found a stored run ID
+    whose job had failed and resumed it instead of submitting a fresh job.
+    Metric with operator, dag_id and task_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "resumable_job.resume_reply_lost"
+    description: "Number of times a ResumableJobMixin operator's resume raised, but a status
+    check showed the job had resumed anyway, so it watched that job instead of submitting a fresh one.
+    Metric with operator, dag_id and task_id tagging."
     type: "counter"
     legacy_name: "-"
     name_variables: []

@@ -32,7 +32,7 @@ description = "Programmatically author, schedule and monitor data pipelines"
 readme = { file = "generated/PYPI_README.md", content-type = "text/markdown" }
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.11,!=3.15"
+requires-python = ">=3.11,!=3.15.*"
 authors = [
     { name = "Apache Software Foundation", email = "dev@airflow.apache.org" },
 ]
@@ -164,7 +164,7 @@ apache-airflow = "airflow.__main__:main"
     "apache-airflow-providers-apache-spark>=4.11.1"
 ]
 "apache.tinkerpop" = [
-    "apache-airflow-providers-apache-tinkerpop>=1.0.0; python_version !=\"3.14\""
+    "apache-airflow-providers-apache-tinkerpop>=1.0.0"
 ]
 "apprise" = [
     "apache-airflow-providers-apprise>=1.4.1"
@@ -452,7 +452,7 @@ apache-airflow = "airflow.__main__:main"
     "apache-airflow-providers-apache-pinot>=4.5.1",
     "apache-airflow-providers-apache-polaris>=0.1.0",
     "apache-airflow-providers-apache-spark>=4.11.1",
-    "apache-airflow-providers-apache-tinkerpop>=1.0.0; python_version !=\"3.14\"",
+    "apache-airflow-providers-apache-tinkerpop>=1.0.0",
     "apache-airflow-providers-apprise>=1.4.1",
     "apache-airflow-providers-arangodb>=2.7.0",
     "apache-airflow-providers-asana>=2.7.0",
@@ -1656,6 +1656,10 @@ apache-airflow-task-sdk-integration-tests = false
 # past that release so 1.164.0 resolves while any later release stays quarantined.
 # Remove once the rolling window advances past 2026-08-12.
 google-cloud-aiplatform = "2026-08-13T00:00:00Z"
+# Temporary: gremlinpython 3.8.3 (2026-11-30) is the first 3.x release that supports Python 3.14,
+# and it is inside the "4 days" exclude-newer window. Without this, uv locks the 4.0.0b3 beta.
+# Remove once the rolling window advances past 2026-11-30.
+gremlinpython = "2026-12-01T00:00:00Z"
 
 # Package managers bypass the cooldown so a fix (e.g. a security or trust-store fix) can be
 # picked up as soon as it is released; keep in sync with `[tool.uv.pip.exclude-newer-package]`
@@ -1852,6 +1856,10 @@ apache-airflow-task-sdk-integration-tests = false
 # `[tool.uv.exclude-newer-package]` above for rationale.
 # Temporary: see the google-cloud-aiplatform note in `[tool.uv.exclude-newer-package]`.
 google-cloud-aiplatform = "2026-08-13T00:00:00Z"
+# Temporary: gremlinpython 3.8.3 (2026-11-30) is the first 3.x release that supports Python 3.14,
+# and it is inside the "4 days" exclude-newer window. Without this, uv locks the 4.0.0b3 beta.
+# Remove once the rolling window advances past 2026-11-30.
+gremlinpython = "2026-12-01T00:00:00Z"
 # Package managers bypass the cooldown — see `[tool.uv.exclude-newer-package]`.
 pip = false
 uv = false

@@ -36,7 +36,18 @@ from datetime import datetime
 from pathlib import Path
 from socket import SHUT_RD, socket
 from traceback import format_exception
-from typing import TYPE_CHECKING, Annotated, Any, BinaryIO, ClassVar, Literal, NamedTuple, TextIO, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    BinaryIO,
+    ClassVar,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TextIO,
+    TypedDict,
+)
 from uuid import uuid4
 
 import anyio
@@ -147,6 +158,7 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.log.task_log_address import prepare_task_log_contexts, render_task_log_filename
 from airflow.utils.log.trigger_log import (
     TRIGGER_LOG_HELD_FILE_NAME,
+    get_callback_trigger_log_relative_path,
     get_trigger_log_relative_path,
     list_trigger_log_files,
 )
@@ -337,7 +349,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner.kill(escalation_delay=10, force=True)
                 # kill() can return with log lines still unread, e.g. the "trigger completed" lines the
                 # runner writes as it cancels its triggers, so drain the sockets before uploading.
-                self.trigger_runner.stop_taking_output()
+                self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
             self.log.info("Exited trigger loop")
@@ -948,12 +960,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 error=str(error),
             )
 
-    def stop_taking_output(self) -> None:
+    def _shutdown_socket_reads(self) -> None:
         """
-        Shut the runner's sockets for reading, so a drain stops at what is already queued.
+        Shut the runner's sockets for reading; call before ``cleanup_sockets_after_kill()``.
 
         A trigger's child process can inherit the runner's stdout and outlive it. If it keeps writing, the
-        socket never runs empty and ``cleanup_sockets_after_kill()`` would never return.
+        drain would never see the socket run empty.
         """
         for sock in list(self._open_sockets):
             with suppress(OSError):
@@ -992,8 +1004,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Wait for up to 1 second for activity
-        self._service_subprocess(1)
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        deadline = time.monotonic() + 1
+        while (remaining := deadline - time.monotonic()) > 0:
+            self._service_subprocess(remaining)
+            if self.events or self.failed_triggers or not self.is_alive():
+                break
 
         self.handle_events()
         self.handle_recovered_triggers()
@@ -1166,12 +1182,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             self._mark_recovered(trigger_id, after_failures)
 
     def _mark_recovered(self, trigger_id: int, after_failures: int) -> None:
-        log.info(
-            "Trigger recovered",
-            trigger_id=trigger_id,
-            trigger_kind=self.trigger_kinds.get(trigger_id),
-            after_failures=after_failures,
-        )
+        fields = {"trigger_kind": self.trigger_kinds.get(trigger_id), "after_failures": after_failures}
+        log.info("Trigger recovered", trigger_id=trigger_id, **fields)
+        if isinstance(factory := self.logger_cache.get(trigger_id), WatcherLoggingFactory):
+            from airflow.sdk.log import logging_processors  # noqa: SDK001
+
+            # The file only: the line is on stdout already.
+            factory(logging_processors(json_output=True)).log_to_file(
+                logging.INFO, "Trigger recovered", **fields
+            )
         self.recovered_triggers.add(trigger_id)
 
     def handle_recovered_triggers(self) -> None:
@@ -1281,15 +1300,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
-                callback_data = callback.data or {}
-                context = (callback_data.get("kwargs") or {}).get("context") or {}
-                dag_run_data = context.get("dag_run") or {}
-                dag_id = callback_data.get("dag_id") or dag_run_data.get("dag_id") or "unknown"
-                run_id = dag_run_data.get("dag_run_id") or "unknown"
-                # One directory per callback: with delete_local_logs, remote handlers delete the
-                # log file's parent directory after upload, which must not hold other callbacks' logs.
                 self.logger_cache[trigger.id] = TriggerLoggingFactory(
-                    log_path=f"triggerer_callbacks/{dag_id}/{run_id}/{callback.id}/callback.log",
+                    log_path=get_callback_trigger_log_relative_path(callback),
                     trigger_id=trigger.id,
                     on_error=self._warn_trigger_log_error,
                 )
@@ -1598,6 +1610,7 @@ class TriggerDetails(TypedDict):
 
     task: asyncio.Task
     is_watcher: bool
+    is_asset_watcher: NotRequired[bool]
     name: str
     events: int
 
@@ -1974,6 +1987,7 @@ class TriggerRunner:
                     name=trigger_name,
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
+                "is_asset_watcher": workload.watched_assets is not None,
                 "name": trigger_name,
                 "events": 0,
             }
@@ -2038,14 +2052,25 @@ class TriggerRunner:
                             trigger=details["name"],
                             trigger_id=trigger_id,
                         )
-                # See if this exited without sending an event, in which case
-                # any task instances depending on it need to be failed
-                if details["events"] == 0:
-                    self.log.error(
-                        "Trigger exited without sending an event. Dependent tasks will be failed.",
-                        name=details["name"],
-                        trigger_id=trigger_id,
-                    )
+                # See if this exited without sending an event, or if a watcher
+                # failed after sending an event. A deferred task is resumed by
+                # its first event, but a watcher is restarted and must still
+                # record a failure so repeated crashes are visible.
+                if details["events"] == 0 or (
+                    details.get("is_asset_watcher", False) and saved_exc is not None
+                ):
+                    if details["events"] == 0:
+                        self.log.error(
+                            "Trigger exited without sending an event. Dependent tasks will be failed.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
+                    else:
+                        self.log.error(
+                            "Watcher exited with an error after sending an event.",
+                            name=details["name"],
+                            trigger_id=trigger_id,
+                        )
                     # TODO: better formatting of the exception?
                     self.failed_triggers.append((trigger_id, saved_exc))
                 del self.triggers[trigger_id]
@@ -2285,8 +2310,8 @@ class TriggerRunner:
                         # while on_kill() was running). Swallow it so the outer
                         # CancelledError (variable `e`) can be re-raised below.
                         pass
-                    except Exception:
-                        await self.log.awarning("on_kill() raised an exception", name=name, exc_info=True)
+                    except Exception as err:
+                        await self.log.awarning("on_kill() raised an exception", name=name, exc_info=err)
                 span.set_status(Status(StatusCode.OK), description=str(e))
                 raise
             except Exception as e:
@@ -2296,7 +2321,8 @@ class TriggerRunner:
                 # CancelledError will get injected when we're stopped - which is
                 # fine, the cleanup process will understand that, but we want to
                 # allow triggers a chance to cleanup, either in that case or if
-                # they exit cleanly. Exception from cleanup methods are ignored.
+                # they exit cleanly. Exceptions from cleanup methods are logged
+                # as warnings and not re-raised.
                 if shared_key is not None:
                     try:
                         await self._shared_streams.unsubscribe(trigger_id, shared_key)
@@ -2308,8 +2334,10 @@ class TriggerRunner:
                             trigger_id=trigger_id,
                             key=shared_key,
                         )
-                with suppress(Exception):
+                try:
                     await trigger.cleanup()
+                except Exception as e:
+                    await self.log.awarning("cleanup() raised an exception", name=name, exc_info=e)
 
                 await self.log.ainfo("trigger completed", name=name)
 

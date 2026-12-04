@@ -152,9 +152,10 @@ Tested versions
      - Pins ``mcp`` below 2.2, so installing it downgrades ``mcp`` if a newer one is
        installed.
    * - Google ADK
-     - 2.9.1
-     - Pins OpenTelemetry at 1.42.1 or lower, below the version in Airflow's constraints
-       file. Airflow itself accepts 1.42.1.
+     - 2.9.1 and 2.15.0
+     - Requires ``websockets`` below 16, lower than the version in the constraints files of
+       Airflow 3.1.8 and later. Releases before 2.14 also cap OpenTelemetry below the
+       version in the constraints file of Airflow 3.4. See :doc:`adk`.
    * - OpenAI Agents SDK
      - 0.20.0, 0.23.1 and 0.24.0
      - 0.21.0 and later require ``openai>=3``, so installing with a constraints file that
