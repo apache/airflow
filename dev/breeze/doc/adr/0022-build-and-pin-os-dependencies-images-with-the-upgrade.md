@@ -85,7 +85,12 @@ the upgrade they triggered ran far more often than anyone reviewed it.
    changed, every PR rebased on it rebuilt the lower layers and everything above them. The "Refresh
    image registry cache" workflow now also runs on such a push to `main`, so PR image builds take
    about the same time whichever day they run, and miss the cache only for what the PR itself
-   changes.
+   changes. Builds write their cache twice: to `cache-<platform>` as before, and to
+   `cache-<platform>-<key>`, where the key hashes those inputs (breeze's `IMAGE_CACHE_KEY_INPUTS`).
+   They read the keyed cache first, so a build of older inputs that finishes last - a canary that
+   started before the merge, say - cannot replace the cache of the newer ones; the plain tag stays
+   as the fallback for a PR that changes the inputs itself. The refresh workflow then prunes the
+   keyed tags to the newest three per image and platform.
 
 ## Alternatives considered
 
@@ -116,9 +121,10 @@ the upgrade they triggered ran far more often than anyone reviewed it.
   upgrade PR.
 * Contributors who need a newer Python patch release mirrored straight away run the mirror workflow
   by hand, as before.
-* Every cache publisher - the canary and the refresh runs - builds the branch head when the head
-  changed the image inputs, and refresh runs queue per platform. The canary does not queue, as a
-  queued job replaced by a newer one would fail the canary, so one race remains: a canary whose cache
-  build was already under way when such a merge landed can still finish after that merge's refresh
-  and leave older lower layers in the cache until the next canary - no worse than before. Closing it
-  would take cache tags keyed by the image inputs.
+* Cache publishers need no ordering between them: a canary and a refresh of different image inputs
+  write different keyed tags. Only the plain fallback tag can still be overwritten by an older build,
+  and only PRs that change the image inputs themselves read it.
+* Each change to the image inputs leaves a keyed cache tag per image and platform. The pruning deletes
+  a package version only when all its tags are keyed cache tags, so the plain cache tag and `latest`
+  are never removed with it. It needs the repository's workflows to have admin access to the
+  packages; without it the deletions fail, the pruning job reports them, and nothing is removed.
