@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from pydantic import BaseModel
+from pydantic_ai.exceptions import ContentFilterError
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.toolsets.hook import HookToolset
@@ -199,8 +200,13 @@ def example_agent_decorator_callbacks():
         return {"ticket_id": ticket["id"], "answer": output}
 
     def no_answer_when_refused(error: Exception, ticket: dict) -> str:
-        """Go on without an answer for a ticket the model refuses; fail on anything else."""
-        if getattr(error, "status_code", None) == 400:
+        """Go on without an answer for a ticket the model refuses; anything else is the retry policy's."""
+        # A filtered answer raises ContentFilterError; a prompt the provider blocks before answering
+        # comes back as a model API error with the provider's "content_filter" code.
+        if (
+            isinstance(error, ContentFilterError)
+            or getattr(error, "provider_error_code", None) == "content_filter"
+        ):
             return ""
         raise error
 

@@ -61,10 +61,13 @@ class _AgentDecoratedOperator(DecoratedOperator, AgentOperator):
         task's result. For a task that must return more than what the model said, such as which
         of its inputs the answer is for.
     :param error_handler: Called with the exception of a failed agent run and the arguments of
-        the callable it names. It returns the output to use instead, which then goes through
-        ``output_processor``, or raises. An error of the callable itself, which builds the
-        prompt, is not handed over. A failure it handles ends the task, so the durable journal
-        of the failed run is deleted, as it is after a run that succeeded.
+        the callable it names. It returns the output to use instead, so the task succeeds with
+        it; that output then goes through ``output_processor``. Whether a failure is retried,
+        failed at once or waited out is decided by ``retry_policy``: an exception the handler
+        raises again reaches it unchanged, one it returns from never does. An error of the
+        callable itself, which builds the prompt, is not handed over. A failure it handles ends
+        the task, so the durable journal of the failed run is deleted, as it is after a run that
+        succeeded.
     """
 
     template_fields: Sequence[str] = (

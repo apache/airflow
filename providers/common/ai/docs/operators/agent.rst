@@ -93,10 +93,26 @@ after the run:
   it, and what it returns is the task's result. Use it when the task must return more than what
   the model said, such as which of its inputs the answer is for: mapped results can then be
   joined by key instead of by position.
-- ``error_handler(error, ...)`` is called with the exception of a failed agent run. It returns
-  the output to use instead, which then goes through ``output_processor``, or raises. Without
-  it, a request the model refuses, such as a content-filter ``400``, fails the task again on
-  every retry.
+- ``error_handler(error, ...)`` is called with the exception of a failed agent run and returns
+  the output to use instead, so the task succeeds with it; that output then goes through
+  ``output_processor``. Use it when a failed run still has a result the Dag can go on with,
+  such as no answer for a ticket the model refuses.
+
+``error_handler`` does not decide whether a failure is retried, failed at once or waited out:
+that is the task's ``retry_policy``. The handler runs first. An exception it raises again
+reaches the retry policy unchanged; one it returns from never does. pydantic-ai raises its
+failures by kind, so a rule on the type is enough to fail a request that sending again would
+not fix (Airflow 3.3+):
+
+.. code-block:: python
+
+    from pydantic_ai.exceptions import ContentFilterError, ModelRequestRejectedError
+
+    from airflow.sdk import ExceptionRetryPolicy, RetryAction, RetryRule
+
+    retry_policy = ExceptionRetryPolicy(
+        rules=[RetryRule(exception=[ContentFilterError, ModelRequestRejectedError], action=RetryAction.FAIL)]
+    )
 
 After their first parameter, both name the arguments of the decorated function they need
 (``ticket``, ``ti``, ...), as the function itself does. They also run when a task that paused
