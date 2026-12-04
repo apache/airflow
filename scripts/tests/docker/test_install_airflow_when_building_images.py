@@ -129,7 +129,7 @@ def test_source_install_selects_path_from_the_probe(
 
     assert result.returncode == 0, result.stderr
     if filtered and upgrade:
-        assert "uv lock --resolution highest" in result.stdout
+        assert "uv lock --resolution highest\n" in result.stdout
         # The upgrade build has just re-locked, so it installs that lock without checking it.
         assert result.stdout.endswith("filtered\n")
         assert "uv sync" not in result.stdout
@@ -398,11 +398,7 @@ def test_frozen_filtered_install_relocks_a_stale_lock_only_when_fallback_is_allo
     entries = _read_commands(log)
     commands = [entry[:2] if entry[0] == "uv" else entry[:1] for entry in entries]
     assert commands[0] == ["uv", "lock"]
-    assert entries[0][2] == "--check"
-    for entry in entries:
-        if entry[:2] == ["uv", "lock"]:
-            assert entry[entry.index("--python") + 1] == str(bin_dir / "python3")
-            assert {"--no-python-downloads", "--no-managed-python"} <= set(entry)
+    assert entries[0] == ["uv", "lock", "--check"]
     if check_exit == 0:
         assert result.returncode == 0, result.stderr
         assert commands[1:] == [["python3"], ["uv", "export"], ["uv", "pip"], ["uv", "pip"], ["uv", "pip"]]
@@ -417,7 +413,7 @@ def test_frozen_filtered_install_relocks_a_stale_lock_only_when_fallback_is_allo
             ["uv", "pip"],
             ["uv", "pip"],
         ]
-        assert "--check" not in entries[1]
+        assert entries[1] == ["uv", "lock"]
     else:
         # Nothing is re-locked, exported or installed, and the check's own status survives.
         assert result.returncode == check_exit

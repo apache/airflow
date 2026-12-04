@@ -5338,7 +5338,7 @@ def mirror_base_images(python: str | None):
     ]
     if unavailable:
         console_print(
-            f"[warning]Skipping Python {', '.join(unavailable)}: Docker publishes no hardened image for it yet.[/]"
+            f"[warning]Python {', '.join(unavailable)} is not configured for hardened mirroring.[/]"
         )
         python_versions = [version for version in python_versions if version not in unavailable]
     failed: list[str] = []

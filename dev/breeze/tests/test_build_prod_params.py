@@ -179,6 +179,7 @@ def test_warning_when_hardened_image_unavailable(mock_get_console, params, expec
 
     printed = mock_get_console.return_value.print.call_args.args[0]
     assert printed.startswith(expected_prefix)
+    assert "available from Airflow's public mirror" in printed
     assert "debian:trixie-slim" in printed
     assert "\n" not in printed
 

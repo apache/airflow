@@ -136,7 +136,7 @@ class CommonBuildParams:
 
     @property
     def resolved_image_flavor(self) -> str:
-        """The requested flavor, or legacy when Docker publishes no hardened image for this Python."""
+        """The requested flavor, or legacy when the Airflow mirror has no hardened base for this Python."""
         return "legacy" if self.is_hardened_image_unavailable else self.image_flavor
 
     @property
@@ -160,9 +160,8 @@ class CommonBuildParams:
         if not self.is_hardened_image_unavailable:
             return
         message = (
-            f"No hardened Python {self.python} base image is available, so the {self.image_type} image is "
-            f"built on {self.python_base_image} with Python compiled from sources. Switch back once Docker "
-            f"publishes the hardened image (PYTHON_VERSIONS_WITHOUT_HARDENED_IMAGES in global_constants.py)."
+            f"No hardened Python {self.python} base image is available from Airflow's public mirror. "
+            f"The {self.image_type} image builds on {self.python_base_image} with Python compiled from sources."
         )
         if self.github_actions == "true":
             # A workflow command has to be a single line to show up as an annotation on the run summary.
