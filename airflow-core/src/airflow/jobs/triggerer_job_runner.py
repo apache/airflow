@@ -1042,7 +1042,29 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 # accept that those logs are not uploaded. The operator asked
                 # for an immediate exit; draining could hold it for as long as
                 # the slowest store takes to work through the queue.
+                # Snapshot the pending uploads first: a cancelled future's
+                # done callback removes its entry, so reading the dict after
+                # the shutdown could miss uploads that were dropped. Take the
+                # lock without blocking: kill() can run in a signal handler
+                # that interrupted the main thread while it held the lock, and
+                # this best-effort logging must never hang a forced exit.
+                pending: list[tuple[str, Future[None]]] = []
+                if self._pending_log_uploads_lock.acquire(blocking=False):
+                    try:
+                        pending = [
+                            (log_path, future)
+                            for log_path, futures in self._pending_log_uploads.items()
+                            for future in futures
+                        ]
+                    finally:
+                        self._pending_log_uploads_lock.release()
                 self._log_upload_executor.shutdown(wait=False, cancel_futures=True)
+                if dropped := sorted({log_path for log_path, future in pending if future.cancelled()}):
+                    log.warning(
+                        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+                        count=len(dropped),
+                        log_paths=dropped,
+                    )
             else:
                 # kill() is the last point that services subprocess requests, so a
                 # finished-trigger message can still arrive until it returns. Drain

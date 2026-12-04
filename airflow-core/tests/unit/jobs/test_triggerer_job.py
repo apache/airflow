@@ -3618,6 +3618,7 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
     """
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
     release_uploads = threading.Event()
     workers_started = [threading.Event() for _ in range(4)]
 
@@ -3646,6 +3647,13 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
         # the pool is shut down behind it.
         assert not any(worker.done() for worker in workers)
         assert queued.cancelled()
+        # The dropped upload is named in a warning: it is the only trace
+        # that this trigger's log was never uploaded.
+        mock_log.warning.assert_called_once_with(
+            "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+            count=1,
+            log_paths=["some/path.log"],
+        )
         with pytest.raises(RuntimeError):
             jobless_supervisor._log_upload_executor.submit(lambda: None)
     finally:
@@ -3655,6 +3663,34 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
 
     # The queued upload never runs, even once every worker is free again.
     factory.upload_to_remote.assert_not_called()
+
+
+def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker):
+    """A forced kill that drops nothing must not warn about dropped uploads."""
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+
+    jobless_supervisor.kill(signal.SIGKILL)
+
+    mock_log.warning.assert_not_called()
+
+
+def test_kill_with_sigkill_does_not_block_on_pending_uploads_lock(jobless_supervisor, mocker):
+    """Logging the dropped uploads must never hang a forced exit.
+
+    kill() can run in a signal handler that interrupted the main thread
+    while it held the pending-uploads lock; the snapshot behind the drop
+    warning is best-effort and skips instead of blocking on that lock.
+    """
+    # The fixture's mocked child exits immediately once signalled.
+    jobless_supervisor._process.wait.return_value = 0
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+
+    with jobless_supervisor._pending_log_uploads_lock:
+        jobless_supervisor.kill(signal.SIGKILL)
+
+    mock_log.warning.assert_not_called()
 
 
 def test_finished_trigger_message_during_kill_still_uploads(jobless_supervisor, mocker):
