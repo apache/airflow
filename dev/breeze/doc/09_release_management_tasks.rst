@@ -1162,8 +1162,9 @@ Refreshing the base images before a release
 
 The images are built on hardened Python base images pinned to digests, and the legacy images on pinned
 Python patch releases. Only the "Upgrade important CI environment" upgrade moves those pins, to images the
-mirror already has, so the release manager runs it before every beta (for ``main``) and before every
-test-to-stable PR (for the release branch), with one command.
+mirror already has. It runs on a schedule twice a week - ``main`` on Monday and Friday, the release
+branches on Tuesday and Thursday - and the release manager also runs it before every beta (for ``main``)
+and before every test-to-stable PR (for the release branch), with one command.
 
 ``breeze workflow-run upgrade-check`` mirrors the latest hardened base images first and waits for it, then
 upgrades the branch - by default the branch breeze comes from. For ``main`` it runs the upgrade check
@@ -1317,8 +1318,9 @@ Mirror the hardened Python base images
 The CI and PROD images are built on a Docker Hardened Image for Python. Pulling that image from
 its origin requires a Docker Hub login, so the tags Airflow builds on are mirrored to Airflow's
 own public registry and ``BASE_IMAGE`` points there - building the images then needs no registry
-credentials at all. A scheduled workflow keeps the mirror current; this command is what it runs,
-and what you run by hand when a new Python patch release needs mirroring straight away.
+credentials at all. The "Mirror hardened base images" workflow runs this command; it has no schedule
+of its own, as the upgrade check runs it right before it pins the images. Run it by hand when a new
+Python patch release needs mirroring straight away.
 
 Both the pinned tag and the floating major/minor tag are mirrored, so documentation and ad-hoc
 builds can keep referring to the floating one.
@@ -1353,13 +1355,15 @@ by the same upgrade that moves the base image pins. Only ``main`` carries pins: 
 ``main``'s script and Dockerfiles, so on a release branch they would not match its own installation - the
 upgrade leaves the file empty on any other branch until there are images per branch.
 
-The "Mirror hardened base images" workflow runs this command daily, natively on an AMD and an ARM runner,
-after it mirrored the base images - also for a newer Python patch release the mirror already copied, so
-its images are published by the time the upgrade moves the base image pin to it. Its six-hourly runs only
-mirror, and the run the upgrade check dispatches
-(``breeze workflow-run mirror-base-images --no-build-os-deps-images``) builds nothing either. Every input
-of an image - the base image digest, the script, its Dockerfile stage and its build args - is part of its
-tag, so an image is built only when one of them changed.
+The "Mirror hardened base images" workflow runs this command natively on an AMD and an ARM runner, after
+it mirrored the base images - also for a newer Python patch release the mirror already copied, so its
+images are published by the time the upgrade moves the base image pin to it. The workflow has no
+schedule: ``main``'s upgrade check runs it with the build (twice a week, and before every beta) and waits
+for it, so the images are built right before they are pinned. A release branch's upgrade check runs it
+without the build (``breeze workflow-run mirror-base-images --no-build-os-deps-images``), as release
+branches pin no OS-dependencies images. Every input of an image - the base image digest, the script, its
+Dockerfile stage and its build args - is part of its tag, so an image is built only when one of them
+changed.
 
 These are all available flags of ``release-management build-os-deps-images`` command:
 
@@ -1381,10 +1385,12 @@ mirror runs.
 
 The script records what it installed with in the image, and a build on it installs nothing when nothing
 differs. When a PR changes the variables the script installs with (such as the Go or Node.js versions),
-the installation runs again on top of the pinned image, so the change is still exercised; a PR that
-changes the script, the client scripts or the keys builds from ``BASE_IMAGE`` in CI instead. Builds with
-another base image, Debian version or apt dependencies do not use the pinned images at all and install
-from the apt repositories.
+the installation runs again on top of the pinned image, so the change is still exercised. Breeze does not
+use a pinned image built from other scripts, keys or Dockerfile stages than the tree being built - it
+compares the inputs hash in the pin with its own - so after such a change every build, not only the PR
+making it, builds from ``BASE_IMAGE`` until the next upgrade pins new images. Builds with another base
+image, Debian version or apt dependencies do not use the pinned images at all and install from the apt
+repositories.
 
 
 Publish the OS-dependencies images
@@ -1393,9 +1399,12 @@ Publish the OS-dependencies images
 Once both platforms are built, this command merges them into a multi-platform image and moves the tag
 the upgrade check pins - the latest published OS-dependencies image of a Python patch release - to it.
 The merged image keeps its own tag, which has every input in it and never moves, so a pinned digest
-stays tagged. When it moves a tag, the workflow triggers the upgrade check, which pins the latest image
-of each Python patch release whatever base image digest it was built on: the image carries its own
-Python, so it need not share the digest of the base image pin, which moves several times a day.
+stays tagged, and gets the hash of its inputs as the ``org.apache.airflow.os-deps.inputs-hash``
+annotation, which the upgrade copies into the pin. The upgrade check that ran the workflow then pins the
+latest image of each Python patch release whatever base image digest it was built on: the image carries
+its own Python, so it need not share the digest of the base image pin. Besides the upgrade PR, it opens
+a ``[main] Move the pinned OS-dependencies images`` PR with the pins alone, so they do not wait for the
+rest of the upgrade.
 
 These are all available flags of ``release-management publish-os-deps-images`` command:
 
