@@ -871,12 +871,12 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
    also still be on the PR: a re-run reuses the labels of its original event, so they are checked
    against the PR's current ones. If the PR or its reviews cannot be read, the label is ignored as well.
 7. PRs with the `non committer build` label use public runners.
-8. PRs opened by a bot (Dependabot, the `ci-upgrade-*` PRs and the like), or from a `dependabot/` branch,
-   use public runners: they carry code nobody has reviewed yet. The exception is a backport PR: one
-   authored by `github-actions[bot]` (matched on the exact login) from a `backport-*` branch (the name
-   `cherry_picker` gives it) of `apache/airflow`. A committer's merge started it, or a user with write
-   access dispatched it for a commit they chose. It continues with rule 9; the same PR from a fork does not.
-9. PRs from a branch of `apache/airflow` use RunsOn; PRs from forks use public runners.
+8. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
+   runners. Only committers, the repository's own workflows and Dependabot can write those branches. Bot
+   PRs count too: the backport PRs `cherry_picker` opens as `github-actions[bot]` after a committer's
+   merge, the `ci-upgrade-*` PRs of `upgrade-check.yml`, whose scheduled upgrade job has already run the
+   upgraded tools and hooks on RunsOn, and Dependabot's PRs, which only bump dependencies and wait out the
+   cooldown set in `.github/dependabot.yml`.
 
 Labels are read from the event that started the run, and the CI workflows do not run on `labeled`. After
 adding or removing a label, push a commit or close and reopen the PR; re-running an earlier run reuses
