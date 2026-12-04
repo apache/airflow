@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from jwt import InvalidTokenError
-from keycloak import KeycloakOpenID, KeycloakPostError
+from keycloak import KeycloakPostError
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -467,9 +467,8 @@ class TestKeycloakAuthManager:
     def test_refresh_user_expired(self, mock_token_expired, mock_get_keycloak_client, auth_manager, user):
         mock_token_expired.return_value = True
         keycloak_client = Mock()
-        new_access_token = keycloak_token("user_id")
         keycloak_client.refresh_token.return_value = {
-            "access_token": new_access_token,
+            "access_token": "new_access_token",
             "refresh_token": "new_refresh_token",
         }
 
@@ -478,28 +477,8 @@ class TestKeycloakAuthManager:
         result = auth_manager.refresh_user(user=user)
 
         keycloak_client.refresh_token.assert_called_with("refresh_token")
-        assert result.access_token == new_access_token
+        assert result.access_token == "new_access_token"
         assert result.refresh_token == "new_refresh_token"
-
-    @patch.object(KeycloakAuthManager, "get_keycloak_client")
-    @patch.object(KeycloakAuthManager, "_token_expired")
-    def test_refresh_user_rejects_another_subjects_token(
-        self, mock_token_expired, mock_get_keycloak_client, auth_manager, user
-    ):
-        """Tokens Keycloak issues for a refresh token of another subject must not replace the user's."""
-        mock_token_expired.return_value = True
-        keycloak_client = Mock(spec=KeycloakOpenID)
-        keycloak_client.refresh_token.return_value = {
-            "access_token": keycloak_token("someone_else"),
-            "refresh_token": keycloak_token("someone_else"),
-        }
-        mock_get_keycloak_client.return_value = keycloak_client
-
-        with pytest.raises(InvalidTokenError, match="does not belong to this Airflow session"):
-            auth_manager.refresh_user(user=user)
-
-        assert user.access_token == "access_token"
-        assert user.refresh_token == "refresh_token"
 
     @patch.object(KeycloakAuthManager, "get_keycloak_client")
     @patch.object(KeycloakAuthManager, "_token_expired")

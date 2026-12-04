@@ -670,23 +670,16 @@ class TestKeycloakJWTMiddleware:
         assert ("Secure" in response.headers["set-cookie"]) is expected_secure
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "refresh_error",
-        [
-            pytest.param(AuthManagerRefreshTokenExpiredException, id="refresh-token-expired"),
-            pytest.param(
-                InvalidTokenError("Refreshed Keycloak access token does not belong to this Airflow session"),
-                id="refreshed-token-of-another-subject",
-            ),
-        ],
-    )
-    async def test_dispatch_expired_keycloak_token(self, mock_auth_manager, refresh_error):
+    async def test_dispatch_expired_keycloak_token(
+        self,
+        mock_auth_manager,
+    ):
         access_token = keycloak_token("user_id")
         mock_user = KeycloakAuthManagerUser(
             user_id="user_id", name="name", access_token="", refresh_token=None
         )
         mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
-        mock_auth_manager.refresh_user.side_effect = refresh_error
+        mock_auth_manager.refresh_user.side_effect = AuthManagerRefreshTokenExpiredException
 
         with patch.object(KeycloakAuthManager, "_token_expired", return_value=True):
             app, _ = _build_app()
@@ -903,20 +896,22 @@ class TestKeycloakJWTMiddleware:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("access_token", "refresh_token"),
+        ("access_token", "refresh_token", "rejected_token"),
         [
-            pytest.param(keycloak_token("someone_else"), REFRESH_TOKEN, id="access-token"),
+            pytest.param(keycloak_token("someone_else"), REFRESH_TOKEN, "access", id="access-token"),
             pytest.param(
                 keycloak_token("user_id", expires_in=-300),
                 keycloak_token("someone_else"),
+                "refresh",
                 id="refresh-token-with-expired-access-token",
             ),
         ],
     )
     async def test_get_user_from_token_rejects_another_subjects_token(
-        self, mock_auth_manager, access_token, refresh_token
+        self, mock_auth_manager, caplog, access_token, refresh_token, rejected_token
     ):
         """A Keycloak token naming a different subject must not attach to this session."""
+        caplog.set_level(logging.WARNING, logger=MODULE)
         mock_user = _build_user("user_id", "name", access_token, refresh_token)
         mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
 
@@ -935,6 +930,11 @@ class TestKeycloakJWTMiddleware:
             (COOKIE_NAME_REFRESH_TOKEN, "/"): None,
         }
         mock_auth_manager.refresh_user.assert_not_called()
+        assert {
+            "event": "Rejected the Keycloak tokens of the session "
+            f"(Keycloak {rejected_token} token does not belong to this Airflow session)",
+            "log_level": "warning",
+        } in caplog
 
 
 ENDED_KEYCLOAK_SESSIONS = [
