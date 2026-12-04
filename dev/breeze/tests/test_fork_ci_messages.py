@@ -81,6 +81,8 @@ OLD_BASE = BaseCheck("d" * 40, MAX_BEHIND_COMMITS, merged=True)
         pytest.param(replace(MARKER, jobs="123:SUCCESS"), id="jobs"),
         pytest.param(replace(MARKER, failed_run="123:2"), id="failed-run"),
         pytest.param(replace(MARKER, gate_checked=True), id="gate-checked"),
+        pytest.param(replace(MARKER, changes_ci=True), id="changes-ci"),
+        pytest.param(replace(MARKER, changes_ci=False), id="no-ci-change"),
     ],
 )
 def test_marker_round_trip(marker):
@@ -103,6 +105,16 @@ def test_marker_from_before_the_base_check_has_no_base():
 
     assert marker is not None
     assert marker.base is None
+
+
+def test_marker_with_a_non_boolean_changes_ci_counts_as_not_listed():
+    marker = parse_marker(
+        '<!-- fork-ci-gate: {"changes_ci": "false", "sha": "a", "since": "2026-10-15T10:00:00+00:00", '
+        '"state": "running"} -->'
+    )
+
+    assert marker is not None
+    assert marker.changes_ci is None
 
 
 @pytest.mark.parametrize(
@@ -146,11 +158,11 @@ def test_base_check_is_current(base, current):
             id="far-behind",
         ),
         pytest.param(
-            "green_unverified",
+            "needs_project_ci",
             BaseCheck("d", 4, ("a.py", "b.py")),
-            ["`a.py`, `b.py`."],
-            ["git rebase"],
-            id="overlap-on-a-run-project-ci-replaces",
+            [],
+            ["tested this branch", "git rebase"],
+            id="needs-project-ci",
         ),
         pytest.param(
             "green",
@@ -208,7 +220,7 @@ def test_state_comment_says_which_base_was_tested(state, base, expected, unexpec
     ("state", "author_draft", "asks_to_mark_ready"),
     [
         pytest.param("green", True, True, id="green-author-draft"),
-        pytest.param("green_unverified", True, True, id="unverified-author-draft"),
+        pytest.param("needs_project_ci", True, True, id="needs-project-ci-author-draft"),
         pytest.param("green", False, False, id="green-ready"),
         pytest.param("failed", True, False, id="failed-author-draft"),
     ],
@@ -244,19 +256,15 @@ def test_state_comment_asks_the_author_to_mark_a_green_draft_ready(state, author
         ),
         pytest.param("green", True, False, OLD_BASE, "Author's turn: rebase and push", id="green-draft-old"),
         pytest.param(
-            "green_unverified",
-            False,
-            False,
-            OLD_BASE,
-            "Maintainers' turn: review the CI change and run project CI",
+            "needs_project_ci", False, False, OLD_BASE, "Maintainers' turn: review and add `use project ci`"
         ),
         pytest.param(
-            "green_unverified",
+            "needs_project_ci",
             True,
             False,
             CURRENT_BASE,
             "Author's turn: mark it ready for review",
-            id="green_unverified-draft",
+            id="needs_project_ci-draft",
         ),
         pytest.param("released", False, False, None, "No action needed: moved to project CI"),
         pytest.param("ungated", False, False, None, "No action needed: the base branch uses project CI"),
@@ -608,6 +616,12 @@ def test_ci_file_comments_list_the_files(build_comment, marker):
     assert "\n@someone" not in comment
     assert "- and 4 more" in comment
     assert f"`{paths[-1]}`" not in comment
+
+
+def test_ci_change_approval_comment_says_project_ci_verifies_the_change():
+    comment = ci_change_approval_comment(ci_files=[".github/workflows/ci-amd.yml"])
+
+    assert "CI in your fork cannot verify this change" in comment
 
 
 @pytest.mark.parametrize("gated", [True, False])

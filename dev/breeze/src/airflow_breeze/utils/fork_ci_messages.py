@@ -50,7 +50,8 @@ JOB_NAME_MAX_LENGTH = 100
 # reports it from the fork run.
 CI_PASSED_CONTEXT = "CI passed"
 CI_PASSED_REVOKED_DESCRIPTION = "Fork CI result no longer trusted for this commit"
-# Replaces a fork `success` on a pull request carrying `use project ci` until project CI has passed.
+# Replaces a fork `success` until project CI has passed, on a pull request that has or waits for
+# `use project ci`.
 CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION = "Waiting for project CI (use project ci)"
 CI_PASSED_PROJECT_DESCRIPTION = "Project CI passed for this commit"
 # Also required by the merge rulesets, so GitHub lists it as expected and waiting on every pull
@@ -85,7 +86,7 @@ FOOTER = (
     "\n\n---\n"
     "_This comment was posted automatically by the fork CI monitor from templates drafted with an "
     "AI-assisted tool, so it may contain mistakes. An Apache Airflow maintainer, a real person, "
-    "will review the pull request once its fork CI is green. "
+    "reviews every pull request before it is merged. "
     f"[Why the first pass is automated]({WHY_AUTOMATED_URL})._"
 )
 
@@ -136,6 +137,8 @@ class Marker:
     # Set only by a reconciler that ran the gate protection check for this head commit, so a
     # marker written before that check existed, or while it did not apply, never counts as one.
     gate_checked: bool = False
+    # Whether the head commit changes CI-defining files against the base; None when not listed.
+    changes_ci: bool | None = None
 
 
 def render_marker(marker: Marker) -> str:
@@ -155,6 +158,8 @@ def render_marker(marker: Marker) -> str:
         data["failed_run"] = marker.failed_run
     if marker.gate_checked:
         data["gate_checked"] = True
+    if marker.changes_ci is not None:
+        data["changes_ci"] = marker.changes_ci
     return f"{MARKER_PREFIX}{json.dumps(data, sort_keys=True)} -->"
 
 
@@ -182,6 +187,7 @@ def parse_marker(body: str) -> Marker | None:
             jobs=data.get("jobs"),
             failed_run=data.get("failed_run"),
             gate_checked=data.get("gate_checked") is True,
+            changes_ci=data["changes_ci"] if isinstance(data.get("changes_ci"), bool) else None,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
         raise ValueError(f"Malformed fork CI marker: {match.group(0)!r}") from e
@@ -204,8 +210,8 @@ class Turn:
     """
     Whose turn a pull request is and what each side does next.
 
-    The texts are ``str.format`` templates over ``fork``, ``sha`` (of the head commit), ``base_ref``
-    and ``rebase_reason``.
+    The texts are ``str.format`` templates over ``fork``, ``sha`` (of the head commit), ``base_ref``,
+    ``rebase_reason`` and ``project_ci_reason``.
 
     :param action: follows the owner in the comment's first line and in the `Fork CI / Tests (AMD)`
         description. The reconciler reads the state back from that description, so the action is plain
@@ -230,7 +236,7 @@ class TurnCase(NamedTuple):
     What decides the turn besides the state.
 
     :param state: a reconciler state, or ``startup_failure`` for a failed run that never started.
-    :param author_draft: the pull request is a green draft its author made.
+    :param author_draft: the pull request is a draft its author made, green or needing project CI.
     :param rebase: the pull request is green, but its tested base is too old for `CI passed`.
     """
 
@@ -250,11 +256,16 @@ _ENABLE_IN_BROWSER = (
     "*(Or in your browser: open `https://github.com/{fork}/actions` and click 'Enable workflows')*"
 )
 _AUDIT = "`breeze ci audit` checks the rest of your local and fork setup."
-_CI_FILES = (
-    "CI files are the files that decide which CI jobs run and where: `.github/`, the breeze sources, the "
-    "breeze installation and `scripts/ci/prek/`. A fork run that used changed CI files does not count for "
-    "merging."
-)
+# Keyed by the marker's `changes_ci`: False when the head commit changes no CI files but is shared with
+# a gated pull request to another base.
+_PROJECT_CI_REASONS = {
+    True: "This pull request changes CI files, the files that decide which CI jobs run and where: "
+    "`.github/`, the breeze sources, the breeze installation and `scripts/ci/prek/`. A run in your fork "
+    "would use those changed files, so its result cannot verify them.",
+    False: "Another pull request to a different base branch has the same head commit, and the commit can "
+    "hold only one fork CI result, so fork CI cannot verify either of them.",
+}
+_FORK_JOB_CHECKS_FOR_INFORMATION = "If your fork runs CI, its job checks show here for information only."
 _AT_THE_LIMIT = (
     "GitHub refuses to mark a pull request ready while you are at the [limit of open pull requests]"
     f"({OPEN_PR_LIMIT_URL}): close or finish one of your other open pull requests first."
@@ -357,23 +368,22 @@ TURNS = {
         maintainers=_WHILE_DRAFT,
         more=f"{_AT_THE_LIMIT} {_FREE_A_SLOT_TO_MARK_READY}",
     ),
-    TurnCase("green_unverified"): Turn(
+    TurnCase("needs_project_ci"): Turn(
         Owner.MAINTAINERS,
-        "review the CI change and run project CI",
-        author="CI passed in your fork, but this pull request changes CI files and the fork run used them, "
-        "so it does not count for merging. Nothing to do: a maintainer runs project CI for it.",
-        maintainers="Review the change to the CI files. If it is fine, add the `use project ci` label, then "
-        "close and reopen this pull request: the label alone starts nothing.",
-        more=_CI_FILES,
+        "review and add `use project ci`",
+        author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
+        f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
+        maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
+        "reopen it: the label alone starts nothing.",
     ),
-    TurnCase("green_unverified", author_draft=True): Turn(
+    TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
         _MARK_READY_ACTION,
-        author="CI passed in your fork. Maintainers do not review drafts, so mark this pull request ready "
-        "for review when it is. It changes CI files, so a maintainer then runs project CI for it. "
-        f"{_AT_THE_LIMIT}",
+        author="{project_ci_reason} Maintainers do not review drafts, so mark this pull request ready for "
+        "review when it is. A maintainer then reviews it and moves it to project CI with the "
+        f"`use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION} {_AT_THE_LIMIT}",
         maintainers=_WHILE_DRAFT,
-        more=f"{_FREE_A_SLOT_TO_MARK_READY}\n\n{_CI_FILES}",
+        more=_FREE_A_SLOT_TO_MARK_READY,
     ),
     TurnCase("released"): Turn(
         Owner.NOBODY,
@@ -435,7 +445,7 @@ def find_turn_case(
     """
     if state == "failed" and startup_failure:
         return TurnCase("startup_failure")
-    if state in ("green", "green_unverified"):
+    if state in ("green", "needs_project_ci"):
         rebase = state == "green" and base is not None and not base.is_current
         return TurnCase(state, author_draft=author_draft, rebase=rebase)
     return TurnCase(state)
@@ -562,7 +572,7 @@ def state_comment(
     :param startup_failure: the fork run of a failed state did not start.
     :param failed_jobs: the jobs of a failed state's fork run that did not pass.
     """
-    base = marker.base if marker.state in ("green", "green_unverified") else None
+    base = marker.base if marker.state == "green" else None
     case = find_turn_case(marker.state, author_draft=author_draft, startup_failure=startup_failure, base=base)
     turn = TURNS[case]
     if fork is None and any("{fork}" in text for text in (turn.author, turn.maintainers, turn.more)):
@@ -572,6 +582,9 @@ def state_comment(
         "sha": marker.sha[:10],
         "base_ref": base_ref,
         "rebase_reason": _build_rebase_reason(base) if base is not None and case.rebase else "",
+        "project_ci_reason": _PROJECT_CI_REASONS[marker.changes_ci is not False]
+        if case.state == "needs_project_ci"
+        else "",
     }
     parts = [
         render_marker(marker),
@@ -698,7 +711,8 @@ def ci_change_approval_comment(*, ci_files: list[str]) -> str:
         + build_ci_file_list(ci_files)
         + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
         "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
-        "is not affected, and its result stays visible on this pull request. " + WHY_FORK_CI + FOOTER
+        "cannot verify this change, so a maintainer moves this pull request to project CI with the "
+        "`use project ci` label after reviewing it. " + WHY_FORK_CI + FOOTER
     )
 
 
@@ -726,7 +740,6 @@ _STATUS_DESCRIPTIONS_BEFORE_TURNS = {
     "running": "Fork CI running - see Details",
     "failed": "Fork CI failed - see Details",
     "green": "Fork CI passed - see Details",
-    "green_unverified": "Fork CI passed, but CI files changed - a maintainer must run project CI",
     "gate_bypassed": "Project CI ran for a gated pull request - see Details",
 }
 
@@ -774,7 +787,7 @@ STATUS_STATES = {
     # Not a state of its own: a failed state whose fork run did not start is handled as failed.
     "startup_failure": "failure",
     "green": "success",
-    "green_unverified": "pending",
+    "needs_project_ci": "pending",
     "gate_bypassed": "error",
     "released": "success",
     "ungated": "success",
@@ -790,7 +803,7 @@ class JobCounts(NamedTuple):
 
 
 # States whose `Fork CI / Tests (AMD)` description counts the fork run's passed and cancelled jobs.
-STATES_WITH_JOB_COUNTS = frozenset({"running", "failed", "green", "green_unverified"})
+STATES_WITH_JOB_COUNTS = frozenset({"running", "failed", "green"})
 _JOB_COUNTS_SUFFIX = re.compile(r" \((\d+) jobs? passed(?:, (\d+) cancelled)?\)\Z")
 
 
