@@ -28,13 +28,13 @@ import type { BackfillDagRunResponse } from "openapi/requests/types.gen";
 import { Modal, RouterLink } from "src/system-components";
 
 import { DataTable } from "src/components/DataTable";
+import { usePageSize } from "src/components/DataTable/usePageSize";
 import type { DataTableFeatures } from "src/components/DataTable/features";
 import type { TableState } from "src/components/DataTable/types";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { StateBadge } from "src/components/StateBadge";
 import Time from "src/components/Time";
 
-import { useConfig } from "src/queries/useConfig";
 import { useAutoRefresh } from "src/utils";
 
 type BackfillDagRunsModalProps = {
@@ -144,7 +144,7 @@ const getColumns = (
 
 export const BackfillDagRunsModal = ({ backfillId, dagId, onClose, open }: BackfillDagRunsModalProps) => {
   const { t: translate } = useTranslation(["common", "components"]);
-  const pageSize = (useConfig("fallback_page_limit") as number | undefined) ?? 100;
+  const pageSize = usePageSize();
   const [pageIndex, setPageIndex] = useState(0);
   const tableState = {
     pagination: {
