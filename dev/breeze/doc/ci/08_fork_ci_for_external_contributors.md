@@ -332,7 +332,8 @@ directly with the runner's `python3` without installing breeze. The reconciler i
 
 ## Project CI gate
 
-`ci-amd.yml` gets a first job, `gate`, on `ubuntu-slim`:
+`ci-amd.yml` gets a first job, `gate`, on the smallest RunsOn runner in `apache/airflow` and on
+`ubuntu-slim` in forks (see "Runners" in [05_workflows.md](05_workflows.md)):
 
 1. Sparse checkout of `.github/fork-ci-gate.toml` and
    `dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py` from the base branch
@@ -444,7 +445,7 @@ leave them to a maintainer.
 eligibility function as the canonical set. In a fork every push therefore triggers the
 workflow and the gate lets it run. In `apache/airflow` the gate skips pushes to `main` and to
 ad-hoc branches exactly as the old trigger list did, so the only observable change there is a
-gate-only run (seconds on `ubuntu-slim`, no other jobs) for such pushes. The workflow's
+gate-only run (seconds on a small runner, no other jobs) for such pushes. The workflow's
 concurrency group includes the event name for runs that are not pull requests, so such a
 push run on `main` does not cancel the scheduled canary running on the same ref.
 
