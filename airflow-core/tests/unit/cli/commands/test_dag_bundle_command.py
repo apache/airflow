@@ -24,15 +24,38 @@ import sys
 from unittest import mock
 
 import pytest
+import yaml
 
 from airflow.cli.commands import dag_bundle_command
 from airflow.dag_processing.bundles import filesystem_artifact_store
 from airflow.dag_processing.bundles.artifact_store import BundleManifestRefDurabilityError
+from airflow.dag_processing.bundles.base import DagBundlePublishResult, PublishableDagBundle
+from airflow.dag_processing.bundles.local import LocalDagBundle
 
 from tests_common.test_utils.config import conf_vars
 
 MANIFEST_LOCAL_CLASSPATH = "airflow.dag_processing.bundles.manifest_local.ManifestLocalDagBundle"
 STALE_VERSION = f"sha256-{'a' * 64}"
+
+
+class PublishableNotABundle(PublishableDagBundle):
+    def publish(self, source, *, expected_current_version=None):
+        raise NotImplementedError
+
+
+class FakePublishableDagBundle(LocalDagBundle, PublishableDagBundle):
+    """A bundle type other than ManifestLocalDagBundle, publishing whatever its source names."""
+
+    def __init__(self, *, release_prefix, **kwargs):
+        super().__init__(**kwargs)
+        self.release_prefix = release_prefix
+
+    def publish(self, source, *, expected_current_version=None):
+        return DagBundlePublishResult(
+            bundle_name=self.name,
+            version=f"{self.release_prefix}{source}",
+            details={"replaced_version": expected_current_version, "file_count": 3, "pruned": False},
+        )
 
 
 @pytest.fixture
@@ -70,6 +93,12 @@ def bundle_config(tmp_path, source, published_root, caplog):
             "kwargs": {"unknown_kwarg": True},
         },
         {"name": "not-a-class", "classpath": "os.getcwd", "kwargs": {}},
+        {"name": "not-a-bundle", "classpath": f"{__name__}.PublishableNotABundle", "kwargs": {}},
+        {
+            "name": "custom-publishable",
+            "classpath": f"{__name__}.FakePublishableDagBundle",
+            "kwargs": {"release_prefix": "release-of-"},
+        },
         {"name": "no-published-root", "classpath": MANIFEST_LOCAL_CLASSPATH, "kwargs": {}},
         {
             "name": "published-root-under-file",
@@ -89,14 +118,13 @@ def bundle_config(tmp_path, source, published_root, caplog):
 
 def _publish(parser, capsys, bundle_name, source_path, *extra_args):
     args = parser.parse_args(
-        ["dag-bundles", "publish-local", bundle_name, str(source_path), "--output", "json", *extra_args]
+        ["dag-bundles", "publish", bundle_name, str(source_path), "--output", "json", *extra_args]
     )
-    dag_bundle_command.dag_bundle_publish_local(args)
-    [result] = json.loads(capsys.readouterr().out)
-    return result
+    dag_bundle_command.dag_bundle_publish(args)
+    return json.loads(capsys.readouterr().out)
 
 
-def test_publish_local_releases_source_snapshot(parser, capsys, source, published_root):
+def test_publish_releases_source_snapshot(parser, capsys, source, published_root):
     result = _publish(parser, capsys, "manifest-local", source)
 
     manifest_ref_path = published_root / "refs" / "manifest-local" / "latest.json"
@@ -108,12 +136,36 @@ def test_publish_local_releases_source_snapshot(parser, capsys, source, publishe
         "snapshot_locator": str(version_path),
         "ref_locator": str(manifest_ref_path),
         "manifest_sha256": manifest_ref["manifest"]["sha256"],
-        "file_count": "2",
-        "total_size": str(len("print('dag')") + len("x = 1")),
-        "created_snapshot": "True",
+        "file_count": 2,
+        "total_size": len("print('dag')") + len("x = 1"),
+        "created_snapshot": True,
     }
     assert (version_path / "dag.py").read_text() == "print('dag')"
     assert (version_path / "sub" / "helper.py").read_text() == "x = 1"
+
+
+def test_publish_outputs_typed_yaml(parser, capsys, source):
+    args = parser.parse_args(["dag-bundles", "publish", "manifest-local", str(source), "--output", "yaml"])
+    dag_bundle_command.dag_bundle_publish(args)
+
+    result = yaml.safe_load(capsys.readouterr().out)
+    assert result["bundle_name"] == "manifest-local"
+    assert result["file_count"] == 2
+    assert result["created_snapshot"] is True
+
+
+def test_publish_accepts_any_publishable_bundle_type(parser, capsys):
+    result = _publish(
+        parser, capsys, "custom-publishable", "s3://bucket/dags", "--expected-current-version", "v1"
+    )
+
+    assert result == {
+        "bundle_name": "custom-publishable",
+        "version": "release-of-s3://bucket/dags",
+        "replaced_version": "v1",
+        "file_count": 3,
+        "pruned": False,
+    }
 
 
 @pytest.mark.parametrize(
@@ -145,15 +197,22 @@ def test_publish_local_releases_source_snapshot(parser, capsys, source, publishe
             "source",
             [],
             "Dag bundle 'plain-local' is configured with airflow.dag_processing.bundles.local.LocalDagBundle, "
-            "not a ManifestLocalDagBundle",
-            id="not-manifest-local",
+            "which is not a Dag bundle implementing PublishableDagBundle",
+            id="not-publishable",
         ),
         pytest.param(
             "not-a-class",
             "source",
             [],
-            "Dag bundle 'not-a-class' is configured with os.getcwd, not a ManifestLocalDagBundle",
+            "Dag bundle 'not-a-class' is configured with os.getcwd, which is not a Dag bundle",
             id="not-a-class",
+        ),
+        pytest.param(
+            "not-a-bundle",
+            "source",
+            [],
+            "Dag bundle 'not-a-bundle' is configured with .*PublishableNotABundle, which is not a Dag bundle",
+            id="publishable-not-a-bundle",
         ),
         pytest.param(
             "manifest-local",
@@ -185,35 +244,35 @@ def test_publish_local_releases_source_snapshot(parser, capsys, source, publishe
         ),
     ],
 )
-def test_publish_local_reports_expected_failures_without_traceback(
+def test_publish_reports_expected_failures_without_traceback(
     parser, tmp_path, bundle_name, source_name, extra_args, message
 ):
     source_path = tmp_path / source_name
     if source_name != "missing-source":
         source_path.mkdir(parents=True, exist_ok=True)
         (source_path / "dag.py").write_text("print('dag')")
-    args = parser.parse_args(["dag-bundles", "publish-local", bundle_name, str(source_path), *extra_args])
+    args = parser.parse_args(["dag-bundles", "publish", bundle_name, str(source_path), *extra_args])
 
     with pytest.raises(SystemExit, match=message):
-        dag_bundle_command.dag_bundle_publish_local(args)
+        dag_bundle_command.dag_bundle_publish(args)
 
 
 @conf_vars({("dag_processor", "dag_bundle_config_list"): "[{"})
-def test_publish_local_reports_invalid_bundle_config(parser, source):
-    args = parser.parse_args(["dag-bundles", "publish-local", "manifest-local", str(source)])
+def test_publish_reports_invalid_bundle_config(parser, source):
+    args = parser.parse_args(["dag-bundles", "publish", "manifest-local", str(source)])
 
     with pytest.raises(SystemExit, match="Cannot load Dag bundle 'manifest-local': Unable to parse"):
-        dag_bundle_command.dag_bundle_publish_local(args)
+        dag_bundle_command.dag_bundle_publish(args)
 
 
 @pytest.mark.parametrize("expected_current_version", ["", "latest", STALE_VERSION.upper()])
-def test_publish_local_rejects_malformed_expected_version_before_writing(
+def test_publish_rejects_malformed_expected_version_before_writing(
     parser, source, published_root, expected_current_version
 ):
     args = parser.parse_args(
         [
             "dag-bundles",
-            "publish-local",
+            "publish",
             "manifest-local",
             str(source),
             "--expected-current-version",
@@ -221,21 +280,24 @@ def test_publish_local_rejects_malformed_expected_version_before_writing(
         ]
     )
 
-    with pytest.raises(SystemExit, match="--expected-current-version .* is not a bundle version"):
-        dag_bundle_command.dag_bundle_publish_local(args)
+    with pytest.raises(
+        SystemExit,
+        match="Failed to publish Dag bundle 'manifest-local': Bundle expected current version is not a valid",
+    ):
+        dag_bundle_command.dag_bundle_publish(args)
     assert list(published_root.iterdir()) == []
 
 
-def test_publish_local_keeps_traceback_when_verbose(parser, source):
-    args = parser.parse_args(["dag-bundles", "publish-local", "missing", str(source), "--verbose"])
+def test_publish_keeps_traceback_when_verbose(parser, source):
+    args = parser.parse_args(["dag-bundles", "publish", "missing", str(source), "--verbose"])
 
     with pytest.raises(ValueError, match="Requested bundle 'missing' is not configured."):
-        dag_bundle_command.dag_bundle_publish_local(args)
+        dag_bundle_command.dag_bundle_publish(args)
 
 
 @mock.patch.object(filesystem_artifact_store, "fsync_directory", autospec=True)
 @pytest.mark.parametrize("verbose", [False, True])
-def test_publish_local_reports_uncertain_durability_after_reference_replacement(
+def test_publish_reports_uncertain_durability_after_reference_replacement(
     mock_fsync_directory, parser, capsys, source, published_root, verbose
 ):
     first = _publish(parser, capsys, "manifest-local", source)
@@ -253,7 +315,7 @@ def test_publish_local_reports_uncertain_durability_after_reference_replacement(
     args = parser.parse_args(
         [
             "dag-bundles",
-            "publish-local",
+            "publish",
             "manifest-local",
             str(source),
             "--expected-current-version",
@@ -271,7 +333,7 @@ def test_publish_local_reports_uncertain_durability_after_reference_replacement(
     )
 
     with pytest.raises(error_type, match=message) as exc_info:
-        dag_bundle_command.dag_bundle_publish_local(args)
+        dag_bundle_command.dag_bundle_publish(args)
 
     current_version = json.loads(manifest_ref_path.read_text())["version"]
     assert current_version != first["version"]
@@ -288,10 +350,10 @@ def test_publish_local_reports_uncertain_durability_after_reference_replacement(
     mock_fsync_directory.side_effect = None
     args.verbose = False
     with pytest.raises(SystemExit, match="manifest reference changed: expected"):
-        dag_bundle_command.dag_bundle_publish_local(args)
+        dag_bundle_command.dag_bundle_publish(args)
 
 
-def test_publish_local_outputs_pure_json_without_metadata_db(tmp_path, source, published_root):
+def test_publish_outputs_pure_json_without_metadata_db(tmp_path, source, published_root):
     """Run the real CLI, as a deployment pipeline would, against a database that must stay unused."""
     db_path = tmp_path / "unused.db"
     # Unit test mode logs while Airflow is imported, before any command can suppress logs.
@@ -316,7 +378,7 @@ def test_publish_local_outputs_pure_json_without_metadata_db(tmp_path, source, p
     }
 
     process = subprocess.run(
-        [sys.executable, "-m", "airflow", "dag-bundles", "publish-local", "manifest-local", str(source)]
+        [sys.executable, "-m", "airflow", "dag-bundles", "publish", "manifest-local", str(source)]
         + ["--output", "json"],
         env=env,
         capture_output=True,
@@ -326,7 +388,7 @@ def test_publish_local_outputs_pure_json_without_metadata_db(tmp_path, source, p
     )
 
     assert process.returncode == 0, process.stderr
-    [result] = json.loads(process.stdout)
+    result = json.loads(process.stdout)
     assert (published_root / "versions" / "manifest-local" / result["version"] / "dag.py").exists()
     # SQLite creates the database file on first connection.
     assert not db_path.exists()

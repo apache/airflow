@@ -21,10 +21,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from airflow.dag_processing.bundles.base import DagBundlePublishResult, PublishableDagBundle
 from airflow.dag_processing.bundles.manifest import (
     BundleManifestError,
     BundleManifestSourceChangedError,
     collect_bundle_source_snapshot,
+    validate_bundle_version,
 )
 from airflow.dag_processing.bundles.manifest_bundle import (
     ManifestDagBundleBase,
@@ -36,13 +38,32 @@ if TYPE_CHECKING:
     from airflow.dag_processing.bundles.manifest_bundle import BundlePublishResult
 
 
-class ManifestLocalDagBundle(ManifestDagBundleBase):
+class ManifestLocalDagBundle(ManifestDagBundleBase, PublishableDagBundle):
     """
     Manifest-backed Dag bundle whose snapshots are published from a local directory.
 
-    Publish with ``publish_manifest_local_dag_bundle``; the bundle serves the release that
-    publication recorded, never the mutable source directory itself.
+    Publish with ``publish``, ``airflow dag-bundles publish`` or
+    ``publish_manifest_local_dag_bundle``; the bundle serves the release that publication
+    recorded, never the mutable source directory itself.
     """
+
+    def publish(self, source: str, *, expected_current_version: str | None = None) -> DagBundlePublishResult:
+        """Publish the local directory ``source`` as an immutable manifest-backed snapshot."""
+        result = publish_manifest_local_dag_bundle(
+            bundle=self, source_path=source, expected_current_version=expected_current_version
+        )
+        return DagBundlePublishResult(
+            bundle_name=result.bundle_name,
+            version=result.version,
+            details={
+                "snapshot_locator": result.snapshot_locator,
+                "ref_locator": result.ref_locator,
+                "manifest_sha256": result.manifest_sha256,
+                "file_count": result.file_count,
+                "total_size": result.total_size,
+                "created_snapshot": result.created_snapshot,
+            },
+        )
 
     def confirm_publish_source(self, prepared: PreparedPublishSource) -> None:
         current_snapshot = collect_bundle_source_snapshot(prepared.root)
@@ -68,6 +89,9 @@ def publish_manifest_local_dag_bundle(
         raise BundleManifestError(
             f"Cannot explicitly publish pinned bundle '{bundle.name}' at version {bundle.version!r}"
         )
+    # Before anything is written: publication only checks it once it holds the lock.
+    if expected_current_version is not None:
+        validate_bundle_version(expected_current_version, source="expected current version")
     source_path = Path(source_path)
     return publish_prepared_manifest_dag_bundle(
         bundle=bundle,

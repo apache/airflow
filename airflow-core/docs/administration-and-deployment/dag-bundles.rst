@@ -241,7 +241,7 @@ A ``LocalDagBundle`` cannot tell which files a retry or rerun used, because the 
 run is created. ``ManifestLocalDagBundle`` gives a local or shared-filesystem deployment reproducible, pinned
 execution without Git, much as ``GitDagBundle`` does with commits:
 
-- A deployment pipeline **publishes** a release with ``airflow dag-bundles publish-local``. The command copies
+- A deployment pipeline **publishes** a release with ``airflow dag-bundles publish``. The command copies
   the source directory into an immutable snapshot and updates the bundle's release reference as its last step.
 - The **version** is ``sha256-<hex>``, a hash of every included file's relative path, SHA-256 digest, size and
   executable flag. Publishing the same content again gives the same version.
@@ -286,7 +286,7 @@ After the deployment pipeline has delivered every source file, publish them:
 
 .. code-block:: bash
 
-    airflow dag-bundles publish-local my-dags /path/to/dag-source
+    airflow dag-bundles publish my-dags /path/to/dag-source
 
 The command reads the named bundle from ``dag_bundle_config_list``, so the publishing host needs that
 bundle's configuration. It imports only that bundle's class, so the packages of other configured bundles need
@@ -302,22 +302,21 @@ The command prints the bundle name, the version, the snapshot and release refere
 (``snapshot_locator`` and ``ref_locator``), the manifest hash, the file count, the total size, and whether this
 publication created the snapshot (``False`` when the same content was published before). The identifiers are
 opaque strings; the filesystem store uses paths, but other stores may use a different format. Use
-``--output json`` to read the result in a script:
+``--output json`` to read the result in a script; it prints a single JSON object whose ``file_count`` and
+``total_size`` are numbers and whose ``created_snapshot`` is a boolean:
 
 .. code-block:: bash
 
-    version=$(airflow dag-bundles publish-local my-dags /path/to/dag-source --output json | jq -r '.[0].version')
+    version=$(airflow dag-bundles publish my-dags /path/to/dag-source --output json | jq -r .version)
 
-As in other ``airflow`` commands that print JSON, every value is a string; ``created_snapshot`` is ``"True"``
-or ``"False"``, so compare it as a string. Do not add ``--verbose`` when parsing the output, because it lets
-log lines through to standard output.
+Do not add ``--verbose`` when parsing the output, because it lets log lines through to standard output.
 
 A deployment pipeline whose runs can finish out of order can stop an older run from replacing a newer release.
 Pass the version that the run expects to replace:
 
 .. code-block:: bash
 
-    airflow dag-bundles publish-local my-dags /path/to/dag-source \
+    airflow dag-bundles publish my-dags /path/to/dag-source \
         --expected-current-version sha256-<current-hex>
 
 The command then publishes only if that version is still the current release. Omit the option for the first
@@ -684,6 +683,19 @@ In addition to the abstract methods, you may choose to override the following me
 
 **view_url**
     This method should return a URL as a string to view the bundle on an external system (e.g., a Git repository's web interface).
+
+Publishing releases
+~~~~~~~~~~~~~~~~~~~
+A bundle whose releases a deployment pipeline publishes explicitly, as ``ManifestLocalDagBundle`` does, can also
+inherit from ``airflow.dag_processing.bundles.base.PublishableDagBundle`` and implement its ``publish``
+method. ``airflow dag-bundles publish BUNDLE_NAME SOURCE`` then works for the bundle: it constructs the bundle
+from ``dag_bundle_config_list`` with ``version=None`` and calls
+``publish(SOURCE, expected_current_version=...)``. What ``SOURCE`` names is up to the bundle.
+
+``publish`` returns a ``DagBundlePublishResult`` with the bundle name, the version that is now current, and a
+``details`` dictionary of JSON-serializable, bundle-specific facts that the command prints next to them. When ``expected_current_version`` is given, publish only if it is still the
+current version. Raise ``BundleManifestError``, ``OSError`` or ``ValueError`` for expected failures, so that
+the command reports them in one line.
 
 Other Considerations
 ~~~~~~~~~~~~~~~~~~~~

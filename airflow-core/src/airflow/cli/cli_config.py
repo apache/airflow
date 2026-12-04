@@ -192,12 +192,13 @@ ARG_KEEP_UNCONFIGURED_BUNDLES = Arg(
     action="store_true",
 )
 ARG_DAG_BUNDLE_NAME = Arg(("bundle_name",), metavar="BUNDLE_NAME", help="Name of the configured Dag bundle")
-# Not the DIRPATH metavar: its argparse check would exit 2 with the usage text on stdout, while
-# the publisher reports a missing or non-directory source as a publication failure.
-ARG_DAG_BUNDLE_SOURCE_PATH = Arg(
-    ("source_path",),
-    metavar="SOURCE_DIR",
-    help="Local directory containing the Dag files to publish",
+ARG_DAG_BUNDLE_SOURCE = Arg(
+    ("source",),
+    metavar="SOURCE",
+    help=(
+        "What to publish, as the bundle type defines it; for ManifestLocalDagBundle, "
+        "a local directory containing the Dag files"
+    ),
 )
 ARG_EXPECTED_CURRENT_BUNDLE_VERSION = Arg(
     ("--expected-current-version",),
@@ -1288,19 +1289,21 @@ BACKFILL_COMMANDS = (
 )
 DAG_BUNDLES_COMMANDS = (
     ActionCommand(
-        name="publish-local",
-        help="Publish a local directory as a new release of a manifest-backed local Dag bundle",
+        name="publish",
+        help="Publish a new release of a Dag bundle",
         description=(
-            "Copy the source directory into an immutable, content-addressed snapshot under the "
-            "bundle's published_root, then point the bundle's release reference at it. The "
-            "previous release is unchanged if publication fails before replacing the reference. "
-            "If the final disk sync fails after replacement, the new release may already be active; "
-            "check the current reference before retrying. Does not use the metadata database."
+            "Publish SOURCE as the new current release of a Dag bundle whose class implements "
+            "PublishableDagBundle. For ManifestLocalDagBundle, SOURCE is a local directory that is "
+            "copied into an immutable, content-addressed snapshot under the bundle's published_root "
+            "before the bundle's release reference points at it. The previous release is unchanged "
+            "if publication fails before replacing the reference. If the final disk sync fails after "
+            "replacement, the new release may already be active; check the current reference before "
+            "retrying. Does not use the metadata database."
         ),
-        func=lazy_load_command("airflow.cli.commands.dag_bundle_command.dag_bundle_publish_local"),
+        func=lazy_load_command("airflow.cli.commands.dag_bundle_command.dag_bundle_publish"),
         args=(
             ARG_DAG_BUNDLE_NAME,
-            ARG_DAG_BUNDLE_SOURCE_PATH,
+            ARG_DAG_BUNDLE_SOURCE,
             ARG_EXPECTED_CURRENT_BUNDLE_VERSION,
             ARG_OUTPUT,
             ARG_VERBOSE,
