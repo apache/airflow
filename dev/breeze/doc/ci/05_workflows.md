@@ -578,6 +578,16 @@ unprivileged, which constrains what can go on it:
 When adding a job, reach for `ubuntu-slim` if it only shuffles metadata around, and
 `ubuntu-22.04` otherwise.
 
+The exception is the jobs at the start of `ci-amd.yml` and `ci-arm.yml` that decide what
+the run does — `check-run-needed`, `gate` and `build-info`. Every other job of the run
+waits for them, and the ASF-wide `ubuntu-slim` pool can queue for tens of minutes at busy
+times. In `apache/airflow` they take the smallest RunsOn runner (2-4 cores, 8-16 GB) of the
+same stack the test jobs use instead, with a timeout of at most 15 minutes, so a stuck job
+never holds an EC2 instance for longer. They stay on `ubuntu-slim` in forks, which have no
+RunsOn, and when the repository variable `USE_PUBLIC_RUNNERS` is `true`. Their label is
+written in the workflow because selective checks, which choose every later job's runner,
+have not run yet.
+
 ### Dependency upgrade diagnostics
 
 Scheduled and manually dispatched AMD canaries on `main` keep the dependency freshness
