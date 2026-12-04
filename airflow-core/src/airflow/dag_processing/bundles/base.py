@@ -500,7 +500,7 @@ class BundleVersionLock:
             assert self.lock_file_path
         self.lock_file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        fd = os.open(self.lock_file_path, os.O_RDWR | os.O_CREAT, 0o644)
+        fd = os.open(self.lock_file_path, os.O_RDWR | os.O_CREAT, 0o666)
         try:
             # Overwrite in place: replacing the file would leave held flocks on an unlinked inode.
             # UTC isoformat with microseconds is always 32 bytes, so no stale bytes are left behind.
