@@ -1095,13 +1095,43 @@ class DagRunOperations:
             run_after=run_after,
         )
 
+        # The request is retried on transport errors and 5xx responses, and an attempt that failed
+        # that way may still have created the Dag run. A 409 after such an attempt is therefore
+        # ambiguous, and is reported as success (the requested run exists now, which is what was
+        # asked for); a conflict seen on the first attempt, or after attempts that never reached
+        # the server, is a real pre-existing Dag run. This mirrors CallbackOperations.run.
+        reached_server = False
+
+        def before_sleep(retry_state) -> None:
+            nonlocal reached_server
+            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+                reached_server = True
+            _log_and_trace_retry(retry_state)
+
         try:
-            self.client.post(
+            Retrying(
+                retry=retry_if_exception(_should_retry_api_request),
+                stop=stop_after_attempt(API_RETRIES),
+                wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+                before_sleep=before_sleep,
+                reraise=True,
+            )(
+                self.client.request,
+                "POST",
                 _path("dag-runs", dag_id, run_id),
+                retry=False,
                 content=body.model_dump_json(exclude_defaults=True),
             )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.CONFLICT:
+                if reached_server:
+                    log.info(
+                        "Dag Run already exists; an earlier attempt of this trigger likely created it.",
+                        dag_id=dag_id,
+                        run_id=run_id,
+                    )
+                    return OKResponse(ok=True)
+
                 if reset_dag_run:
                     log.info("Dag Run already exists; Resetting Dag Run.", dag_id=dag_id, run_id=run_id)
                     return self.clear(run_id=run_id, dag_id=dag_id)
