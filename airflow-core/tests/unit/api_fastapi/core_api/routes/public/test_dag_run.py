@@ -2899,7 +2899,7 @@ class TestBulkClearDagRuns:
             calls.append(kwargs)
             if len(calls) == 2:
                 # The scheduler finishes the second run after the first one is committed.
-                with create_session() as scheduler_session:
+                with create_session(scoped=False) as scheduler_session:
                     scheduler_session.execute(
                         update(DagRun)
                         .where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
@@ -2931,6 +2931,51 @@ class TestBulkClearDagRuns:
         )
         # Cleared from the state it finished in, not the stale running one: it is queued to run again.
         assert dag_run.state == DagRunState.QUEUED
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_failure_names_the_runs_already_cleared(self, session):
+        second_run_state = session.scalar(
+            select(DagRun.state).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
+        )
+        calls = []
+
+        def fail_on_second_run(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 2:
+                raise RuntimeError("lock timeout")
+            return perform_clear_dag_run(**kwargs)
+
+        with mock.patch(
+            "airflow.api_fastapi.core_api.routes.public.dag_run.perform_clear_dag_run",
+            side_effect=fail_on_second_run,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                clear_dag_runs(
+                    dag_id=DAG1_ID,
+                    body=BulkDAGRunClearBody(
+                        dry_run=False,
+                        dag_runs=[
+                            BulkDAGRunBody(dag_run_id=DAG1_RUN1_ID),
+                            BulkDAGRunBody(dag_run_id=DAG1_RUN2_ID),
+                        ],
+                    ),
+                    dag_bag=_dag_bag_from_serialized(session),
+                    session=session,
+                    user=SimpleAuthManagerUser(username="test", role="admin"),
+                )
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == (
+            f"Failed to clear Dag run {DAG1_ID}.{DAG1_RUN2_ID}; already cleared: ['{DAG1_ID}.{DAG1_RUN1_ID}']"
+        )
+        session.expire_all()
+        states = dict(
+            session.execute(select(DagRun.run_id, DagRun.state).where(DagRun.dag_id == DAG1_ID))
+            .tuples()
+            .all()
+        )
+        # The first run's clear was committed before the failure; the second run is untouched.
+        assert states[DAG1_RUN1_ID] == DagRunState.QUEUED
+        assert states[DAG1_RUN2_ID] == second_run_state
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_missing_run_clears_nothing(self, test_client, session):
