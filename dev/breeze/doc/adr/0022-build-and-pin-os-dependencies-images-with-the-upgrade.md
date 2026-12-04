@@ -116,3 +116,9 @@ the upgrade they triggered ran far more often than anyone reviewed it.
   upgrade PR.
 * Contributors who need a newer Python patch release mirrored straight away run the mirror workflow
   by hand, as before.
+* Every cache publisher - the canary and the refresh runs - builds the branch head when the head
+  changed the image inputs, and refresh runs queue per platform. The canary does not queue, as a
+  queued job replaced by a newer one would fail the canary, so one race remains: a canary whose cache
+  build was already under way when such a merge landed can still finish after that merge's refresh
+  and leave older lower layers in the cache until the next canary - no worse than before. Closing it
+  would take cache tags keyed by the image inputs.
