@@ -84,6 +84,13 @@ bypassed that path entirely.
    there from the pinned layer. It builds from `BASE_IMAGE` and tests its change in full, and the
    next upgrade pins a fresh image.
 
+   *Amended:* until that upgrade lands, every other build would install the changed scripts on top
+   of the older pinned image - testing additions only, and rerunning each installer on its own
+   earlier result, which not all of them survive (gdb, rustup). So each pin now also records the
+   hash of the inputs its image was built from (published as an image annotation), and breeze uses
+   a pinned image only while that hash matches the tree being built. Otherwise it builds from
+   `BASE_IMAGE`, like the PR that changed the scripts. The marker stays as the safety net.
+
 4. **Only the default build uses the pins.** Builds with a custom base image, a non-default Debian
    version, the legacy flavor, custom apt dependencies or custom database clients start from
    `BASE_IMAGE` and install live, as before. `--no-use-pinned-os-deps-images`

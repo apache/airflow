@@ -30,12 +30,8 @@ from click.testing import CliRunner
 from airflow_breeze.commands.ci_image_commands import build as ci_image_build
 from airflow_breeze.commands.production_image_commands import build as prod_image_build
 from airflow_breeze.commands.release_management_commands import (
-    OS_DEPS_DATABASE_CLIENT_SCRIPTS,
     OS_DEPS_IMAGE_PLATFORMS,
     build_os_deps_images,
-    compute_os_deps_image_inputs_hash,
-    extract_dockerfile_stage,
-    get_os_deps_image_build_args,
     get_os_deps_image_builds,
     publish_os_deps_images,
     release_prod_images,
@@ -46,10 +42,16 @@ from airflow_breeze.global_constants import (
     OS_DEPS_IMAGE_TYPES,
     get_os_deps_image_python_tag,
     get_os_deps_image_tag,
-    get_pinned_os_deps_image,
 )
 from airflow_breeze.params.build_ci_params import BuildCiParams
 from airflow_breeze.params.build_prod_params import BuildProdParams
+from airflow_breeze.utils.os_deps_images import (
+    OS_DEPS_DATABASE_CLIENT_SCRIPTS,
+    compute_os_deps_image_inputs_hash,
+    extract_dockerfile_stage,
+    get_os_deps_image_build_args,
+    get_pinned_os_deps_image,
+)
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.selective_checks import CI_FILE_GROUP_MATCHES, FileGroupForCi
 
@@ -58,13 +60,25 @@ MIRROR = "ghcr.io/apache/airflow/base/python"
 PYTHON_TAG = f"{ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION['3.12']}-debian13-dev"
 PYTHON_DIGEST = "sha256:" + "12" * 32
 OS_DEPS_DIGEST = "sha256:" + "ab" * 32
-PINS = {
-    f"ci-{PYTHON_TAG}": "sha256:" + "c1" * 32,
-    f"dev-{PYTHON_TAG}": "sha256:" + "d1" * 32,
-    f"runtime-{PYTHON_TAG}": "sha256:" + "e1" * 32,
-}
 IMAGE_TYPES = {image_type.name: image_type for image_type in OS_DEPS_IMAGE_TYPES}
 PATCH_PREFIX = "airflow_breeze.commands.release_management_commands"
+OS_DEPS_IMAGES_MODULE = "airflow_breeze.utils.os_deps_images"
+
+
+def _current_inputs_hash(image_type: str) -> str:
+    build_args = get_os_deps_image_build_args(IMAGE_TYPES[image_type], PYTHON_TAG, PYTHON_DIGEST)
+    return compute_os_deps_image_inputs_hash(IMAGE_TYPES[image_type], build_args)
+
+
+# Pins of images built from this tree.
+PINS = {
+    f"{image_type}-{PYTHON_TAG}": {"digest": digest, "inputs_hash": _current_inputs_hash(image_type)}
+    for image_type, digest in [
+        ("ci", "sha256:" + "c1" * 32),
+        ("dev", "sha256:" + "d1" * 32),
+        ("runtime", "sha256:" + "e1" * 32),
+    ]
+}
 
 
 def _build_args(params) -> dict[str, str]:
@@ -74,7 +88,7 @@ def _build_args(params) -> dict[str, str]:
 
 def _pinned(image_type: str) -> str:
     tag = f"{image_type}-{PYTHON_TAG}"
-    return f"{REPOSITORY}:{tag}@{PINS[tag]}"
+    return f"{REPOSITORY}:{tag}@{PINS[tag]['digest']}"
 
 
 class FakeRegistry:
@@ -84,6 +98,7 @@ class FakeRegistry:
         self.digests: dict[str, str] = dict(digests or {})
         self.builds: list[list[str]] = []
         self.copies: list[tuple[list[str], list[str]]] = []
+        self.annotations: dict[str, list[str]] = {}
 
     def __call__(self, cmd, **kwargs):
         if cmd[2] == "build":
@@ -94,8 +109,14 @@ class FakeRegistry:
             digest = self.digests.get(cmd[4])
             stdout = json.dumps({"digest": digest}) if digest else ""
             return CompletedProcess(args=cmd, returncode=0 if digest else 1, stdout=stdout)
+        flags = ("--tag", "--annotation")
         targets = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--tag"]
-        sources = [arg for i, arg in enumerate(cmd[4:], start=4) if arg != "--tag" and cmd[i - 1] != "--tag"]
+        annotations = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--annotation"]
+        sources = [
+            arg for i, arg in enumerate(cmd[4:], start=4) if arg not in flags and cmd[i - 1] not in flags
+        ]
+        for target in targets:
+            self.annotations[target] = annotations
         self.copies.append((sources, targets))
         for target in targets:
             self.digests[target] = OS_DEPS_DIGEST
@@ -112,6 +133,22 @@ def registry():
 def test_os_deps_image_tags():
     assert get_os_deps_image_tag("ci", "3.12") == f"ci-{PYTHON_TAG}"
     assert get_os_deps_image_python_tag("ci", PYTHON_TAG, PYTHON_DIGEST) == f"ci-{PYTHON_TAG}-{'12' * 6}"
+
+
+@pytest.mark.parametrize(
+    "stale_pin",
+    [
+        pytest.param({"inputs_hash": "0" * 64}, id="built-from-other-inputs"),
+        pytest.param({}, id="no-inputs-hash"),
+    ],
+)
+def test_pinned_os_deps_image_built_from_other_inputs_is_not_used(stale_pin):
+    tag = f"ci-{PYTHON_TAG}"
+    with mock.patch.dict(
+        HARDENED_OS_DEPS_IMAGE_DIGESTS, {tag: {"digest": PINS[tag]["digest"], **stale_pin}}, clear=True
+    ):
+        assert get_pinned_os_deps_image("ci", "3.12") is None
+        assert "CI_OS_DEPS_IMAGE" not in _build_args(BuildCiParams(python="3.12"))
 
 
 @mock.patch.dict(HARDENED_OS_DEPS_IMAGE_DIGESTS, PINS, clear=True)
@@ -259,8 +296,8 @@ def test_os_deps_image_inputs_hash_changes_with_its_inputs(change, tmp_path):
     (tmp_path / "keys" / "repo.asc").write_text("key\n")
     build_args = {"BASE_IMAGE": "base@sha256:1", "AIRFLOW_PYTHON_VERSION": "3.12.1"}
     with (
-        mock.patch(f"{PATCH_PREFIX}.AIRFLOW_ROOT_PATH", tmp_path),
-        mock.patch(f"{PATCH_PREFIX}.INSTALL_OS_DEPENDENCIES_SCRIPT_PATH", script),
+        mock.patch(f"{OS_DEPS_IMAGES_MODULE}.AIRFLOW_ROOT_PATH", tmp_path),
+        mock.patch(f"{OS_DEPS_IMAGES_MODULE}.INSTALL_OS_DEPENDENCIES_SCRIPT_PATH", script),
     ):
         before = compute_os_deps_image_inputs_hash(IMAGE_TYPES["ci"], build_args)
         assert before == compute_os_deps_image_inputs_hash(
@@ -612,6 +649,13 @@ def test_publish_os_deps_images_prints_the_plan_in_dry_run(mock_dry_run):
         [f"{REPOSITORY}:{build.content_tag}"],
         [f"{REPOSITORY}:ci-{PYTHON_TAG}"],
     ]
+    # The latest tag is a plain copy of the annotated index, so it carries the annotation too.
+    assert registry.annotations == {
+        f"{REPOSITORY}:{build.content_tag}": [
+            f"index:org.apache.airflow.os-deps.inputs-hash={_current_inputs_hash('ci')}"
+        ],
+        f"{REPOSITORY}:ci-{PYTHON_TAG}": [],
+    }
 
 
 def test_dev_os_deps_image_is_built_before_the_runtime_one_that_reuses_it():

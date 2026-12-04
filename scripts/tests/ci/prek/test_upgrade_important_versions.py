@@ -496,34 +496,47 @@ def test_python_image_digest_exits_when_the_tag_is_not_mirrored(monkeypatch):
 
 
 OS_DEPS_DIGEST = "sha256:" + "ab" * 32
-CURRENT_OS_DEPS_DIGEST = "sha256:" + "cd" * 32
+INPUTS_HASH = "f0" * 32
+OS_DEPS_PIN = {"digest": OS_DEPS_DIGEST, "inputs_hash": INPUTS_HASH}
+CURRENT_OS_DEPS_PIN = {"digest": "sha256:" + "cd" * 32, "inputs_hash": "e0" * 32}
+OLD_OS_DEPS_PIN = {"digest": OLD_DIGEST, "inputs_hash": "d0" * 32}
+ANNOTATED = {"org.apache.airflow.os-deps.inputs-hash": INPUTS_HASH}
 
 
 @pytest.mark.parametrize(
     ("built", "current_pins", "expected"),
     [
         pytest.param(
-            {"ci", "dev", "runtime"},
+            {"ci": ANNOTATED, "dev": ANNOTATED, "runtime": ANNOTATED},
             {},
             {
-                "ci-3.13.17-debian13-dev": OS_DEPS_DIGEST,
-                "dev-3.13.17-debian13-dev": OS_DEPS_DIGEST,
-                "runtime-3.13.17-debian13-dev": OS_DEPS_DIGEST,
+                "ci-3.13.17-debian13-dev": OS_DEPS_PIN,
+                "dev-3.13.17-debian13-dev": OS_DEPS_PIN,
+                "runtime-3.13.17-debian13-dev": OS_DEPS_PIN,
             },
             id="all-built",
         ),
         pytest.param(
-            {"ci"},
-            {"dev-3.13.17-debian13-dev": CURRENT_OS_DEPS_DIGEST, "ci-3.13.16-debian13-dev": OLD_DIGEST},
+            {"ci": ANNOTATED},
+            {"dev-3.13.17-debian13-dev": CURRENT_OS_DEPS_PIN, "ci-3.13.16-debian13-dev": OLD_OS_DEPS_PIN},
             {
-                "ci-3.13.17-debian13-dev": OS_DEPS_DIGEST,
-                "dev-3.13.17-debian13-dev": CURRENT_OS_DEPS_DIGEST,
+                "ci-3.13.17-debian13-dev": OS_DEPS_PIN,
+                "dev-3.13.17-debian13-dev": CURRENT_OS_DEPS_PIN,
             },
             id="not-published-keeps-the-current-pin-and-drops-old-patchlevels",
         ),
         pytest.param(
-            set(),
-            {"ci-3.13.16-debian13-dev": OLD_DIGEST},
+            {"ci": {}, "dev": ANNOTATED},
+            {"ci-3.13.17-debian13-dev": CURRENT_OS_DEPS_PIN},
+            {
+                "ci-3.13.17-debian13-dev": CURRENT_OS_DEPS_PIN,
+                "dev-3.13.17-debian13-dev": OS_DEPS_PIN,
+            },
+            id="published-without-inputs-hash-is-not-pinned",
+        ),
+        pytest.param(
+            {},
+            {"ci-3.13.16-debian13-dev": OLD_OS_DEPS_PIN},
             {},
             id="new-patchlevel-not-published-stays-unpinned",
         ),
@@ -534,11 +547,12 @@ def test_os_deps_image_digests_pin_the_latest_published_images(monkeypatch, buil
 
     looked_up = []
 
-    def get_ghcr_image_digest(repository, tag):
+    def get_ghcr_image_index(repository, tag):
         looked_up.append((repository, tag))
-        return OS_DEPS_DIGEST if tag.split("-", 1)[0] in built else None
+        annotations = built.get(tag.split("-", 1)[0])
+        return None if annotations is None else (OS_DEPS_DIGEST, annotations)
 
-    monkeypatch.setattr(uiv, "get_ghcr_image_digest", get_ghcr_image_digest)
+    monkeypatch.setattr(uiv, "get_ghcr_image_index", get_ghcr_image_index)
 
     pins = uiv.fetch_os_deps_image_digests(
         {"3.13.17-debian13-dev": NEW_DIGEST, "3.13.17-debian12-dev": OLD_DIGEST}, current_pins
@@ -554,7 +568,7 @@ def test_os_deps_image_digests_pin_the_latest_published_images(monkeypatch, buil
 @pytest.mark.parametrize(
     ("branch", "expected"),
     [
-        pytest.param("main", {"ci-3.13.17-debian13-dev": OS_DEPS_DIGEST}, id="main-pins"),
+        pytest.param("main", {"ci-3.13.17-debian13-dev": OS_DEPS_PIN}, id="main-pins"),
         pytest.param("v3-4-test", {}, id="release-branch-pins-nothing"),
     ],
 )
@@ -565,7 +579,7 @@ def test_only_main_pins_os_deps_images(monkeypatch, branch, expected):
     monkeypatch.setattr(uiv, "fetch_os_deps_image_digests", fetch)
 
     pins = uiv.compute_os_deps_image_pins(
-        {"3.13.17-debian13-dev": NEW_DIGEST}, {"ci-3.13.17-debian13-dev": OLD_DIGEST}, branch
+        {"3.13.17-debian13-dev": NEW_DIGEST}, {"ci-3.13.17-debian13-dev": OLD_OS_DEPS_PIN}, branch
     )
 
     assert pins == expected
@@ -580,6 +594,32 @@ def test_ghcr_image_digest_is_none_for_a_missing_tag(monkeypatch):
     monkeypatch.setattr(uiv.requests, "head", head)
 
     assert uiv.get_ghcr_image_digest("apache/airflow/base/os-deps", "ci-3.13.17-debian13-dev") is None
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        pytest.param(200, (NEW_DIGEST, ANNOTATED), id="published"),
+        pytest.param(404, None, id="missing"),
+    ],
+)
+def test_ghcr_image_index_returns_the_digest_and_annotations(monkeypatch, status_code, expected):
+    from ci.prek import upgrade_important_versions as uiv
+
+    token_response = mock.MagicMock(spec=uiv.requests.Response)
+    token_response.json.return_value = {"token": "anonymous"}
+    manifest_response = mock.MagicMock(spec=uiv.requests.Response)
+    manifest_response.status_code = status_code
+    manifest_response.headers = {"Docker-Content-Digest": NEW_DIGEST}
+    manifest_response.json.return_value = {"manifests": [], "annotations": ANNOTATED}
+    get = mock.create_autospec(uiv.requests.get, side_effect=[token_response, manifest_response])
+    monkeypatch.setattr(uiv.requests, "get", get)
+
+    assert uiv.get_ghcr_image_index("apache/airflow/base/os-deps", "ci-3.13.17-debian13-dev") == expected
+    assert (
+        get.call_args.args[0]
+        == "https://ghcr.io/v2/apache/airflow/base/os-deps/manifests/ci-3.13.17-debian13-dev"
+    )
 
 
 def test_legacy_python_version_fails_on_a_server_error_instead_of_picking_an_older_release():
