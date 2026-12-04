@@ -168,6 +168,7 @@ Breaking changes
 Features
 ~~~~~~~~
 
+* ``Add experimental 'MCPToolOperator' to call a known MCP tool without a model (#77984)``
 * ``Let common.ai load an LM Studio model before a task runs (#76802)``
 * ``Add an OpenAI Codex adapter that lets Codex call common.ai toolsets (#76000)``
 * ``Include tables when 'DocumentLoaderOperator' parses DOCX files (#73926)``
@@ -175,6 +176,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Stop reading a DOCX at a document-wide limit in 'DocumentLoaderOperator' (#77478)``
 * ``Prevent duplicate durable agent calls after storage read failures (#76381)``
 * ``Fix a second 'run_durably_sync' call in a task failing with "Event loop is closed" (#77384)``
 * ``Keep durable replay of recorded model steps valid when the fallback model chain is edited (#76801)``
@@ -190,6 +192,7 @@ Misc
 Doc-only
 ~~~~~~~~
 
+* ``Import task in the Common AI retry policy example (#77974)``
 * ``Rewrite the Google ADK framework guide around the toolset adapter and add an ADK data access example Dag (#77836)``
 * ``Rewrite the Modal sandbox backend page as a setup and usage guide and add a Modal example Dag (#77838)``
 * ``Rewrite the 'OpenSandbox' backend page as a setup and usage guide and add an OpenSandbox example Dag (#77832)``

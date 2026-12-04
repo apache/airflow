@@ -40,6 +40,11 @@ Changelog
   connection at the final host or set ``allow_redirects=False`` and make the
   second request explicitly.
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix HttpAsyncHook leaking Extra headers on cross-host redirects (#72398)``
+
 Misc
 ~~~~
 

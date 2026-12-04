@@ -31,6 +31,11 @@ Changelog
 6.3.6
 .....
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Spark Standalone driver status polling retry counter (#75923)``
+
 Misc
 ~~~~
 

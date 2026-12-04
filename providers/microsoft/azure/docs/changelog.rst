@@ -33,6 +33,8 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Raise 'ThrottledRequestError' carrying 'Retry-After' for throttled Microsoft Graph responses (#77955)``
+* ``Support reading a trigger's logs by trigger id from Azure Blob Storage remote logs (#76560)``
 * ``Add 'AzureDuckDBHook' and a 'duckdb_azure' connection type to query Azure Blob Storage, Data Lake Storage Gen2 and OneLake with DuckDB, via a new 'duckdb' extra (#75819)``
 
 Bug Fixes

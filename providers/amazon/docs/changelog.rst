@@ -46,14 +46,18 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Support reading a trigger's logs by trigger id from CloudWatch remote logs (#76560)``
 * ``Support Athena workgroups with managed query results in 'AthenaSQLHook' and require PyAthena 3.28.0 or later (#77563)``
 * ``Add an S3 object storage provider for the DataFusion-based 'AnalyticsOperator' to the Amazon provider, installed with the 'datafusion' extra (#64941)``
-* ``Fix Bedrock guardrail operators returning before guardrail is ready (#76646)``
 * ``Support durable execution for AWS BatchOperator (#77158)``
 
 Bug Fixes
 ~~~~~~~~~
 
+* ``Fix deferrable S3KeySensor passing context to check_fn without kwargs (#77989)``
+* ``Avoid mutating input token in AwsAuthManager.deserialize_user() (#77366)``
+* ``Render AwsToAwsBaseOperator dest_aws_conn_id only once (#77911)``
+* ``Avoid importing duckdb in AwsDuckDBHook when the DuckDB provider is missing (#76335)``
 * ``Fix AthenaSQLHook when no AWS connection ID is supplied (#76397)``
 * ``Respect base_url scheme and port in AwsAuthManager SAML request (#77368)``
 * ``Retry EKS Fargate profile creation while the cluster has an update in progress (#77505)``
@@ -61,6 +65,7 @@ Bug Fixes
 * ``Fix async S3Hook bucket resolution from service config (#76857)``
 * ``Fix 'EksPodOperator' authentication failing for deferred tasks that start together and for connections that set endpoint_url (#77163, #77419)``
 * ``Retry Bedrock guardrail changes while the guardrail is in transition (#77225)``
+* ``Fix Bedrock guardrail operators returning before guardrail is ready (#76646)``
 * ``Fail deferrable Bedrock, Comprehend, Kinesis Analytics and OpenSearch Serverless sensors when the trigger reports an error, instead of passing early (#76848)``
 * ``Honor next_url in AwsAuthManager.get_url_login() (#77280) (#77282)``
 
@@ -79,6 +84,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Retry the EKS Fargate one-step system test teardown when the profile deletion fails (#77826)``
    * ``Add unit tests for amazon aws lambda executor utils and docker app (#72265) (#77626)``
    * ``Fix mock assertions in provider tests that never ran (#77510)``
    * ``Show some more details about durable execution benefits on the task logs page (#76833)``

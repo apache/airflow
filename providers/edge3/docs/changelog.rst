@@ -30,6 +30,12 @@ Changelog
 5.2.1
 .....
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix EdgeExecutor purge deadlocks that crash the scheduler (#77496)``
+* ``Return 404 for missing task logs in the Edge worker API (#72908)``
+
 Misc
 ~~~~
 

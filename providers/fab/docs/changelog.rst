@@ -43,6 +43,9 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Apply the FAB login rate limit to the API login endpoints (#77931)``
+* ``Check permissions in FAB auth manager get_authorized_* methods (#77922)``
+* ``Hide the Required Actions menu from FAB users without Task Instance read (#77876)``
 * ``End the FAB auth manager session on logout (#77619)``
 * ``Reject empty-like passwords in FAB auth manager (#77660)``
 * ``Apply the FAB session settings to the Airflow 2 plugins web app when plugins are enabled (#77620)``
@@ -65,6 +68,7 @@ Misc
 Doc-only
 ~~~~~~~~
 
+* ``Document the permissions for reading a trigger's logs by trigger id (#76560)``
 * ``Require task instance read on the HITL detail read routes (#77794)``
 * ``Normalize the license header format in the provider documentation files (#75838)``
 

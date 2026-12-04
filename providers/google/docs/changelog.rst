@@ -40,6 +40,7 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Support global and multi-region endpoints in Gemini batch operators (#75969)``
 * ``Add 'GCSObjectStorageProvider' to the google provider, with a 'datafusion' extra, so common-sql can load it for GCS (#77621)``
 
 Misc
@@ -51,6 +52,7 @@ Misc
 Doc-only
 ~~~~~~~~
 
+* ``Add multi-zone cluster docs to DataprocCreateClusterOperator (#74910)``
 * ``Fix dead Google Cloud client library links in Google provider docs (#77390)``
 * ``Normalize the license header format in the provider documentation files (#75838)``
 

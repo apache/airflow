@@ -52,6 +52,11 @@ Features
 * ``Decouple GCS ObjectStorageProvider from common-sql into google provider (#77621)``
 * ``Decouple S3 ObjectStorageProvider from common-sql into amazon provider (#64941)``
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Read SQLInsertRowsOperator columns after the preoperator (#77778)``
+
 Doc-only
 ~~~~~~~~
 

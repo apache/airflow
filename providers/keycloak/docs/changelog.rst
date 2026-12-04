@@ -59,6 +59,8 @@ Bug Fixes
 Doc-only
 ~~~~~~~~
 
+* ``Document the claims Keycloak policies can read (#77827)``
+* ``Document the Breeze setup that configures Keycloak login for KeycloakAuthManager (#77743)``
 * ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
