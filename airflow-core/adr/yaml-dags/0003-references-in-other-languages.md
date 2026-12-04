@@ -17,7 +17,6 @@
  under the License.
  -->
 
-
 # ADR-0003: References in Other Languages
 
 ## Status
@@ -54,6 +53,7 @@ A queue already selects a language. A `run:` task's queue is mapped to a coordin
 
 ## Open Questions
 
+- **A separate marker for references in other languages**, such as `{$lang_sdk_import: go_pkg.alerts.Notify, queue: go}`, instead of a `runtime` option on `$import`. The Language SDKs treat Python as the special case (`python.callbackRef`), and the YAML format would mirror it by making the non-Python reference special. Alternatively, the importer could choose how to resolve `$import` from the queue alone, with the coordinators reporting what they can resolve, so the document needs neither a second marker nor a `runtime` option.
 - **The operand of `runtime: task`.** It could be a name in the handler's language, such as a Java class and method. It could also be a callback the handler registers, as task handlers are registered rather than named in YAML, so the document only selects the side.
 - **When a called `$import` is evaluated on the task side.** Probably when that runtime uses the value, not when the Dag is built, which ADR-0002 Decision 6 specifies for Python.
 - **The shape of the Dag-level callback stub**, and how it selects a queue.

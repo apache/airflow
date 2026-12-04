@@ -17,7 +17,6 @@
  under the License.
  -->
 
-
 # ADR-0004: Templated Objects
 
 ## Status
