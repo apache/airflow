@@ -16,12 +16,13 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import re
 from http.cookies import SimpleCookie
 from unittest.mock import ANY, Mock, patch
 
 import pytest
-from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID
+from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID, KeycloakPostError
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.providers.keycloak.auth_manager.routes.login import _build_code_challenge
@@ -155,6 +156,89 @@ class TestLoginRouter:
 
         assert response.status_code == 403
         mock_get_keycloak_client.assert_not_called()
+
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_callback_with_keycloak_error(self, mock_get_keycloak_client, mock_log, client):
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback",
+            params={
+                "error": "invalid_request",
+                "error_description": "Invalid parameter: code challenge method is not configured one",
+                "state": "state",
+            },
+            follow_redirects=False,
+            cookies={"_oauth_state": "state", "_oauth_code_verifier": "verifier"},
+        )
+
+        assert response.status_code == 403
+        assert response.text == "Keycloak refused the login"
+        mock_log.warning.assert_called_once_with(
+            "Keycloak refused the login: %s (%s)",
+            "invalid_request",
+            "Invalid parameter: code challenge method is not configured one",
+        )
+        mock_get_keycloak_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("failing_call", "error", "expected_status", "expected_detail"),
+        [
+            pytest.param(
+                "token",
+                KeycloakPostError("invalid_grant", response_code=400),
+                403,
+                "Invalid authorization code",
+                id="code-refused",
+            ),
+            pytest.param(
+                "token",
+                KeycloakConnectionError("Can't connect"),
+                503,
+                "Keycloak is unavailable",
+                id="token-down",
+            ),
+            pytest.param(
+                "userinfo",
+                KeycloakGetError("Unavailable", response_code=503),
+                503,
+                "Keycloak is unavailable",
+                id="userinfo-down",
+            ),
+        ],
+    )
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_callback_keycloak_failure(
+        self,
+        mock_get_keycloak_client,
+        mock_get_auth_manager,
+        client,
+        failing_call,
+        error,
+        expected_status,
+        expected_detail,
+    ):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.token.return_value = {"access_token": "access_token", "id_token": "id_token"}
+        getattr(mock_keycloak_client, failing_call).side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback?code=code&state=state",
+            follow_redirects=False,
+            cookies={"_oauth_state": "state", "_oauth_code_verifier": "verifier"},
+        )
+
+        assert response.status_code == expected_status
+        assert response.json() == {"detail": expected_detail}
+        assert "_token" not in response.cookies
+        mock_get_auth_manager.return_value.generate_jwt.assert_not_called()
 
     @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
     @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")

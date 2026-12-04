@@ -168,6 +168,13 @@ def login_cli(
 @login_router.get("/login_callback")
 def login_callback(request: Request):
     """Authenticate the user."""
+    if error := request.query_params.get("error"):
+        # RFC 6749 section 4.1.2.1: Keycloak redirects back with an error instead of a code, for example
+        # when the client requires a PKCE method other than S256.
+        log.warning(
+            "Keycloak refused the login: %s (%s)", error, request.query_params.get("error_description")
+        )
+        return HTMLResponse("Keycloak refused the login", status_code=403)
     code = request.query_params.get("code")
     if not code:
         return HTMLResponse("Missing code", status_code=400)
@@ -182,13 +189,15 @@ def login_callback(request: Request):
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
 
-    tokens = client.token(
-        grant_type="authorization_code",
-        code=code,
-        redirect_uri=str(redirect_uri),
-        code_verifier=code_verifier,
-    )
-    user = build_user_from_userinfo(client, tokens)
+    with translate_keycloak_outage(rejected_detail="Invalid authorization code"):
+        tokens = client.token(
+            grant_type="authorization_code",
+            code=code,
+            redirect_uri=str(redirect_uri),
+            code_verifier=code_verifier,
+        )
+    with translate_keycloak_outage():
+        user = build_user_from_userinfo(client, tokens)
     token = get_auth_manager().generate_jwt(user)
     request.state.jwt_token_issued = True
 
