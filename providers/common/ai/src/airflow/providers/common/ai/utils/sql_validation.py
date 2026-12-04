@@ -24,7 +24,8 @@ This is safer than a denylist because new/unexpected statement types
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -257,6 +258,29 @@ def _is_in_scope_cte(table: exp.Table) -> bool:
     return False
 
 
+def _find_write_target_ids(statement: exp.Expr) -> set[int]:
+    """
+    Return the ``id`` of every table node in the target of a DML ``statement``.
+
+    A DML statement's *target* (the table written to) is always a real table -- you cannot
+    INSERT/UPDATE/DELETE/MERGE into a CTE, so even a same-named CTE does not shadow it. Its
+    *sources* (the SELECT/USING/subqueries) follow normal CTE scoping, so a CTE used as a source
+    is not mistaken for a base table.
+    """
+    target = statement.args.get("this") if isinstance(statement, _DML_TYPES) else None
+    return {id(t) for t in target.find_all(exp.Table)} if target is not None else set()
+
+
+def _is_cte_reference(table: exp.Table, target_ids: Collection[int]) -> bool:
+    """
+    Report whether ``table`` reads a CTE rather than a real table.
+
+    A bare, non-target reference may be a CTE; a qualified one or a DML target (see
+    :func:`_find_write_target_ids`) never is.
+    """
+    return id(table) not in target_ids and not table.db and not table.catalog and _is_in_scope_cte(table)
+
+
 def collect_table_references(
     statements: list[exp.Expr], allowed_functions: frozenset[str] = frozenset()
 ) -> TableScan:
@@ -388,20 +412,13 @@ def collect_table_references(
             unverifiable.append("a TABLE <name> shorthand")
             continue
 
-        # A DML statement's *target* (the table written to) is always a real table --
-        # you cannot INSERT/UPDATE/DELETE/MERGE into a CTE, so even a same-named CTE does
-        # not shadow it. Its *sources* (the SELECT/USING/subqueries) follow normal CTE
-        # scoping, so a CTE used as a source is not mistaken for a base table.
-        target = stmt.args.get("this") if isinstance(stmt, _DML_TYPES) else None
-        target_ids = {id(t) for t in target.find_all(exp.Table)} if target is not None else set()
+        target_ids = _find_write_target_ids(stmt)
         for table in stmt.find_all(exp.Table):
             name = table.name
             if not name:
                 unverifiable.append(f"table-valued function ({table.sql()})")
                 continue
-            # A bare, non-target reference may be a CTE; a qualified one or a DML target
-            # never is.
-            if id(table) not in target_ids and not table.db and not table.catalog and _is_in_scope_cte(table):
+            if _is_cte_reference(table, target_ids):
                 continue
             # A quoted identifier is case-sensitive on the engine, but the allow-list is
             # matched case-insensitively (and a plain ``schema.table`` string cannot
@@ -1686,6 +1703,347 @@ def find_column_violations(
         sorted(unverifiable),
         sorted(output_aliases),
     )
+
+
+# The parts of a table reference that narrowing keeps as written: its name and its alias.
+_NARROWABLE_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
+
+# How a refusal names the syntax that each of these args of a table reference holds. The syntax is
+# tied to the table, so it cannot stay outside the subquery that replaces the table.
+_TABLE_ARG_SYNTAX: dict[str, str] = {
+    "sample": "TABLESAMPLE",
+    "pivots": "PIVOT",
+    "only": "ONLY",
+    "hints": "a table hint",
+    "indexed": "INDEXED BY or NOT INDEXED",
+    "version": "time travel",
+    "when": "time travel",
+    "changes": "CHANGES",
+    "partition": "PARTITION",
+    "ordinality": "WITH ORDINALITY",
+}
+
+# Output column of the subquery for a restricted table that allows no column, which keeps its rows.
+_NO_ALLOWED_COLUMNS = "no_allowed_columns"
+
+_NOT_NARROWED = "Query could not be narrowed to allowed_columns."
+
+# Statements that can name a table without sqlglot making a table node of it, so the tables they
+# reach are not known: SQLite ``PRAGMA table_info(customers)`` returns the column names of one.
+_TABLELESS_STATEMENT_TYPES: tuple[type[exp.Expr], ...] = (
+    exp.Pragma,
+    exp.Show,
+    exp.Command,
+    exp.Execute,
+    exp.Alias,
+    *((_LIST_STAGE,) if _LIST_STAGE is not None else ()),
+)
+
+
+def _has_value(value: object) -> bool:
+    """Report whether a sqlglot arg is set: ``False`` is (``NOT INDEXED``), ``None`` and ``[]`` are not."""
+    return value is not None and not (isinstance(value, list) and not value)
+
+
+def _get_display_name(table: exp.Table) -> str:
+    """Return ``table`` as ``catalog.schema.name``, leaving out the parts it does not have."""
+    return ".".join(part for part in (table.catalog, table.db, table.name) if part)
+
+
+def _is_in_same_named_cte(table: exp.Table) -> bool:
+    """Report whether ``table`` sits inside the definition of a CTE with the same name."""
+    name = table.name.casefold()
+    return any(isinstance(node, exp.CTE) and node.alias.casefold() == name for node in _list_ancestors(table))
+
+
+def _find_restricted_references(
+    statement: exp.Expr, column_policy: Mapping[_TableKey, frozenset[str]], default_schema: str | None
+) -> list[tuple[exp.Table, _TableKey]]:
+    """
+    Return every reference in ``statement`` to a table with a column policy, with its key.
+
+    A reference taken for a CTE that sits inside a same-named CTE's own definition is refused: with
+    ``RECURSIVE`` it is taken for that CTE, but DuckDB reads the table there when the definition is
+    not a recursive ``UNION`` and in the first branch of one.
+    """
+    target_ids = _find_write_target_ids(statement)
+    references = []
+    for table in statement.find_all(exp.Table):
+        key = _get_table_key(table, default_schema)
+        if _is_cte_reference(table, target_ids):
+            if key in column_policy and _is_in_same_named_cte(table):
+                raise SQLSafetyError(
+                    f"Query uses a CTE named {_get_display_name(table)} inside its own definition, "
+                    "which is not supported on a table with allowed_columns. Rename the CTE."
+                )
+            continue
+        if key in column_policy:
+            references.append((table, key))
+    return references
+
+
+def _check_table_form(table: exp.Table) -> None:
+    """Refuse a restricted table reference that is not a plain name, with an optional alias, in FROM or JOIN."""
+    if not isinstance(table.parent, (exp.From, exp.Join)) or table.arg_key != "this":
+        syntax = ["a reference outside FROM or JOIN"]
+    else:
+        syntax = sorted(
+            {
+                _TABLE_ARG_SYNTAX.get(key, key)
+                for key, value in table.args.items()
+                if key not in _NARROWABLE_TABLE_ARGS and _has_value(value)
+            }
+        )
+    if syntax:
+        raise SQLSafetyError(
+            f"Query uses a table form that cannot be narrowed to allowed_columns: {', '.join(syntax)} "
+            f"on {_get_display_name(table)}. Use a plain table reference with an optional alias."
+        )
+
+
+def _find_table_span(table: exp.Table, sql: str) -> tuple[int, int] | None:
+    """
+    Return the ``[start, end)`` range of ``sql`` that holds the name of ``table``.
+
+    ``None`` when a part of the name has no position, or its position does not hold the name:
+    the name is then not where the parser says it is.
+    """
+    starts: list[int] = []
+    ends: list[int] = []
+    for key in ("catalog", "db", "this"):
+        part = table.args.get(key)
+        if part is None:
+            continue
+        if not isinstance(part, exp.Identifier):
+            return None
+        start, end = part.meta.get("start"), part.meta.get("end")
+        if not isinstance(start, int) or not isinstance(end, int) or sql[start : end + 1] != part.name:
+            return None
+        starts.append(start)
+        ends.append(end + 1)
+    if not starts:
+        return None
+    return min(starts), max(ends)
+
+
+def _quote_column(name: str, dialect: str) -> str:
+    """
+    Quote a column name for ``dialect``.
+
+    Always quoted: sqlglot leaves reserved words such as ``order`` bare. SQLite reads a
+    double-quoted name that is not a column as a string literal, so a column renamed after it was
+    reflected would come back as its old name's text; a backtick-quoted one is an error instead.
+    """
+    if dialect == "sqlite":
+        return "`" + name.replace("`", "``") + "`"
+    return exp.to_identifier(name, quoted=True).sql(dialect=dialect)
+
+
+def _build_narrowed_table(
+    table_text: str, columns: Sequence[str], alias_text: str | None, *, dialect: str
+) -> str:
+    """Return the subquery text that reads only ``columns`` of the table written as ``table_text``."""
+    if columns:
+        projection = ", ".join(_quote_column(name, dialect) for name in columns)
+    else:
+        projection = f"1 AS {_quote_column(_NO_ALLOWED_COLUMNS, dialect)}"
+    narrowed = f"(SELECT {projection} FROM {table_text})"
+    # No AS before the alias: Oracle does not accept it on a table alias.
+    return f"{narrowed} {alias_text}" if alias_text is not None else narrowed
+
+
+def _is_quoted_name(identifier: object, name: str) -> bool:
+    """Report whether ``identifier`` is the quoted identifier ``name``."""
+    return (
+        isinstance(identifier, exp.Identifier)
+        and bool(identifier.args.get("quoted"))
+        and identifier.this == name
+    )
+
+
+def _is_narrowed(table: exp.Table, columns: Sequence[str]) -> bool:
+    """Report whether ``table`` is the only source of a subquery that selects exactly ``columns``."""
+    from_ = table.parent
+    select = from_.parent if from_ is not None else None
+    if not (
+        isinstance(from_, exp.From)
+        and table.arg_key == "this"
+        and isinstance(select, exp.Select)
+        and select.arg_key == "this"
+        and isinstance(select.parent, exp.Subquery)
+    ):
+        return False
+    if {key for key, value in table.args.items() if _has_value(value)} - {"this", "db", "catalog"}:
+        return False
+    if {key for key, value in from_.args.items() if _has_value(value)} != {"this"}:
+        return False
+    if {key for key, value in select.args.items() if _has_value(value)} != {"expressions", from_.arg_key}:
+        return False
+    projections = select.expressions
+    if not columns:
+        return (
+            len(projections) == 1
+            and isinstance(projections[0], exp.Alias)
+            and isinstance(projections[0].this, exp.Literal)
+            and projections[0].this.is_number
+            and projections[0].this.name == "1"
+            and _is_quoted_name(projections[0].args.get("alias"), _NO_ALLOWED_COLUMNS)
+        )
+    return len(projections) == len(columns) and all(
+        isinstance(projection, exp.Column)
+        and len(projection.parts) == 1
+        and _is_quoted_name(projection.this, name)
+        for projection, name in zip(projections, columns)
+    )
+
+
+def _check_narrowed_sql(
+    narrowed_sql: str,
+    columns: Mapping[_TableKey, Sequence[str]],
+    expected: Counter[_TableKey],
+    *,
+    column_policy: Mapping[_TableKey, frozenset[str]],
+    default_schema: str | None,
+    dialect: str,
+) -> None:
+    """
+    Refuse ``narrowed_sql`` unless every restricted table in it reads through its subquery.
+
+    Parsed again with the same dialect, it must still be one statement, reach each restricted table
+    as often as the original did, and reach each only as the source of a subquery that selects its
+    ``columns``. So a wrong position or a dialect that reads the inserted text differently is refused
+    rather than run.
+    """
+    statements = [
+        statement
+        for statement in sqlglot.parse(narrowed_sql, dialect=dialect, error_level=ErrorLevel.RAISE)
+        if statement is not None
+    ]
+    if len(statements) != 1:
+        raise SQLSafetyError(_NOT_NARROWED)
+    references = _find_restricted_references(statements[0], column_policy, default_schema)
+    if Counter(key for _, key in references) != expected:
+        raise SQLSafetyError(_NOT_NARROWED)
+    if not all(_is_narrowed(table, columns[key]) for table, key in references):
+        raise SQLSafetyError(_NOT_NARROWED)
+
+
+def narrow_restricted_tables(
+    statement: exp.Expr,
+    sql: str,
+    *,
+    column_policy: Mapping[_TableKey, frozenset[str]],
+    get_column_names: Callable[[_TableKey], Sequence[str]],
+    spell_column: Callable[[str], str],
+    default_schema: str | None,
+    dialect: str | None,
+) -> str:
+    """
+    Return ``sql`` with each restricted table replaced by a subquery of its allowed columns.
+
+    Only the text of each restricted table's name changes: ``FROM customers c`` becomes
+    ``FROM (SELECT "id", "name" FROM customers) c``, and a reference without an alias gets the
+    table's name as one. The database then resolves every column itself, and a column the policy
+    does not allow does not exist for the query. A table is restricted when its key is in
+    ``column_policy``; a reference that reads a CTE is not one (the same test as
+    :func:`collect_table_references`).
+
+    Anything that cannot be narrowed is refused: an unknown dialect, a statement that is not a
+    query or that writes, a statement that may name a table without a table node (``PRAGMA``,
+    ``SHOW``, a statement sqlglot keeps as a command), a reference taken for a CTE inside a
+    same-named CTE's own definition, a restricted table outside FROM or JOIN or with syntax
+    attached to it (``TABLESAMPLE``, ``PIVOT``, hints, ...), and a result that does not parse back
+    to the expected subqueries.
+
+    :param statement: The one statement parsed from ``sql``, not a copy: the positions of its
+        names in ``sql`` are used.
+    :param sql: The SQL text ``statement`` was parsed from. It must hold that one statement only,
+        which the caller ensures: a second statement in it is neither checked nor narrowed.
+    :param column_policy: Allowed column names (case-folded) of each restricted table.
+    :param get_column_names: Returns the reflected column names of a restricted table. Called only
+        for the restricted tables the statement reaches; what it raises is passed on.
+    :param spell_column: Returns the spelling the database needs for a reflected column name.
+    :param default_schema: Schema of an unqualified table reference, or ``None``.
+    :param dialect: sqlglot dialect of ``sql``.
+    :return: The SQL to run; ``sql`` itself when the statement reaches no restricted table.
+    :raises SQLSafetyError: If the statement cannot be narrowed. The message names only tables and
+        syntax, never the parser's own text.
+    """
+    if column_policy and isinstance(statement, _TABLELESS_STATEMENT_TYPES):
+        name = type(statement).__name__
+        raise SQLSafetyError(
+            "Query uses a statement that cannot be narrowed to allowed_columns: "
+            f"{'an' if name[0] in 'AEIOU' else 'a'} {name} statement. "
+            "Use get_schema to see the columns you may query."
+        )
+    references = _find_restricted_references(statement, column_policy, default_schema)
+    if not references:
+        return sql
+    where = ", ".join(sorted({_get_display_name(table) for table, _ in references}))
+    # Without the dialect the column quoting is unknown: MySQL reads "id" as a string by default.
+    if dialect is None:
+        raise SQLSafetyError(
+            f"allowed_columns needs the connection's SQL dialect to narrow {where}, "
+            "and it could not be resolved."
+        )
+    # DESCRIBE returns a table's column names, and a written table cannot be narrowed
+    # (``UPDATE t SET a = secret`` reads through its target), so both are refused outright.
+    unnarrowable = (
+        statement
+        if not isinstance(statement, exp.Query)
+        else next((node for node in statement.walk() if isinstance(node, _DML_TYPES)), None)
+    )
+    if unnarrowable is not None:
+        raise SQLSafetyError(
+            "Query uses a statement that cannot be narrowed to allowed_columns: "
+            f"{_describe_statement(unnarrowable, where)}. Use get_schema to see the columns you may query."
+        )
+    spans = []
+    for table, key in references:
+        _check_table_form(table)
+        span = _find_table_span(table, sql)
+        if span is None:
+            raise SQLSafetyError(_NOT_NARROWED)
+        spans.append((span, table, key))
+    # Read outside the try below, so that what reading raises (a lost connection) is passed on as is.
+    columns = {
+        key: [
+            spell_column(name)
+            for name in find_visible_column_names(get_column_names(key), column_policy[key], dialect=dialect)
+        ]
+        for key in {key for _, key in references}
+    }
+    try:
+        edits = [
+            (
+                start,
+                end,
+                _build_narrowed_table(
+                    sql[start:end],
+                    columns[key],
+                    None if table.args.get("alias") is not None else table.name,
+                    dialect=dialect,
+                ),
+            )
+            for (start, end), table, key in spans
+        ]
+        narrowed = sql
+        for start, end, text in sorted(edits, key=lambda edit: edit[0], reverse=True):
+            narrowed = narrowed[:start] + text + narrowed[end:]
+        _check_narrowed_sql(
+            narrowed,
+            columns,
+            Counter(key for _, key in references),
+            column_policy=column_policy,
+            default_schema=default_schema,
+            dialect=dialect,
+        )
+    except SQLSafetyError:
+        raise
+    except Exception as e:
+        # One fixed sentence: the parser's text would quote the narrowed SQL, not what the agent wrote.
+        raise SQLSafetyError(_NOT_NARROWED) from e
+    return narrowed
 
 
 def validate_sql(
