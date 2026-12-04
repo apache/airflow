@@ -71,7 +71,10 @@ to build images in CI and local docker container.
 This is done to speed up the build process and to ensure that the
 first - time-consuming-to-build layers of the image are
 reused between the builds. The cache is stored in the GitHub Registry
-by the `canary` runs and then used in the subsequent runs.
+by the `canary` runs and then used in the subsequent runs. On `main` it is
+also refreshed right after a merge that changes the base or OS-dependencies
+image pins, the Dockerfiles or `scripts/docker/`, so the lower layers of a
+PR's image are cached even right after the images they start from moved.
 
 The latest GitHub registry cache is kept as `:cache-linux-amd64` and
 `:cache-linux-arm64` tagged cache of our CI images (suitable for
