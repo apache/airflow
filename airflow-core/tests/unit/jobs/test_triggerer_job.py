@@ -4857,7 +4857,7 @@ def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker)
     build_trigger_workloads.assert_called_once_with(supervisor, {2})
     assert list(supervisor.creating_triggers) == [workload]
     assert workload.queued_at == 100.0
-    monotonic.assert_called()
+    assert monotonic.call_count == 2
     assert supervisor.cancelling_triggers == {1}
 
 
