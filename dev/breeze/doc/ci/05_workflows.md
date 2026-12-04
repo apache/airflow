@@ -615,10 +615,10 @@ Both stay public in forks, which have no RunsOn, while the repository variable
 `USE_PUBLIC_RUNNERS` is `true`, and for a pull request labelled `use public runners`. Each
 keeps the Ubuntu release of its public runner (`ubuntu24-full-x64` for `ubuntu-slim` and
 `ubuntu-latest`, whose Python 3.12 the fork CI gate's `tomllib` import needs), and each
-has a timeout, so a stuck job never holds an EC2 instance for hours. The one job a pull
-request from an `apache/airflow` branch still runs on a GitHub-hosted runner is
-`test-git-clone-on-windows` in `basic-tests.yml`, until RunsOn's Windows runners have been
-tried with it.
+has a timeout, so a stuck job never holds an EC2 instance for hours. The Windows job,
+`test-git-clone-on-windows` in `basic-tests.yml`, follows selective checks' `runner-type`:
+RunsOn's `windows25-full-x64` image where it is a RunsOn label, `windows-2025` where it
+is a public one.
 
 ### Dependency upgrade diagnostics
 
