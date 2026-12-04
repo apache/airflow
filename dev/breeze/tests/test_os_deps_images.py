@@ -282,6 +282,7 @@ def test_os_deps_images_install_what_the_default_image_builds_pass(image_type, p
         pytest.param("key", id="key"),
         pytest.param("stage", id="stage"),
         pytest.param("build-arg", id="build-arg"),
+        pytest.param("format", id="format-version"),
     ],
 )
 def test_os_deps_image_inputs_hash_changes_with_its_inputs(change, tmp_path):
@@ -313,9 +314,14 @@ def test_os_deps_image_inputs_hash_changes_with_its_inputs(change, tmp_path):
             (tmp_path / "Dockerfile.ci").write_text(
                 "FROM ${CI_OS_DEPS_IMAGE} as ci-os-deps\nRUN false\nFROM x as main\n"
             )
-        else:
+        elif change == "build-arg":
             build_args["AIRFLOW_PYTHON_VERSION"] = "3.12.2"
-        assert compute_os_deps_image_inputs_hash(IMAGE_TYPES["ci"], build_args) != before
+        if change == "format":
+            with mock.patch(f"{OS_DEPS_IMAGES_MODULE}.OS_DEPS_IMAGE_FORMAT_VERSION", 3):
+                after = compute_os_deps_image_inputs_hash(IMAGE_TYPES["ci"], build_args)
+        else:
+            after = compute_os_deps_image_inputs_hash(IMAGE_TYPES["ci"], build_args)
+        assert after != before
 
 
 def test_os_deps_image_builds_are_tagged_with_their_inputs(registry):

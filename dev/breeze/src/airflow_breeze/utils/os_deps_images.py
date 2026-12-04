@@ -34,6 +34,10 @@ INSTALL_OS_DEPENDENCIES_SCRIPT_PATH = AIRFLOW_ROOT_PATH / "scripts" / "docker" /
 OS_DEPS_DATABASE_CLIENT_SCRIPTS = ("common.sh", "install_mysql.sh", "install_mssql.sh", "install_postgres.sh")
 # Set on the published multi-platform index, for the upgrade check to copy into the pin.
 OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION = "org.apache.airflow.os-deps.inputs-hash"
+# Part of the inputs hash, and so of every content tag: bump it when the images already published have
+# to be built and published again for a reason their inputs do not show. 2: the inputs hash annotation,
+# which images published before it lack, and which the upgrade check needs to pin an image.
+OS_DEPS_IMAGE_FORMAT_VERSION = 2
 
 
 def extract_dockerfile_stage(dockerfile_content: str, target: str) -> str:
@@ -84,6 +88,7 @@ def get_os_deps_image_build_args(
 def compute_os_deps_image_inputs_hash(image_type: OsDepsImageType, build_args: dict[str, str]) -> str:
     """Hash what an OS-dependencies image is built from apart from its base image, whose tag it gets."""
     inputs = hashlib.sha256()
+    inputs.update(f"format={OS_DEPS_IMAGE_FORMAT_VERSION}\n".encode())
     scripts_dir = INSTALL_OS_DEPENDENCIES_SCRIPT_PATH.parent
     # The same files the marker in install_os_dependencies.sh hashes: a change to any of them must
     # produce a new image, not only a reinstall on top of the pinned one.
