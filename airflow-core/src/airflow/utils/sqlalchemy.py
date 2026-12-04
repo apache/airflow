@@ -22,7 +22,7 @@ import copy
 import datetime
 import json
 import logging
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.postgresql.dml import Insert as PostgreSQLInsert
     from sqlalchemy.dialects.sqlite.dml import Insert as SQLiteInsert
     from sqlalchemy.exc import OperationalError
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Session
     from sqlalchemy.sql.elements import TextClause
     from sqlalchemy.types import TypeEngine
@@ -175,6 +176,48 @@ def _restore_regex_timeout(
         if dialect.invalidate_on_failed_restore:
             with contextlib.suppress(Exception):
                 session.connection().invalidate()
+        raise
+
+
+@contextlib.asynccontextmanager
+async def apply_regex_query_timeout_async(*, session: AsyncSession) -> AsyncGenerator[None, None]:
+    """
+    Async version of :func:`apply_regex_query_timeout` for an ``AsyncSession``.
+
+    Same behaviour: sets the PostgreSQL/MySQL timeout for the ``async with`` block and restores the
+    previous value afterwards, keeps the block's own error when the restore fails, and invalidates a
+    MySQL connection whose restore failed. No-op on other backends and when the configured timeout
+    is ``0``.
+    """
+    timeout_ms = _regex_timeout_ms()
+    if timeout_ms is None:
+        yield
+        return
+    dialect = _REGEX_TIMEOUT_DIALECTS.get(get_dialect_name(session.sync_session))
+    if dialect is None:
+        yield
+        return
+    previous = (await session.execute(dialect.read_stmt)).scalar()
+    restore_stmt = dialect.restore_stmt(previous)
+    await session.execute(dialect.set_stmt(timeout_ms))
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await _restore_regex_timeout_async(dialect, restore_stmt, session=session)
+        raise
+    await _restore_regex_timeout_async(dialect, restore_stmt, session=session)
+
+
+async def _restore_regex_timeout_async(
+    dialect: _RegexTimeoutDialect, restore_stmt: TextClause, *, session: AsyncSession
+) -> None:
+    try:
+        await session.execute(restore_stmt)
+    except Exception:
+        if dialect.invalidate_on_failed_restore:
+            with contextlib.suppress(Exception):
+                await (await session.connection()).invalidate()
         raise
 
 
