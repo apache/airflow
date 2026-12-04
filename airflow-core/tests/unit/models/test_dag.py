@@ -2089,14 +2089,15 @@ class TestDag:
         assert sleeps == []
         assert not any(call.args[0].startswith("No tasks to run") for call in mock_warning.call_args_list)
 
+    @mock.patch.object(sdk_dag_module.log, "info", autospec=True)
     def test_dag_test_marks_a_failed_branch_while_another_task_waits_to_retry(
-        self, testing_dag_bundle, monkeypatch, time_machine
+        self, mock_info, testing_dag_bundle, monkeypatch, time_machine
     ):
         events: list[str] = []
 
         def sleep(seconds):
             events.append("sleep")
-            time_machine.shift(timedelta(minutes=10))
+            time_machine.shift(timedelta(minutes=2))
 
         time_machine.move_to(DEFAULT_DATE + timedelta(days=1), tick=True)
         monkeypatch.setattr(time, "sleep", sleep)
@@ -2138,7 +2139,8 @@ class TestDag:
         # The tasks below the failure are marked one pass after another without waiting for the retry...
         assert events.index("cleanup") < events.index("sleep")
         # ...and the loop waits only once the retry is all that is left.
-        assert events[-2:] == ["sleep", "flaky"]
+        assert events[-4:] == ["sleep", "sleep", "sleep", "flaky"]
+        assert mock_info.call_args_list.count(mock.call("Waiting for tasks to retry: %s", "flaky")) == 1
 
     def test_dag_test_marks_a_failed_branch_while_another_task_awaits_input(
         self, testing_dag_bundle, monkeypatch

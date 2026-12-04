@@ -25,6 +25,7 @@ from uuid import UUID
 
 import httpx2
 import pytest
+from cadwyn import route_generation
 from fastapi import APIRouter, Depends, FastAPI, Request, status
 from fastapi.params import Security as SecurityParam
 from fastapi.routing import APIRoute
@@ -97,13 +98,11 @@ def test_newest_version_only_app_handles_requests():
 
     with TestClient(app) as client:
         assert client.get("/health", headers={"Airflow-API-Version": NEWEST_VERSION}).status_code == 200
-        assert client.get("/health", headers={"Airflow-API-Version": ALL_VERSIONS[-1]}).status_code != 200
+        assert client.get("/health", headers={"Airflow-API-Version": ALL_VERSIONS[-1]}).status_code == 404
 
 
 @pytest.mark.parametrize("missing", ["_DELETED_ROUTE_TAG", "copy_router"])
 def test_only_version_serves_every_version_without_cadwyn_helpers(monkeypatch, missing):
-    from cadwyn import route_generation
-
     monkeypatch.delattr(route_generation, missing)
 
     app = create_task_execution_api_app(dag_bag=mock.sentinel.dag_bag, only_version=NEWEST_VERSION)
