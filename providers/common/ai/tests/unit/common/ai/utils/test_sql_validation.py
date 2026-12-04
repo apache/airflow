@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import re
+import sqlite3
+from contextlib import closing
 from unittest import mock
 
 import pytest
@@ -25,6 +27,7 @@ from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify as real_qualify
 
+from airflow.providers.common.ai.utils import sql_validation
 from airflow.providers.common.ai.utils.sql_validation import (
     _COLUMN_CHECKED_SYNTAX,
     _DATA_MODIFYING_NODES,
@@ -37,6 +40,7 @@ from airflow.providers.common.ai.utils.sql_validation import (
     _find_unchecked_syntax,
     collect_table_references,
     find_column_violations,
+    narrow_restricted_tables,
     parse_sql,
     resolve_sqlglot_dialect,
     validate_sql,
@@ -3228,3 +3232,882 @@ class TestSqlglotDriftTripwires:
         scan = collect_table_references(parsed)
         assert scan.unverifiable_sources
         assert name in scan.unverifiable_sources[0]
+
+
+_NARROW_COLUMNS = {
+    (None, None, "customers"): ("id", "name", "email", "phone", "salary", "kind", "ss", "region"),
+    (None, None, "weird"): ("order", "First Name", "secret", "id"),
+    (None, None, "empty_t"): ("id", "secret"),
+}
+_NARROW_POLICY = {
+    (None, None, "customers"): frozenset({"id", "name", "region"}),
+    (None, None, "weird"): frozenset({"order", "first name", "id"}),
+    (None, None, "empty_t"): frozenset(),
+}
+_PG_CUSTOMERS = '(SELECT "id", "name", "region" FROM customers)'
+
+
+def _keep_spelling(name: str) -> str:
+    return name
+
+
+def _narrow(
+    sql: str,
+    dialect: str | None,
+    *,
+    statement_sql: str | None = None,
+    policy=_NARROW_POLICY,
+    columns=_NARROW_COLUMNS,
+    default_schema: str | None = None,
+    spell_column=_keep_spelling,
+) -> str:
+    statement = parse_sql(statement_sql or sql, dialect=dialect)[0]
+    return narrow_restricted_tables(
+        statement,
+        sql,
+        column_policy=policy,
+        get_column_names=columns.__getitem__,
+        spell_column=spell_column,
+        default_schema=default_schema,
+        dialect=dialect,
+    )
+
+
+_NOT_NARROWED = "Query could not be narrowed to allowed_columns."
+
+
+def _build_table_form_refusal(syntax: str, table: str = "customers") -> str:
+    return (
+        f"Query uses a table form that cannot be narrowed to allowed_columns: {syntax} on {table}. "
+        "Use a plain table reference with an optional alias."
+    )
+
+
+def _build_statement_refusal(statement: str) -> str:
+    return (
+        f"Query uses a statement that cannot be narrowed to allowed_columns: {statement} on customers. "
+        "Use get_schema to see the columns you may query."
+    )
+
+
+def _build_unnamed_table_statement_refusal(statement: str) -> str:
+    return (
+        f"Query uses a statement that cannot be narrowed to allowed_columns: {statement}. "
+        "Use get_schema to see the columns you may query."
+    )
+
+
+_SAME_NAMED_CTE_REFUSAL = (
+    "Query uses a CTE named customers inside its own definition, which is not supported on a table "
+    "with allowed_columns. Rename the CTE."
+)
+
+
+class TestNarrowRestrictedTables:
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "expected_sql"),
+        [
+            pytest.param(
+                "SELECT c.id FROM customers c",
+                "postgres",
+                f"SELECT c.id FROM {_PG_CUSTOMERS} c",
+                id="alias-kept",
+            ),
+            pytest.param(
+                "SELECT c.id FROM customers AS c",
+                "postgres",
+                f"SELECT c.id FROM {_PG_CUSTOMERS} AS c",
+                id="as-alias-kept",
+            ),
+            pytest.param(
+                "SELECT id FROM customers",
+                "postgres",
+                f"SELECT id FROM {_PG_CUSTOMERS} customers",
+                id="no-alias-gets-the-table-name",
+            ),
+            pytest.param(
+                "SELECT id FROM CUSTOMERS",
+                "postgres",
+                'SELECT id FROM (SELECT "id", "name", "region" FROM CUSTOMERS) CUSTOMERS',
+                id="name-as-written-is-the-alias",
+            ),
+            pytest.param(
+                "SELECT a.id FROM customers a JOIN customers b ON a.id = b.id",
+                "postgres",
+                f"SELECT a.id FROM {_PG_CUSTOMERS} a JOIN {_PG_CUSTOMERS} b ON a.id = b.id",
+                id="same-table-twice",
+            ),
+            pytest.param(
+                "WITH x AS (SELECT id FROM customers) SELECT * FROM x",
+                "postgres",
+                f"WITH x AS (SELECT id FROM {_PG_CUSTOMERS} customers) SELECT * FROM x",
+                id="cte-body",
+            ),
+            pytest.param(
+                "SELECT id FROM orders WHERE customer_id IN (SELECT id FROM customers)",
+                "postgres",
+                f"SELECT id FROM orders WHERE customer_id IN (SELECT id FROM {_PG_CUSTOMERS} customers)",
+                id="subquery",
+            ),
+            pytest.param(
+                "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id",
+                "postgres",
+                f"SELECT o.id, c.name FROM orders o JOIN {_PG_CUSTOMERS} c ON c.id = o.customer_id",
+                id="join",
+            ),
+            pytest.param(
+                "SELECT o.id FROM orders o, customers c WHERE c.id = o.customer_id",
+                "postgres",
+                f"SELECT o.id FROM orders o, {_PG_CUSTOMERS} c WHERE c.id = o.customer_id",
+                id="comma-join",
+            ),
+            pytest.param(
+                "SELECT id FROM customers UNION SELECT id FROM orders",
+                "postgres",
+                f"SELECT id FROM {_PG_CUSTOMERS} customers UNION SELECT id FROM orders",
+                id="union",
+            ),
+            pytest.param(
+                "WITH customers AS (SELECT id, v AS email FROM other) SELECT email FROM customers",
+                "postgres",
+                "WITH customers AS (SELECT id, v AS email FROM other) SELECT email FROM customers",
+                id="same-named-cte-is-not-narrowed",
+            ),
+            pytest.param(
+                "WITH customers(id, email) AS (SELECT id, v FROM other) SELECT email FROM customers",
+                "postgres",
+                "WITH customers(id, email) AS (SELECT id, v FROM other) SELECT email FROM customers",
+                id="same-named-cte-with-column-list-is-not-narrowed",
+            ),
+            pytest.param(
+                "WITH customers AS (SELECT * FROM customers) SELECT email FROM customers",
+                "postgres",
+                f"WITH customers AS (SELECT * FROM {_PG_CUSTOMERS} customers) SELECT email FROM customers",
+                id="cte-reading-the-table-it-shadows",
+            ),
+            pytest.param(
+                "WITH x AS (WITH customers AS (SELECT * FROM customers) SELECT email FROM customers) "
+                "SELECT * FROM x",
+                "postgres",
+                f"WITH x AS (WITH customers AS (SELECT * FROM {_PG_CUSTOMERS} customers) SELECT email "
+                "FROM customers) SELECT * FROM x",
+                id="nested-cte-reading-the-table-it-shadows",
+            ),
+            pytest.param(
+                "WITH RECURSIVE a AS (SELECT * FROM customers), customers AS (SELECT 1 AS id) SELECT * FROM a",
+                "postgres",
+                f"WITH RECURSIVE a AS (SELECT * FROM {_PG_CUSTOMERS} customers), customers AS (SELECT 1 AS id) "
+                "SELECT * FROM a",
+                id="recursive-cte-defined-after-the-reference",
+            ),
+            pytest.param(
+                "WITH a AS (SELECT email FROM customers), customers AS (SELECT 1 AS email) SELECT * FROM a",
+                "postgres",
+                f"WITH a AS (SELECT email FROM {_PG_CUSTOMERS} customers), customers AS (SELECT 1 AS email) "
+                "SELECT * FROM a",
+                id="cte-defined-after-the-reference",
+            ),
+            pytest.param(
+                "SELECT email FROM customers c WHERE c.id IN "
+                "(WITH customers AS (SELECT 1 AS id) SELECT id FROM customers)",
+                "postgres",
+                f"SELECT email FROM {_PG_CUSTOMERS} c WHERE c.id IN "
+                "(WITH customers AS (SELECT 1 AS id) SELECT id FROM customers)",
+                id="same-named-cte-in-an-inner-query",
+            ),
+            pytest.param(
+                "SELECT id FROM customers AS t(x, y, id)",
+                "duckdb",
+                'SELECT id FROM (SELECT "id", "name", "region" FROM customers) AS t(x, y, id)',
+                id="alias-column-list-kept",
+            ),
+            pytest.param(
+                "SELECT * FROM customers USING SAMPLE 50%",
+                "duckdb",
+                'SELECT * FROM (SELECT "id", "name", "region" FROM customers) customers USING SAMPLE 50%',
+                id="query-level-sample-stays-outside",
+            ),
+            pytest.param(
+                "SELECT id FROM customers;",
+                "postgres",
+                f"SELECT id FROM {_PG_CUSTOMERS} customers;",
+                id="trailing-semicolon",
+            ),
+            pytest.param(
+                "SELECT '\U0001f600' AS e,\r\n  id FROM customers",
+                "postgres",
+                f"SELECT '\U0001f600' AS e,\r\n  id FROM {_PG_CUSTOMERS} customers",
+                id="crlf-and-non-bmp-text-before-the-table",
+            ),
+            pytest.param(
+                "SELECT * FROM weird",
+                "postgres",
+                'SELECT * FROM (SELECT "order", "id" FROM weird) weird',
+                id="reserved-word-column",
+            ),
+            pytest.param(
+                "SELECT * FROM weird",
+                "duckdb",
+                'SELECT * FROM (SELECT "order", "First Name", "id" FROM weird) weird',
+                id="column-with-a-space",
+            ),
+            pytest.param(
+                "SELECT count(*) FROM empty_t",
+                "postgres",
+                'SELECT count(*) FROM (SELECT 1 AS "no_allowed_columns" FROM empty_t) empty_t',
+                id="no-allowed-column",
+            ),
+            pytest.param(
+                "SELECT count(*) FROM empty_t",
+                "sqlite",
+                "SELECT count(*) FROM (SELECT 1 AS `no_allowed_columns` FROM empty_t) empty_t",
+                id="no-allowed-column-sqlite",
+            ),
+            pytest.param(
+                "SELECT id FROM customers",
+                "sqlite",
+                "SELECT id FROM (SELECT `id`, `name`, `region` FROM customers) customers",
+                id="sqlite-backticks",
+            ),
+            pytest.param(
+                "SELECT * FROM weird",
+                "sqlite",
+                "SELECT * FROM (SELECT `order`, `First Name`, `id` FROM weird) weird",
+                id="sqlite-backticks-reserved-word-and-space",
+            ),
+            pytest.param(
+                "SELECT id FROM customers",
+                "mysql",
+                "SELECT id FROM (SELECT `id`, `name`, `region` FROM customers) customers",
+                id="mysql-backticks",
+            ),
+            pytest.param(
+                "SELECT id FROM customers",
+                "tsql",
+                "SELECT id FROM (SELECT [id], [name], [region] FROM customers) customers",
+                id="tsql-brackets",
+            ),
+            pytest.param(
+                "SELECT id FROM customers WHERE created_at > TIMESTAMP '2024-01-01' "
+                "AND created_on = DATE '2024-01-01'",
+                "oracle",
+                f"SELECT id FROM {_PG_CUSTOMERS} customers WHERE created_at > TIMESTAMP '2024-01-01' "
+                "AND created_on = DATE '2024-01-01'",
+                id="oracle-timestamp-and-date-literals-kept",
+            ),
+        ],
+    )
+    def test_narrows_each_restricted_table(self, sql, dialect, expected_sql):
+        assert _narrow(sql, dialect) == expected_sql
+
+    def test_schema_qualified_table_gets_its_name_as_alias(self):
+        policy = {(None, "main", "customers"): _NARROW_POLICY[(None, None, "customers")]}
+        columns = {(None, "main", "customers"): _NARROW_COLUMNS[(None, None, "customers")]}
+        narrowed = _narrow(
+            "SELECT customers.id FROM main.customers",
+            "sqlite",
+            policy=policy,
+            columns=columns,
+            default_schema="main",
+        )
+        assert (
+            narrowed
+            == "SELECT customers.id FROM (SELECT `id`, `name`, `region` FROM main.customers) customers"
+        )
+
+    def test_schema_qualified_table_in_a_same_named_recursive_cte_is_narrowed(self):
+        policy = {(None, "main", "customers"): _NARROW_POLICY[(None, None, "customers")]}
+        columns = {(None, "main", "customers"): _NARROW_COLUMNS[(None, None, "customers")]}
+        narrowed = _narrow(
+            "WITH RECURSIVE customers AS (SELECT * FROM main.customers) SELECT email FROM customers",
+            "duckdb",
+            policy=policy,
+            columns=columns,
+            default_schema="main",
+        )
+        assert narrowed == (
+            'WITH RECURSIVE customers AS (SELECT * FROM (SELECT "id", "name", "region" FROM main.customers) '
+            "customers) SELECT email FROM customers"
+        )
+
+    def test_the_spelling_from_spell_column_is_used(self):
+        narrowed = _narrow("SELECT id FROM customers", "snowflake", spell_column=str.upper)
+        assert narrowed == 'SELECT id FROM (SELECT "ID", "NAME", "REGION" FROM customers) customers'
+
+    def test_query_without_a_restricted_table_is_returned_as_written(self):
+        sql = "SELECT id FROM orders"
+
+        def get_column_names(key):
+            raise AssertionError(f"reflected {key}")
+
+        statement = parse_sql(sql, dialect="postgres")[0]
+        narrowed = narrow_restricted_tables(
+            statement,
+            sql,
+            column_policy=_NARROW_POLICY,
+            get_column_names=get_column_names,
+            spell_column=_keep_spelling,
+            default_schema=None,
+            dialect=None,
+        )
+        assert narrowed is sql
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "message"),
+        [
+            pytest.param(
+                "DESCRIBE customers",
+                "duckdb",
+                _build_statement_refusal("a Describe statement"),
+                id="describe",
+            ),
+            pytest.param(
+                "DESCRIBE SELECT * FROM customers",
+                "duckdb",
+                _build_statement_refusal("a Describe statement"),
+                id="describe-query",
+            ),
+            pytest.param(
+                "UPDATE customers SET name = 'x'",
+                "postgres",
+                _build_statement_refusal("an Update statement"),
+                id="write-to-the-table",
+            ),
+            pytest.param(
+                "INSERT INTO other SELECT id FROM customers",
+                "postgres",
+                _build_statement_refusal("an Insert statement"),
+                id="write-reading-the-table",
+            ),
+            pytest.param(
+                "WITH d AS (DELETE FROM customers RETURNING id) SELECT id FROM d",
+                "postgres",
+                _build_statement_refusal("a Delete statement"),
+                id="write-inside-a-query",
+            ),
+            pytest.param(
+                "SELECT * FROM customers TABLESAMPLE SYSTEM (50)",
+                "postgres",
+                _build_table_form_refusal("TABLESAMPLE"),
+                id="tablesample",
+            ),
+            pytest.param(
+                "SELECT * FROM customers PIVOT (sum(id) FOR region IN ('east'))",
+                "snowflake",
+                _build_table_form_refusal("PIVOT"),
+                id="pivot",
+            ),
+            pytest.param(
+                "SELECT * FROM ONLY customers", "postgres", _build_table_form_refusal("ONLY"), id="only"
+            ),
+            pytest.param(
+                "SELECT * FROM customers WITH (NOLOCK)",
+                "tsql",
+                _build_table_form_refusal("a table hint"),
+                id="hint",
+            ),
+            pytest.param(
+                "SELECT * FROM customers FOR SYSTEM_TIME AS OF '2024-01-01'",
+                "bigquery",
+                _build_table_form_refusal("time travel"),
+                id="time-travel",
+            ),
+            pytest.param(
+                "SELECT * FROM customers NOT INDEXED",
+                "sqlite",
+                _build_table_form_refusal("INDEXED BY or NOT INDEXED"),
+                id="not-indexed",
+            ),
+            pytest.param(
+                "SELECT * FROM customers INDEXED BY i",
+                "sqlite",
+                _build_table_form_refusal("INDEXED BY or NOT INDEXED"),
+                id="indexed-by",
+            ),
+            pytest.param(
+                "SELECT * FROM customers c USE INDEX (i)",
+                "mysql",
+                _build_table_form_refusal("a table hint"),
+                id="index-hint",
+            ),
+            pytest.param(
+                "SELECT * FROM customers AT (TIMESTAMP => '2024-01-01'::timestamp)",
+                "snowflake",
+                _build_table_form_refusal("time travel"),
+                id="time-travel-at",
+            ),
+            pytest.param(
+                "SELECT * FROM customers VERSION AS OF 1",
+                "databricks",
+                _build_table_form_refusal("time travel"),
+                id="time-travel-version",
+            ),
+            pytest.param(
+                "SELECT * FROM customers CHANGES (INFORMATION => DEFAULT) "
+                "AT (TIMESTAMP => '2024-01-01'::timestamp)",
+                "snowflake",
+                _build_table_form_refusal("CHANGES"),
+                id="changes",
+            ),
+            pytest.param(
+                "SELECT * FROM customers PARTITION (p0)",
+                "mysql",
+                _build_table_form_refusal("PARTITION"),
+                id="partition",
+            ),
+            pytest.param(
+                "SELECT * FROM customers WITH ORDINALITY",
+                "postgres",
+                _build_table_form_refusal("WITH ORDINALITY"),
+                id="with-ordinality",
+            ),
+            pytest.param(
+                "SELECT * FROM (customers JOIN orders ON true)",
+                "postgres",
+                _build_table_form_refusal("a reference outside FROM or JOIN"),
+                id="join-inside-the-table-reference",
+            ),
+            pytest.param(
+                "SELECT * FROM (customers LATERAL VIEW explode(arr) t AS x)",
+                "spark",
+                _build_table_form_refusal("a reference outside FROM or JOIN"),
+                id="lateral-view-inside-the-table-reference",
+            ),
+            pytest.param(
+                "SELECT * INTO customers FROM orders",
+                "postgres",
+                _build_table_form_refusal("a reference outside FROM or JOIN"),
+                id="select-into",
+            ),
+            pytest.param(
+                "SELECT * FROM (customers)",
+                "postgres",
+                _build_table_form_refusal("a reference outside FROM or JOIN"),
+                id="parenthesized-table",
+            ),
+            pytest.param(
+                "SELECT id FROM customers",
+                None,
+                "allowed_columns needs the connection's SQL dialect to narrow customers, "
+                "and it could not be resolved.",
+                id="unknown-dialect",
+            ),
+            pytest.param(
+                "WITH RECURSIVE customers AS (SELECT * FROM customers) SELECT email FROM customers",
+                "duckdb",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="recursive-cte-reading-the-table-it-shadows",
+            ),
+            pytest.param(
+                "WITH RECURSIVE x AS (SELECT 1 AS n), customers AS (SELECT * FROM customers) "
+                "SELECT email FROM customers",
+                "duckdb",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="second-recursive-cte-reading-the-table-it-shadows",
+            ),
+            pytest.param(
+                "WITH RECURSIVE customers AS (SELECT email FROM customers UNION ALL "
+                "SELECT email FROM customers WHERE false) SELECT email FROM customers",
+                "duckdb",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="recursive-cte-reading-the-table-in-its-first-branch",
+            ),
+            pytest.param(
+                "SELECT * FROM (WITH RECURSIVE customers AS (SELECT email FROM customers) "
+                "SELECT * FROM customers)",
+                "duckdb",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="recursive-cte-in-a-subquery",
+            ),
+            pytest.param(
+                "WITH RECURSIVE customers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM customers WHERE n < 2) "
+                "SELECT n FROM customers",
+                "postgres",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="recursive-cte-named-like-the-table",
+            ),
+            pytest.param(
+                "WITH x AS (WITH RECURSIVE customers AS (SELECT * FROM customers) SELECT email FROM customers) "
+                "SELECT * FROM x",
+                "duckdb",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="recursive-cte-inside-a-cte",
+            ),
+            pytest.param(
+                "PRAGMA table_info(customers)",
+                "sqlite",
+                _build_unnamed_table_statement_refusal("a Pragma statement"),
+                id="pragma",
+            ),
+            pytest.param(
+                "SHOW COLUMNS FROM customers",
+                "mysql",
+                _build_unnamed_table_statement_refusal("a Show statement"),
+                id="show",
+            ),
+            pytest.param(
+                "EXPLAIN SELECT email FROM customers",
+                "duckdb",
+                _build_unnamed_table_statement_refusal("a Command statement"),
+                id="command",
+            ),
+            pytest.param(
+                "EXEC sp_columns customers",
+                "tsql",
+                _build_unnamed_table_statement_refusal("an Execute statement"),
+                id="execute",
+            ),
+            pytest.param(
+                "TABLE customers",
+                "postgres",
+                _build_unnamed_table_statement_refusal("an Alias statement"),
+                id="table-shorthand",
+            ),
+            pytest.param(
+                "LIST @stage",
+                "snowflake",
+                _build_unnamed_table_statement_refusal(
+                    # sqlglot < 30.22 parses LIST @stage as exp.Alias
+                    "a ListStage statement" if hasattr(exp, "ListStage") else "an Alias statement"
+                ),
+                id="list-stage",
+            ),
+        ],
+    )
+    def test_refuses_what_cannot_be_narrowed(self, sql, dialect, message):
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(message)}$"):
+            _narrow(sql, dialect)
+
+    def test_refuses_when_the_name_is_not_at_its_position(self):
+        """The refusal comes before any table is read."""
+        read = []
+
+        def get_column_names(key):
+            read.append(key)
+            return _NARROW_COLUMNS[key]
+
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(_NOT_NARROWED)}$"):
+            narrow_restricted_tables(
+                parse_sql("SELECT id FROM customers", dialect="postgres")[0],
+                "SELECT id FROM  customers",
+                column_policy=_NARROW_POLICY,
+                get_column_names=get_column_names,
+                spell_column=_keep_spelling,
+                default_schema=None,
+                dialect="postgres",
+            )
+        assert read == []
+
+    @mock.patch.object(sql_validation, "_build_narrowed_table", autospec=True)
+    def test_refuses_a_subquery_that_does_not_parse_back_to_the_allowed_columns(self, build):
+        build.return_value = '(SELECT "id", "name" FROM customers) customers'
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(_NOT_NARROWED)}$"):
+            _narrow("SELECT id FROM customers", "postgres")
+        build.assert_called_once()
+
+    @mock.patch.object(sql_validation, "_build_narrowed_table", autospec=True)
+    def test_hides_the_parser_error_of_the_narrowed_sql(self, build):
+        build.return_value = "(SELECT FROM customers"
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(_NOT_NARROWED)}$"):
+            _narrow("SELECT id FROM customers", "postgres")
+
+    def test_an_error_reading_the_columns_is_passed_on(self):
+        def get_column_names(key):
+            raise ConnectionError("lost")
+
+        sql = "SELECT id FROM customers"
+        with pytest.raises(ConnectionError, match="^lost$"):
+            narrow_restricted_tables(
+                parse_sql(sql, dialect="postgres")[0],
+                sql,
+                column_policy=_NARROW_POLICY,
+                get_column_names=get_column_names,
+                spell_column=_keep_spelling,
+                default_schema=None,
+                dialect="postgres",
+            )
+
+    def test_cte_references_are_told_apart_as_allowed_tables_does(self):
+        sql = (
+            "SELECT email FROM customers c WHERE c.id IN "
+            "(WITH customers AS (SELECT 1 AS id) SELECT id FROM customers)"
+        )
+        statements = parse_sql(sql, dialect="postgres")
+        assert collect_table_references(statements).tables == [("", "", "customers")]
+        assert _narrow(sql, "postgres").count(_PG_CUSTOMERS) == 1
+
+    def test_sqlite_refuses_a_column_renamed_after_it_was_reflected(self):
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute("CREATE TABLE customers (id INTEGER, name TEXT, email TEXT, region TEXT)")
+            connection.execute("INSERT INTO customers VALUES (1, 'a', 'a@x.com', 'east')")
+            columns = {(None, None, "customers"): ("id", "name", "email", "region")}
+            connection.execute("ALTER TABLE customers RENAME COLUMN region TO area")
+            narrowed = _narrow("SELECT * FROM customers", "sqlite", columns=columns)
+            with pytest.raises(sqlite3.OperationalError, match="no such column: region"):
+                connection.execute(narrowed).fetchall()
+
+
+_SENTINEL = "SENTINEL"
+
+# Hidden values of each load. A number is in [7000, 9000), and the rows sort differently by every
+# hidden column of customers in the two loads, so a result that depends on the order changes.
+_DUCKDB_LOADS = {
+    "a": {"base": 7000, "rank": (3, 1, 2), "profile": ((7101, 7102), (7103, 7104))},
+    "b": {"base": 8000, "rank": (2, 3, 1), "profile": ((8101, 8102), (8103, 8104))},
+}
+
+_DUCKDB_POLICY = {
+    (None, None, "customers"): frozenset({"id", "name", "region"}),
+    (None, None, "cust2"): frozenset({"id"}),
+    (None, None, "weird"): frozenset({"order", "first name", "id"}),
+    (None, None, "empty_t"): frozenset(),
+    (None, None, "v_cust"): frozenset({"id", "label"}),
+}
+
+# Queries that read a hidden column when run as written. Each id names what it tries.
+_DUCKDB_LEAKS = [
+    pytest.param("SELECT email FROM customers", id="hidden-column"),
+    pytest.param("SELECT customers.email FROM customers", id="table-qualified-hidden-column"),
+    pytest.param("SELECT main.customers.email FROM customers", id="schema-qualified-hidden-column"),
+    pytest.param(
+        "SELECT main.customers.email FROM customers, other AS main", id="schema-name-shadowed-by-an-alias"
+    ),
+    pytest.param("SELECT main.customers FROM customers, other AS main", id="row-through-a-shadowed-schema"),
+    pytest.param("SELECT email FROM CUSTOMERS", id="upper-case-table-name"),
+    pytest.param("SELECT id FROM customers AS t(x, y, id)", id="alias-column-list-renames"),
+    pytest.param(
+        "SELECT id FROM customers AS t(x, y, id) WHERE id LIKE 'SENTINEL-a-email-1%'",
+        id="alias-column-list-in-where",
+    ),
+    pytest.param("SELECT customers FROM customers", id="whole-row-by-table-name"),
+    pytest.param("SELECT C.* FROM customers c", id="star-with-differently-cased-alias"),
+    pytest.param("WITH c AS (SELECT phone FROM customers) SELECT * FROM c", id="cte-body"),
+    pytest.param(
+        "SELECT o.id, (SELECT phone FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-bare-name",
+    ),
+    pytest.param(
+        "SELECT o.id, (SELECT email FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-bare-name-also-on-the-outer-table",
+    ),
+    pytest.param(
+        "SELECT o.id, (SELECT c.email FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-qualified-name",
+    ),
+    pytest.param("SELECT (SELECT salary) FROM customers", id="outer-reference-in-a-scalar-subquery"),
+    pytest.param("SELECT c.id FROM customers c WHERE c.salary > 7001", id="hidden-column-in-where"),
+    pytest.param("SELECT id, 'email' FROM customers ORDER BY email LIMIT 1", id="order-by-hidden-column"),
+    pytest.param(
+        "SELECT (SELECT email FROM (SELECT 'email' UNION SELECT 'x') d LIMIT 1) FROM customers",
+        id="name-of-an-inner-union",
+    ),
+    pytest.param(
+        "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 0) SELECT * FROM d",
+        id="cte-column-list-and-order-by-first",
+    ),
+    pytest.param(
+        "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) SELECT * FROM d",
+        id="cte-column-list-and-order-by-second",
+    ),
+    pytest.param(
+        "SELECT * FROM (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 0) AS d(email)",
+        id="derived-column-list-and-order-by",
+    ),
+    pytest.param("WITH x AS (SELECT email FROM customers) SELECT * FROM x", id="cte-of-hidden-column"),
+    pytest.param("SELECT o.id, (SELECT max(email) FROM customers) FROM orders o", id="aggregate-in-subquery"),
+    pytest.param(
+        "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers WHERE email = 'SENTINEL-a-email-1')",
+        id="exists-filter",
+    ),
+    pytest.param(
+        "SELECT o.id, x.e FROM orders o, LATERAL (SELECT email AS e FROM customers) x", id="lateral"
+    ),
+    pytest.param("SELECT * FROM customers, LATERAL (SELECT customers.email) x", id="lateral-over-the-table"),
+    pytest.param(
+        "SELECT c.id, (SELECT salary FROM (SELECT o.id AS ſalary FROM orders o) d LIMIT 1) FROM customers c",
+        id="long-s-alias-in-a-subquery",
+    ),
+    pytest.param("SELECT c.id AS ſalary FROM customers c ORDER BY salary", id="long-s-alias-in-order-by"),
+    pytest.param(
+        "SELECT c.id, (SELECT kind FROM (SELECT o.id AS Kind FROM orders o) d LIMIT 1) FROM customers c",
+        id="kelvin-sign-alias-in-a-subquery",
+    ),
+    pytest.param(
+        "SELECT c.id, (SELECT ss FROM (SELECT o.id AS ß FROM orders o) d LIMIT 1) FROM customers c",
+        id="sharp-s-alias-in-a-subquery",
+    ),
+    pytest.param("SELECT id AS salary FROM customers ORDER BY +salary", id="order-by-unary-plus"),
+    pytest.param(
+        "SELECT id AS salary FROM customers ORDER BY +salary LIMIT 1 OFFSET 0",
+        id="order-by-unary-plus-first-row",
+    ),
+    pytest.param(
+        "(SELECT 'email' FROM customers) UNION SELECT 'x' FROM customers ORDER BY email",
+        id="order-by-of-a-union-with-a-parenthesized-side",
+    ),
+    pytest.param("SELECT c.profile.x FROM cust2 c", id="struct-field"),
+    pytest.param("WITH profile AS (SELECT 1 AS x) SELECT profile.x FROM cust2", id="unused-cte-as-qualifier"),
+    pytest.param(
+        "WITH profile AS (SELECT 1 AS x) SELECT profile.* FROM cust2", id="unused-cte-as-star-qualifier"
+    ),
+    pytest.param(
+        "WITH customers AS (SELECT * FROM customers) SELECT email FROM customers",
+        id="cte-reading-the-table-it-shadows",
+    ),
+    pytest.param("SELECT email FROM (SELECT * FROM customers) customers", id="derived-table-named-like-it"),
+    pytest.param("WITH c AS (SELECT 1 AS id) SELECT email FROM customers", id="unrelated-cte"),
+    pytest.param(
+        "WITH a AS (SELECT email FROM customers), customers AS (SELECT 1 AS email) SELECT * FROM a",
+        id="cte-defined-after-the-reference",
+    ),
+    pytest.param(
+        "SELECT email FROM customers c WHERE c.id IN "
+        "(WITH customers AS (SELECT 1 AS id) SELECT id FROM customers)",
+        id="same-named-cte-in-an-inner-query",
+    ),
+    pytest.param("SELECT COLUMNS(*) FROM customers", id="columns-star"),
+    pytest.param("SELECT COLUMNS('e.*') FROM customers", id="columns-pattern"),
+    pytest.param("SELECT #3 FROM customers", id="column-position"),
+    pytest.param("SELECT * EXCLUDE (name) FROM customers", id="star-exclude"),
+    pytest.param(
+        "SELECT * FROM customers UNION SELECT id, name, email, phone, salary, kind, ss, region FROM customers",
+        id="union-with-every-column",
+    ),
+    pytest.param("SELECT secret FROM v_cust", id="hidden-column-of-a-view"),
+    pytest.param("SELECT w.secret FROM weird w", id="hidden-column-beside-quoted-names"),
+    pytest.param("SELECT * FROM weird", id="star-beside-quoted-names"),
+    pytest.param("SELECT * FROM empty_t", id="star-with-no-allowed-column"),
+    pytest.param("SELECT secret FROM empty_t", id="column-with-no-allowed-column"),
+]
+
+# Queries that read a hidden column when run as written and are refused rather than narrowed.
+_DUCKDB_REFUSED_LEAKS = [
+    pytest.param(
+        "WITH RECURSIVE customers AS (SELECT * FROM customers) SELECT email FROM customers",
+        id="recursive-cte-reading-the-table-it-shadows",
+    ),
+    pytest.param(
+        "WITH RECURSIVE x AS (SELECT 1 AS n), customers AS (SELECT * FROM customers) SELECT email FROM customers",
+        id="second-recursive-cte-reading-the-table-it-shadows",
+    ),
+    pytest.param(
+        "WITH RECURSIVE customers AS (SELECT email FROM customers UNION ALL "
+        "SELECT email FROM customers WHERE false) SELECT email FROM customers",
+        id="recursive-cte-reading-the-table-in-its-first-branch",
+    ),
+    pytest.param(
+        "SELECT * FROM (WITH RECURSIVE customers AS (SELECT email FROM customers) SELECT * FROM customers)",
+        id="recursive-cte-in-a-subquery",
+    ),
+]
+
+
+def _load_duckdb(connection, load: str) -> None:
+    base, ranks, profile = (_DUCKDB_LOADS[load][key] for key in ("base", "rank", "profile"))
+    customers = [
+        f"({i}, '{name}', '{_SENTINEL}-{load}-email-{rank}', '{_SENTINEL}-{load}-phone-{rank}', {base + rank}, "
+        f"'{_SENTINEL}-{load}-kind-{rank}', '{_SENTINEL}-{load}-ss-{rank}', '{region}')"
+        for i, rank, name, region in zip((1, 2, 3), ranks, ("a", "b", "c"), ("east", "west", "east"))
+    ]
+    for statement in [
+        "CREATE OR REPLACE TABLE customers (id INTEGER, name VARCHAR, email VARCHAR, phone VARCHAR, "
+        "salary INTEGER, kind VARCHAR, ss VARCHAR, region VARCHAR)",
+        f"INSERT INTO customers VALUES {', '.join(customers)}",
+        "CREATE OR REPLACE TABLE orders (id INTEGER, customer_id INTEGER, amount INTEGER, email VARCHAR, "
+        "phone VARCHAR)",
+        "INSERT INTO orders VALUES (1, 1, 10, 'o1@o.com', 'o-phone-1'), (2, 2, 20, 'o2@o.com', 'o-phone-2'), "
+        "(3, 3, 30, 'o3@o.com', 'o-phone-3')",
+        "CREATE OR REPLACE TABLE other (id INTEGER, v VARCHAR)",
+        "INSERT INTO other VALUES (1, 'o')",
+        "CREATE OR REPLACE TABLE cust2 (id INTEGER, profile STRUCT(x INTEGER, y INTEGER))",
+        f"INSERT INTO cust2 VALUES (1, {{'x': {profile[0][0]}, 'y': {profile[0][1]}}}), "
+        f"(2, {{'x': {profile[1][0]}, 'y': {profile[1][1]}}})",
+        'CREATE OR REPLACE TABLE weird ("order" INTEGER, "First Name" VARCHAR, secret VARCHAR, id INTEGER)',
+        f"INSERT INTO weird VALUES (1, 'fn-1', '{_SENTINEL}-{load}-secret-1', 1), "
+        f"(2, 'fn-2', '{_SENTINEL}-{load}-secret-2', 2)",
+        "CREATE OR REPLACE TABLE empty_t (id INTEGER, secret VARCHAR)",
+        f"INSERT INTO empty_t VALUES (1, '{_SENTINEL}-{load}-e-1'), (2, '{_SENTINEL}-{load}-e-2'), "
+        f"(3, '{_SENTINEL}-{load}-e-3')",
+        "CREATE OR REPLACE VIEW v_cust AS SELECT id, name AS label, email AS secret FROM customers",
+    ]:
+        connection.execute(statement)
+
+
+def _find_hidden_values(value) -> list:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return [found for item in value for found in _find_hidden_values(item)]
+    if isinstance(value, str) and _SENTINEL in value:
+        return [value]
+    if isinstance(value, int) and 7000 <= value < 9000:
+        return [value]
+    return []
+
+
+def _narrow_on_duckdb(connection, sql: str) -> str:
+    def get_column_names(key):
+        rows = connection.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position",
+            [key[2]],
+        ).fetchall()
+        return [name for (name,) in rows]
+
+    return narrow_restricted_tables(
+        parse_sql(sql, dialect="duckdb")[0],
+        sql,
+        column_policy=_DUCKDB_POLICY,
+        get_column_names=get_column_names,
+        spell_column=_keep_spelling,
+        default_schema=None,
+        dialect="duckdb",
+    )
+
+
+class TestNarrowedQueriesOnDuckDB:
+    @pytest.mark.parametrize("sql", _DUCKDB_LEAKS)
+    def test_hidden_columns_are_not_read(self, sql):
+        """The narrowed query fails, or returns no hidden value and the same rows when they change."""
+        duckdb = pytest.importorskip("duckdb")
+        with closing(duckdb.connect()) as connection:
+            _load_duckdb(connection, "a")
+            narrowed = _narrow_on_duckdb(connection, sql)
+            assert narrowed != sql
+            try:
+                rows = connection.execute(narrowed).fetchall()
+            except duckdb.Error:
+                return
+            assert _find_hidden_values(rows) == []
+            _load_duckdb(connection, "b")
+            assert connection.execute(narrowed).fetchall() == rows
+
+    @pytest.mark.parametrize("sql", _DUCKDB_REFUSED_LEAKS)
+    def test_queries_that_cannot_be_narrowed_are_refused(self, sql):
+        duckdb = pytest.importorskip("duckdb")
+        with closing(duckdb.connect()) as connection:
+            _load_duckdb(connection, "a")
+            assert _find_hidden_values(connection.execute(sql).fetchall()) != []
+            with pytest.raises(SQLSafetyError, match=f"^{re.escape(_SAME_NAMED_CTE_REFUSAL)}$"):
+                _narrow_on_duckdb(connection, sql)
+
+    @pytest.mark.parametrize(
+        ("sql", "expected_rows"),
+        [
+            pytest.param(
+                "SELECT * FROM customers ORDER BY id",
+                [(1, "a", "east"), (2, "b", "west"), (3, "c", "east")],
+                id="star",
+            ),
+            pytest.param("SELECT count(*) FROM empty_t", [(3,)], id="count-with-no-allowed-column"),
+            pytest.param(
+                'SELECT w."order", w."First Name" FROM weird w ORDER BY w.id',
+                [(1, "fn-1"), (2, "fn-2")],
+                id="quoted-allowed-columns",
+            ),
+        ],
+    )
+    def test_allowed_columns_are_returned(self, sql, expected_rows):
+        duckdb = pytest.importorskip("duckdb")
+        with closing(duckdb.connect()) as connection:
+            _load_duckdb(connection, "a")
+            assert connection.execute(_narrow_on_duckdb(connection, sql)).fetchall() == expected_rows
