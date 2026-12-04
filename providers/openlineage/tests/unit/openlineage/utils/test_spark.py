@@ -127,6 +127,26 @@ def test_get_transport_information_as_spark_properties(mock_ol_listener):
 
 
 @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+def test_get_transport_information_as_spark_properties_does_not_inject_jwt_api_key(mock_ol_listener):
+    config = {
+        **EXAMPLE_HTTP_TRANSPORT_CONFIG,
+        "auth": {
+            "type": "jwt",
+            "apiKey": "jwt_exchange_key",
+            "tokenEndpoint": "https://auth.example.com/token",
+        },
+    }
+    fake_listener = mock.MagicMock()
+    mock_ol_listener.return_value = fake_listener
+    fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
+        HttpConfig.from_dict(config)
+    )
+    result = _get_transport_information_as_spark_properties()
+    assert not any(key.startswith("spark.openlineage.transport.auth.") for key in result)
+    assert "jwt_exchange_key" not in result.values()
+
+
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
 def test_get_transport_information_as_spark_properties_unsupported_transport_type(mock_ol_listener):
     kafka_config = KafkaConfig(
         topic="my_topic",

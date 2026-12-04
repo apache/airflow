@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from openlineage.client.transport.http import ApiKeyTokenProvider
+
 from airflow.providers.openlineage.plugins.listener import get_openlineage_listener
 from airflow.providers.openlineage.plugins.macros import (
     lineage_job_name,
@@ -71,7 +73,7 @@ def _get_transport_information_as_spark_properties() -> dict:
         if hasattr(tp, "compression") and tp.compression:
             properties["compression"] = str(tp.compression)
 
-        if hasattr(tp.config.auth, "api_key") and tp.config.auth.api_key:
+        if isinstance(tp.config.auth, ApiKeyTokenProvider) and tp.config.auth.api_key:
             properties["auth.type"] = "api_key"
             properties["auth.apiKey"] = tp.config.auth.api_key
 
