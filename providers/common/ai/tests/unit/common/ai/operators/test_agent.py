@@ -100,6 +100,7 @@ from airflow.providers.common.ai.sandbox.base import (
     SandboxBackend,
     SandboxExecResult,
     SandboxSpec,
+    SandboxTerminalError,
 )
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
@@ -487,6 +488,92 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._effective_spec.env == {"PREFIX": "acme", "FIXED": "x"}
         assert rendered._effective_spec.block_network is False
         assert toolset._spec_env == {"PREFIX": "{{ params.customer }}", "FIXED": "x"}
+
+    def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
+        calls = []
+
+        def build(context):
+            calls.append(context)
+            return SandboxSpec(block_network=context["params"]["offline"], env={"K": "{{ not_rendered }}"})
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+        context = {"params": {"offline": False}}
+
+        op.render_template_fields(context)
+        op.render_template_fields(context)
+
+        (rendered,) = op.toolsets
+        assert len(calls) == 1
+        assert calls[0] is context
+        assert rendered._effective_spec.block_network is False
+        assert rendered._effective_spec.env == {"K": "{{ not_rendered }}"}
+        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="toolset-capability"),
+            pytest.param(lambda ts: {"agent_params": {"toolsets": [ts]}}, id="agent-params"),
+        ],
+    )
+    def test_sandbox_callable_spec_is_resolved_wherever_the_toolset_sits(self, wrap):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **wrap(toolset))
+
+        op.render_template_fields(self.CONTEXT)
+
+        found = find_toolset(
+            [
+                *(op.toolsets or []),
+                *(c.toolset for c in op._declared_capabilities if isinstance(c, Toolset)),
+                *op.agent_params.get("toolsets", []),
+            ],
+            SandboxToolset,
+        )
+        assert found is not None
+        assert found._effective_spec.block_network is False
+        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_0_PLUS,
+        reason="Airflow 2's MappedOperator resolves expansions through the metadata database and a task session",
+    )
+    def test_each_map_index_gets_its_own_sandbox_spec(self):
+        shared = SandboxToolset(
+            _NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=ctx["ti"].map_index == 0)
+        )
+        with DAG("d", schedule=None) as dag:
+            mapped = AgentOperator.partial(task_id="m", llm_conn_id="llm", toolsets=[shared]).expand(
+                prompt=["acme", "globex"]
+            )
+
+        policies = []
+        for map_index in (0, 1):
+            context: dict = {
+                "ti": SimpleNamespace(map_index=map_index),
+                "params": {},
+                "dag": dag,
+                "dag_run": SimpleNamespace(conf={}),
+            }
+            mapped.render_template_fields(context, dag.get_template_env())
+            policies.append(context["task"].toolsets[0]._effective_spec.block_network)
+
+        assert policies == [True, False]
+        assert type(shared._spec_factory).__name__ == "_SpecFactory"
+
+    def test_sandbox_callable_spec_in_a_callable_capability_is_left_unresolved(self):
+        toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
+        capability = Toolset(lambda ctx: toolset)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[capability])
+
+        op.render_template_fields(self.CONTEXT)
+
+        assert op.capabilities[0] is capability
+        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+        with pytest.raises(SandboxTerminalError, match="AgentOperator"):
+            toolset._effective_spec
 
     def test_only_connection_ids_are_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
@@ -1862,6 +1949,29 @@ class TestAgentOperatorCapabilities:
 
         assert "Thinking" not in json.dumps(serialized, default=str)
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="The rendered-fields serializer is in the Task SDK")
+    def test_sandbox_callable_spec_does_not_reach_the_rendered_fields(self):
+        """
+        What the Airflow UI shows: ``agent_params`` is a template field, so a toolset in it is
+        walked by the rendered-fields serializer, before and after the callable is resolved.
+        """
+        from airflow.sdk.execution_time.task_runner import _serialize_template_field
+
+        def build_secret_named_spec(context):
+            return SandboxSpec(env={"TOKEN": "sekrit-value"}, allow_egress_to_cidrs=["203.0.113.7/32"])
+
+        toolset = SandboxToolset(_NoopBackend(), spec=build_secret_named_spec)
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({})
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        for shown in (before, after):
+            assert "build_secret_named_spec" not in shown
+            assert "sekrit-value" not in shown
+            assert "203.0.113.7" not in shown
+
     def test_durable_accepts_a_code_mode_capability(self, fake_harness):
         code_mode = _FakeCodeMode()
 
@@ -3152,6 +3262,57 @@ class TestSandboxSpecEnvRenderToExecute:
         assert spec.env == {"PREFIX": "acme"}
         assert list(spec.allow_egress_to) == ["pypi.org"]
         assert toolset._spec_env == {"PREFIX": "{{ params.customer }}"}
+
+
+class _RefusingEnvRecordingBackend(_EnvRecordingBackend):
+    name = "refusing-env-recording"
+
+    def create(self, *, spec=None):
+        if spec is not None and not spec.block_network:
+            raise SandboxTerminalError("this backend cannot allow unrestricted network access")
+        return super().create(spec=spec)
+
+
+class TestSandboxCallableSpecRenderToExecute:
+    @staticmethod
+    def _op(backend):
+        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
+                return ModelResponse(parts=[TextPart(content="done")])
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
+            )
+
+        toolset = SandboxToolset(
+            backend,
+            spec=lambda ctx: SandboxSpec(block_network=ctx["params"]["offline"], env={"A": "1"}),
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
+        hook = MagicMock(spec=["create_agent"])
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        op.llm_hook = hook
+        return op
+
+    def test_execute_provisions_with_the_spec_the_callable_returned(self):
+        backend = _EnvRecordingBackend()
+        op = self._op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        assert op.execute(context=_make_context()) == "done"
+
+        (spec,) = backend.specs
+        assert spec.block_network is False
+        assert spec.env == {"A": "1"}
+
+    def test_a_backend_refusal_fails_the_task_and_provisions_nothing(self):
+        backend = _RefusingEnvRecordingBackend()
+        op = self._op(backend)
+        op.render_template_fields({"params": {"offline": False}})
+
+        with pytest.raises(SandboxTerminalError, match="unrestricted network"):
+            op.execute(context=_make_context())
+
+        assert backend.specs == []
 
 
 def _agent_op(model_fn, **kwargs: Any) -> AgentOperator:

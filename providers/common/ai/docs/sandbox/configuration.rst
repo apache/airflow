@@ -270,15 +270,70 @@ that cannot be attached to; an attached toolset takes no spec:
         ),
     )
 
-Only the values are rendered. Keys and the other ``SandboxSpec`` fields are used as
-written, and the rendered values are not stored with the task's rendered fields.
-Where you can, use the secret in a task to fetch the data, write the data into the
-sandbox, and give the sandbox no secret at all.
+These templates apply to a ``SandboxSpec`` passed directly. Only the values are
+rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
+rendered values are not stored with the task's rendered fields. Where you can, use the
+secret in a task to fetch the data, write the data into the sandbox, and give the
+sandbox no secret at all.
 
-When the sandbox needs a field that has to be computed at run time, such as
-``block_network`` chosen by a parameter, create it in a task and attach the agent to
-it, which needs Modal (:ref:`sandbox-attach`). Without an agent, the same task does the
-whole job. In outline, letting the sandbox reach only the API's address:
+.. _sandbox-callable-spec:
+
+Choose the spec at run time
+---------------------------
+
+When a field other than an environment value has to depend on the run, such as
+``block_network`` chosen by a parameter, pass a function as ``spec`` instead of a
+``SandboxSpec``. ``AgentOperator`` calls it when the task runs, on the worker, with the
+task context as its only argument, and provisions the sandbox with the
+``SandboxSpec`` it returns. This works with every backend, including those that cannot
+be attached to:
+
+.. code-block:: python
+
+    from airflow.providers.common.ai.sandbox import SandboxSpec, SbxSandboxBackend
+    from airflow.providers.common.ai.toolsets import SandboxToolset
+
+
+    def build_spec(context):
+        return SandboxSpec(block_network=context["params"]["offline"])
+
+
+    SandboxToolset(SbxSandboxBackend(host_network_policy="deny-all"), spec=build_spec)
+
+The ``sbx`` backend can only enforce ``block_network=True`` when you declare
+``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
+Without it, the function returning ``block_network=True`` fails the task before
+anything is created.
+
+The function can read anything the context holds, including a connection. Here, on
+Modal, it hands the sandbox a credential and lets it reach only the API's address:
+
+.. code-block:: python
+
+    def build_spec(context):
+        from airflow.providers.common.compat.sdk import BaseHook
+
+        token = BaseHook.get_connection("my_api").password
+        return SandboxSpec(env={"API_TOKEN": token}, allow_egress_to_cidrs=["203.0.113.10/32"])
+
+How it behaves:
+
+- The function is called once each time the task is rendered, never when the Dag file
+  is parsed. Mapped task instances each call it with their own context.
+- The ``env`` it returns is used as is. It is not rendered as a Jinja template, so a
+  value that contains ``{{`` reaches the sandbox unchanged.
+- It must return a ``SandboxSpec`` without an ``owner``. Anything else fails the task
+  with an error naming the function and the type it returned.
+- A backend that cannot enforce a field of the returned spec still refuses it when the
+  toolset provisions the sandbox, before anything is created.
+- The task log records the network policy the function chose (``block_network``,
+  ``allow_egress_to``, ``allow_egress_to_cidrs``), never ``env``.
+- A function cannot be combined with ``attach_to``, and it is not supported for a
+  toolset inside a capability that is itself built by a function. Only ``AgentOperator``
+  calls it: used anywhere else, the run fails with an error saying so.
+
+Without an agent, there is no need for a toolset. In a ``@task``, create the sandbox
+with the spec yourself. In outline:
 
 .. code-block:: python
 
@@ -297,8 +352,8 @@ whole job. In outline, letting the sandbox reach only the API's address:
         finally:
             backend.destroy(sandbox)
 
-Values must be strings; convert them with ``str()`` yourself. Modal refuses anything
-else before creating the sandbox:
+Whichever way you pass the spec, ``env`` values must be strings; convert them with
+``str()`` yourself. Modal refuses anything else before creating the sandbox:
 
 .. code-block:: text
 
@@ -373,9 +428,10 @@ to:
 - keep the files after a failed run;
 - let a second run, such as :ref:`HITL review <howto:hitl_review>`, see the first
   run's files;
-- shape the sandbox at run time beyond what the ``SandboxSpec.env`` templates can
-  express, such as choosing ``block_network`` from a param (this needs a backend that
-  can be attached to, such as Modal).
+- do work in the sandbox before the agent runs, or after it ends, such as loading
+  input or collecting results (this needs a backend that can be attached to, such as
+  Modal). To choose ``block_network`` or another field from a param, you do not need
+  this: :ref:`pass a function as spec <sandbox-callable-spec>`.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python

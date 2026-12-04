@@ -161,7 +161,8 @@ class SandboxSpec:
         code, so scope it to what that code legitimately needs. When the spec is
         given to a ``SandboxToolset`` run by an ``AgentOperator``, the values are
         Jinja templates rendered at run time (keys are not), so a secret can be read
-        on the worker. Other fields are not rendered.
+        on the worker. Other fields are not rendered. When the spec comes from a
+        callable given to the toolset, the values are used as is, not rendered.
     :param block_network: Deny all outbound network access. Defaults to ``True``:
         an isolated sandbox that cannot phone home is the safe starting point,
         and egress is opened deliberately.
