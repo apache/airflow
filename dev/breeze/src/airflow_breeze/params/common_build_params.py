@@ -32,9 +32,9 @@ from airflow_breeze.global_constants import (
     OS_DEPS_IMAGE_DEBIAN_VERSION,
     get_airflow_version,
     get_hardened_python_base_image,
-    get_pinned_os_deps_image,
 )
 from airflow_breeze.utils.console import console_print
+from airflow_breeze.utils.os_deps_images import get_pinned_os_deps_image
 from airflow_breeze.utils.platforms import get_normalized_platform
 
 
