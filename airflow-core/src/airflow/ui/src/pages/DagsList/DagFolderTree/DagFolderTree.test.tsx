@@ -426,3 +426,28 @@ it("reveals the selected folder when bundle and folder names contain pipes", asy
   expect(node("b|c")).toHaveAttribute("aria-selected", "true");
   await waitFor(() => expect(screen.getByTitle("b|c")).toBeVisible());
 });
+
+it("shows and selects a root-only bundle alongside a bundle with folders", async () => {
+  const onSelectFolder = vi.fn();
+
+  render(
+    <DagFolderTree
+      folders={[
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]}
+      onSelectFolder={onSelectFolder}
+      selectedBundle={undefined}
+      selectedFolder={undefined}
+    />,
+    { wrapper: BaseWrapper },
+  );
+
+  expect(node("bundle_a")).toHaveAttribute("aria-expanded", "false");
+  expect(node("bundle_b")).not.toHaveAttribute("aria-expanded");
+
+  fireEvent.click(screen.getByTitle("bundle_b"), { button: 0 });
+  await waitFor(() =>
+    expect(onSelectFolder).toHaveBeenCalledWith({ bundleName: "bundle_b", folder: undefined }),
+  );
+});
