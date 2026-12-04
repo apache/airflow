@@ -43,12 +43,14 @@ import type { JsonValue } from "../sdk/client-types.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
   getDagEdgeLabellings,
+  getDagLoops,
   getDagTaskGroups,
   getDagTaskInputs,
   getDagTaskRecords,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
+  type LoopRecord,
   type RecordedInputs,
   type TaskGroupRecord,
   type TaskRecord,
@@ -230,7 +232,7 @@ export function serializeDag(
  * field is.
  */
 function withDagQueue(spec: object, dagQueue: string | undefined): object {
-  if (dagQueue === undefined || "queue" in spec) return spec;
+  if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
   return { ...spec, queue: dagQueue };
 }
 
@@ -245,22 +247,31 @@ function serializeTask(
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
-    task_type: TASK_TYPE,
+    task_type: record.operator?.taskType ?? TASK_TYPE,
     _task_module: TASK_MODULE,
     language: TASK_LANGUAGE,
     // Python's operator serializer always emits this — its list value never
     // matches the tuple default it is compared against. A TypeScript task has
     // no Jinja templating, so the list is empty rather than absent.
     template_fields: [],
-    // What marks a task whose arguments the API server resolves per instance
-    // and sends to a foreign runtime, as `@task.stub` does on the Python side.
-    // `get_arg_bindings` reads nothing without it.
+    // The TypeScript runtime runs every task of a TypeScript Dag, a trigger task
+    // included, so every one of them is a stub. `is_stub` marks a task whose
+    // arguments the API server resolves per instance and sends to a foreign
+    // runtime, as `@task.stub` does on the Python side. `get_arg_bindings` reads
+    // nothing without it.
     is_stub: true,
+    // Python's serializer always writes it, and core reads it unguarded: a loop's
+    // `terminal_is_mapped` is this flag of its terminal task. No TypeScript task
+    // is mapped.
+    _needs_expansion: false,
   };
   const label = `task "${taskId}" of Dag "${dagId}"`;
   if (record.operator) {
-    // Names the provider operator it mirrors, so the UI labels it as one.
-    data["_operator_name"] = record.operator.operatorName;
+    // Names the provider operator it mirrors, so the UI labels it as one. Python leaves it out
+    // when it is the task type.
+    if (record.operator.operatorName !== data["task_type"]) {
+      data["_operator_name"] = record.operator.operatorName;
+    }
     Object.assign(data, record.operator.serialize?.(label));
   }
   const bindings = serializeArgBindings(inputs, label);
@@ -320,7 +331,7 @@ function serializeTaskGroups(dag: Dag, graph: DagGraph): SerializedValue {
     .filter((group) => group.parentGroupId === undefined)
     .map((group) => group.groupId);
 
-  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph);
+  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph, getDagLoops(dag));
 }
 
 /** One group object: the root when `groupId` is null, otherwise a nested one. */
@@ -330,6 +341,7 @@ function taskGroupObject(
   childGroupIds: readonly string[],
   groups: ReadonlyMap<string, TaskGroupRecord>,
   graph: DagGraph,
+  loops: ReadonlyMap<string, LoopRecord>,
 ): SerializedValue {
   const children: Record<string, SerializedValue> = {};
   for (const taskId of taskIds) {
@@ -339,10 +351,11 @@ function taskGroupObject(
     const child = groups.get(childId)!;
     children[childId] = [
       "taskgroup",
-      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph),
+      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph, loops),
     ];
   }
   const own = groupId === null ? undefined : graph.groupEdges.get(groupId);
+  const loop = groupId === null ? undefined : loops.get(groupId);
   return {
     // The local segment: Python's TaskGroup stores the id it was given, and
     // rebuilds the qualified one from where the group sits in the tree.
@@ -357,6 +370,23 @@ function taskGroupObject(
     downstream_group_ids: sorted(own?.downstreamGroups),
     upstream_task_ids: sorted(own?.upstreamTasks),
     downstream_task_ids: sorted(own?.downstreamTasks),
+    ...(loop && { loop: serializeLoop(loop, graph) }),
+  };
+}
+
+/**
+ * The four fields that make a group a loop, as Python's `serialize_task_group` writes them.
+ */
+function serializeLoop(loop: LoopRecord, graph: DagGraph): SerializedValue {
+  const terminals = graph.loopTerminals.get(loop.groupId) ?? [];
+  if (terminals.length !== 1) {
+    throw new Error(`The body of loop "${loop.groupId}" has to end in exactly one task`);
+  }
+  return {
+    max_iterations: loop.maxIterations,
+    has_until: loop.hasUntil,
+    terminal_task_id: terminals[0]!,
+    gate_task_id: loop.gateTaskId,
   };
 }
 

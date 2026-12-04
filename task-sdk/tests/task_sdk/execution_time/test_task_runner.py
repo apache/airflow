@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
+import inspect
 import json
 import os
 import textwrap
@@ -61,6 +62,7 @@ from airflow.sdk import (
     BaseOperator,
     BaseOperatorLink,
     Connection,
+    ExternalClearTarget,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -75,6 +77,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     DagRun,
     DagRunState,
+    ExternalClearTargetPayload,
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
@@ -106,9 +109,10 @@ from airflow.sdk.exceptions import (
     AirflowTaskTimeout,
     DownstreamTasksSkipped,
     ErrorType,
+    TaskAwaitingInput,
     TaskDeferred,
 )
-from airflow.sdk.execution_time import task_runner
+from airflow.sdk.execution_time import context as context_module, task_runner
 from airflow.sdk.execution_time.comms import (
     AssetEventResult,
     AssetEventsResult,
@@ -125,7 +129,9 @@ from airflow.sdk.execution_time.comms import (
     DeleteTaskStateStore,
     DRCount,
     ErrorResponse,
+    GetAssetByName,
     GetAssetByUri,
+    GetAssetEventByAsset,
     GetAssetsByAlias,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
@@ -151,11 +157,11 @@ from airflow.sdk.execution_time.comms import (
     RetryTask,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
+    SetExecutionTimeout,
     SetRenderedFields,
     SetTaskStateStore,
     SetXCom,
     SkipDownstreamTasks,
-    StartExecutionTimeout,
     StartupDetails,
     SucceedTask,
     TaskRescheduleStartDate,
@@ -178,6 +184,7 @@ from airflow.sdk.execution_time.context import (
     TriggeringAssetEventsAccessor,
     VariableAccessor,
     _wrap_external_ref,
+    set_current_team_name,
 )
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.task_runner import (
@@ -185,24 +192,26 @@ from airflow.sdk.execution_time.task_runner import (
     TaskRunnerMarker,
     _axcom_push,
     _defer_task,
-    _execute_task,
     _find_native_dag_importer,
     _make_task_span,
     _push_xcom_if_needed,
     _register_deserialization_allowed_classes,
     _run_execute_callable,
     _serialize_outlet_events,
+    _TaskRunner,
     _xcom_push,
     check_xcom_backend_supports_loops,
     finalize,
     get_startup_details,
     parse,
+    reinit_supervisor_comms,
     run,
     startup,
 )
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.importers import DagSourceCode
 from airflow.sdk.serde import deserialize
+from airflow.sdk.state import BaseStoreBackend
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, TriggerEvent
 from airflow.triggers.callback import CallbackTrigger
 from airflow.triggers.testing import SuccessTrigger
@@ -1997,6 +2006,7 @@ def test_run_basic_skipped(time_machine, create_runtime_ti, mock_supervisor_comm
     run(ti, context=ti.get_template_context(), log=mock.MagicMock())
 
     assert ti.state == TaskInstanceState.SKIPPED
+    assert ti.end_date == instant
 
     mock_supervisor_comms.send.assert_called_with(
         TaskState(state=TaskInstanceState.SKIPPED, end_date=instant)
@@ -2112,7 +2122,7 @@ def test_execution_timeout(create_runtime_ti, mock_supervisor_comms):
     ti = create_runtime_ti(task=op, dag_id="dag_execution_timeout")
 
     with pytest.raises(AirflowTaskTimeout):
-        _execute_task(context=ti.get_template_context(), ti=ti, log=mock.MagicMock())
+        _TaskRunner.run(ti, ti.get_template_context(), mock.MagicMock())
 
 
 def test_basic_templated_dag(mocked_parse, make_ti_context, mock_supervisor_comms, spy_agency):
@@ -2276,6 +2286,45 @@ def test_startup_and_run_dag_with_rtif(
         ),
     ]
     mock_supervisor_comms.assert_has_calls(expected_calls)
+
+
+@mock.patch("airflow.sdk.execution_time.task_runner.set_current_team_name", autospec=True)
+def test_startup_sets_the_current_team(mock_set_current_team_name, mocked_parse, make_ti_context):
+    ti_context = make_ti_context()
+    ti_context.dag_run.team_name = "team_a"
+    what = StartupDetails(
+        ti=TaskInstance(
+            id=uuid7(),
+            task_id="my_task",
+            dag_id="basic_dag",
+            run_id="c",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        ),
+        dag_rel_path="",
+        bundle_info=FAKE_BUNDLE,
+        ti_context=ti_context,
+        start_date=timezone.utcnow(),
+        sentry_integration="",
+    )
+    mocked_parse(what, "basic_dag", CustomOperator(task_id="my_task"))
+
+    startup(what)
+
+    mock_set_current_team_name.assert_called_once_with("team_a")
+
+
+@mock.patch.dict(os.environ)
+def test_reinit_supervisor_comms_restores_the_current_team(monkeypatch, mock_supervisor_comms):
+    monkeypatch.setattr(context_module, "_current_team_name", None)
+    set_current_team_name("team_a")
+    # A child interpreter starts with only the environment it inherited.
+    monkeypatch.setattr(context_module, "_current_team_name", None)
+
+    reinit_supervisor_comms()
+
+    assert context_module._current_team_name == "team_a"
 
 
 @patch("os.execvp")
@@ -2734,6 +2783,81 @@ def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):
         inlet_events[Asset(name="no such asset in inlets")]
 
 
+def test_run_mapped_task_with_constructor_inlets(create_runtime_ti, mock_supervisor_comms):
+    """Inlets added by a mapped operator's ``__init__`` are accessible in the context during execution."""
+    asset_event_resp = AssetEventResult(
+        id=1,
+        created_dagruns=[],
+        timestamp=timezone.utcnow(),
+        asset=AssetResponse(name="b", uri="b", group="asset"),
+    )
+
+    def _send(msg=None, *args, **kwargs):
+        if isinstance(msg, ValidateInletsAndOutlets):
+            return InactiveAssetsResult(inactive_assets=[])
+        if isinstance(msg, GetAssetEventByAsset):
+            return AssetEventsResult(asset_events=[asset_event_resp])
+        return OKResponse(ok=True)
+
+    mock_supervisor_comms.send.side_effect = _send
+
+    captured = {}
+
+    class InletReaderOperator(BaseOperator):
+        def __init__(self, *, inlet_name: str, **kwargs):
+            super().__init__(**kwargs)
+            self.inlet_name = inlet_name
+            self.inlets.append(Asset(inlet_name))
+
+        def execute(self, context):
+            captured["inlets"] = context["inlets"]
+            captured["events"] = list(context["inlet_events"][Asset(self.inlet_name)])
+
+    with DAG("dag_with_mapped_inlet_task"):
+        mapped = InletReaderOperator.partial(task_id="t").expand(inlet_name=["a", "b"])
+
+    ti = create_runtime_ti(task=mapped, map_index=1)
+    state, _, error = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert error is None
+    assert state == TaskInstanceState.SUCCESS
+    assert captured == {"inlets": [Asset("b")], "events": [asset_event_resp]}
+
+
+@pytest.mark.parametrize(
+    ("inlet", "expected_message"),
+    [
+        pytest.param(Asset.ref(name="a"), GetAssetByName(name="a"), id="inlet-events-ref"),
+        pytest.param(AssetAlias(name="alias"), GetAssetsByAlias(alias_name="alias"), id="state-store-alias"),
+    ],
+)
+def test_asset_lookups_built_before_execute(
+    inlet, expected_message, create_runtime_ti, mock_supervisor_comms
+):
+    captured = {}
+
+    def get_sent_messages():
+        return [c.args[0] if c.args else c.kwargs["msg"] for c in mock_supervisor_comms.send.call_args_list]
+
+    def side_effect(msg=None, *args, **kwargs):
+        if isinstance(msg, ValidateInletsAndOutlets):
+            return InactiveAssetsResult(inactive_assets=[])
+        if isinstance(msg, GetAssetByName):
+            return AssetResult(name=msg.name, uri=msg.name, group="asset")
+        return OKResponse(ok=True)
+
+    class LookupCheckOperator(BaseOperator):
+        def execute(self, context):
+            captured["messages"] = get_sent_messages()
+
+    ti = create_runtime_ti(task=LookupCheckOperator(task_id="t", inlets=[inlet]))
+    mock_supervisor_comms.send.side_effect = side_effect
+    state, _, error = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+    assert error is None
+    assert state == TaskInstanceState.SUCCESS
+    assert expected_message in captured["messages"]
+
+
 @mock.patch("airflow.sdk.execution_time.task_runner.context_to_airflow_vars")
 @mock.patch.dict(os.environ, {}, clear=True)
 def test_execute_task_exports_env_vars(
@@ -2941,6 +3065,13 @@ class TestRuntimeTaskInstance:
             ),
             "ti": runtime_ti,
         }
+
+    def test_state_store_accessor_carries_stats_tags(self, create_runtime_ti):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="hello"))
+
+        accessor = runtime_ti.get_template_context()["task_state_store"]
+
+        assert accessor._stats_tags == {**runtime_ti.stats_tags, "operator": "BaseOperator"}
 
     def test_task_state_store_scope_carries_region_coordinates(self, create_runtime_ti):
         region_id = uuid7()
@@ -3579,6 +3710,62 @@ class TestRuntimeTaskInstance:
 
         assert not isinstance(result, LazyXComSequence)
 
+    @staticmethod
+    def _make_mapped_dag():
+        @task_decorator
+        def mapped(value): ...
+
+        with DAG("mapped_dag", schedule=None) as dag:
+            mapped.expand(value=[1, 2]) >> BaseOperator(task_id="after")
+        return dag
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pull_method", "get_all_method"),
+        [
+            pytest.param("xcom_pull", "get_all", id="sync"),
+            pytest.param("axcom_pull", "aget_all", id="async"),
+        ],
+    )
+    async def test_xcom_pull_of_a_mapped_task_in_this_run_reads_the_slice_directly(
+        self, create_runtime_ti, pull_method, get_all_method
+    ):
+        dag = self._make_mapped_dag()
+        runtime_ti = create_runtime_ti(task=dag.get_task("after"), dag_id="mapped_dag")
+
+        with patch.object(XCom, get_all_method, autospec=True, return_value=[1, 2]) as get_all:
+            result = getattr(runtime_ti, pull_method)(key="k", task_ids="mapped", map_indexes=None)
+            if inspect.isawaitable(result):
+                result = await result
+
+        assert result == [1, 2]
+        get_all.assert_called_once_with(
+            run_id=runtime_ti.run_id, key="k", task_id="mapped", dag_id=runtime_ti.dag_id
+        )
+
+    @pytest.mark.parametrize(
+        "pull_kwargs",
+        [
+            pytest.param({"task_ids": "mapped", "run_id": "other_run"}, id="other run"),
+            pytest.param({"task_ids": "mapped", "dag_id": "other_dag"}, id="other dag"),
+            pytest.param({"task_ids": "mapped", "include_prior_dates": True}, id="prior dates"),
+            pytest.param({"task_ids": "after"}, id="unmapped task"),
+            pytest.param({"task_ids": "removed"}, id="task missing from the dag"),
+        ],
+    )
+    def test_xcom_pull_leaves_other_omitted_map_indexes_to_the_server(self, create_runtime_ti, pull_kwargs):
+        dag = self._make_mapped_dag()
+        runtime_ti = create_runtime_ti(task=dag.get_task("after"), dag_id="mapped_dag")
+
+        with (
+            patch.object(XCom, "get_all", autospec=True) as get_all,
+            patch.object(XCom, "get_one", autospec=True, return_value=7) as get_one,
+        ):
+            assert runtime_ti.xcom_pull(key="k", map_indexes=None, **pull_kwargs) == 7
+
+        get_all.assert_not_called()
+        assert get_one.call_args.kwargs["map_index"] is None
+
     @pytest.mark.asyncio
     async def test_axcom_pull_of_a_loop_task_from_outside_the_loop_returns_a_list_for_one_iteration(
         self, create_runtime_ti, mock_supervisor_comms
@@ -3590,6 +3777,62 @@ class TestRuntimeTaskInstance:
         result = await runtime_ti.axcom_pull(key="test_key", task_ids="body.first")
 
         assert result == ["only"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pull_method", "get_all_method"),
+        [
+            pytest.param("xcom_pull", "get_all", id="sync"),
+            pytest.param("axcom_pull", "aget_all", id="async"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("pull_kwargs", "expected"),
+        [
+            pytest.param({"default": "fallback_value"}, "fallback_value", id="default passed"),
+            pytest.param({}, None, id="default not passed"),
+        ],
+    )
+    async def test_xcom_pull_uses_default_when_no_map_indexes_and_no_xcom(
+        self, create_runtime_ti, mock_supervisor_comms, pull_method, get_all_method, pull_kwargs, expected
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+
+        with patch.object(XCom, get_all_method, autospec=True, return_value=None):
+            result = getattr(runtime_ti, pull_method)(key="missing_key", task_ids="task_a", **pull_kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+
+        assert result == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pull_method", "get_all_method"),
+        [
+            pytest.param("xcom_pull", "get_all", id="sync"),
+            pytest.param("axcom_pull", "aget_all", id="async"),
+        ],
+    )
+    async def test_xcom_pull_default_fills_correct_position_with_multiple_task_ids(
+        self, create_runtime_ti, mock_supervisor_comms, pull_method, get_all_method
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+
+        def get_all_side_effect(*, run_id, key, task_id, dag_id, include_prior_dates):
+            if task_id == "task_with_xcom":
+                return ["stored_value"]
+            return None
+
+        with patch.object(XCom, get_all_method, autospec=True, side_effect=get_all_side_effect):
+            result = getattr(runtime_ti, pull_method)(
+                key="my_key",
+                task_ids=["task_with_xcom", "task_without_xcom"],
+                default="my_default",
+            )
+            if inspect.isawaitable(result):
+                result = await result
+
+        assert result == ["stored_value", "my_default"]
 
     def test_get_param_from_context(
         self, mocked_parse, make_ti_context, mock_supervisor_comms, create_runtime_ti
@@ -4946,6 +5189,98 @@ def _recording_email_backend(
     raise AssertionError("should be patched in the test")
 
 
+class _ClearTargetOperator(BaseOperator):
+    """Points a clear at ``child.wait`` on the rendered ``target_date``."""
+
+    template_fields = ("target_date",)
+
+    def __init__(self, *, target_date: str | None, **kwargs):
+        super().__init__(**kwargs)
+        self.target_date = target_date
+
+    def execute(self, context):
+        pass
+
+    def get_external_clear_target(self, context):
+        logical_date = None if self.target_date is None else datetime.fromisoformat(self.target_date)
+        return ExternalClearTarget(dag_id="child", task_id="wait", logical_date=logical_date)
+
+
+class TestExternalClearTarget:
+    @staticmethod
+    def _run(runtime_ti):
+        return run(
+            runtime_ti,
+            context=runtime_ti.get_template_context(),
+            log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger),
+        )
+
+    def test_reports_target_resolved_from_rendered_templates(self, create_runtime_ti, mock_supervisor_comms):
+        task = _ClearTargetOperator(
+            task_id="mark", target_date="{{ logical_date.replace(hour=0).isoformat() }}"
+        )
+        runtime_ti = create_runtime_ti(task=task, logical_date=timezone.datetime(2026, 10, 1, 5))
+
+        state, msg, _ = self._run(runtime_ti)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert isinstance(msg, SucceedTask)
+        assert msg.external_clear_target == ExternalClearTargetPayload(
+            dag_id="child", task_id="wait", logical_date=timezone.datetime(2026, 10, 1), recursion_depth=10
+        )
+
+    def test_target_without_a_date_points_at_the_run_logical_date(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        task = _ClearTargetOperator(task_id="mark", target_date=None)
+        runtime_ti = create_runtime_ti(task=task, logical_date=timezone.datetime(2026, 10, 1, 5))
+
+        _, msg, _ = self._run(runtime_ti)
+
+        assert msg.external_clear_target.logical_date == timezone.datetime(2026, 10, 1, 5)
+
+    def test_target_without_a_date_reports_nothing_in_a_run_without_one(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        task = _ClearTargetOperator(task_id="mark", target_date=None)
+        runtime_ti = create_runtime_ti(task=task, logical_date=None)
+
+        state, msg, _ = self._run(runtime_ti)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert msg.external_clear_target is None
+
+    @pytest.mark.parametrize("declares_target", [False, True], ids=["no-method", "returns-none"])
+    def test_operator_without_target_reports_nothing(
+        self, create_runtime_ti, mock_supervisor_comms, declares_target
+    ):
+        class PlainOperator(BaseOperator):
+            def execute(self, context):
+                pass
+
+        class NoTargetThisRun(PlainOperator):
+            def get_external_clear_target(self, context):
+                return None
+
+        task_class = NoTargetThisRun if declares_target else PlainOperator
+        runtime_ti = create_runtime_ti(task=task_class(task_id="plain"))
+
+        state, msg, _ = self._run(runtime_ti)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert msg.external_clear_target is None
+
+    def test_target_that_cannot_be_resolved_fails_the_task(self, create_runtime_ti, mock_supervisor_comms):
+        task = _ClearTargetOperator(task_id="mark", target_date="{{ params.get('missing', '') }}")
+        runtime_ti = create_runtime_ti(task=task)
+
+        state, msg, error = self._run(runtime_ti)
+
+        assert state == TaskInstanceState.FAILED
+        assert isinstance(msg, TaskState)
+        assert isinstance(error, ValueError)
+
+
 class TestEmailNotifications:
     FROM = "from@airflow"
 
@@ -5419,6 +5754,8 @@ class TestTaskRunnerCallsListeners:
             self.state = []
             self.component = None
             self.error = None
+            self.end_date = None
+            self.awaiting_input_args = None
 
         @hookimpl
         def on_starting(self, component):
@@ -5440,6 +5777,12 @@ class TestTaskRunnerCallsListeners:
         @hookimpl
         def on_task_instance_skipped(self, previous_state, task_instance):
             self.state.append(TaskInstanceState.SKIPPED)
+            self.end_date = task_instance.end_date
+
+        @hookimpl
+        def on_task_instance_awaiting_input(self, previous_state, task_instance):
+            self.state.append(TaskInstanceState.AWAITING_INPUT)
+            self.awaiting_input_args = (previous_state, task_instance)
 
         @hookimpl
         def before_stopping(self, component):
@@ -5659,10 +6002,77 @@ class TestTaskRunnerCallsListeners:
         )
         log = mock.MagicMock()
         context = runtime_ti.get_template_context()
-        state, _, _ = run(runtime_ti, context, log)
+        state, msg, _ = run(runtime_ti, context, log)
         finalize(runtime_ti, state, context, log)
 
         assert listener.state == [TaskInstanceState.RUNNING, TaskInstanceState.SKIPPED]
+        assert listener.end_date is not None
+        assert listener.end_date == msg.end_date
+
+    class ParkingOperator(BaseOperator):
+        def execute(self, context):
+            raise TaskAwaitingInput(method_name="execute_complete", timeout=timedelta(hours=1))
+
+    def test_task_runner_calls_listeners_awaiting_input(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        listener = self.CustomListener()
+        listener_manager(listener)
+        runtime_ti = create_runtime_ti(task=self.ParkingOperator(task_id="asks_a_person"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        assert state == TaskInstanceState.AWAITING_INPUT
+        assert listener.state == [TaskInstanceState.RUNNING, TaskInstanceState.AWAITING_INPUT]
+        assert listener.awaiting_input_args == (TaskInstanceState.RUNNING, runtime_ti)
+
+    def test_finalize_logs_an_awaiting_input_listener_error_and_carries_on(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        class RaisingListener:
+            @hookimpl
+            def on_task_instance_awaiting_input(self, previous_state, task_instance):
+                raise RuntimeError("the ticket queue is down")
+
+        listener = self.CustomListener()
+        listener_manager(RaisingListener())
+        listener_manager(listener)
+        runtime_ti = create_runtime_ti(task=self.ParkingOperator(task_id="asks_a_person"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        log.exception.assert_called_once_with("error calling listener")
+        # The rest of finalize() still ran: before_stopping is its next listener call.
+        assert isinstance(listener.component, TaskRunnerMarker)
+
+    def test_a_deferred_task_does_not_call_the_awaiting_input_listener(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager
+    ):
+        """A deferred task waits on a trigger, not on a person."""
+        listener = self.CustomListener()
+        listener_manager(listener)
+
+        class DeferringOperator(BaseOperator):
+            def execute(self, context):
+                raise TaskDeferred(
+                    trigger=DateTimeTrigger(moment=timezone.datetime(2024, 11, 22)), method_name="next"
+                )
+
+        runtime_ti = create_runtime_ti(task=DeferringOperator(task_id="waits_on_a_trigger"))
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+
+        state, _, _ = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log)
+
+        assert state == TaskInstanceState.DEFERRED
+        assert listener.state == [TaskInstanceState.RUNNING]
 
     def test_listener_access_outlet_event_on_running_and_success(
         self, mocked_parse, mock_supervisor_comms, listener_manager
@@ -5968,6 +6378,40 @@ class TestTaskRunnerCallsCallbacks:
         )
         assert callback_data["duration"] >= 0, f"duration should be >= 0, got {callback_data['duration']}"
 
+    @pytest.mark.parametrize(
+        ("callback_kind", "expected_state"),
+        [
+            pytest.param("on_success_callback", TaskInstanceState.SUCCESS, id="success"),
+            pytest.param("on_failure_callback", TaskInstanceState.FAILED, id="failure"),
+        ],
+    )
+    def test_task_callback_context_has_callback_meta(self, create_runtime_ti, callback_kind, expected_state):
+        """Task-level callbacks should receive callback.source=TASK in the context."""
+        from airflow.sdk.definitions.context import CallbackSource
+
+        captured = {}
+
+        def capture_callback(context):
+            captured["callback"] = context.get("callback")
+
+        succeeds = callback_kind == "on_success_callback"
+
+        class CustomOperator(BaseOperator):
+            def execute(self, context):
+                if succeeds:
+                    return "ok"
+                raise RuntimeError("boom")
+
+        task = CustomOperator(task_id="cb_task", **{callback_kind: capture_callback})
+        runtime_ti = create_runtime_ti(dag_id="dag", task=task)
+        log = mock.MagicMock()
+        context = runtime_ti.get_template_context()
+        state, _, error = run(runtime_ti, context, log)
+        finalize(runtime_ti, state, context, log, error)
+
+        assert state == expected_state
+        assert captured["callback"].source is CallbackSource.TASK
+
     def test_task_runner_both_callbacks_have_timing_info(self, create_runtime_ti):
         """Test that both success and failure callbacks receive accurate timing information."""
         import time
@@ -6226,6 +6670,8 @@ class TestTriggerDagRunOperator:
 
         assert state == expected_state
         assert msg.state == expected_state
+        assert ti.end_date is not None
+        assert ti.end_date == msg.end_date
 
         expected_calls = [
             mock.call.send(
@@ -6687,6 +7133,14 @@ class TestTriggerDagRunOperator:
         mock_supervisor_comms.send.assert_any_call(msg)
 
 
+TERMINAL_STATE_CASES = [
+    pytest.param(lambda: "success", "success", id="success"),
+    pytest.param(lambda: (_ for _ in ()).throw(AirflowSkipException()), "skipped", id="skipped"),
+    pytest.param(lambda: (_ for _ in ()).throw(AirflowFailException("fail")), "failed", id="failed"),
+    pytest.param(lambda: 1 / 0, "failed", id="zero_division"),
+]
+
+
 class TestTaskInstanceMetrics:
     def test_ti_start_metric_emitted(self, create_runtime_ti, mock_supervisor_comms):
         """Test that ti.start metric is emitted at the beginning of task."""
@@ -6706,15 +7160,7 @@ class TestTaskInstanceMetrics:
                 tags={"dag_id": ti.dag_id, "task_id": ti.task_id, "run_type": "manual"},
             )
 
-    @pytest.mark.parametrize(
-        ("task_callable", "expected_state"),
-        [
-            pytest.param(lambda: "success", "success", id="success"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowSkipException()), "skipped", id="skipped"),
-            pytest.param(lambda: (_ for _ in ()).throw(AirflowFailException("fail")), "failed", id="failed"),
-            pytest.param(lambda: 1 / 0, "failed", id="zero_division"),
-        ],
-    )
+    @pytest.mark.parametrize(("task_callable", "expected_state"), TERMINAL_STATE_CASES)
     def test_ti_finish_metric_emitted_for_terminal_states(
         self, task_callable, expected_state, create_runtime_ti, mock_supervisor_comms
     ):
@@ -6740,6 +7186,44 @@ class TestTaskInstanceMetrics:
                     "run_type": "manual",
                     "state": expected_state,
                 },
+            )
+
+    @pytest.mark.parametrize(("task_callable", "expected_state"), TERMINAL_STATE_CASES)
+    def test_task_duration_metric_emitted_for_terminal_states(
+        self, task_callable, expected_state, create_runtime_ti, mock_supervisor_comms, time_machine
+    ):
+        """task.duration is emitted for every terminal state — success, skipped, failed."""
+        task = PythonOperator(task_id="test", python_callable=task_callable)
+        ti = create_runtime_ti(task=task)
+        time_machine.move_to(ti.start_date + timedelta(seconds=5), tick=False)
+
+        context = ti.get_template_context()
+        with mock.patch("airflow.sdk._shared.observability.metrics.stats._get_backend") as mock_get_backend:
+            backend = mock.MagicMock(spec=StatsLogger)
+            mock_get_backend.return_value = backend
+            state, _, error = run(ti, context=context, log=mock.MagicMock())
+            assert state == expected_state
+            finalize(ti, state=state, context=context, log=mock.MagicMock(), error=error)
+
+            # verify task.duration was emitted in tagged format
+            task_duration_calls = [
+                c for c in backend.timing.call_args_list if c.args and c.args[0] == "task.duration"
+            ]
+            assert len(task_duration_calls) == 1, (
+                f"Expected exactly 1 task.duration emit for state={expected_state}, "
+                f"got {len(task_duration_calls)}"
+            )
+            assert task_duration_calls[0].args[1] == 5000.0
+            assert task_duration_calls[0].kwargs.get("tags") == {
+                "dag_id": ti.dag_id,
+                "task_id": ti.task_id,
+                "run_type": "manual",
+            }
+            # verify task.duration was also emitted in legacy dotted format via the
+            # registry's legacy_name derivation in metrics_template.yaml. dag_id and
+            # task_id are consumed by the legacy name, leaving run_type as a tag.
+            backend.timing.assert_any_call(
+                f"dag.{ti.dag_id}.{ti.task_id}.duration", 5000.0, tags={"run_type": "manual"}
             )
 
     def test_operator_successes_metrics_emitted(self, create_runtime_ti, mock_supervisor_comms):
@@ -6903,7 +7387,7 @@ class TestRunExecuteCallable:
             _run_execute_callable(context={}, execute=execute, task=task)
 
         task.on_kill.assert_called_once()
-        mock_supervisor_comms.send.assert_called_once_with(StartExecutionTimeout())
+        mock_supervisor_comms.send.assert_called_once_with(SetExecutionTimeout(timeout_seconds=0.01))
 
     def test_fast_fails_when_timeout_already_elapsed(self, mock_supervisor_comms):
         """A non-positive timeout fast-fails before running the callable and still calls on_kill."""
@@ -7415,38 +7899,135 @@ class TestTaskInstanceStateOperations:
         ]
         assert ClearTaskStateStore not in sent_types
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _patch_state_backend(backend):
+        # Both modules resolve the backend independently, so both lookups need patching.
+        with (
+            mock.patch(
+                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+                return_value=backend,
+            ),
+            mock.patch(
+                "airflow.sdk.execution_time.task_runner._get_worker_state_store_backend",
+                return_value=backend,
+            ),
+        ):
+            yield backend
+
+    @staticmethod
+    def _run_and_finalize(runtime_ti, log):
+        # The clear lives at the tail of finalize(), so run() alone would not reach it.
+        context = runtime_ti.get_template_context()
+        state, msg, error = run(runtime_ti, context=context, log=log)
+        finalize(runtime_ti, state, context, log, error)
+        return state, msg, error
+
     @conf_vars({("state_store", "clear_on_success"): "True"})
-    def test_clear_on_success_clears_backend_without_comms_roundtrip(
-        self, create_runtime_ti, mock_supervisor_comms
-    ):
-        """clear_on_success calls backend.clear() directly without sending ClearTaskStateStore comms."""
-        mock_backend = mock.MagicMock()
+    def test_clear_on_success_clears_db_refs_before_backend(self, create_runtime_ti, mock_supervisor_comms):
+        """clear_on_success sends ClearTaskStateStore before deleting from the backend."""
+        backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        order = []
+        mock_supervisor_comms.send.side_effect = lambda msg, **kwargs: order.append(type(msg).__name__)
+        backend.clear.side_effect = lambda *a, **kw: order.append("clear")
 
         class MyOperator(BaseOperator):
             def execute(self, context):
                 pass
 
-        task = MyOperator(task_id="t")
+        runtime_ti = create_runtime_ti(task=MyOperator(task_id="t"))
+
+        with self._patch_state_backend(backend):
+            self._run_and_finalize(runtime_ti, mock.MagicMock())
+
+        backend.clear.assert_called_once()
+        assert order.index("ClearTaskStateStore") < order.index("clear")
+
+    @conf_vars({("state_store", "clear_on_success"): "True"})
+    def test_clear_on_success_runs_after_success_is_reported(self, create_runtime_ti, mock_supervisor_comms):
+        """The backend is cleared only after SucceedTask is reported and the success callbacks have run."""
+        backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        order = []
+        mock_supervisor_comms.send.side_effect = lambda msg, **kwargs: order.append(type(msg).__name__)
+        backend.clear.side_effect = lambda *a, **kw: order.append("clear")
+
+        class MyOperator(BaseOperator):
+            def execute(self, context):
+                pass
+
+        task = MyOperator(task_id="t", on_success_callback=lambda context: order.append("callback"))
         runtime_ti = create_runtime_ti(task=task)
 
-        with (
-            mock.patch(
-                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
-                return_value=mock_backend,
-            ),
-            mock.patch(
-                "airflow.sdk.execution_time.task_runner._get_worker_state_store_backend",
-                return_value=mock_backend,
-            ),
-        ):
-            run(runtime_ti, context=runtime_ti.get_template_context(), log=mock.MagicMock())
+        with self._patch_state_backend(backend):
+            state, _, _ = self._run_and_finalize(runtime_ti, mock.MagicMock())
 
-        mock_backend.clear.assert_called_once()
-        sent_types = [
-            type(call.kwargs.get("msg") or (call.args[0] if call.args else None))
-            for call in mock_supervisor_comms.send.call_args_list
-        ]
-        assert ClearTaskStateStore not in sent_types
+        assert state == TaskInstanceState.SUCCESS
+        assert order.index("SucceedTask") < order.index("callback") < order.index("clear")
+
+    @conf_vars({("state_store", "clear_on_success"): "True"})
+    def test_clear_on_success_failure_does_not_fail_the_task(self, create_runtime_ti, mock_supervisor_comms):
+        """A backend that cannot be cleared leaves the task successful and logs where the orphans are."""
+        backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        backend.clear.side_effect = ConnectionError("object storage is down")
+
+        class MyOperator(BaseOperator):
+            def execute(self, context):
+                pass
+
+        runtime_ti = create_runtime_ti(task=MyOperator(task_id="t"))
+        log = mock.MagicMock()
+
+        with self._patch_state_backend(backend):
+            state, msg, error = self._run_and_finalize(runtime_ti, log)
+
+        backend.clear.assert_called_once()
+        assert state == TaskInstanceState.SUCCESS
+        assert error is None
+        assert isinstance(msg, SucceedTask)
+        assert runtime_ti._terminal_state_send_failed is False
+        log.exception.assert_called_once()
+        scope = runtime_ti.get_template_context()["task_state_store"]._scope
+        log.info.assert_any_call(
+            "Clearing task state as clear_on_success is enabled.",
+            dag_id=scope.dag_id,
+            run_id=scope.run_id,
+            task_id=scope.task_id,
+            region_id=str(scope.region_id),
+            region_index=scope.region_index,
+        )
+
+    @conf_vars({("state_store", "clear_on_success"): "True"})
+    @pytest.mark.parametrize("outcome", ["task_raised", "success_send_raised"])
+    def test_clear_on_success_skipped_when_success_was_not_delivered(
+        self, outcome, create_runtime_ti, mock_supervisor_comms
+    ):
+        """A task that did not report success keeps its state, so its retry can resume from it."""
+        backend = mock.create_autospec(BaseStoreBackend, instance=True)
+
+        class MyOperator(BaseOperator):
+            def execute(self, context):
+                if outcome == "task_raised":
+                    raise RuntimeError("training blew up")
+
+        if outcome == "success_send_raised":
+
+            def send(msg, **kwargs):
+                if isinstance(msg, SucceedTask):
+                    raise ConnectionError("supervisor socket gone")
+                return None
+
+            mock_supervisor_comms.send.side_effect = send
+
+        runtime_ti = create_runtime_ti(task=MyOperator(task_id="t"))
+
+        with self._patch_state_backend(backend):
+            state, _, _ = self._run_and_finalize(runtime_ti, mock.MagicMock())
+
+        assert state == (
+            TaskInstanceState.SUCCESS if outcome == "success_send_raised" else TaskInstanceState.FAILED
+        )
+        assert runtime_ti._state_store_clear_owed is False
+        backend.clear.assert_not_called()
 
 
 class _WalkerModelA(BaseModel):

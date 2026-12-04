@@ -22,6 +22,7 @@
     },
     "favoriteState": "Favorisierter Zustand",
     "favoriteStatePlaceholder": "Favorisierten Zustand auswählen…",
+    "hasImportErrors": "Hat Fehler mein Parsen",
     "noTimetableTypesFound": "Keine Zeitplantypen gefunden",
     "paused": {
       "active": "Aktiv",
@@ -96,6 +97,7 @@
       "downstream": "Nachfolgende",
       "existingTasks": "Bestehende Tasks bereinigen",
       "future": "Zukünftige",
+      "includeDependentDags": "Bereinigen von Tasks in abhängigen Dags",
       "keepTaskState": "Aufgabenstatus beim Neuversuch beibehalten",
       "laterIterations": "Spätere Iterationen",
       "onlyFailed": "Nur fehlgeschlagene Tasks bereinigen",

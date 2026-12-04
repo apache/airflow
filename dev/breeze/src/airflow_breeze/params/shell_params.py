@@ -47,6 +47,8 @@ from airflow_breeze.global_constants import (
     CELERY_BROKER_URLS_MAP,
     CELERY_EXECUTOR,
     DEFAULT_CELERY_BROKER,
+    DEFAULT_ELASTICSEARCH_VERSION,
+    DEFAULT_OPENSEARCH_VERSION,
     DEFAULT_POSTGRES_VERSION,
     DOCKER_DEFAULT_PLATFORM,
     DRILL_HOST_PORT,
@@ -54,6 +56,11 @@ from airflow_breeze.global_constants import (
     FAB_AUTH_MANAGER,
     FLOWER_HOST_PORT,
     GREMLIN_HOST_PORT,
+    KEYCLOAK_AIRFLOW_CLIENT_ID,
+    KEYCLOAK_AIRFLOW_CLIENT_SECRET,
+    KEYCLOAK_AIRFLOW_REALM,
+    KEYCLOAK_AUTH_MANAGER,
+    KEYCLOAK_HOST_PORT,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
     MOUNT_PROVIDERS_AND_TESTS,
@@ -87,6 +94,7 @@ from airflow_breeze.utils.path_utils import (
     GENERATED_DOCKER_COMPOSE_ENV_PATH,
     GENERATED_DOCKER_ENV_PATH,
     GENERATED_DOCKER_LOCK_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_CI_TESTS_PATH,
@@ -97,6 +105,7 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_CELERY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
@@ -191,10 +200,12 @@ class ShellParams:
     downgrade_sqlalchemy: bool = False
     downgrade_pendulum: bool = False
     dry_run: bool = False
+    elasticsearch_version: str = DEFAULT_ELASTICSEARCH_VERSION
     enable_coverage: bool = False
     excluded_providers: str = ""
     executor: str = START_AIRFLOW_DEFAULT_ALLOWED_EXECUTOR
     extra_args: tuple = ()
+    fail_on_pending_provider_candidates: bool = False
     force_build: bool = False
     force_sa_warnings: bool = True
     force_lowest_dependencies: bool = False
@@ -220,6 +231,7 @@ class ShellParams:
     no_db_cleanup: bool = False
     num_runs: str = ""
     only_min_version_update: bool = False
+    opensearch_version: str = DEFAULT_OPENSEARCH_VERSION
     distribution_format: str = ALLOWED_INSTALLATION_DISTRIBUTION_FORMATS[0]
     parallel_test_types_list: list[str] = field(default_factory=list)
     parallelism: int = 0
@@ -252,6 +264,7 @@ class ShellParams:
     upgrade_boto: bool = False
     upgrade_sqlalchemy: bool = False
     use_airflow_version: str | None = None
+    use_pinned_os_deps_images: bool = True
     use_distributions_from_dist: bool = False
     terminal_multiplexer: str = ALLOWED_TERMINAL_MULTIPLEXERS[0]
     use_uv: bool = False
@@ -264,6 +277,8 @@ class ShellParams:
     def clone_with_test(self, test_type: str) -> ShellParams:
         new_params = deepcopy(self)
         new_params.test_type = test_type
+        # The clone runs this one test type: kept, the list would make it select every test type's folders.
+        new_params.parallel_test_types_list = []
         return new_params
 
     @cached_property
@@ -314,6 +329,9 @@ class ShellParams:
         auth_manager_paths = {
             SIMPLE_AUTH_MANAGER: "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager",
             FAB_AUTH_MANAGER: "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager",
+            KEYCLOAK_AUTH_MANAGER: (
+                "airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakAuthManager"
+            ),
         }
         return auth_manager_paths[self.auth_manager]
 
@@ -385,16 +403,21 @@ class ShellParams:
                     self.airflow_extras = (
                         ",".join(current_extras.split(",") + ["celery"]) if current_extras else "celery"
                     )
-        if self.auth_manager == FAB_AUTH_MANAGER:
-            if self.use_airflow_version:
-                current_extras = self.airflow_extras
-                if "fab" not in current_extras.split(","):
-                    console_print(
-                        "[warning]Adding `fab` extras as it is implicitly needed by FAB auth manager"
-                    )
-                    self.airflow_extras = (
-                        ",".join(current_extras.split(",") + ["fab"]) if current_extras else "fab"
-                    )
+        auth_manager_extra = {FAB_AUTH_MANAGER: "fab", KEYCLOAK_AUTH_MANAGER: "keycloak"}.get(
+            self.auth_manager
+        )
+        if auth_manager_extra and self.use_airflow_version:
+            current_extras = self.airflow_extras
+            if auth_manager_extra not in current_extras.split(","):
+                console_print(
+                    f"[warning]Adding `{auth_manager_extra}` extras as it is implicitly needed by "
+                    f"{self.auth_manager}"
+                )
+                self.airflow_extras = (
+                    ",".join(current_extras.split(",") + [auth_manager_extra])
+                    if current_extras
+                    else auth_manager_extra
+                )
 
         compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH)
         self.add_docker_in_docker(compose_file_list)
@@ -454,29 +477,18 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH)
         if self.tty == "enabled":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH)
-        if "all-testable" in self.integration:
-            if self.test_group == GroupOfTests.INTEGRATION_CORE:
-                integrations = TESTABLE_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.INTEGRATION_PROVIDERS:
-                integrations = TESTABLE_PROVIDERS_INTEGRATIONS
-            else:
+        integrations = self._get_selected_integrations()
+        if integrations is None:
+            if "all-testable" in self.integration:
                 console_print(
                     "[error]You can only use `integration-core` or `integration-providers` test "
                     "group with `all-testable` integration."
                 )
-                sys.exit(1)
-        elif "all" in self.integration:
-            if self.test_group == GroupOfTests.CORE:
-                integrations = ALL_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.PROVIDERS:
-                integrations = ALL_PROVIDERS_INTEGRATIONS
             else:
                 console_print(
                     "[error]You can only use `core` or `providers` test group with `all` integration."
                 )
-                sys.exit(1)
-        else:
-            integrations = self.integration
+            sys.exit(1)
         for integration in integrations:
             console_print(f"[info]Adding integration compose file for {integration}[/]")
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{integration}.yml")
@@ -485,6 +497,13 @@ class ShellParams:
                 "[warning]Adding `kerberos` integration as it is implicitly needed by trino",
             )
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH)
+        if self.auth_manager == KEYCLOAK_AUTH_MANAGER:
+            if KEYCLOAK_INTEGRATION not in integrations:
+                console_print(
+                    "[warning]Adding `keycloak` integration as it is implicitly needed by KeycloakAuthManager",
+                )
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH)
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH)
         return os.pathsep.join([os.fspath(f) for f in compose_file_list])
 
     @cached_property
@@ -704,10 +723,12 @@ services:
         _set_var(_env, "DOWNGRADE_SQLALCHEMY", self.downgrade_sqlalchemy)
         _set_var(_env, "DOWNGRADE_PENDULUM", self.downgrade_pendulum)
         _set_var(_env, "DRILL_HOST_PORT", None, DRILL_HOST_PORT)
+        _set_var(_env, "ELASTICSEARCH_VERSION", self.elasticsearch_version)
         _set_var(_env, "ENABLE_COVERAGE", self.enable_coverage)
         _set_var(_env, "FLOWER_HOST_PORT", None, FLOWER_HOST_PORT)
         _set_var(_env, "GREMLIN_HOST_PORT", None, GREMLIN_HOST_PORT)
         _set_var(_env, "EXCLUDED_PROVIDERS", self.excluded_providers)
+        _set_var(_env, "FAIL_ON_PENDING_PROVIDER_CANDIDATES", self.fail_on_pending_provider_candidates)
         _set_var(_env, "FORCE_LOWEST_DEPENDENCIES", self.force_lowest_dependencies)
         _set_var(_env, "SQLALCHEMY_WARN_20", self.force_sa_warnings)
         _set_var(_env, "GITHUB_ACTIONS", self.github_actions)
@@ -721,6 +742,10 @@ services:
         _set_var(_env, "INSTALL_AIRFLOW_VERSION", self.install_airflow_version)
         _set_var(_env, "INSTALL_SELECTED_PROVIDERS", self.install_selected_providers)
         _set_var(_env, "ISSUE_ID", self.issue_id)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_ID", None, KEYCLOAK_AIRFLOW_CLIENT_ID)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_SECRET", None, KEYCLOAK_AIRFLOW_CLIENT_SECRET)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_REALM", None, KEYCLOAK_AIRFLOW_REALM)
+        _set_var(_env, "KEYCLOAK_HOST_PORT", None, KEYCLOAK_HOST_PORT)
         _set_var(_env, "LOAD_DEFAULT_CONNECTIONS", self.load_default_connections)
         _set_var(_env, "LOAD_EXAMPLES", self.load_example_dags)
         _set_var(_env, "MSSQL_HOST_PORT", None, MSSQL_HOST_PORT)
@@ -730,6 +755,7 @@ services:
         _set_var(_env, "MOUNT_UI_DIST", self.mount_ui_dist)
         _set_var(_env, "NUM_RUNS", self.num_runs)
         _set_var(_env, "ONLY_MIN_VERSION_UPDATE", self.only_min_version_update)
+        _set_var(_env, "OPENSEARCH_VERSION", self.opensearch_version)
         _set_var(_env, "DISTRIBUTION_FORMAT", self.distribution_format)
         _set_var(_env, "POSTGRES_DATA_VOLUME_PATH", self.postgres_data_volume_path)
         _set_var(_env, "POSTGRES_DRIVER", self.postgres_driver)
@@ -895,19 +921,37 @@ services:
                 "\n".join([f"{k}=${{{k}}}" for k in sorted(env.keys())])
             )
 
+    def _get_selected_integrations(self) -> list[str] | None:
+        """
+        Expand ``all`` and ``all-testable`` into the integrations of the test group.
+
+        Returns ``None`` when the test group has no integrations for them.
+        """
+        if "all-testable" in self.integration:
+            return {
+                GroupOfTests.INTEGRATION_CORE: TESTABLE_CORE_INTEGRATIONS,
+                GroupOfTests.INTEGRATION_PROVIDERS: TESTABLE_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        if "all" in self.integration:
+            return {
+                GroupOfTests.CORE: ALL_CORE_INTEGRATIONS,
+                GroupOfTests.PROVIDERS: ALL_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        return list(self.integration)
+
     def __post_init__(self):
         if self.airflow_constraints_reference == "default":
             self.airflow_constraints_reference = self.default_constraints_branch
         if self.providers_constraints_reference == "default":
             self.providers_constraints_reference = self.default_constraints_branch
 
-        if (
-            self.backend
-            and self.integration
-            and KEYCLOAK_INTEGRATION in self.integration
-            and not self.backend == POSTGRES_BACKEND
-        ):
-            console_print("[error]When using the Keycloak integration the backend must be Postgres![/]\n")
+        uses_keycloak = self.auth_manager == KEYCLOAK_AUTH_MANAGER or KEYCLOAK_INTEGRATION in (
+            self._get_selected_integrations() or []
+        )
+        if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
+            console_print(
+                "[error]When using the Keycloak integration or KeycloakAuthManager the backend must be Postgres![/]\n"
+            )
             sys.exit(2)
 
     def __eq__(self, other) -> bool:

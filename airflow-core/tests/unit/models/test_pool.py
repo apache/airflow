@@ -28,8 +28,10 @@ from airflow.exceptions import AirflowException, PoolNotFound
 from airflow.models.pool import Pool, normalize_pool_name_for_stats
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import get_dialect_name
 from airflow.utils.state import State
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.db import (
     clear_db_dags,
     clear_db_pools,
@@ -258,6 +260,17 @@ class TestPool:
             }
         }
 
+    def test_unfiltered_slots_stats_uses_backend_query_shape(self, session):
+        with capture_orm_selects("task_instance") as statements:
+            Pool.slots_stats(session=session)
+
+        assert len(statements) == 1
+        if get_dialect_name(session) == "mysql":
+            assert "JOIN task_instance ON task_instance.pool = slot_pool.pool" in statements[0]
+        else:
+            assert "FROM task_instance" in statements[0]
+            assert "JOIN slot_pool" not in statements[0]
+
     def test_get_pool(self):
         self.add_pools()
         pool = Pool.get_pool(pool_name=self.pools[0].pool)
@@ -313,13 +326,6 @@ class TestPool:
     def test_delete_default_pool_not_allowed(self):
         with pytest.raises(AirflowException, match="^default_pool cannot be deleted$"):
             Pool.delete_pool(Pool.DEFAULT_POOL_NAME)
-
-    def test_get_team_name(self, testing_team: Team, session: Session):
-        pool = Pool(pool="test", include_deferred=False, team_name=testing_team.name)
-        session.add(pool)
-        session.flush()
-
-        assert Pool.get_team_name("test", session=session) == "testing"
 
     def test_get_name_to_team_name_mapping(self, testing_team: Team, session: Session):
         pool1 = Pool(pool="pool1", include_deferred=False, team_name=testing_team.name)

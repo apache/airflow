@@ -40,16 +40,32 @@ def get_bundle() -> VersionBundle:
     from airflow.sdk.execution_time.schema.versions.v2026_10_30 import (
         AddArgBindingsToSupervisorTIRunContext,
         AddDagDefinitionsToDagFileParsingResult,
-        AddExecutionTimeoutToSupervisorTIRunContext,
         AddExpandedTICountToSupervisorTIRunContext,
         AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
         AddLoopRuntime,
         AddRegionCoordinatesToSupervisorTaskInstance,
         AddRetryReasonToTaskState,
     )
+    from airflow.sdk.execution_time.schema.versions.v2026_12_01 import RemoveStringTriggerKwargsFromDeferTask
+    from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+        AddCallbackContextToDagFileParseRequest,
+        AddExecutionTimeoutToSupervisorTIRunContext,
+        AddExternalClearTargetToSucceedTask,
+        AddXComBackendErrorType,
+        MakeSupervisorVariableValueNonNullable,
+    )
 
     return VersionBundle(
         HeadVersion(),
+        Version(
+            "2027-02-28",
+            AddCallbackContextToDagFileParseRequest,
+            AddExecutionTimeoutToSupervisorTIRunContext,
+            AddExternalClearTargetToSucceedTask,
+            MakeSupervisorVariableValueNonNullable,
+            AddXComBackendErrorType,
+        ),
+        Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
             "2026-10-30",
             AddArgBindingsToSupervisorTIRunContext,
@@ -59,7 +75,6 @@ def get_bundle() -> VersionBundle:
             AddRegionCoordinatesToSupervisorTaskInstance,
             AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
             AddExpandedTICountToSupervisorTIRunContext,
-            AddExecutionTimeoutToSupervisorTIRunContext,
         ),
         Version("2026-06-16"),
     )

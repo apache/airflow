@@ -25,6 +25,66 @@
 Changelog
 ---------
 
+.. note::
+    The S3 and GCS DataFusion object storage providers used by ``AnalyticsOperator`` moved out of
+    common-sql into the provider that owns the connection type. ``s3://`` sources now need
+    ``apache-airflow-providers-amazon[datafusion]`` and ``gs://`` sources need
+    ``apache-airflow-providers-google[datafusion]``; without them, resolving the storage type raises
+    a ``ValueError`` naming the extra to install. Connection errors for these storage types (unknown
+    connection type, unsupported or conflicting credential fields) now surface as
+    ``ObjectStoreCreationException`` instead of ``ValueError``. Importing ``S3ObjectStorageProvider``
+    or ``GCSObjectStorageProvider`` from
+    ``airflow.providers.common.sql.datafusion.object_storage_provider`` still works but emits
+    ``AirflowProviderDeprecationWarning``.
+
+.. note::
+  ``DataFusionEngine.get_schema()`` is deprecated. Use the new ``DataFusionEngine.get_table_schema()``, which
+  returns ``list[dict[str, str]]`` (one dict per column with ``name`` and ``type`` keys, the same shape as
+  ``DbApiHook.get_table_schema()``) instead of the pre-formatted Arrow schema string.
+
+3.1.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add DbApiHook.get_table_comment and get_table_columns_with_comments (#76799)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+3.0.0
+.....
+
+.. note::
+  ``@task.sql`` and ``@task.analytics`` now render only the SQL returned by the decorated function
+  inside ``execute()``. Their other template fields (``parameters``, ``op_args``, ``op_kwargs``, ...)
+  are rendered once before ``execute()`` and are no longer rendered a second time.
+
+.. warning::
+  The deprecated ``DbApiHook.get_pandas_df`` and ``DbApiHook.get_pandas_df_by_chunks`` methods have been removed. Use ``DbApiHook.get_df(..., df_type="pandas")`` and ``DbApiHook.get_df_by_chunks(..., df_type="pandas")`` instead.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated get_pandas_df methods from SQL hooks (#76130)``
+
+Features
+~~~~~~~~
+
+* ``Add deferrable mode to 'SqlSensor' (#76270)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Render only the returned value in TaskFlow decorators that template it (#76244)``
+* ``Surface errors from OpenLineage database info lookups without losing lineage (#74805)``
+* ``Fix ''DbApiHook.inspector'' keeping a database connection open until process exit (#75327)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 2.4.0
 .....
 

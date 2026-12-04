@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Collection
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pendulum
 import sqlalchemy as sa
 import structlog
-from cachetools import TTLCache, cached
+from cachetools import TTLCache
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import (
     Boolean,
@@ -62,18 +63,19 @@ from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
 from airflow.exceptions import AirflowException
-from airflow.models.asset import AssetDagRunQueue
+from airflow.models.asset import AssetDagRunQueue, build_consumed_by_dag_clause
 from airflow.models.base import Base, StringID
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.team import Team
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
+from airflow.serialization.definitions.notset import NOTSET, ArgNotSet, is_arg_set
 from airflow.serialization.encoders import DAT, encode_deadline_alert
 from airflow.serialization.enums import Encoding
 from airflow.timetables.base import DataInterval, PartitionMapperInfo, Timetable
 from airflow.timetables.interval import CronDataIntervalTimetable, DeltaDataIntervalTimetable
 from airflow.timetables.simple import NullTimetable, OnceTimetable
-from airflow.utils.session import NEW_SESSION, provide_session
+from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState
 from airflow.utils.types import DagRunType
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from dateutil.relativedelta import relativedelta
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm.state import InstanceState
     from sqlalchemy.sql.elements import ColumnElement
 
@@ -93,6 +96,7 @@ if TYPE_CHECKING:
     )
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.utils.sqlalchemy import Select
 
     UKey: TypeAlias = SerializedAssetUniqueKey
     DagStateChangeCallback = Callable[[Context], None]
@@ -118,6 +122,16 @@ def clear_team_name_cache() -> None:
     """Drop all cached Dag team names (test isolation; the cache is keyed by dag_id)."""
     with _team_name_cache_lock:
         _team_name_cache.clear()
+
+
+def _get_cached_team_name(dag_id: str) -> str | None | ArgNotSet:
+    with _team_name_cache_lock:
+        return _team_name_cache.get(dag_id, NOTSET)
+
+
+def _cache_team_name(dag_id: str, team_name: str | None) -> str | None:
+    with _team_name_cache_lock:
+        return _team_name_cache.setdefault(dag_id, team_name)
 
 
 def infer_automated_data_interval(timetable: Timetable, logical_date: datetime) -> DataInterval:
@@ -415,6 +429,7 @@ class DagModel(Base):
     __table_args__ = (
         Index("idx_next_dagrun_create_after", next_dagrun_create_after, unique=False),
         Index("idx_dag_is_draining", is_draining, unique=False),
+        Index("idx_dag_bundle_name_is_stale", bundle_name, is_stale),
         CheckConstraint("NOT (is_paused AND is_draining)", name="dag_pause_state_valid"),
     )
 
@@ -468,8 +483,8 @@ class DagModel(Base):
             # Serialization paths that fetch a Dag by primary key cannot apply loader options
             # (e.g. Deadline.handle_miss, asset materialization), so fall back to the cached
             # resolver rather than tripping ``lazy="raise"``. Reuse this instance's own session:
-            # ``get_team_name`` is ``@provide_session``, and the session it would otherwise open
-            # is the *same* scoped session the caller holds, so closing it on exit would detach
+            # ``get_team_name`` opens a scoped session when none is passed, and that is the *same*
+            # scoped session the caller holds, so closing it on exit would detach
             # every object still in use.
             if state.session is not None:
                 return DagModel.get_team_name(self.dag_id, session=state.session)
@@ -737,8 +752,11 @@ class DagModel(Base):
 
         # this loads all the ADRQ records.... may need to limit num dags
         adrq_by_dag: dict[str, list[AssetDagRunQueue]] = defaultdict(list)
-        for adrq in session.scalars(
-            select(AssetDagRunQueue).options(
+        for adrq, consumed in session.execute(
+            select(
+                AssetDagRunQueue,
+                build_consumed_by_dag_clause(AssetDagRunQueue.target_dag_id, AssetDagRunQueue.asset_event_id),
+            ).options(
                 joinedload(AssetDagRunQueue.dag_model),
                 joinedload(AssetDagRunQueue.asset),
             )
@@ -748,7 +766,9 @@ class DagModel(Base):
                 # could happen if the dag DID depend on an asset at some point,
                 # but no longer does. Delete the stale adrq.
                 session.delete(adrq)
-            else:
+            elif not consumed:
+                # A row whose event the Dag already consumed is cleaned up when
+                # the Dag is next processed. It must not count towards readiness.
                 adrq_by_dag[adrq.target_dag_id].append(adrq)
 
         if adrq_by_dag:
@@ -890,17 +910,28 @@ class DagModel(Base):
         )
 
     @staticmethod
-    @cached(_team_name_cache, key=lambda dag_id, **_: dag_id, lock=_team_name_cache_lock)
-    @provide_session
-    def get_team_name(dag_id: str, *, session: Session = NEW_SESSION) -> str | None:
-        """Return the team name associated to a Dag or None if it is not owned by a specific team."""
-        stmt = (
+    def _build_team_name_query(dag_id: str) -> Select[str]:
+        return (
             select(Team.name)
             .join(DagBundleModel.teams)
             .join(DagModel, DagModel.bundle_name == DagBundleModel.name)
             .where(DagModel.dag_id == dag_id)
         )
-        return session.scalar(stmt)
+
+    @staticmethod
+    def get_team_name(dag_id: str, *, session: Session | None = None) -> str | None:
+        """Return the team name associated to a Dag or None if it is not owned by a specific team."""
+        if is_arg_set(team_name := _get_cached_team_name(dag_id)):
+            return team_name
+        with create_session() if session is None else nullcontext(session) as session:
+            return _cache_team_name(dag_id, session.scalar(DagModel._build_team_name_query(dag_id)))
+
+    @staticmethod
+    async def get_team_name_async(dag_id: str, *, session: AsyncSession) -> str | None:
+        """Return the team name of a Dag like :meth:`get_team_name`, sharing its cache."""
+        if is_arg_set(team_name := _get_cached_team_name(dag_id)):
+            return team_name
+        return _cache_team_name(dag_id, await session.scalar(DagModel._build_team_name_query(dag_id)))
 
     @staticmethod
     @provide_session
