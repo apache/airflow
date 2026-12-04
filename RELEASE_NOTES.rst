@@ -201,6 +201,7 @@ Miscellaneous
 - Speed up Execution API asset-event responses (#76024)
 - List cleared and updated task instances in the order they ran (#77950)
 - Exclude every Python 3.15 release in ``requires-python``, not only 3.15.0 (#77947)
+- Bump the simple auth manager UI dependencies, including ``react-router-dom`` to ``7.18.7`` and ``vite`` to ``8.4.0`` (#78079)
 - UI: Add a match-anywhere toggle to the tags filter (#73616)
 - UI: Move the Dag list folder toggle next to the filters (#76691)
 - UI: Show partition status per asset in a Partitions tab (#77211)
