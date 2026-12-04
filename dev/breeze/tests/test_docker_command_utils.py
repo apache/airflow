@@ -179,7 +179,22 @@ def test_check_docker_permission_denied_uses_bounded_info_probe(mock_run_command
 def test_check_docker_resources_removes_its_container(mock_run_command):
     check_docker_resources("airflow-image")
 
-    assert "--rm" in mock_run_command.call_args.kwargs["cmd"]
+    mock_run_command.assert_called_once_with(
+        cmd=[
+            "docker",
+            "run",
+            "--rm",
+            "-t",
+            "--entrypoint",
+            "/bin/bash",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=true",
+            "airflow-image",
+            "-c",
+            "python /opt/airflow/scripts/in_container/run_resource_check.py",
+        ],
+        text=True,
+    )
 
 
 @mock.patch("airflow_breeze.utils.docker_command_utils.check_docker_permission_denied")
