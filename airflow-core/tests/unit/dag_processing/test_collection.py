@@ -31,7 +31,9 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
-from sqlalchemy.exc import OperationalError, SAWarning
+from sqlalchemy.exc import IntegrityError, OperationalError, SAWarning
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 import airflow.dag_processing.collection
 from airflow import plugins_manager
@@ -92,6 +94,7 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
+from airflow.utils.session import create_session
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.config import conf_vars
@@ -801,6 +804,19 @@ class TestAssetModelOperationSyncAssetActive:
         assert orm_assets["myasset", "file://myasset/"].active is None, "should not activate due to conflict"
 
 
+_find_orm_dags = DagModelOperation.find_orm_dags
+
+
+def _find_orm_dags_then_other_processor_inserts(self, *, session):
+    """Look up existing Dags, then commit the missing ones from another session, like another processor."""
+    orm_dags = _find_orm_dags(self, session=session)
+    # Not the scoped session: it is the caller's session, and committing it would detach the caller's Dags.
+    with create_session(scoped=False) as other_session:
+        for dag_id in self.dags.keys() - orm_dags.keys():
+            other_session.add(DagModel(dag_id=dag_id, bundle_name=self.bundle_name))
+    return orm_dags
+
+
 @pytest.mark.need_serialized_dag
 @pytest.mark.db_test
 class TestUpdateDagParsingResults:
@@ -901,18 +917,26 @@ class TestUpdateDagParsingResults:
 
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
 
+    @pytest.mark.parametrize(
+        "op_error",
+        [
+            pytest.param(
+                OperationalError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY), id="operational"
+            ),
+            pytest.param(IntegrityError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY), id="integrity"),
+            pytest.param(StaleDataError(), id="stale-data"),
+        ],
+    )
     @patch.object(SerializedDagModel, "write_dag")
     @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db")
     def test_sync_to_db_is_retried(
-        self, mock_bulk_write_to_db, mock_s10n_write_dag, testing_dag_bundle, session
+        self, mock_bulk_write_to_db, mock_s10n_write_dag, op_error, testing_dag_bundle, session
     ):
-        """Test that important DB operations in db sync are retried on OperationalError"""
+        """Test that important DB operations in db sync are rolled back and retried on DB errors"""
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert serialized_dags_count == 0
         mock_dag = mock.MagicMock()
         dags = [mock_dag]
-
-        op_error = OperationalError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY)
 
         # Mock error for the first 2 tries and a successful third try
         side_effect = [op_error, op_error, mock.ANY]
@@ -938,7 +962,7 @@ class TestUpdateDagParsingResults:
                 mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
             ]
         )
-        # Assert that rollback is called twice (i.e. whenever OperationalError occurs)
+        # Assert that rollback is called twice (i.e. whenever the error occurs)
         mock_session.rollback.assert_has_calls([mock.call(), mock.call()])
         # Check that 'SerializedDagModel.write_dag' is also called
         # Only called once since the other two times the 'DAG.bulk_write_to_db' error'd
@@ -960,6 +984,70 @@ class TestUpdateDagParsingResults:
 
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert serialized_dags_count == 0
+
+    @pytest.mark.parametrize(
+        "op_error",
+        [
+            pytest.param(IntegrityError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY), id="integrity"),
+            pytest.param(StaleDataError(), id="stale-data"),
+        ],
+    )
+    @patch.object(SerializedDagModel, "write_dag", autospec=True)
+    @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db", autospec=True)
+    def test_serialized_dag_write_is_rolled_back_and_retried(
+        self, mock_bulk_write_to_db, mock_write_dag, op_error, caplog
+    ):
+        """A serialized Dag write that hits a concurrent change rolls the session back and is retried."""
+        mock_write_dag.side_effect = [op_error, True]
+        mock_session = mock.MagicMock(spec=Session)
+        import_errors: dict[tuple[str, str], str] = {}
+
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[mock.MagicMock()],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=mock_session,
+        )
+
+        assert mock_write_dag.call_count == 2
+        mock_session.rollback.assert_called_once_with()
+        assert import_errors == {}
+        assert {
+            "event": "Rolled back the session after a database error writing Dags; "
+            "changes not yet committed in this session are discarded",
+            "bundle_name": "testing",
+        } in caplog
+
+    @pytest.mark.usefixtures("testing_dag_bundle", "clean_db")
+    @patch.object(
+        DagModelOperation,
+        "find_orm_dags",
+        autospec=True,
+        side_effect=_find_orm_dags_then_other_processor_inserts,
+    )
+    def test_dag_another_processor_inserted_first_is_updated_on_retry(self, mock_find_orm_dags):
+        """Another Dag processor commits the same new Dag after this one looked for existing Dags."""
+        dag = DAG(dag_id="test")
+        with create_session() as session:
+            update_dag_parsing_results_in_db(
+                bundle_name="testing",
+                bundle_version=None,
+                dags=[LazyDeserializedDAG.from_dag(dag)],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        with create_session() as session:
+            assert session.scalar(select(DagModel.fileloc).where(DagModel.dag_id == "test")) == dag.fileloc
+            assert session.scalar(select(func.count()).where(SerializedDagModel.dag_id == "test")) == 1
+            assert not session.scalars(
+                select(ParseImportError).where(ParseImportError.bundle_name == "testing")
+            ).all()
 
     def test_serialized_dags_are_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test DAGs are Serialized and written to DB when parsing result is updated"""

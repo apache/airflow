@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm.exc import StaleDataError
 
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
@@ -384,7 +385,10 @@ def _serialize_dag_capturing_errors(
                 sync_dag_perms(dag, session=session)
 
         return []
-    except OperationalError:
+    except (OperationalError, IntegrityError, StaleDataError):
+        # Left to the retry in update_dag_parsing_results_in_db, which rolls the session back. Other
+        # database errors, such as a value too long for its column, fail the same way on every
+        # attempt, so they are not retried.
         raise
     except Exception:
         if atomic:
@@ -803,9 +807,8 @@ def update_dag_parsing_results_in_db(
         dags = accepted
 
     dag_source_codes = dag_source_codes or {}
-    # Retry 'DAG.bulk_write_to_db' & 'SerializedDagModel.bulk_sync_to_db' in case
-    # of any Operational Errors
-    # In case of failures, provide_session handles rollback
+    # Retry 'DAG.bulk_write_to_db' & 'SerializedDagModel.bulk_sync_to_db' on database errors,
+    # rolling the session back before each retry
     try:
         duplicate_warnings = _build_duplicate_dag_id_warnings(dags, bundle_name, session)
     except Exception:
@@ -854,8 +857,18 @@ def update_dag_parsing_results_in_db(
                             atomic=atomic,
                         )
                     )
-            except OperationalError:
+            except (DBAPIError, StaleDataError) as error:
+                # Mirrors the run_with_db_retries retry predicate: after a failed flush the session
+                # rejects every statement until it is rolled back, so a retry without it cannot succeed.
                 if not atomic:
+                    # The database message only: the full error, with the statement and its parameters,
+                    # is in the retry's debug log, and is raised after the last attempt.
+                    log.warning(
+                        "Rolled back the session after a database error writing Dags; "
+                        "changes not yet committed in this session are discarded",
+                        bundle_name=bundle_name,
+                        error=str(getattr(error, "orig", None) or error),
+                    )
                     session.rollback()
                 raise
             # Only now we are "complete" do we update import_errors - don't want to record errors from

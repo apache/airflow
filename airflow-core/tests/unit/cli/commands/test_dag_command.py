@@ -34,6 +34,7 @@ import pytest
 import time_machine
 import yaml
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from airflow import settings
 from airflow._shared.state import TaskScope
@@ -53,6 +54,7 @@ from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDe
 from airflow.sdk import DAG, Asset, BaseOperator, CronPartitionTimetable, PartitionedAssetTimetable, task
 from airflow.sdk.definitions.dag import _run_inline_trigger
 from airflow.sdk.execution_time.comms import _RequestFrame, _ResponseFrame
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.state.metastore import MetastoreBackend
 from airflow.timetables.base import Timetable
@@ -1391,6 +1393,41 @@ class TestCliDagsReserialize:
 
         serialized_dag_ids = set(session.execute(select(SerializedDagModel.dag_id)).scalars())
         assert serialized_dag_ids == {"test_example_bash_operator", "test_sensor"}
+
+    @conf_vars({("core", "load_examples"): "false"})
+    def test_reserialize_keeps_written_bundles_when_a_later_bundle_write_is_retried(
+        self, configure_dag_bundles, session
+    ):
+        bulk_write_to_db = SerializedDAG.bulk_write_to_db
+        bundles_attempted: list[str] = []
+
+        def _fail_first_write_of_second_bundle(bundle_name, *args, **kwargs):
+            if bundle_name not in bundles_attempted:
+                bundles_attempted.append(bundle_name)
+                if len(bundles_attempted) == 2:
+                    raise IntegrityError(statement="INSERT INTO dag", params={}, orig=Exception("dag_pkey"))
+            return bulk_write_to_db(bundle_name, *args, **kwargs)
+
+        with (
+            configure_dag_bundles(self.test_bundles_config),
+            mock.patch.object(
+                SerializedDAG,
+                "bulk_write_to_db",
+                autospec=True,
+                side_effect=_fail_first_write_of_second_bundle,
+            ) as mock_bulk_write_to_db,
+        ):
+            dag_command.dag_reserialize(self.parser.parse_args(["dags", "reserialize"]))
+
+        # One write per bundle, and the retry of the second one
+        assert [call.args[0] for call in mock_bulk_write_to_db.call_args_list] == [
+            bundles_attempted[0],
+            bundles_attempted[1],
+            bundles_attempted[1],
+            bundles_attempted[2],
+        ]
+        serialized_dag_ids = set(session.execute(select(SerializedDagModel.dag_id)).scalars())
+        assert serialized_dag_ids == {"test_example_bash_operator", "test_dag_with_no_tags", "test_sensor"}
 
     @conf_vars({("core", "load_examples"): "false"})
     def test_reserialize_should_make_equal_hash_with_dag_processor(self, configure_dag_bundles, session):
