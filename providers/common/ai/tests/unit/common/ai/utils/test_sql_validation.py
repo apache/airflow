@@ -22,6 +22,7 @@ from contextlib import closing
 from unittest import mock
 
 import pytest
+from sqlalchemy import quoted_name
 from sqlglot import exp
 
 from airflow.providers.common.ai.utils import sql_validation
@@ -30,6 +31,8 @@ from airflow.providers.common.ai.utils.sql_validation import (
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
     collect_table_references,
+    find_visible_column_names,
+    fold_ascii_case,
     narrow_restricted_tables,
     parse_sql,
     resolve_sqlglot_dialect,
@@ -1016,7 +1019,7 @@ class TestNarrowRestrictedTables:
             pytest.param(
                 "SELECT * FROM weird",
                 "postgres",
-                'SELECT * FROM (SELECT "order", "id" FROM weird) weird',
+                'SELECT * FROM (SELECT "order", "First Name", "id" FROM weird) weird',
                 id="reserved-word-column",
             ),
             pytest.param(
@@ -1444,6 +1447,103 @@ class TestNarrowRestrictedTables:
             narrowed = _narrow("SELECT * FROM customers", "sqlite", columns=columns)
             with pytest.raises(sqlite3.OperationalError, match="no such column: region"):
                 connection.execute(narrowed).fetchall()
+
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "tsql", "bigquery", "snowflake"])
+    def test_the_selected_columns_do_not_depend_on_the_dialect(self, dialect):
+        spelled: list[str] = []
+
+        def spell_column(name: str) -> str:
+            spelled.append(name)
+            return name
+
+        _narrow(
+            "SELECT id FROM customers",
+            dialect,
+            policy={(None, None, "customers"): frozenset({"id", "customerid", "email"})},
+            columns={(None, None, "customers"): ("id", "CustomerId", "Email", "email", "region")},
+            spell_column=spell_column,
+        )
+        assert spelled == ["id", "CustomerId"]
+
+    @pytest.mark.parametrize("dialect", ["postgres", "sqlite", "duckdb"])
+    def test_the_statement_is_not_changed(self, dialect):
+        sql = (
+            "SELECT c.id, (SELECT max(id) FROM customers) FROM customers c "
+            "JOIN weird ON weird.id = c.id WHERE c.id IN (SELECT id FROM empty_t)"
+        )
+        statement = parse_sql(sql, dialect=dialect)[0]
+        unchanged = statement.copy()
+        before = (statement.sql(dialect=dialect), len(list(statement.walk())))
+
+        narrowed = narrow_restricted_tables(
+            statement,
+            sql,
+            column_policy=_NARROW_POLICY,
+            get_column_names=_NARROW_COLUMNS.__getitem__,
+            spell_column=_keep_spelling,
+            default_schema=None,
+            dialect=dialect,
+        )
+
+        assert narrowed != sql
+        assert (statement.sql(dialect=dialect), len(list(statement.walk()))) == before
+        assert statement == unchanged
+
+
+# The Kelvin sign and the long s, which str.casefold() folds to "k" and "s".
+_KELVIN_SIGN = "K"
+_LONG_S = "ſ"
+
+
+class TestFindVisibleColumnNames:
+    @pytest.mark.parametrize(
+        ("names", "allowed", "visible"),
+        [
+            pytest.param(["id", "Email"], ["email"], ["Email"], id="one-spelling-in-another-case"),
+            pytest.param(["id", "email"], ["Email"], ["email"], id="allowed-name-in-another-case"),
+            pytest.param(
+                ["CustomerId", "Name"], ["customerid", "name"], ["CustomerId", "Name"], id="mixed-case-names"
+            ),
+            pytest.param(["id", "Email", "email"], ["id", "email"], ["id"], id="two-spellings"),
+            pytest.param(["id", "Email", "email"], ["id", "Email"], ["id"], id="two-spellings-one-written"),
+            pytest.param(
+                ["id", quoted_name("email", quote=True), "email"],
+                ["id", "email"],
+                ["id"],
+                id="equal-strings-quoted-and-unquoted",
+            ),
+            pytest.param(["id", "region"], ["id", "email"], ["id"], id="no-spelling"),
+            pytest.param(["id", "email"], [], [], id="nothing-allowed"),
+            pytest.param(
+                ["salary", f"{_LONG_S}alary"], ["salary"], ["salary"], id="long-s-is-another-column"
+            ),
+            pytest.param(["id", f"{_LONG_S}alary"], ["id", "salary"], ["id"], id="long-s-is-not-allowed"),
+            pytest.param(
+                ["id", f"{_KELVIN_SIGN}ind"], ["id", "kind"], ["id"], id="kelvin-sign-is-not-allowed"
+            ),
+            pytest.param(["straße", "STRASSE"], ["strasse"], ["STRASSE"], id="sharp-s-is-another-column"),
+            pytest.param(["straße", "STRASSE"], ["straße"], ["straße"], id="sharp-s-allowed"),
+            pytest.param(["id", "Straße"], ["straße"], ["Straße"], id="non-ascii-name-allowed"),
+        ],
+    )
+    def test_visible_names(self, names, allowed, visible):
+        assert find_visible_column_names(names, frozenset(allowed)) == visible
+
+    def test_the_reflected_name_objects_are_returned(self):
+        quoted = quoted_name("lower", quote=True)
+        unquoted = quoted_name("other", quote=None)
+
+        visible = find_visible_column_names(["id", quoted, unquoted], frozenset({"LOWER", "Other"}))
+
+        assert visible == ["lower", "other"]
+        assert visible[0] is quoted
+        assert visible[0].quote is True
+        assert visible[1] is unquoted
+
+    def test_only_ascii_letters_are_folded(self):
+        assert fold_ascii_case(f"AZaz09_ {_KELVIN_SIGN}{_LONG_S}ßİÉ") == (
+            f"azaz09_ {_KELVIN_SIGN}{_LONG_S}ßİÉ"
+        )
 
 
 _SENTINEL = "SENTINEL"
