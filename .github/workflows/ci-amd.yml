@@ -86,7 +86,13 @@ jobs:
     # This job runs for every event, with no steps for the others: every other job depends on it
     # through `build-info`, and GitHub skips the whole dependency chain below a skipped job unless
     # each job in it has a status function such as `always()` in its `if:`.
-    runs-on: ["ubuntu-slim"]
+    # In apache/airflow the smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool
+    # queues for tens of minutes at busy times, and every other job of the run waits for this one.
+    # Forks have no RunsOn, and the repository variable `USE_PUBLIC_RUNNERS=true` keeps it public.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -199,7 +205,11 @@ jobs:
     # runs when it skips build-info (such as ci-passed), or the name of any job is closed by the
     # fork CI monitor ("Gate protection" in that document).
     name: "Fork CI gate"
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -298,9 +308,14 @@ jobs:
     if: >-
       needs.gate.outputs.project-ci == 'true' &&
       needs.check-run-needed.outputs.run-needed == 'true'
-    # At build-info stage we do not yet have outputs so the runs-on is hard-coded. ubuntu-slim is enough:
-    # it only installs breeze and runs selective checks, which need neither docker nor freeing disk space.
-    runs-on: ["ubuntu-slim"]
+    # At build-info stage we do not yet have outputs, so selective checks cannot pick the runner. The
+    # same small runner as `check-run-needed` is enough: it only installs breeze and runs selective
+    # checks, which need neither docker nor freeing disk space.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 15
     outputs:
       all-python-versions-list-as-string: >-
         ${{ steps.selective-checks.outputs.all-python-versions-list-as-string }}
