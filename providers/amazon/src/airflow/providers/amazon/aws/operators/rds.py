@@ -1004,8 +1004,9 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
     Returns the integration ARN. See :ref:`howto/operator:RdsResyncIntegrationOperator`.
 
     :param integration_identifier: Identifier or ARN of the existing RDS integration (templated).
-    :param tables: Templated source table selectors (for example, ``shop.public.sales``). Defaults to None.
-        A selector can also match a schema (``database.schema.*``) or database (``database.*.*``).
+    :param tables: Source table selectors (templated). Defaults to None.
+        A selector can match a table (``shop.public.sales``), schema (``database.schema.*``),
+        or database (``database.*.*``).
         Supply a nonempty list or set ``full_resync=True``.
     :param full_resync: Reload every table selected by the integration's data rules. Defaults to False.
     :param wait_for_completion: Wait for the integration to return to ``active``. Defaults to True.
@@ -1078,15 +1079,16 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
                 method_name="execute_complete",
                 timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts + 60),
             )
-        try:
-            self.hook.get_waiter("integration_resynced").wait(
-                IntegrationIdentifier=arn,
-                WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
-            )
-        except BotoCoreError as error:
-            raise AirflowFailException(
-                f"Error waiting for integration {arn} to finish resynchronizing"
-            ) from error
+        else:
+            try:
+                self.hook.get_waiter("integration_resynced").wait(
+                    IntegrationIdentifier=arn,
+                    WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
+                )
+            except BotoCoreError as error:
+                raise AirflowFailException(
+                    f"Error waiting for integration {arn} to finish resynchronizing"
+                ) from error
         return arn
 
     def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context):

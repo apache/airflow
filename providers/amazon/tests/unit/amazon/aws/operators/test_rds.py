@@ -44,7 +44,11 @@ from airflow.providers.amazon.aws.operators.rds import (
     RdsStartExportTaskOperator,
     RdsStopDbOperator,
 )
-from airflow.providers.amazon.aws.triggers.rds import RdsDbAvailableTrigger, RdsDbStoppedTrigger
+from airflow.providers.amazon.aws.triggers.rds import (
+    RdsDbAvailableTrigger,
+    RdsDbStoppedTrigger,
+    RdsIntegrationResyncedTrigger,
+)
 from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, TaskDeferred
 
 from tests_common.test_utils.compat import timezone
@@ -1320,13 +1324,13 @@ class TestRdsResyncIntegrationOperator:
         assert exc.value.method_name == "execute_complete"
         assert exc.value.timeout == timedelta(seconds=123)
         trigger = exc.value.trigger
-        trigger_copy = type(trigger)(**trigger.serialize()[1])
-        assert trigger_copy.aws_conn_id == "reporting"
-        assert trigger_copy.verify == "ca.pem"
-        assert trigger_copy.botocore_config == {"read_timeout": 15}
-        assert trigger_copy.waiter_name == "integration_resynced"
-        assert trigger_copy.waiter_args == {"IntegrationIdentifier": "integration-arn"}
-        assert (trigger_copy.waiter_delay, trigger_copy.attempts, trigger_copy.region_name) == (
+        assert isinstance(trigger, RdsIntegrationResyncedTrigger)
+        assert trigger.aws_conn_id == "reporting"
+        assert trigger.verify == "ca.pem"
+        assert trigger.botocore_config == {"read_timeout": 15}
+        assert trigger.waiter_name == "integration_resynced"
+        assert trigger.waiter_args == {"IntegrationIdentifier": "integration-arn"}
+        assert (trigger.waiter_delay, trigger.attempts, trigger.region_name) == (
             7,
             9,
             "us-west-2",
@@ -1334,7 +1338,7 @@ class TestRdsResyncIntegrationOperator:
         assert (
             op.resume_execution(
                 "execute_complete",
-                {"event": {"status": "success", trigger_copy.return_key: trigger_copy.return_value}},
+                {"event": {"status": "success", trigger.return_key: trigger.return_value}},
                 {},
             )
             == "integration-arn"
