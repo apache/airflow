@@ -384,7 +384,8 @@ The same workflow also refreshes `main`'s cache on a push that changes the input
 layers - the base and OS-dependencies image pins, `Dockerfile`, `Dockerfile.ci` or `scripts/docker/` -
 so PRs rebased on such a merge find a matching cache within one refresh run instead of rebuilding
 those layers until the next canary. Other pushes to `main` refresh nothing there; the canary covers
-them.
+them. The cache is keyed by those inputs (see [GitHub Registry used as cache](01_ci_environment.md#github-registry-used-as-cache)),
+and the workflow prunes the keyed tags it no longer needs.
 
 ### Branch Detection Logic
 
