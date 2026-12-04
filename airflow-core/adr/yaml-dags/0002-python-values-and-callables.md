@@ -71,7 +71,8 @@ The format otherwise avoids anything specific to one language. This ADR covers r
 
 5. **A Python import path resolves as task-level `uses:` does.**
    - The same `sys.path` applies: the bundle root, and the archive for a definition read from one. The directory of the YAML file is not added.
-   - The resolver imports the longest importable module prefix, then walks the remaining attributes, so `pkg.mod.Class.method` and nested classes resolve. This applies to `uses:` as well.
+   - The path is split at its last dot into a module and a name. The module is imported, and the name is looked up on it, as Airflow's `import_string` does. An error raised while importing the module, such as a missing dependency, is reported as-is.
+   - A nested attribute, such as a class's method or a nested class, cannot be named. A function or module-level name in the bundle that refers to it covers this. A separate spelling for nested attributes, such as `module.path:attr.path`, can be added later beside the dotted form.
 
 6. **`$import` is evaluated when the Dag is built, every time the file is parsed.**
    - An import or call failure is reported as a Dag import error. Whether a called object is callable is not checked separately; calling it is the check.
@@ -165,4 +166,5 @@ on_failure_callback:
 - **Chaining calls without nesting**, as a list of argument sets (`[{env: prod}, null]` for `f(env="prod")()`) or a `then:` option. Nesting already expresses it, and neither covers `f().attr` or `f()[0]`, which a function in the bundle handles.
 - **Recognizing `$import` in every Dag- and task-level key and in a timetable's `with:`.** These values do not go through the marker grammar, and a `$` key other than a marker's is kept as a literal, such as a JSON Schema `$ref` in a param default. An `$import` mapping there is accepted today, so giving it a meaning is a breaking change, not an addition.
 - **Expression strings**, such as DagFactory's `*_check_lambda` keys, which parse a `lambda` string into a callable. They put code in strings, so it is not checked or linted as code. A function in the bundle, given with `$import`, replaces each one.
+- **Walking nested attributes after the longest importable module prefix**, so `pkg.mod.Class.method` resolves. A dotted path does not say where the module ends, so the resolver has to guess by trying imports, and an import that fails inside the module would have to be told apart from a module that does not exist. `uses:` already resolves with `import_string`, and a `module:attr` spelling says where the module ends without guessing.
 - **Checking that an object is callable before calling it.** Building the Dag already calls it, and reports the failure the same way.
