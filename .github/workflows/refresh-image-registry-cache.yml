@@ -41,12 +41,18 @@ on:  # yamllint disable-line rule:truthy
           - "linux/arm64"
         default: "both"
   push:
-    # Release-prep and providers branches only -- their CI runs are no longer started on push but
+    # Release-prep and providers branches -- their CI runs are no longer started on push but
     # by `release-branch-ci.yml` a few times a day, and a newer run can still cancel the one in
-    # flight, so the cache is refreshed here on every merge instead. `main` is not built on push;
-    # its cache is refreshed by the Push Image Cache job at the end of the scheduled canary,
-    # which runs to completion.
+    # flight, so the cache is refreshed here on every merge instead.
+    #
+    # `main` is refreshed by the Push Image Cache job at the end of the scheduled canary, which runs
+    # to completion, and here only when a merge changes what the lower image layers are built from -
+    # the base and OS-dependencies image pins, the Dockerfiles or the scripts they run (see "Check
+    # the image inputs" below; a `paths` filter would apply to the other branches too). Until the
+    # next canary, every PR rebased on such a merge would otherwise rebuild those layers and every
+    # layer above them, up to about 20 minutes per Python version.
     branches:
+      - main
       - v[0-9]+-[0-9]+-test
       - providers-[a-z]+-?[a-z]*/v[0-9]+-[0-9]+
 permissions:
@@ -59,7 +65,12 @@ concurrency:
   # Manual runs are grouped separately, which is what keeps a merge from cancelling one, and they
   # do supersede each other: firing the workflow again for the same branch says the run in flight
   # is not the one you want.
-  group: refresh-image-registry-cache-${{ github.ref }}-${{ github.event_name }}
+  #
+  # Each push to main has a group of its own: most of them refresh nothing, and one of those must
+  # not replace a pending run of an earlier push that does.
+  group: >-
+    refresh-image-registry-cache-${{ github.ref }}-${{ github.event_name }}${{
+    github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 jobs:
   build-info:
@@ -74,16 +85,43 @@ jobs:
       include-success-outputs: ${{ steps.selective-checks.outputs.include-success-outputs }}
       python-versions: ${{ steps.selective-checks.outputs.python-versions }}
       use-uv: ${{ steps.selective-checks.outputs.force-pip == 'true' && 'false' || 'true' }}
+      refresh-needed: ${{ steps.image-inputs.outputs.refresh-needed }}
     steps:
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: "Check the image inputs"
+        id: image-inputs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+        # Every push to a release-prep or providers branch, and every manual run, refreshes. A push
+        # to main refreshes only when it changes the inputs of the lower image layers - and also when
+        # the previous commit cannot be fetched, as a refresh too many is cheaper than a stale cache.
+        run: |
+          if [[ "${EVENT_NAME}" != "push" || "${REF}" != "refs/heads/main" ]]; then
+            echo "refresh-needed=true" >> "${GITHUB_OUTPUT}"
+          elif ! git fetch --quiet --depth=1 origin "${BEFORE}"; then
+            echo "Cannot fetch ${BEFORE} - refreshing the cache."
+            echo "refresh-needed=true" >> "${GITHUB_OUTPUT}"
+          elif git diff --quiet "${BEFORE}" HEAD -- \
+              Dockerfile Dockerfile.ci scripts/docker \
+              dev/breeze/src/airflow_breeze/files/hardened_python_image_digests.json \
+              dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json; then
+            echo "The push does not change the image inputs - the canary refreshes the cache."
+            echo "refresh-needed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "refresh-needed=true" >> "${GITHUB_OUTPUT}"
+          fi
       - name: "Install Breeze"
+        if: steps.image-inputs.outputs.refresh-needed == 'true'
         uses: ./.github/actions/breeze
         with:
           free-space: "false"
       - name: Selective checks
+        if: steps.image-inputs.outputs.refresh-needed == 'true'
         id: selective-checks
         env:
           # Forces every Python version. Selective checks narrows `python-versions` down to the
@@ -120,7 +158,9 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       docker-cache: ${{ needs.build-info.outputs.docker-cache }}
       disable-airflow-repo-cache: ${{ needs.build-info.outputs.disable-airflow-repo-cache }}
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux/amd64'
+    if: >-
+      needs.build-info.outputs.refresh-needed == 'true' &&
+      (github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux/amd64')
 
   refresh-ci-cache-arm:
     name: "Refresh cache linux/arm64"
@@ -142,4 +182,6 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       docker-cache: ${{ needs.build-info.outputs.docker-cache }}
       disable-airflow-repo-cache: ${{ needs.build-info.outputs.disable-airflow-repo-cache }}
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux/arm64'
+    if: >-
+      needs.build-info.outputs.refresh-needed == 'true' &&
+      (github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux/arm64')
