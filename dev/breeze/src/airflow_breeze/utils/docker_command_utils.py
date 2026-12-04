@@ -432,7 +432,10 @@ def prepare_docker_build_cache_command(
     )
     final_command.extend(["--platform", image_params.platform])
     final_command.extend(
-        [f"--cache-to=type=registry,ref={image_params.get_cache(image_params.platform)},mode=max"]
+        [
+            f"--cache-to=type=registry,ref={image_params.get_keyed_cache(image_params.platform)},mode=max",
+            f"--cache-to=type=registry,ref={image_params.get_cache(image_params.platform)},mode=max",
+        ]
     )
     return final_command
 
