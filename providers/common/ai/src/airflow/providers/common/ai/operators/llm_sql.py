@@ -81,7 +81,7 @@ class LLMSQLQueryOperator(LLMOperator):
     :param db_conn_id: Connection ID for database schema introspection.
         The connection must resolve to a ``DbApiHook``.
     :param table_names: Tables to include in the LLM's schema context.
-        Requires ``db_conn_id``, whose hook introspects them.
+        Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
     :param schema_context: Manual schema context string. When provided,
         this is used instead of ``db_conn_id`` introspection.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
@@ -134,8 +134,6 @@ class LLMSQLQueryOperator(LLMOperator):
             raise TypeError(
                 "LLMSQLQueryOperator does not accept 'output_type'; it always returns the generated SQL as str."
             )
-        if table_names and not db_conn_id:
-            raise ValueError("'db_conn_id' is required when using 'table_names'.")
         super().__init__(**kwargs)
         self.db_conn_id = db_conn_id
         self.table_names = table_names
@@ -226,6 +224,8 @@ class LLMSQLQueryOperator(LLMOperator):
         """Return schema context from manual override or database introspection."""
         if self.schema_context:
             return self.schema_context
+        if self.table_names and not self.db_conn_id:
+            raise ValueError("'db_conn_id' is required when using 'table_names'.")
         if (self.db_hook and self.table_names) or self.datasource_config:
             return self._introspect_schemas()
 
