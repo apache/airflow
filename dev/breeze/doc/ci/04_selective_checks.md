@@ -293,7 +293,7 @@ representative examples (file → effect):
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
-| `uv.lock` only                                         | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider tests | a lock bump can upgrade a library that core or the Task SDK imports |
+| `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
 | `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
 | `.github/workflows/ci-amd.yml` or `dev/breeze/src/...` | **full matrix**                                                      | environment files → can change the whole CI environment |
 | `.github/workflows/codeql-analysis.yml` (non-test workflow) | **basic checks only**                                           | non-test workflow → cannot affect tests (env-files carve-out) |
@@ -302,7 +302,7 @@ representative examples (file → effect):
 | `core_api/openapi/_private_ui.yaml` (UI-only spec)     | UI compile/lint prek hooks, **no full matrix**                       | matches `UI OpenAPI files`; the UI codegen input must be type-checked, but the public contract is unchanged |
 | `chart/templates/...yaml` (on `main`)                  | `run_helm_tests` (+ PROD image)                                      | matches `HELM_FILES`; Helm tests only on `main` |
 | `task-sdk/.../task_runner.py` or `airflow-core/tests/integration/otel/...` | the `otel` core integration                       | matches `OTEL_FILES`; the otel integration tests assert the span hierarchy task_runner emits |
-| `providers/elasticsearch/pyproject.toml` (+ `uv.lock`) | the `elasticsearch` integration, once per server version             | a provider's `pyproject.toml` / `provider.yaml` runs its owning integration even though no unit tests run; versions come from `PROVIDERS_INTEGRATION_SERVER_VERSIONS` |
+| `providers/elasticsearch/pyproject.toml` (+ `uv.lock`) | the `elasticsearch` integration, once per server version             | a provider's `pyproject.toml` / `provider.yaml` runs its owning integration even though no provider unit tests run; versions come from `PROVIDERS_INTEGRATION_SERVER_VERSIONS` |
 | `airflow-core/src/airflow/ui/...tsx` only              | `run_ui_tests`, **no** unit tests                                    | "only new-UI files" short-circuit skips Python unit tests |
 
 The "complexity" you feel reading the code is just *many* such rules stacked up — each one on its own
@@ -518,8 +518,14 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   lock file bump can upgrade a library the Task SDK imports (for example `kubernetes` in serde). Unlike a
   Task SDK file change, a `uv.lock` change alone does not select the tests of all providers.
 * For the same reason, a `uv.lock` change runs unit tests with all core test types and the
-  `mypy-airflow-core` check. The system tests follow the unit tests, so they run too. It does not select
-  provider tests.
+  `mypy-airflow-core` check. The system tests follow the unit tests, so they run too. When unit tests run
+  only because `uv.lock` changed, the provider test type lists are empty and `skip-providers-tests` is
+  `true`, so no provider unit test job runs. This holds when a provider or airflow-ctl `pyproject.toml`
+  changed with the lock file, although such a change selects all providers. In that case the core jobs of
+  the special tests run too, because they run when unit tests run and dependencies are upgraded.
+* The provider integration jobs do not read `skip-providers-tests`. `testable-providers-integrations` is
+  empty on non-main branches and when no provider tests are selected, so a provider dependency bump runs
+  its integration also when it comes with `uv.lock`.
 * Jobs that used to run for every change run only when a file they depend on changed. Full-test runs,
   which include the scheduled canary runs, still run all of them:
   * `Shared distributions tests` run when `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml`
@@ -834,7 +840,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-ts-sdk-e2e-tests                                    | Whether TypeScript SDK e2e tests should be run — on runtime-affecting `ts-sdk/`, TS e2e test, Node coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | run-ts-sdk-tests                                        | Whether TypeScript SDK unit tests should be run — on `ts-sdk/` changes except Markdown, `api-docs/`, and `docs/` ("true"/"false") | true                                     |      |
 | run-ui-tests                                            | Whether UI tests should be run ("true"/"false")                                                         | true                                     |      |
-| run-unit-tests                                          | Whether unit tests should be run: a source file or `uv.lock` changed ("true"/"false")                   | true                                     |      |
+| run-unit-tests                                          | Whether unit tests should be run: full tests, a canary run, or a source file or `uv.lock` changed ("true"/"false") | true                                     |      |
 | run-www-tests                                           | Whether Legacy WWW tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-yaml-dag-e2e-tests                                  | Whether YAML Dag e2e tests should be run — on YAML Dag fixture/suite, its Go handler, executable coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | amd-runners                                             | List of labels assigned for runners for that build for public AMD runners                               | \["ubuntu-22.04"\]                       |      |
@@ -842,10 +848,10 @@ GitHub Actions to pass the list of parameters to a command to execute
 | runner-type                                             | Runner labels for the CI jobs on this platform: public, or a RunsOn template jobs fill with cpu/ram     | \["ubuntu-22.04"\]                       |      |
 | selected-providers-list-as-string                       | List of providers affected when they are selectively affected.                                          | airbyte http                             | *    |
 | skip-prek-hooks                                         | Which prek hooks should be skipped during the static-checks run                                         | flynt,identity                           |      |
-| skip-providers-tests                                    | When provider tests should be skipped (on non-main branch or when no provider changes detected)         | true                                     |      |
+| skip-providers-tests                                    | When provider tests should be skipped (on non-main branch, when no provider changes detected, or when unit tests run only because `uv.lock` changed) | true                                     |      |
 | sqlite-exclude                                          | Which versions of Sqlite to exclude for tests as JSON array                                             | []                                       |      |
 | testable-core-integrations                              | List of core integrations that are testable in the build as JSON array                                  | \['celery', 'kerberos'\]                 |      |
-| testable-providers-integrations                         | List of core integrations that are testable in the build as JSON array                                  | \['mongo', 'kafka'\]                     |      |
+| testable-providers-integrations                         | List of provider integrations that are testable in the build as JSON array; empty on non-main branches  | \['mongo', 'kafka'\]                     |      |
 | testable-providers-integrations-matrix                  | Matrix entries for the providers integration jobs: one per integration, and one per server version for integrations in `PROVIDERS_INTEGRATION_SERVER_VERSIONS` (elasticsearch, opensearch) | \[{}\]                                   |      |
 | upgrade-to-newer-dependencies                           | Whether the image build should attempt to upgrade all dependencies (true/false or commit hash); false when no CI image is built | false                                    |      |
 | use-pinned-os-deps-images                               | Whether the CI and PROD image builds start from the pinned OS-dependencies images; false with the `disable image cache` label or a changed OS-dependencies script | true                                     |      |

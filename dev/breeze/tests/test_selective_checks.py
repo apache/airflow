@@ -1780,20 +1780,26 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             {
                 "run-task-sdk-tests": "true",
                 "ci-image-build": "true",
-                "providers-test-types-list-as-strings-in-json": "null",
-            },
-            id="Run Task SDK tests without all provider tests when the lock file changes",
-        ),
-        pytest.param(
-            ("uv.lock",),
-            {
                 "run-unit-tests": "true",
                 "core-test-types-list-as-strings-in-json": ALL_CI_SELECTIVE_TEST_TYPES_AS_JSON,
                 "providers-test-types-list-as-strings-in-json": "null",
                 "skip-providers-tests": "true",
                 "full-tests-needed": "false",
             },
-            id="Run all core tests without provider tests when the lock file changes",
+            id="Run Task SDK and all core tests without provider tests when the lock file changes",
+        ),
+        pytest.param(
+            ("providers/elasticsearch/pyproject.toml", "uv.lock"),
+            {
+                "upgrade-to-newer-dependencies": "true",
+                "run-unit-tests": "true",
+                "core-test-types-list-as-strings-in-json": ALL_CI_SELECTIVE_TEST_TYPES_AS_JSON,
+                "providers-test-types-list-as-strings-in-json": "null",
+                "skip-providers-tests": "true",
+                "testable-providers-integrations": "['elasticsearch']",
+                "full-tests-needed": "false",
+            },
+            id="Run all core tests without provider tests when the lock file changes with a dependency bump",
         ),
         pytest.param(
             ("uv.lock", "airflow-core/src/airflow/ui/src/pages/Dag/Dag.tsx"),
@@ -4601,6 +4607,45 @@ def test_provider_change_runs_its_integration_once_per_server_version(changed_fi
     assert [entry["id"] for entry in json.loads(selective_checks.testable_providers_integrations_matrix)] == [
         f"{integration}-{version}" for version in versions
     ]
+
+
+def test_provider_change_runs_no_integration_on_a_release_branch():
+    selective_checks = SelectiveChecks(
+        files=("providers/elasticsearch/pyproject.toml", "uv.lock"),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="v3-4-test",
+        platform=CI_AMD_PLATFORM,
+    )
+    assert selective_checks.testable_providers_integrations == []
+
+
+def test_lock_file_with_dependency_bump_selects_no_individual_provider_tests():
+    selective_checks = SelectiveChecks(
+        files=("providers/elasticsearch/pyproject.toml", "uv.lock"),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+    assert selective_checks.individual_providers_test_types_list_as_strings_in_json is None
+
+
+def test_lock_file_keeps_provider_tests_selected_by_a_provider_source_change():
+    provider_files = ("providers/amazon/src/airflow/providers/amazon/aws/hooks/s3.py",)
+    without_lock, with_lock = (
+        SelectiveChecks(
+            files=files,
+            commit_ref=NEUTRAL_COMMIT,
+            github_event=GithubEvents.PULL_REQUEST,
+            default_branch="main",
+        )
+        for files in (provider_files, (*provider_files, "uv.lock"))
+    )
+    assert with_lock.skip_providers_tests is False
+    assert (
+        with_lock.providers_test_types_list_as_strings_in_json
+        == without_lock.providers_test_types_list_as_strings_in_json
+    )
 
 
 def test_opensearch_provider_integration_triggered_by_affected_provider():
