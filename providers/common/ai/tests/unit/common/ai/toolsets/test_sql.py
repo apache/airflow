@@ -29,6 +29,7 @@ from pydantic_ai._run_context import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import ValidationError
+from sqlalchemy import quoted_name
 from sqlalchemy.dialects import mysql, oracle, postgresql
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.engine.reflection import Inspector
@@ -2961,17 +2962,70 @@ class TestSQLToolsetAllowedColumns:
             'SELECT o.id, (SELECT max(email) FROM (SELECT "id" FROM customers) customers) FROM orders o',
         )
 
-    def test_get_schema_hides_a_case_sensitive_column_even_when_it_is_allowed(self):
-        ts = _make_column_toolset(allowed_columns={"customers": ["id", "CustomerId"]})
+    @pytest.mark.parametrize(
+        ("allowed", "names", "expected"),
+        [
+            pytest.param(["id", "customerid"], ["id", "CustomerId"], ["id", "CustomerId"], id="mixed-case"),
+            pytest.param(["id", "CustomerId"], ["id", "CustomerId"], ["id", "CustomerId"], id="same-case"),
+            pytest.param(["id", "email"], ["id", "Email", "email"], ["id"], id="two-spellings"),
+            pytest.param(["id", "salary"], ["id", "salary", "ſalary"], ["id", "salary"], id="long-s"),
+        ],
+    )
+    def test_get_schema_lists_the_columns_the_subquery_selects(self, allowed, names, expected):
+        ts = _make_column_toolset(allowed_columns={"customers": allowed})
+        columns = {"customers": [{"name": name} for name in names], "orders": _ORDER_COLUMNS}
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+        _run_query(ts, "SELECT 1 FROM customers c")
+
+        listed = [c["name"] for c in data["columns"]]
+        assert listed == expected
+        selected = ", ".join(f'"{name}"' for name in listed)
+        _assert_executed(ts._hook, f"SELECT 1 FROM (SELECT {selected} FROM customers) c")
+
+    def test_get_schema_does_not_fold_non_ascii_letters_of_an_allowed_name(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "straße"]})
+        ts._hook.dialect_name = "mysql"
+        ts._hook.inspector.dialect = mysql.dialect()
+        columns = {"customers": [{"name": name} for name in ["id", "STRASSE"]], "orders": _ORDER_COLUMNS}
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+        _run_query(ts, "SELECT 1 FROM customers c")
+
+        assert [c["name"] for c in data["columns"]] == ["id"]
+        _assert_executed(ts._hook, "SELECT 1 FROM (SELECT `id` FROM customers) c")
+
+    def test_a_quoted_lower_case_column_keeps_its_spelling_on_oracle(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "LOWER"]})
+        ts._hook.dialect_name = "oracle"
+        ts._hook.inspector.dialect = oracle.dialect()
         columns = {
-            "customers": [{"name": name} for name in ["id", "CustomerId"]],
+            "customers": [{"name": "id"}, {"name": quoted_name("lower", quote=True)}, {"name": "region"}],
+            "orders": _ORDER_COLUMNS,
+        }
+        ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
+
+        _run_query(ts, "SELECT c.id FROM customers c")
+
+        _assert_executed(ts._hook, 'SELECT c.id FROM (SELECT "ID", "lower" FROM customers) c')
+
+    def test_two_columns_reflected_as_equal_strings_are_both_hidden_on_oracle(self):
+        ts = _make_column_toolset(allowed_columns={"customers": ["id", "email"]})
+        ts._hook.dialect_name = "oracle"
+        ts._hook.inspector.dialect = oracle.dialect()
+        columns = {
+            "customers": [{"name": "id"}, {"name": quoted_name("email", quote=True)}, {"name": "email"}],
             "orders": _ORDER_COLUMNS,
         }
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
 
         data = json.loads(_call(ts, "get_schema", {"table_name": "customers"}))
+        _run_query(ts, "SELECT c.id FROM customers c")
 
         assert [c["name"] for c in data["columns"]] == ["id"]
+        _assert_executed(ts._hook, 'SELECT c.id FROM (SELECT "ID" FROM customers) c')
 
     def test_get_schema_leaves_unrestricted_tables_whole(self):
         ts = _make_column_toolset()
@@ -3170,3 +3224,18 @@ class TestSQLToolsetAllowedColumnsOnSQLite:
 
         with pytest.raises(ModelRetry, match="no such column: region"):
             _run_query(ts, "SELECT * FROM customers")
+
+    def test_an_allowed_name_reads_the_column_spelled_in_another_case(self, tmp_path):
+        path = tmp_path / "cased.db"
+        run_sql(
+            path,
+            'CREATE TABLE people (id INTEGER, "Email" TEXT, secret TEXT)',
+            "INSERT INTO people VALUES (1, 'a@x.io', 'hidden')",
+        )
+        with sqlite_connection("cased", path):
+            ts = SQLToolset("cased", allowed_tables=["people"], allowed_columns={"people": ["id", "email"]})
+            result = json.loads(_run_query(ts, "SELECT id, email FROM people"))
+            schema = json.loads(_call(ts, "get_schema", {"table_name": "people"}))
+
+        assert result["rows"] == [[1, "a@x.io"]]
+        assert [c["name"] for c in schema["columns"]] == ["id", "Email"]

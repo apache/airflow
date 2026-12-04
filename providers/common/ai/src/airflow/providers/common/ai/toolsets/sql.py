@@ -30,6 +30,7 @@ try:
         build_table_key,
         collect_table_references,
         find_visible_column_names,
+        fold_ascii_case,
         narrow_restricted_tables,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
@@ -335,10 +336,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         runs.
 
         ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
-        only those. On dialects other than SQLite, DuckDB and MySQL, an allowed name that a
-        column of the table also has in another case (``"Email"`` beside ``email``) allows
-        neither, and a column whose name is case-sensitive (``"CustomerId"``) is not shown even
-        when it is listed, because the toolset cannot read it.
+        only those. The columns ``get_schema`` lists and the columns the subquery selects follow
+        the same rule: an allowed name allows the one column whose name equals it when only ASCII
+        letters are compared case-insensitively (``customerid`` allows ``"CustomerId"``). When the
+        table has several such columns (``"Email"`` beside ``email``), it allows none of them.
 
         The first query that reaches a narrowed table reads that table's columns from the
         database, and the toolset keeps them. ``check_query`` therefore needs the database for
@@ -501,7 +502,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
     def _build_column_policy(
         self, allowed_columns: dict[str, list[str]], *, allowed_tables_set: bool
     ) -> dict[tuple[str | None, str | None, str], frozenset[str]]:
-        """Map each ``allowed_columns`` entry to its canonical table key and case-folded column names."""
+        """Map each ``allowed_columns`` entry to its canonical table key and ASCII-case-folded column names."""
         if not allowed_tables_set:
             raise ValueError(
                 "allowed_columns requires allowed_tables: it narrows the columns of tables on that "
@@ -526,7 +527,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                     f"allowed_columns[{entry!r}] must be a list of column names, got {columns!r}."
                 )
             entries[key] = entry
-            policy[key] = frozenset(column.casefold() for column in columns)
+            policy[key] = frozenset(fold_ascii_case(column) for column in columns)
         # With no default schema, "customers" and "public.customers" can be one table (the
         # database's search path decides), so a rule written for one spelling would not bind the other.
         for key in self._allowed_canonical or ():
@@ -850,11 +851,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         hook = self._get_db_hook()
         columns = hook.get_table_columns_with_comments(table, schema=schema)
         if (allowed := self._column_policy.get(self._build_canonical_ref("", schema, table))) is not None:
-            visible = find_visible_column_names(
-                [column["name"] for column in columns], allowed, dialect=self._dialect_for_validation()
-            )
-            kept = {name.casefold() for name in visible}
-            columns = [column for column in columns if column["name"].casefold() in kept]
+            visible = set(find_visible_column_names([column["name"] for column in columns], allowed))
+            columns = [column for column in columns if column["name"] in visible]
         table_comment: str | None = None
         # Broad on purpose: a hook-level failure reading only the comment must not
         # take get_schema down when the columns were read fine.

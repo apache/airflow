@@ -24,8 +24,9 @@ This is safer than a denylist because new/unexpected statement types
 
 from __future__ import annotations
 
+import string
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import NamedTuple
 
 import sqlglot
@@ -458,51 +459,40 @@ def _list_ancestors(node: exp.Expr) -> list[exp.Expr]:
     return ancestors
 
 
-# Dialects whose databases match a column name case-insensitively even when it was quoted, so a
-# reflected "Email" is the column email there. SQLite and DuckDB were run; MySQL documents it.
-_CASE_INSENSITIVE_COLUMN_DIALECTS: frozenset[str] = frozenset({"sqlite", "duckdb", "mysql"})
+# Only A-Z: str.lower() and str.casefold() also fold non-ASCII letters, which would make two
+# different columns ("salary" and "ſalary", "STRASSE" and "straße") one name.
+_ASCII_LOWER_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
-def is_case_sensitive_column_name(name: str, *, dialect: str | None) -> bool:
+def fold_ascii_case(name: str) -> str:
+    """Return ``name`` with its ASCII upper-case letters lower-cased and every other character kept."""
+    return name.translate(_ASCII_LOWER_CASE)
+
+
+def find_visible_column_names(names: Sequence[str], allowed: Collection[str]) -> list[str]:
     """
-    Report whether the database tells reflected column ``name`` apart from its lower-case spelling.
+    Return the reflected ``names`` of a restricted table that ``allowed`` lets a query read.
 
-    SQLAlchemy reflects a case-insensitive name in lower case. A name with an upper-case letter is
-    case-sensitive, and so is a ``quoted_name`` with ``quote`` set, which Oracle and Snowflake
-    return for a column created as ``"email"``.
+    An allowed name stands for the one reflected name it equals after ASCII case folding. When it
+    equals none, or several that differ only in case (``Email`` and ``email``), it stands for none:
+    the name does not say which of them it means. The reflected name objects are returned as they
+    are, so a ``quoted_name`` keeps its quoting.
     """
-    if dialect in _CASE_INSENSITIVE_COLUMN_DIALECTS:
-        return False
-    return getattr(name, "quote", None) is True or name != name.lower()
+    allowed_names = {fold_ascii_case(name) for name in allowed}
+    # Count every reflected entry, not distinct strings: two different columns can reflect as equal strings.
+    spellings = Counter(fold_ascii_case(name) for name in names)
+    return [
+        name
+        for name in names
+        if (folded := fold_ascii_case(name)) in allowed_names and spellings[folded] == 1
+    ]
 
 
-def _find_case_sensitive_spellings(names: Iterable[str], *, dialect: str | None) -> set[str]:
-    """Return the case-folded form of each of ``names`` that the database tells apart from its lower case."""
-    return {name.casefold() for name in names if is_case_sensitive_column_name(name, dialect=dialect)}
-
-
-def find_visible_column_names(
-    names: Sequence[str], allowed: frozenset[str] | None, *, dialect: str | None
-) -> list[str]:
-    """
-    Return the reflected ``names`` the check may resolve a column to.
-
-    Of an unrestricted table (``allowed`` is ``None``), every name but a case-sensitive one: a bare
-    ``email`` does not read a column ``"Email"``. Of a restricted table, the allowed names that no
-    case-sensitive column of the table spells another way.
-    """
-    if allowed is None:
-        return [name for name in names if not is_case_sensitive_column_name(name, dialect=dialect)]
-    # allowed_columns is case-folded and cannot say which of "Email" and email it names: neither is
-    # readable.
-    readable = allowed - _find_case_sensitive_spellings(names, dialect=dialect)
-    return [name for name in names if name.casefold() in readable]
-
-
-def _describe_statement(statement: exp.Expr, where: str) -> str:
-    """Name a statement type for a message, with the article that fits it."""
+def _describe_statement(statement: exp.Expr, where: str | None = None) -> str:
+    """Name a statement type for a message, with the article that fits it, and where it is when given."""
     name = type(statement).__name__
-    return f"{'an' if name[0] in 'AEIOU' else 'a'} {name} statement on {where}"
+    described = f"{'an' if name[0] in 'AEIOU' else 'a'} {name} statement"
+    return f"{described} on {where}" if where else described
 
 
 # The parts of a table reference that narrowing keeps as written: its name and its alias.
@@ -760,7 +750,8 @@ def narrow_restricted_tables(
         names in ``sql`` are used.
     :param sql: The SQL text ``statement`` was parsed from. It must hold that one statement only,
         which the caller ensures: a second statement in it is neither checked nor narrowed.
-    :param column_policy: Allowed column names (case-folded) of each restricted table.
+    :param column_policy: Allowed column names of each restricted table, matched to the reflected
+        names by :func:`find_visible_column_names`.
     :param get_column_names: Returns the reflected column names of a restricted table. Called only
         for the restricted tables the statement reaches; what it raises is passed on.
     :param spell_column: Returns the spelling the database needs for a reflected column name.
@@ -773,11 +764,9 @@ def narrow_restricted_tables(
         syntax, never the parser's own text.
     """
     if column_policy and isinstance(statement, _TABLELESS_STATEMENT_TYPES):
-        name = type(statement).__name__
         raise SQLSafetyError(
             "Query uses a statement that cannot be narrowed to allowed_columns: "
-            f"{'an' if name[0] in 'AEIOU' else 'a'} {name} statement. "
-            f"Use {schema_tool_name} to see the columns you may query."
+            f"{_describe_statement(statement)}. Use {schema_tool_name} to see the columns you may query."
         )
     references = _find_restricted_references(statement, column_policy, default_schema)
     if not references:
@@ -812,7 +801,7 @@ def narrow_restricted_tables(
     columns = {
         key: [
             spell_column(name)
-            for name in find_visible_column_names(get_column_names(key), column_policy[key], dialect=dialect)
+            for name in find_visible_column_names(get_column_names(key), column_policy[key])
         ]
         for key in {key for _, key in references}
     }
