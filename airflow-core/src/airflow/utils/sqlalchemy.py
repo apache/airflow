@@ -23,6 +23,7 @@ import datetime
 import json
 import logging
 from collections.abc import Generator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -40,6 +41,7 @@ from airflow.configuration import conf
 from airflow.serialization.enums import Encoding
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import TypeVarTuple
 
     import sqlalchemy.sql
@@ -77,24 +79,48 @@ def get_dialect_name(session: Session) -> str | None:
     return getattr(bind.dialect, "name", None)
 
 
-_REGEX_TIMEOUT_READ_STMTS = {
-    "postgresql": "SELECT current_setting('statement_timeout')",
-    "mysql": "SELECT @@SESSION.max_execution_time",
+@dataclass(frozen=True)
+class _RegexTimeoutDialect:
+    """Everything the regexp timeout needs to know about one database."""
+
+    read_stmt: TextClause
+    set_stmt: Callable[[int], TextClause]
+    restore_stmt: Callable[[Any], TextClause]
+    # ``SET SESSION`` survives a rollback, so a failed restore has to drop the pooled connection.
+    invalidate_on_failed_restore: bool
+
+
+def _postgresql_timeout_stmt(value: str) -> TextClause:
+    # Transaction-local, so a rollback already puts the previous value back.
+    return text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=value)
+
+
+_REGEX_TIMEOUT_DIALECTS: dict[str | None, _RegexTimeoutDialect] = {
+    "postgresql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT current_setting('statement_timeout')"),
+        set_stmt=lambda timeout_ms: _postgresql_timeout_stmt(str(timeout_ms)),
+        restore_stmt=lambda previous: _postgresql_timeout_stmt(
+            str(previous) if previous is not None else "0"
+        ),
+        invalidate_on_failed_restore=False,
+    ),
+    "mysql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT @@SESSION.max_execution_time"),
+        set_stmt=lambda timeout_ms: text(f"SET SESSION max_execution_time = {timeout_ms}"),
+        restore_stmt=lambda previous: text(f"SET SESSION max_execution_time = {int(previous or 0)}"),
+        invalidate_on_failed_restore=True,
+    ),
 }
 
 
-def _regex_timeout_stmts(dialect_name: str, timeout_ms: int, previous: Any) -> tuple[TextClause, TextClause]:
-    """Build the statements that set the regexp timeout and put the previous value back."""
-    if dialect_name == "postgresql":
-        stmt = text("SELECT set_config('statement_timeout', :timeout, true)")
-        return (
-            stmt.bindparams(timeout=str(timeout_ms)),
-            stmt.bindparams(timeout=str(previous) if previous is not None else "0"),
-        )
-    return (
-        text(f"SET SESSION max_execution_time = {timeout_ms}"),
-        text(f"SET SESSION max_execution_time = {int(previous or 0)}"),
-    )
+def _regex_timeout_ms() -> int | None:
+    """Return the configured regexp timeout in milliseconds, or ``None`` when it is switched off."""
+    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
+    if timeout_seconds <= 0:
+        return None
+    # Derived from the (operator-controlled) config, not from user input. At least 1 ms, because 0
+    # would switch the timeout off.
+    return max(1, int(timeout_seconds * 1000))
 
 
 @contextlib.contextmanager
@@ -120,34 +146,33 @@ def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     MySQL invalidates the connection: ``SET SESSION`` survives a rollback, so the pooled connection
     would otherwise hand the leftover timeout to its next user.
     """
-    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
-    if timeout_seconds <= 0:
+    timeout_ms = _regex_timeout_ms()
+    if timeout_ms is None:
         yield
         return
-    dialect_name = get_dialect_name(session)
-    if dialect_name not in _REGEX_TIMEOUT_READ_STMTS:
+    dialect = _REGEX_TIMEOUT_DIALECTS.get(get_dialect_name(session))
+    if dialect is None:
         yield
         return
-    # ``timeout_ms`` is derived from the (operator-controlled) config, not from user input. At least
-    # 1 ms, because 0 would switch the timeout off.
-    timeout_ms = max(1, int(timeout_seconds * 1000))
-    previous = session.execute(text(_REGEX_TIMEOUT_READ_STMTS[dialect_name])).scalar()
-    set_stmt, restore_stmt = _regex_timeout_stmts(dialect_name, timeout_ms, previous)
-    session.execute(set_stmt)
+    previous = session.execute(dialect.read_stmt).scalar()
+    restore_stmt = dialect.restore_stmt(previous)
+    session.execute(dialect.set_stmt(timeout_ms))
     try:
         yield
     except BaseException:
         with contextlib.suppress(Exception):
-            _restore_regex_timeout(dialect_name, restore_stmt, session=session)
+            _restore_regex_timeout(dialect, restore_stmt, session=session)
         raise
-    _restore_regex_timeout(dialect_name, restore_stmt, session=session)
+    _restore_regex_timeout(dialect, restore_stmt, session=session)
 
 
-def _restore_regex_timeout(dialect_name: str, restore_stmt: TextClause, *, session: Session) -> None:
+def _restore_regex_timeout(
+    dialect: _RegexTimeoutDialect, restore_stmt: TextClause, *, session: Session
+) -> None:
     try:
         session.execute(restore_stmt)
     except Exception:
-        if dialect_name == "mysql":
+        if dialect.invalidate_on_failed_restore:
             with contextlib.suppress(Exception):
                 session.connection().invalidate()
         raise

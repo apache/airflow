@@ -434,6 +434,15 @@ class TestApplyRegexQueryTimeout:
                 set_stmt = session.execute.call_args_list[1].args[0]
                 assert set_stmt.compile().params == {"timeout": "1"}
 
+    @staticmethod
+    def _fail_restore_after_query_error(session, query_error, restore_error="connection lost"):
+        def run_failing_query():
+            with apply_regex_query_timeout(session):
+                session.execute.side_effect = InternalError("restore timeout", {}, Exception(restore_error))
+                raise query_error
+
+        run_failing_query()
+
     @pytest.mark.parametrize("dialect_name", ["postgresql", "mysql"])
     def test_failed_restore_does_not_hide_the_query_error(self, dialect_name):
         session = self._mock_session(dialect_name)
@@ -441,41 +450,14 @@ class TestApplyRegexQueryTimeout:
         query_error = OperationalError(
             "SELECT ...", {}, Exception("canceling statement due to statement timeout")
         )
-
-        def run_failing_query():
-            with apply_regex_query_timeout(session):
-                # The failed query aborted the transaction, so the restore fails too.
-                session.execute.side_effect = InternalError(
-                    "SELECT set_config(...)", {}, Exception("current transaction is aborted")
-                )
-                raise query_error
-
         with conf_vars({("api", "regexp_query_timeout"): "5"}):
             with pytest.raises(OperationalError) as exc:
-                run_failing_query()
+                # The failed query aborted the transaction, so the restore fails too.
+                self._fail_restore_after_query_error(
+                    session, query_error, restore_error="current transaction is aborted"
+                )
         assert exc.value is query_error
         assert session.execute.call_count == 3
-
-    @staticmethod
-    def _fail_restore_after_query_error(session, query_error):
-        def run_failing_query():
-            with apply_regex_query_timeout(session):
-                session.execute.side_effect = InternalError(
-                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
-                )
-                raise query_error
-
-        run_failing_query()
-
-    @staticmethod
-    def _fail_restore_on_success(session):
-        def run_query():
-            with apply_regex_query_timeout(session):
-                session.execute.side_effect = InternalError(
-                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
-                )
-
-        run_query()
 
     def test_mysql_connection_is_invalidated_when_the_restore_fails(self):
         session = self._mock_session("mysql")
@@ -491,9 +473,16 @@ class TestApplyRegexQueryTimeout:
     def test_mysql_connection_is_invalidated_when_the_restore_fails_after_success(self):
         session = self._mock_session("mysql")
         session.execute.return_value.scalar.return_value = 0
+
+        def run_query():
+            with apply_regex_query_timeout(session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+
         with conf_vars({("api", "regexp_query_timeout"): "5"}):
             with pytest.raises(InternalError, match="connection lost"):
-                self._fail_restore_on_success(session)
+                run_query()
         session.connection.return_value.invalidate.assert_called_once_with()
 
     def test_postgresql_connection_is_not_invalidated_when_the_restore_fails(self):
@@ -516,33 +505,38 @@ class TestApplyRegexQueryTimeout:
                 self._fail_restore_after_query_error(session, query_error)
         assert exc.value is query_error
 
-    @staticmethod
-    def _run_query_with_failing_restore(session):
-        with apply_regex_query_timeout(session):
-            pass
-
     @pytest.mark.db_test
     @pytest.mark.backend("mysql")
     def test_mysql_next_checkout_does_not_inherit_the_timeout_after_a_failed_restore(self):
         # One pooled connection, so the next checkout would get the same one back if it were kept.
         engine = create_engine(settings.engine.url, pool_size=1, max_overflow=0)
+        with engine.connect() as conn:
+            server_timeout = conn.execute(text("SELECT @@GLOBAL.max_execution_time")).scalar()
+        # A new connection starts at the server's value, which is what the restore puts back. Pick a
+        # test timeout that differs from it so the listener can tell the set from the restore.
+        test_timeout_ms = 30000 if server_timeout != 30000 else 45000
+        restore_sql = f"SET SESSION max_execution_time = {server_timeout}"
 
         def fail_restore(conn, cursor, statement, parameters, context, executemany):
-            if statement.startswith("SET SESSION max_execution_time") and not statement.endswith("30000"):
+            if statement == restore_sql:
                 raise OperationalError(statement, {}, Exception("injected restore failure"))
+
+        def run_query():
+            with sessionmaker(bind=engine)() as session:
+                with apply_regex_query_timeout(session):
+                    pass
 
         sa_event.listen(engine, "before_cursor_execute", fail_restore)
         try:
-            with conf_vars({("api", "regexp_query_timeout"): "30"}):
-                with sessionmaker(bind=engine)() as session:
-                    with pytest.raises(OperationalError, match="injected restore failure"):
-                        self._run_query_with_failing_restore(session)
+            with conf_vars({("api", "regexp_query_timeout"): str(test_timeout_ms / 1000)}):
+                with pytest.raises(OperationalError, match="injected restore failure"):
+                    run_query()
         finally:
             sa_event.remove(engine, "before_cursor_execute", fail_restore)
 
         try:
             with engine.connect() as conn:
-                assert conn.execute(text("SELECT @@SESSION.max_execution_time")).scalar() == 0
+                assert conn.execute(text("SELECT @@SESSION.max_execution_time")).scalar() == server_timeout
         finally:
             engine.dispose()
 
