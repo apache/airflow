@@ -319,21 +319,23 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         a column that is not allowed does not exist for the query. The database's error is passed
         back to the agent with a sentence saying why, and may show the narrowed query. ``*`` and
         ``t.*`` expand to the allowed columns. A column qualified with its schema
-        (``main.customers.id``) and system columns such as ``rowid`` or ``ctid`` no longer resolve,
+        (``main.customers.id``) and system columns such as ``rowid`` or ``ctid`` do not resolve,
         and ``NATURAL JOIN`` matches on the allowed columns only. A bare column name that a
-        narrowed table no longer has can resolve to another table or to an outer query instead of
+        narrowed table does not expose can resolve to another table or to an outer query instead of
         failing, so qualify every column with its table alias. An empty list allows no column:
         ``COUNT(*)`` still counts the rows, and ``SELECT *`` returns one placeholder column,
         ``no_allowed_columns``.
 
-        A query that cannot be narrowed is refused before it runs: ``DESCRIBE``, ``PRAGMA``,
-        ``SHOW`` and any write that reaches a narrowed table; a narrowed table outside ``FROM`` and
+        A query that cannot be narrowed is refused before it runs: ``DESCRIBE`` of a narrowed
+        table; ``PRAGMA`` and ``SHOW``, whatever they name; an ``INSERT``, ``UPDATE``, ``DELETE``,
+        ``MERGE`` or ``CREATE TABLE ... AS`` that reaches a narrowed table (``SELECT ... INTO``
+        from one is narrowed like any other query); a narrowed table outside ``FROM`` and
         ``JOIN`` or with syntax attached to it (``TABLESAMPLE``, ``PIVOT``, ``ONLY``, a table hint,
-        time travel); a CTE named like a narrowed table that reads that name inside its own
-        definition; and any query that reaches a narrowed table when the connection's SQL dialect
-        cannot be resolved. ``check_query`` makes these checks without running the query, so it
-        does not report a column that is not allowed: the database reports it when ``query``
-        runs.
+        time travel); a ``WITH RECURSIVE`` CTE named like a narrowed table that reads that name
+        inside its own definition; and any query that reaches a narrowed table when the
+        connection's SQL dialect cannot be resolved. ``check_query`` makes these checks without
+        running the query, so it does not report a column that is not allowed: the database
+        reports it when ``query`` runs.
 
         ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
         only those. The columns ``get_schema`` lists and the columns the subquery selects follow
@@ -345,8 +347,11 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         database, and the toolset keeps them. ``check_query`` therefore needs the database for
         such a query. A column added after that stays out of the subquery, and one renamed after
         it makes the query fail: create a new toolset after a schema change. Table comments are
-        not filtered. See the note under ``allowed_tables``: the same limits apply, and a
-        column-level ``GRANT`` or a masking policy is the boundary that holds.
+        not filtered. Columns are restricted by name: a hidden column renamed to an allowed name,
+        or the same data exposed by a view or another allowed table, can be read, and so can
+        anything a function in ``allowed_functions`` reads by itself. See the note under
+        ``allowed_tables``: the same limits apply, and a column-level ``GRANT`` or a masking
+        policy is the boundary that holds.
 
     :param schema: Default schema/namespace for table listing and introspection,
         used for unqualified ``allowed_tables`` entries and unqualified
@@ -611,7 +616,15 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 _GET_SCHEMA_SCHEMA,
             ),
             ("query", _QUERY_DESCRIPTION, _QUERY_SCHEMA),
-            ("check_query", "Validate SQL syntax without executing it.", _CHECK_QUERY_SCHEMA),
+            (
+                "check_query",
+                "Validate SQL without executing it: its syntax and the checks "
+                f"{self._build_tool_name('query')} makes before running it. Since the query does not "
+                "run, a column that does not exist or that "
+                f"{self._build_tool_name('get_schema')} does not list is not reported here; the "
+                f"database reports it when {self._build_tool_name('query')} runs.",
+                _CHECK_QUERY_SCHEMA,
+            ),
         ]
         if self._search_backend is not None:
             definitions.append(

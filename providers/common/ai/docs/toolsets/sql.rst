@@ -42,12 +42,15 @@ Curated toolset wrapping
        and comments (see :ref:`sql-toolset-table-search`)
    * - ``query``
      - Executes a SQL query and returns bounded, columnar JSON (see
-       :ref:`bounded-query-results`). With ``allowed_columns``, a query that reads a column
-       the table does not allow is refused (see :ref:`sql-toolset-allowed-columns`)
+       :ref:`bounded-query-results`). With ``allowed_columns``, each restricted table is
+       replaced by a subquery of its allowed columns before the query runs (see
+       :ref:`sql-toolset-allowed-columns`)
    * - ``check_query``
-     - Validates SQL syntax without executing it, with the same statement and
-       ``allowed_tables`` and ``allowed_columns`` rules as ``query``, so it accepts writes
-       only when ``allow_writes=True``
+     - Validates SQL without executing it, with the same statement, ``allowed_tables`` and
+       ``allowed_columns`` checks as ``query``, so it accepts writes only when
+       ``allow_writes=True``. Since nothing runs, it does not report a column that does not
+       exist or that ``allowed_columns`` leaves out; the database reports it when ``query``
+       runs
 
 .. code-block:: python
 
@@ -189,6 +192,24 @@ Postgres, which refuses it, and the model gets ``The query tool failed: permissi
 denied for table secrets``. :ref:`allowed-tables-enforcement` lists what the parser
 checks and where it stops.
 
+.. _sql-toolset-name-matching:
+
+How names are matched
+^^^^^^^^^^^^^^^^^^^^^
+
+Table, schema, CTE and function names are compared ignoring ASCII case only, as SQLite, DuckDB
+and PostgreSQL fold unquoted identifiers. Write a table or function name with non-ASCII letters
+in ``allowed_tables`` or ``allowed_functions`` in the case the database stores it. Column names
+in ``allowed_columns`` follow the same rule (see :ref:`sql-toolset-allowed-columns`).
+
+A reference to a CTE's own name inside its definition is taken for the CTE only when the
+``WITH`` has ``RECURSIVE`` and the reference is in the last branch of a ``UNION`` or
+``UNION ALL`` (not DuckDB's ``UNION BY NAME``). Anywhere else, including a ``WITH`` without
+``RECURSIVE``, it is checked against ``allowed_tables`` as a table. So a CTE that refers to
+itself in more than one branch, or without ``RECURSIVE``, both of which SQLite accepts, is
+refused unless that name is also on ``allowed_tables``. Write ``WITH RECURSIVE`` and refer to
+the CTE only in the last branch of its ``UNION``.
+
 .. _sql-toolset-allowed-columns:
 
 Restricting columns
@@ -207,201 +228,152 @@ untouched:
         allowed_columns={"customers": ["id", "name", "region"]},
     )
 
+With this configuration, ``customers.email`` does not exist in the agent's queries: naming it
+fails, and ``*`` returns only the allowed columns. The agent can still reach the same data if
+it is stored under an allowed name, in another allowed table or view, or read by a function in
+``allowed_functions``, or if the parser reads a query differently from the database. The
+warning at the end of this section lists these limits; the database's own column grants are
+what closes them.
+
 ``allowed_columns`` requires ``allowed_tables``, and each key must be on that list, written
-the same way (``"customers"`` or ``"public.customers"``). Matching is case-insensitive. With no
+the same way (``"customers"`` or ``"public.customers"``). Matching ignores ASCII case. With no
 ``schema`` set, ``"customers"`` and ``"public.customers"`` can be one table, so listing both in
 ``allowed_tables`` without giving both the same ``allowed_columns`` list raises ``ValueError``,
 because the wider list would let the columns out through the other spelling. A
 table with no entry keeps all its columns. An empty list, ``{"customers": []}``, allows no
-column at all, so ``SELECT count(*) FROM customers`` runs and nothing else does.
+column at all: ``SELECT count(*) FROM customers`` still counts the rows, and ``SELECT *``
+returns one placeholder column, ``no_allowed_columns``.
 
-A column counts as read whenever the result depends on it, not only when it is selected.
-These are all refused while ``email`` is not allowed:
+How it works
+^^^^^^^^^^^^
 
-- the select list, and a function or ``CASE`` expression over the column
-- ``WHERE``, ``HAVING``, ``JOIN ... ON`` and ``JOIN ... USING``, on either side
-- ``GROUP BY``, ``ORDER BY`` and ``DISTINCT``
-- a window's ``PARTITION BY`` and ``ORDER BY``
-- a subquery, a CTE body and every branch of a ``UNION``
-- a CTE column reached through an alias: ``WITH c AS (SELECT email AS e FROM customers)
-  SELECT 1 FROM c WHERE e IS NOT NULL``
+Before ``query`` runs a statement, the toolset replaces each reference to a restricted table
+with a subquery that selects only its allowed columns, and leaves the rest of the SQL as the
+agent wrote it. The database then resolves every column itself: a column that is not allowed
+does not exist for that query, and the database refuses it. The rewritten SQL is parsed again
+before it runs, and if a restricted table is read other than through its subquery, the query
+is refused instead of run. ``get_schema`` lists the same allowed columns, by the same rule.
 
-Each column is resolved to its table before the query runs. When the toolset cannot tell
-which table a column belongs to, it refuses the query instead of guessing:
+With the same ``allowed_columns``, on a SQLite connection, the agent writes:
 
-- A ``*`` or ``t.*`` in a query over a restricted table, wherever it sits: in the select
-  list, in a function such as Snowflake ``OBJECT_CONSTRUCT(*)`` or in a filter. The only
-  exception is the argument of a plain ``COUNT(*)``; ``COUNT(* EXCLUDE (...))`` and
-  ``COUNT(* ILIKE ...)`` are not plain. Name the allowed columns instead. A ``t.*``
-  qualifier is matched the way the dialect folds names, so ``C.*`` is ``c.*`` on PostgreSQL;
-  a ``t.*`` whose qualifier names no table or subquery in the query is refused, a struct
-  field's ``s.*`` (BigQuery, DuckDB) included. List the fields instead.
-- A bare column name that matches no table in the query, or more than one. Qualify it with
-  its table or alias.
-- A quoted column identifier (``"email"``), because the allow-list is matched
-  case-insensitively and a quoted name is not.
-- A ``NATURAL JOIN`` and a whole-row reference such as ``row_to_json(c)``, which read columns
-  without naming them.
-- ``DESCRIBE`` and, with ``allow_writes=True``, any ``INSERT``, ``UPDATE`` or ``DELETE`` that
-  reaches a restricted table. A write can read a column too (``UPDATE customers SET name =
-  email``). Use ``get_schema`` to see the columns.
+.. code-block:: sql
 
-A query that reaches a restricted table may use only the SQL the check knows how to follow:
-``SELECT`` and its clauses, joins, subqueries, CTEs, set operations, ``LATERAL`` subqueries,
-``UNNEST`` and ``VALUES``, operators, ``CASE``, casts, literals, and a fixed list of common
-functions (aggregates, window functions, and string, date, math and JSON functions). Anything
-else is refused, and the refusal names it, for example ``the Pivot syntax``. A query that
-reaches no restricted table is not limited this way. Among the forms refused:
+    SELECT c.name, c.region FROM customers c WHERE c.id = 1
 
-- A positional column, DuckDB ``#3`` or Snowflake ``$1`` and ``t.$2``, which reads a column
-  by its place whatever it is called, and any other ``$`` parameter.
-- A date function that takes a date part, on every dialect but Snowflake, BigQuery, SQL Server
-  and MySQL. DuckDB, PostgreSQL, Trino and Spark evaluate the date part of ``date_trunc``,
-  ``date_part``, ``date_diff``, ``date_add`` and the like as an expression, so
-  ``date_trunc(email, created_at)`` reads ``email`` on each row, and a date part can come from
-  any argument (``date_add('epoch', INTERVAL '1 day', timezone)`` on PostgreSQL reads
-  ``timezone``). So ``date_trunc('day', created_at)`` is refused there too. Only
-  ``EXTRACT(year FROM created_at)``, written in exactly that form with a unit name, passes. Write
-  date arithmetic without date functions instead: ``created_at >= TIMESTAMP '2024-01-01'``,
-  ``created_at + INTERVAL '1 day'``. On Snowflake, BigQuery, SQL Server and MySQL, where the
-  date part is a keyword, a date part must still be a known unit name.
-- A column alias list on a restricted table, ``FROM customers AS t(x, y, id)``, which renames
-  its columns by position, so ``id`` could be any of them. A column list on a CTE, on a
-  derived table or on an unrestricted table passes.
-- A string used as a name, as SQLite reads ``'c'.'email'``, and any dotted name sqlglot does
-  not parse as a column, including a schema-qualified function (``pg_catalog.lower(name)``).
-- DuckDB ``COLUMNS(...)``, a lambda, ``PIVOT`` and ``UNPIVOT``, ``MATCH_RECOGNIZE``,
-  ``CONNECT BY``, ``LATERAL VIEW``, ``TABLESAMPLE``, a named argument (``f(a => x)``) and a
-  bind placeholder (``?``, ``%s``, ``:id``).
-- Syntax and functions that are not on the list, for example an array subscript
-  (``tags[1]``), ``COLLATE``, ``LIKE ... ESCAPE``, ``SIMILAR TO``, ``= ANY (...)`` and
-  ``translate(...)``.
+and the database runs:
 
-Rewrite such a query with the forms above and name each column as ``alias.column``. A
-function sqlglot cannot type passes only when ``allowed_functions`` lists it; a function listed
-there that reads a whole row, or takes column names as text, is beyond what this check can see.
+.. code-block:: sql
 
-``COUNT(*)`` and ``EXISTS (SELECT 1 ...)`` read no column and pass. These legitimate shapes are
-refused too, because the check cannot tell them from a read:
+    SELECT c.name, c.region FROM (SELECT `id`, `name`, `region` FROM customers) c WHERE c.id = 1
 
-- ``EXISTS (SELECT * FROM customers ...)``: write ``SELECT 1`` instead.
-- An output alias used anywhere but a bare ``ORDER BY``, in a query that reaches a restricted
-  table: ``GROUP BY``, ``HAVING``, ``QUALIFY``, ``WHERE``, ``DISTINCT ON``, ``JOIN ... ON``, a
-  window, an ``ORDER BY`` expression, a later item of the select list, or a subquery that
-  refers to an alias of a query around it, as in ``SELECT count(*) AS n FROM customers GROUP BY
-  id HAVING n > 1``. This holds on every dialect and at any depth, inside a derived table, a
-  CTE or a ``LATERAL`` subquery too. A database may read the name as a column instead of the
-  alias, so the check cannot tell the two apart. Group, filter or sort by the expression
-  itself or by its position (``GROUP BY 1``, ``ORDER BY 2``), which passes on every dialect.
-  The same query over tables with no ``allowed_columns`` entry passes.
-- A bare ``ORDER BY`` output name (``ORDER BY n``) passes on PostgreSQL, MySQL, SQLite and
-  DuckDB, which read it as the output column, and is refused on a dialect where that was not
-  verified, or when the dialect is unknown. Only an unquoted name the query writes is an output
-  name: an ``AS`` alias, or, except on SQLite, a column written directly in the select list
-  (``SELECT c.id ... ORDER BY id``). SQLite reads such a name as a column of the tables in
-  ``FROM``, so there only an ``AS`` alias counts. A column list on a CTE or derived table,
-  ``WITH d(email) AS (...)``, names its columns for the query outside it only, so an
-  ``ORDER BY`` inside its body cannot use those names, and neither can the ``ORDER BY`` of a set
-  operation in that body. A quoted alias such as ``AS "EMAIL"`` names nothing here, because the
-  database matches it case-sensitively. A literal, a ``CAST`` or any other expression without an
-  alias names no output column, so ``SELECT id, 'email' FROM customers ORDER BY email`` is
-  refused: the database sorts it by ``customers.email``. An ``ORDER BY`` expression such as ``lower(email)`` is
-  refused everywhere, because it reads the column. The ``ORDER BY`` of a set operation
-  (``... UNION ... ORDER BY n``) can only name result columns, so it is not limited by
-  dialect.
-- The columns of a derived table or CTE are named the same way, from the unquoted names of its
-  column list or else from its unquoted ``AS`` aliases and directly written columns. A bare name is not matched to a
-  column it gets from ``SELECT *`` or from an expression without an alias:
-  ``SELECT (SELECT amount FROM (SELECT * FROM orders) d) FROM customers`` is refused.
-  Qualify it (``d.amount``) or give the expression an alias.
-- A bare column name that a restricted table at the same level, or at a level the name could
-  be looked up in, does not allow, even when another table or a subquery in ``FROM`` has that
-  column: ``SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id`` is refused,
-  although only ``orders`` has ``amount``. Whether it passed would otherwise show whether
-  ``customers`` has an ``amount`` column. Qualify it: ``o.amount``.
+The column names in the subquery are quoted the way the connection's dialect quotes them:
+backticks on SQLite, double quotes on PostgreSQL. The hook logs the statement it runs, so the
+task log shows the rewritten SQL: its subqueries list only the allowed columns, and the rest is
+the agent's SQL as written.
 
-The columns of a restricted table that ``allowed_columns`` does not list are dropped before
-the query is checked: neither sqlglot nor the check ever sees their names. Whether a query
-is refused, and the sentence it gets, therefore depends only on the query, the allowed
-columns and the columns of the unrestricted tables, never on which other columns a restricted
-table has, except that an allowed name may have a case-sensitive spelling on that table (see
-``get_schema`` below). When sqlglot cannot analyze a query that reaches a restricted table,
-the refusal is one fixed sentence, ``Query could not be checked against allowed_columns``, not sqlglot's
-message, which could name a column. It appears when sqlglot cannot parse or qualify a
-construct, for example some ``LATERAL`` forms, the same alias used twice in one ``FROM``, or
-a ``JOIN ... USING`` name that one side does not have.
-Rewrite such a query with plainer SQL and give every table an alias that each column is
-qualified with. The tests check that a
-denied column, a name no table has and a column missing from the cached list get the same
-answer for a name in the select list, ``WHERE``, ``GROUP BY`` (including ``GROUPING SETS``,
-``ROLLUP`` and ``CUBE``), ``HAVING``, ``QUALIFY``, ``DISTINCT ON``, ``ORDER BY``, a window or
-named window, ``JOIN ... ON``, ``JOIN ... USING``, a struct field or JSON path, an aggregate's
-``FILTER``, ``WITHIN GROUP`` or ``ORDER BY``, a ``LIMIT`` subquery, a named argument,
-``PIVOT``, ``UNPIVOT``, ``MATCH_RECOGNIZE``, ``CONNECT BY``, ``LATERAL VIEW``, ``UNNEST`` and a
-correlated subquery, each on the dialects that have it; at the top level and inside one
-derived table, CTE, ``LATERAL``, ``EXISTS``, ``IN`` or scalar subquery or ``UNION`` branch on
-the PostgreSQL, MySQL, SQLite, DuckDB, Snowflake, BigQuery, Trino, Oracle, SQL Server,
-Redshift and Databricks dialects and with no known dialect; and, for the references every
-dialect has, inside every ordered pair of two of those wrappers on PostgreSQL, Snowflake and
-with no known dialect. A name that an unrestricted table in the query also has can get a
-different answer, because that table is known to the agent anyway. The only thing a refusal
-adds for an output alias is a hint to write the expression or its position instead, for a
-bare column in a query that reads more than one source a hint to qualify it, and for a
-qualifier that names no table or subquery (``l.n`` inside the ``LATERAL`` subquery ``l``, or a
-struct field ``address.city``) a note that it was checked as a column; all three depend on how
-the query is written. A refusal does not hide a name the agent
-supplied, and an error from the database itself is passed through (see below):
+When the agent reads a column that is not allowed, ``SELECT c.name, c.email FROM customers c``,
+it gets the database's own error followed by a fixed explanation:
 
 .. code-block:: text
 
-    The query tool failed: Query reads columns that are not allowed or do not exist: customers.email. Use get_schema to see the columns you may query.
+    The query tool failed: no such column: c.email
+    The query ran with each table that allowed_columns narrows replaced by a subquery of its allowed columns, so a column that get_schema does not list cannot be read and is reported by the database as missing. Qualify each column with its table alias.
+    Use the list_tables and get_schema tools to inspect the database, then fix the query and try again.
 
-A query that reaches only unrestricted tables is checked against nothing and never touches
-the database for it. The first query that reaches a restricted table reads the columns of
-every table it reaches from the database, and the toolset keeps them. So ``check_query``
-needs a reachable database for such a query, and reports it invalid when it is not.
+The explanation is added to every database error of a rewritten query, whatever the cause,
+except a lost connection, so whether it appears says nothing about which columns the table
+has. Depending on the database, the error text can quote the rewritten query.
 
-``get_schema`` shows only the allowed columns of a restricted table. Its summary of a wide
-table counts, groups and samples only those. On dialects other than SQLite, DuckDB and
-MySQL, a name in ``allowed_columns`` that a column of the table also has in another case
-(``"Email"`` beside ``email``, or on Oracle and Snowflake a column created as ``"email"``)
-allows neither: ``allowed_columns`` is matched case-insensitively, so it cannot say which
-one it means. Rename one of the columns, or rely on the database's own grants. On those
-dialects a column whose name is case-sensitive (``"CustomerId"``) cannot be read through the
-toolset at all, since a quoted identifier is refused and a bare name is folded to another
-spelling, so it is not shown by ``get_schema`` even when it is listed. Table comments are
-not filtered, and neither is ``search_tables``, which returns table names and table
-comments only. Do not put a column's contents in a table comment.
+``check_query`` makes the same checks without running the query, so it reports a query that
+reads a column that is not allowed as valid; the database refuses it when ``query`` runs. The
+first time a query reaches a restricted table, the toolset reads that table's columns from the
+database, so ``check_query`` needs a reachable database for such a query.
+
+What changes for the agent
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``SELECT *`` and ``t.*`` return only the allowed columns.
+- A bare column name that a restricted table does not expose can resolve to a column of the same
+  name in another table of the query, or in an outer query. The query then succeeds and reads
+  that other column. Qualify every column with its table alias (``c.email``, not ``email``),
+  so a column that is not allowed fails instead.
+- A column qualified with its schema (``main.customers.id``, ``public.customers.id``) and
+  system columns such as ``rowid`` or ``ctid`` do not resolve on a restricted table.
+  Qualify with the table name or its alias.
+- ``NATURAL JOIN`` and ``JOIN ... USING`` match on the allowed columns only.
+
+What is refused before it runs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A query that reaches a restricted table in a way the toolset cannot rewrite is refused, with a
+message that names the reason. Among these:
+
+- Any query that reaches a restricted table when the connection's SQL dialect cannot be
+  resolved, since the column names could not be quoted for it.
+- ``DESCRIBE`` of a restricted table. ``PRAGMA`` and ``SHOW``, which do not show which tables
+  they read, are refused whatever they name once ``allowed_columns`` is set. ``get_schema``
+  lists the columns instead.
+- With ``allow_writes=True``, an ``INSERT``, ``UPDATE``, ``DELETE``, ``MERGE`` or
+  ``CREATE TABLE ... AS`` that reaches a restricted table, as its target or as a source.
+  ``SELECT ... INTO`` a new table from a restricted table is rewritten like any other query, so
+  the new table gets only the allowed columns.
+- A restricted table with syntax attached to it: ``TABLESAMPLE``, ``PIVOT`` and ``UNPIVOT``,
+  ``ONLY``, a table hint such as ``WITH (NOLOCK)``, time travel (``AT (...)``,
+  ``FOR SYSTEM_TIME AS OF``) and ``PARTITION``. DuckDB ``USING SAMPLE`` belongs to the query,
+  not the table, so it runs and samples the subquery.
+- A restricted table anywhere but a plain ``FROM`` or ``JOIN`` item, for example in
+  parentheses, ``FROM (customers)``, or as the target of ``SELECT ... INTO``.
+- A ``WITH RECURSIVE`` CTE named like a restricted table that uses that name in its own
+  definition. Rename the CTE.
+
+For example, ``SELECT name FROM customers TABLESAMPLE SYSTEM (10)`` on PostgreSQL is refused
+with:
+
+.. code-block:: text
+
+    Query uses a table form that cannot be narrowed to allowed_columns: TABLESAMPLE on customers. Use a plain table reference with an optional alias.
+
+How column names are matched
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A name in ``allowed_columns`` allows the one column of the table whose name equals it when only
+ASCII letters are compared case-insensitively. This is not the database's rule for
+identifiers: on PostgreSQL, ``customerid`` allows a column created as ``"CustomerId"``. Letters
+outside ASCII are compared as written, so write them exactly as the column name has them. When
+a name matches several columns, such as ``"Email"`` beside ``email``, or on Oracle and
+Snowflake a column created as ``"email"`` beside one created as ``EMAIL``, it allows none of
+them: the toolset cannot open only one. Rename one of the columns, or use the database's grants
+or a view to tell them apart. Only the columns SQLAlchemy reflects are counted: an Oracle
+``INVISIBLE`` column, which it does not reflect, is neither counted nor readable.
+
+Table comments are not filtered, and neither is ``search_tables``, which returns table names
+and table comments only. Do not put a column's contents in a table comment.
 
 .. warning::
 
     ``allowed_columns`` is an application-level guardrail of the same kind as
-    ``allowed_tables`` (see :ref:`allowed-tables-enforcement`). It is as exact as the SQL
-    parser, so a query the database reads differently from sqlglot is a residual gap, and
-    it is no substitute for the database's own column privileges or masking policies. A
-    column-level grant on PostgreSQL does hold when the parser does not::
+    ``allowed_tables`` (see :ref:`allowed-tables-enforcement`). It relies on the SQL parser
+    reading a query the way the database does, and it is no substitute for the database's own
+    column privileges, views or masking policies. A column-level grant on PostgreSQL holds
+    when the parser does not::
 
         GRANT SELECT (id, name, region) ON customers TO warehouse_agent_reader;
 
-    Snowflake and other warehouses offer masking policies for the same purpose. Database
-    errors are passed through as they are, so an error text can still name a column. The
-    column lists are read once per toolset. Any schema change after that, adding, dropping or
-    renaming a column, on a restricted table or on any other table, can make the database
-    resolve a query differently from the check, up to reading a denied column. Create a new
-    toolset after a schema change.
-    Column names are matched with Unicode case folding, which can be wider than the database's
-    own rule (PostgreSQL folds only ASCII), so two columns that differ only in such a case
-    count as one name.
-    On dialects other than SQLite, DuckDB and MySQL, a column whose reflected name is
-    case-sensitive (it has an upper-case letter, or on Oracle and Snowflake it was created
-    quoted in lower case, ``"email"``) is not taken as its lower-case spelling, so a bare
-    ``email`` in a subquery over such a table is looked up further out, and a restricted table
-    that does not allow ``email`` refuses it. A database that matches column names
-    case-insensitively on one of those dialects would read it as that column, so the query is
-    refused there too. Qualify the column with its table alias (``p.Email``) instead.
-    Identifiers are normalized through sqlglot's dialect; on a dialect other than
-    PostgreSQL and Snowflake a query may be refused or reach the database where a different
-    reading would have decided otherwise.
+    Within the guardrail:
+
+    - Columns are restricted by name. If a hidden column is renamed to an allowed name, or a
+      view or another allowed table exposes the same data, the agent can read it. Keep such
+      objects off ``allowed_tables`` or restrict them too.
+    - A function in ``allowed_functions`` that can read a whole table or run arbitrary SQL is
+      beyond what ``allowed_columns`` restricts. List only functions that do neither.
+    - A server setting that changes how SQL is read, such as MySQL's ``NO_BACKSLASH_ESCAPES``
+      mode, is one way the parser and the database can read a query differently. The
+      database's grants hold either way.
+    - The toolset reads a restricted table's columns the first time it needs them and keeps
+      them for its lifetime, while ``get_schema`` reads them on every call. After a schema
+      change the two can disagree: a column added later is not in the subquery even when it is
+      allowed, and a renamed one makes the query fail. Create a new toolset after a schema
+      change.
 
 Multi-schema warehouses
 -------------------------
@@ -421,7 +393,7 @@ tables fully qualified (e.g. ``MODEL_ASTRO.DEPLOYMENT_IMAGE_DETAILS``), and
 ``get_schema`` routes each qualified name to its own schema. Without this, a
 single ``schema`` only covers one namespace, and leaving ``schema`` unset made
 introspection query a literal ``"None"`` schema and fail. Unqualified entries
-fall back to ``schema``, and table-name matching is case-insensitive (databases
+fall back to ``schema``, and table-name matching ignores ASCII case (databases
 reflect identifiers in their own case). For tables in a different *database*, use
 a separate toolset whose connection points at that database.
 
@@ -524,15 +496,15 @@ Parameters
   allow-all: ``None`` and an empty list both raise ``ValueError``, so an allow-list
   built at runtime that resolves to nothing fails at import instead of silently
   exposing every table. Entries may be schema-qualified
-  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Matching is
-  case-insensitive. When set, the list is enforced on ``query`` and
+  (``"SCHEMA.TABLE"``) to span multiple schemas; see above. Matching ignores
+  ASCII case. When set, the list is enforced on ``query`` and
   ``check_query`` as well as discovery -- every table a query references must be
   on it. See :ref:`allowed-tables-enforcement` for what this does and does not
   guarantee.
 - ``allowed_functions``: Names of functions that sqlglot does not recognize as
   builtins but are safe to run while ``allowed_tables`` is active (e.g.
   ``["json_build_object"]`` or a project UDF). ``None`` (default) rejects every
-  unrecognized function. Matching is case-insensitive. Only consulted when
+  unrecognized function. Matching ignores ASCII case. Only consulted when
   ``allowed_tables`` is set.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
