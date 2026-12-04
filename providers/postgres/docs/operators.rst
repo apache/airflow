@@ -239,3 +239,20 @@ The destination COPY is transactional. The caller is responsible for
 staging, retry idempotency, and finalization. This method does not
 provide a distributed transaction. Only trusted, read-only source
 queries should be supplied.
+
+
+PostgreSQL hook streaming COPY
+------------------------------
+
+The PostgreSQL provider also supports native streaming transfers through
+:class:`~airflow.providers.postgres.hooks.postgres.PostgresHook`.
+
+The ``PostgresHook.copy_to()`` method streams query results between PostgreSQL
+connections using psycopg 3 without creating intermediate files or loading
+the full result into memory.
+
+Use ``target_fields`` to specify destination columns when the destination
+table contains additional columns populated by defaults.
+
+For a usage example and transaction limitations, see
+`Streaming data between PostgreSQL databases`_.
