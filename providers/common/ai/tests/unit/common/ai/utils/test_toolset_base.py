@@ -34,6 +34,8 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
+from airflow.providers.common.ai.exceptions import AttemptFailingError
+from airflow.providers.common.ai.utils.attempt_failure import fails_attempt
 from airflow.providers.common.ai.utils.toolset_base import (
     AirflowToolset,
     MaskingCapability,
@@ -147,6 +149,16 @@ class TestMasking:
 
         assert str(caught.value) == "OpaqueError: handshake failed: ***"
         assert registered_secret not in "".join(traceback.format_exception(caught.value))
+
+    def test_a_replacement_keeps_an_attempt_failing_error_attempt_failing(self, registered_secret):
+        class OpaqueError(AttemptFailingError):
+            def __str__(self) -> str:
+                return f"handshake failed: {registered_secret}"
+
+        with pytest.raises(RuntimeError) as caught:
+            _call(_ScriptedToolset(OpaqueError()))
+
+        assert fails_attempt(caught.value)
 
     def test_masks_a_tool_return_and_keeps_it_one(self, registered_secret):
         result = _call(

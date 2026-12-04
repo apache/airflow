@@ -115,6 +115,7 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
@@ -2255,6 +2256,28 @@ class TestAgentOperatorCapabilities:
             isinstance(capability, ToolLoggingCapability) and capability is not custom_logging
             for capability in capabilities
         )
+
+    @pytest.mark.parametrize(
+        ("capabilities", "expected_count"),
+        [
+            pytest.param([_FakeCodeMode()], 1, id="code-mode"),
+            pytest.param([Thinking()], 0, id="no-code-mode"),
+            pytest.param([_FakeCodeMode(), AttemptFailureCapability()], 1, id="declared-by-the-user"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_attempt_failure_capability_only_comes_with_code_mode(
+        self, mock_hook_cls, make_mock_run_result, fake_harness, capabilities, expected_count
+    ):
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            "ok", make_mock_run_result
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=capabilities)
+
+        op.execute(context=_make_context())
+
+        declared = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["capabilities"]
+        assert sum(isinstance(c, AttemptFailureCapability) for c in declared) == expected_count
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_capabilities_in_both_places_are_refused(self, mock_hook_cls):

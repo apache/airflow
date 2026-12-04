@@ -87,7 +87,19 @@ class UnsupportedToolDeferralError(AirflowFailException):
     """
 
 
-class SQLToolsetConnectionError(AirflowException):
+class AttemptFailingError(Exception):
+    """
+    Mixin for an exception a tool raises to fail the attempt, however the tool was called.
+
+    Called directly, any exception but a ``ModelRetry`` fails the attempt. Called from the
+    ``run_code`` snippet of a ``CodeMode`` agent, the harness hands the error to the model as a
+    retry instead, so the task could succeed on an unreachable database or a dead sandbox.
+    ``AgentOperator`` fails the attempt with an exception that subclasses this one even then,
+    including when the snippet catches it.
+    """
+
+
+class SQLToolsetConnectionError(AirflowException, AttemptFailingError):
     """
     Raised when a ``SQLToolset`` tool cannot reach its database.
 

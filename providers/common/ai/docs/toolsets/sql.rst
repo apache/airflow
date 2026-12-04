@@ -965,9 +965,8 @@ subqueries and joins.
   schedule from other failures. When the driver's message carries a secret the
   masker cannot remove from the exception, the task fails with a ``RuntimeError``
   holding the masked message instead, and a rule on the class does not match it.
-  Inside :doc:`../code_mode` the split does not hold: a
-  tool the model's code calls hands any exception back to the model as a
-  retry, this one included.
+  This holds inside :doc:`../code_mode` too: a ``SQLToolsetConnectionError``
+  from a tool the model's code calls fails the task, even if the code catches it.
   Once connected, an error from the statement becomes a ``ModelRetry`` so the
   model can correct it, bounded by the retry budget
   (:ref:`toolset-retry-budget`). A connection that drops while a ``query``
