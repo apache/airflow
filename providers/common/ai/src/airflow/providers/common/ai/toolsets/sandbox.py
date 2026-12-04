@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import dataclasses
 import logging
 import math
 import sys
@@ -223,6 +224,11 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
     :param backend: Backend that provisions and drives the sandbox.
     :param spec: What to provision the sandbox with -- environment variables and
         network policy. Defaults to no environment and no egress.
+        When run by an ``AgentOperator``, the values of ``spec.env`` are Jinja
+        templates rendered at run time on the toolset's copy, the same way as
+        ``attach_to`` and ``exports``, so a secret can be read from a connection
+        on the worker (``{{ conn.my_api.password }}``) instead of at parse time.
+        Keys and the other fields are not rendered.
     :param default_command_timeout: Seconds allowed for a ``run_command`` call
         when the model does not ask for one. Default ``60``.
     :param max_command_timeout: Hard ceiling in seconds for any single command,
@@ -262,7 +268,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
 
     # Rendered, on a copy, by AgentOperator. Deliberately not ``template_fields``, which
     # Airflow's templater would render in place wherever the toolset is nested.
-    agent_template_fields: Sequence[str] = ("attach_to", "_exports", "_export_conn_id")
+    agent_template_fields: Sequence[str] = ("attach_to", "_exports", "_export_conn_id", "_spec_env")
 
     def __init__(
         self,
@@ -345,6 +351,10 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         # silently skip the contract check and hand back an unrestricted sandbox,
         # which is the opposite of what the default promises.
         self._spec = spec if spec is not None else SandboxSpec()
+        # The environment values lifted out of the spec so AgentOperator can render them
+        # on its copy (a real ``dict``, which is what the templater recurses into). Keys
+        # are not rendered. Attach mode refuses a spec, so there is nothing to lift.
+        self._spec_env: dict[str, str] = {} if self._attach_mode else dict(self._spec.env or {})
         self._default_command_timeout = default_command_timeout
         self._max_command_timeout = max_command_timeout
         self._max_output_lines = int(max_output_lines)
@@ -393,7 +403,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             self._backend,
             # Attach mode refuses a spec, and the default one filled in above is
             # not the author's, so it is not handed back.
-            spec=None if self._attach_mode else self._spec,
+            spec=None if self._attach_mode else self._effective_spec,
             default_command_timeout=self._default_command_timeout,
             max_command_timeout=self._max_command_timeout,
             max_output_lines=self._max_output_lines,
@@ -406,6 +416,14 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             export_conn_id=self._export_conn_id,
             max_export_bytes=self._max_export_bytes,
         )
+
+    @property
+    def _effective_spec(self) -> SandboxSpec:
+        """The spec with ``env`` taken from ``_spec_env``, which AgentOperator renders."""
+        # Untouched unless rendering changed it, so ``None`` stays ``None`` and ``{}`` stays ``{}``.
+        if self._spec_env == dict(self._spec.env or {}):
+            return self._spec
+        return dataclasses.replace(self._spec, env=self._spec_env)
 
     @property
     def _attached_handle(self) -> str:
@@ -747,7 +765,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 return self._sandbox
             if self._create_future is None:
                 self._create_future = _provisioning.submit(
-                    contextvars.copy_context().run, self._backend.create, spec=self._spec
+                    contextvars.copy_context().run, self._backend.create, spec=self._effective_spec
                 )
             create_future = self._create_future
         creating = asyncio.wrap_future(create_future)
