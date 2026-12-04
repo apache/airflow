@@ -43,6 +43,7 @@ from airflow.api_fastapi.common.parameters.search import (
     _SearchParam,
     prefix_search_param_factory,
     regex_param_factory,
+    regex_param_factory_no_timeout,
     search_param_factory,
 )
 from airflow.models.asset import (
@@ -277,6 +278,12 @@ QueryAssetEventPartitionKeyRegex = Annotated[
     _RegexParam,
     # ``function`` scope so the dependency can depend on the (function-scoped) session it bounds.
     Depends(regex_param_factory(AssetEvent.partition_key, "partition_key_regexp_pattern"), scope="function"),
+]
+
+# Validates the pattern only; the route applies the timeout around its own query.
+QueryAssetEventPartitionKeyRegexNoTimeout = Annotated[
+    _RegexParam,
+    Depends(regex_param_factory_no_timeout(AssetEvent.partition_key, "partition_key_regexp_pattern")),
 ]
 
 QueryAssetDagIdPatternSearch = Annotated[
