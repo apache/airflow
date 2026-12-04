@@ -29,7 +29,12 @@ import { BaseLayout } from "src/layouts/BaseLayout";
 import { ErrorPage } from "src/pages/Error";
 
 import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
-import { createDagLoader, createRunLoader, createTaskLogsLoader } from "src/queries/routePrefetch";
+import {
+  createDagLoader,
+  createRunLoader,
+  createTaskLogsLoader,
+  shouldRevalidateRoutePrefetch,
+} from "src/queries/routePrefetch";
 import { loadRouteModule } from "src/utils/routeModule";
 
 import { client } from "./queryClient";
@@ -161,11 +166,13 @@ export const taskInstanceRoutes = [
     lazy: loadTaskInstanceDefaultTab,
     loader: createTaskLogsLoader(client, { isDefaultTab: true }),
     path: undefined,
+    shouldRevalidate: shouldRevalidateRoutePrefetch,
   },
   {
     lazy: loadLogs,
     loader: createTaskLogsLoader(client, { isDefaultTab: false }),
     path: TaskInstanceTab.Logs,
+    shouldRevalidate: shouldRevalidateRoutePrefetch,
   },
   { lazy: loadEvents, path: TaskInstanceTab.Events },
   { lazy: loadXCom, path: TaskInstanceTab.XCom },
@@ -330,6 +337,7 @@ export const routerConfig = [
             ],
             lazy: loadDag,
             loader: createDagLoader(client),
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [
@@ -347,12 +355,14 @@ export const routerConfig = [
             lazy: loadRun,
             loader: createRunLoader(client),
             path: "runs/:runId",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: taskInstanceRoutes,
             lazy: loadTaskInstance,
             loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [
@@ -385,6 +395,7 @@ export const routerConfig = [
             lazy: loadTaskInstance,
             loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId/mapped/:mapIndex",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [

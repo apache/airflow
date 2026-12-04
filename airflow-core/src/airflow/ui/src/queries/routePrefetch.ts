@@ -17,7 +17,7 @@
  * under the License.
  */
 import type { QueryClient } from "@tanstack/react-query";
-import type { LoaderFunctionArgs } from "react-router-dom";
+import type { LoaderFunctionArgs, ShouldRevalidateFunctionArgs } from "react-router-dom";
 
 import { ensureUseTaskInstanceServiceGetMappedTaskInstanceData } from "openapi/queries/ensureQueryData";
 import {
@@ -51,6 +51,12 @@ const hasAttemptSearchParams = (request: Request) => {
 
   return ATTEMPT_SEARCH_PARAMS.some((key) => searchParams.has(key));
 };
+
+export const shouldRevalidateRoutePrefetch = ({ currentParams, nextParams }: ShouldRevalidateFunctionArgs) =>
+  currentParams.dagId !== nextParams.dagId ||
+  currentParams.runId !== nextParams.runId ||
+  currentParams.taskId !== nextParams.taskId ||
+  currentParams.mapIndex !== nextParams.mapIndex;
 
 export const createDagLoader =
   (queryClient: QueryClient) =>
