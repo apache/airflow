@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import patch
@@ -37,12 +38,13 @@ from airflow.providers.amazon.aws.operators.rds import (
     RdsDeleteDbInstanceOperator,
     RdsDeleteDbSnapshotOperator,
     RdsDeleteEventSubscriptionOperator,
+    RdsResyncIntegrationOperator,
     RdsStartDbOperator,
     RdsStartExportTaskOperator,
     RdsStopDbOperator,
 )
 from airflow.providers.amazon.aws.triggers.rds import RdsDbAvailableTrigger, RdsDbStoppedTrigger
-from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.common.compat.sdk import AirflowFailException, TaskDeferred
 
 from tests_common.test_utils.compat import timezone
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
@@ -1213,3 +1215,115 @@ class TestRdsStartDbOperator:
             db_type="cluster",
         )
         validate_template_fields(operator)
+
+
+class TestRdsResyncIntegrationOperator:
+    @pytest.fixture
+    def hook(self):
+        hook = mock.create_autospec(RdsHook, instance=True)
+        hook.conn = mock.Mock(spec=["resync_integration"])
+        hook.conn.resync_integration.return_value = {"IntegrationArn": "integration-arn", "Status": "syncing"}
+        return hook
+
+    @pytest.mark.parametrize(
+        ("scope", "request_scope"),
+        [
+            ({"tables": ["shop.public.sales"]}, {"Tables": ["shop.public.sales"]}),
+            ({"full_resync": True}, {"FullResync": True}),
+        ],
+    )
+    def test_submit_without_waiting(self, hook, scope, request_scope):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="my-integration",
+            wait_for_completion=False,
+            deferrable=True,
+            **scope,
+        )
+        op.hook = hook
+        assert op.execute({}) == "integration-arn"
+        hook.conn.resync_integration.assert_called_once_with(
+            IntegrationIdentifier="my-integration", **request_scope
+        )
+        hook.get_waiter.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "scope", [{}, {"tables": []}, {"tables": ["shop.public.sales"], "full_resync": True}]
+    )
+    def test_reject_invalid_scope(self, hook, scope):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", **scope)
+        op.hook = hook
+        with pytest.raises(ValueError, match="tables"):
+            op.execute({})
+        hook.conn.resync_integration.assert_not_called()
+
+    def test_old_sdk(self, hook):
+        hook.conn = mock.Mock(spec=[])
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        with pytest.raises(RuntimeError, match="botocore >= 1.44.18"):
+            op.execute({})
+
+    def test_wait_requires_evidence_of_start(self, hook):
+        hook.conn.resync_integration.return_value["Status"] = "active"
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        op.hook = hook
+        with pytest.raises(AirflowFailException, match="Cannot confirm the reload started"):
+            op.execute({})
+        hook.get_waiter.assert_not_called()
+
+    def test_wait(self, hook):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="id",
+            full_resync=True,
+            waiter_delay=5,
+            waiter_max_attempts=8,
+            deferrable=False,
+        )
+        op.hook = hook
+        assert op.execute({}) == "integration-arn"
+        hook.get_waiter.assert_called_once_with("integration_resynced")
+        hook.get_waiter.return_value.wait.assert_called_once_with(
+            IntegrationIdentifier="integration-arn", WaiterConfig={"Delay": 5, "MaxAttempts": 8}
+        )
+
+    def test_defer(self, hook):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync",
+            integration_identifier="id",
+            full_resync=True,
+            waiter_delay=7,
+            waiter_max_attempts=9,
+            deferrable=True,
+            aws_conn_id="reporting",
+            region_name="us-west-2",
+            verify="ca.pem",
+            botocore_config={"read_timeout": 15},
+        )
+        op.hook = hook
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+        assert exc.value.method_name == "execute_complete"
+        assert exc.value.timeout == timedelta(seconds=123)
+        trigger = exc.value.trigger
+        trigger_copy = type(trigger)(**trigger.serialize()[1])
+        assert trigger_copy.aws_conn_id == "reporting"
+        assert trigger_copy.verify == "ca.pem"
+        assert trigger_copy.botocore_config == {"read_timeout": 15}
+        assert trigger_copy.waiter_name == "integration_resynced"
+        assert trigger_copy.waiter_args == {"IntegrationIdentifier": "integration-arn"}
+        assert (trigger_copy.waiter_delay, trigger_copy.attempts, trigger_copy.region_name) == (
+            7,
+            9,
+            "us-west-2",
+        )
+        assert (
+            op.execute_complete({}, {"status": "success", trigger_copy.return_key: trigger_copy.return_value})
+            == "integration-arn"
+        )
+
+    def test_resume_failure(self):
+        op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
+        with pytest.raises(RuntimeError, match="resync"):
+            op.execute_complete({}, {"status": "error", "message": "waiter failed"})

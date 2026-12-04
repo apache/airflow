@@ -28,6 +28,7 @@ from airflow.providers.amazon.aws.triggers.rds import (
     RdsDbAvailableTrigger,
     RdsDbDeletedTrigger,
     RdsDbStoppedTrigger,
+    RdsIntegrationResyncedTrigger,
 )
 from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.deferral import should_defer
@@ -35,7 +36,7 @@ from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.providers.amazon.aws.utils.rds import RdsDbType
 from airflow.providers.amazon.aws.utils.tags import format_tags
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, conf
 from airflow.utils.helpers import prune_dict
 
 if TYPE_CHECKING:
@@ -994,6 +995,95 @@ class RdsStopDbOperator(RdsBaseOperator):
         return response
 
 
+class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
+    """
+    Resynchronize tables in an Aurora PostgreSQL integration with Amazon S3 Tables.
+
+    Returns the integration ARN. See :ref:`howto/operator:RdsResyncIntegrationOperator`.
+
+    :param integration_identifier: Identifier or ARN of the existing RDS integration (templated).
+    :param tables: Templated source table selectors (for example, ``shop.public.sales``). Defaults to None.
+        A selector can also match a schema (``database.schema.*``) or database (``database.*.*``).
+        Supply a nonempty list or set ``full_resync=True``.
+    :param full_resync: Reload every table selected by the integration's data rules. Defaults to False.
+    :param wait_for_completion: Wait for the integration to return to ``active``. Defaults to True.
+    :param deferrable: Release the worker while waiting. Defaults to the ``[operators] default_deferrable``
+        configuration setting (False by default).
+    :param waiter_delay: Seconds between status checks. Defaults to 30.
+    :param waiter_max_attempts: Maximum number of status checks. Defaults to 120.
+    """
+
+    aws_hook_class = RdsHook
+    template_fields: Sequence[str] = aws_template_fields("integration_identifier", "tables")
+
+    def __init__(
+        self,
+        *,
+        integration_identifier: str,
+        tables: list[str] | None = None,
+        full_resync: bool = False,
+        wait_for_completion: bool = True,
+        deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        waiter_delay: int = 30,
+        waiter_max_attempts: int = 120,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.integration_identifier = integration_identifier
+        self.tables = tables
+        self.full_resync = full_resync
+        self.wait_for_completion = wait_for_completion
+        self.deferrable = deferrable
+        self.waiter_delay = waiter_delay
+        self.waiter_max_attempts = waiter_max_attempts
+
+    def execute(self, context: Context) -> str:
+        if (self.full_resync and self.tables is not None) or (not self.full_resync and not self.tables):
+            raise ValueError("Specify either a nonempty tables list or full_resync=True.")
+        client = self.hook.conn
+        resync = getattr(client, "resync_integration", None)
+        if resync is None:
+            raise RuntimeError("Resynchronizing an RDS integration requires botocore >= 1.44.18.")
+        if self.tables is not None:
+            response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
+        else:
+            response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
+        arn = response["IntegrationArn"]
+        if not self.wait_for_completion:
+            return arn
+        status = response.get("Status")
+        if status != "syncing":
+            raise AirflowFailException(
+                f"RDS accepted the resync for {arn} with status {status!r}. "
+                "Cannot confirm the reload started; check the integration before requesting another resync."
+            )
+        if self.deferrable:
+            self.defer(
+                trigger=RdsIntegrationResyncedTrigger(
+                    integration_arn=arn,
+                    waiter_delay=self.waiter_delay,
+                    waiter_max_attempts=self.waiter_max_attempts,
+                    aws_conn_id=self.aws_conn_id,
+                    region_name=self.region_name,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
+                ),
+                method_name="execute_complete",
+                timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts + 60),
+            )
+        self.hook.get_waiter("integration_resynced").wait(
+            IntegrationIdentifier=arn,
+            WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
+        )
+        return arn
+
+    def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str:
+        result = validate_execute_complete_event(event)
+        if result["status"] != "success":
+            raise RuntimeError(f"Error waiting for integration resync: {result['message']}")
+        return result["integration_arn"]
+
+
 __all__ = [
     "RdsCreateDbSnapshotOperator",
     "RdsCopyDbSnapshotOperator",
@@ -1006,4 +1096,5 @@ __all__ = [
     "RdsDeleteDbInstanceOperator",
     "RdsStartDbOperator",
     "RdsStopDbOperator",
+    "RdsResyncIntegrationOperator",
 ]
