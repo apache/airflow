@@ -2899,7 +2899,7 @@ class TestBulkClearDagRuns:
             calls.append(kwargs)
             if len(calls) == 2:
                 # The scheduler finishes the second run after the first one is committed.
-                with create_session() as scheduler_session:
+                with create_session(scoped=False) as scheduler_session:
                     scheduler_session.execute(
                         update(DagRun)
                         .where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
@@ -2931,6 +2931,75 @@ class TestBulkClearDagRuns:
         )
         # Cleared from the state it finished in, not the stale running one: it is queued to run again.
         assert dag_run.state == DagRunState.QUEUED
+
+    def _clear_two_runs_failing_on_the_second(self, session, error):
+        calls = []
+
+        def fail_on_second_run(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 2:
+                raise error
+            return perform_clear_dag_run(**kwargs)
+
+        with mock.patch(
+            "airflow.api_fastapi.core_api.routes.public.dag_run.perform_clear_dag_run",
+            side_effect=fail_on_second_run,
+        ):
+            clear_dag_runs(
+                dag_id=DAG1_ID,
+                body=BulkDAGRunClearBody(
+                    dry_run=False,
+                    dag_runs=[
+                        BulkDAGRunBody(dag_run_id=DAG1_RUN1_ID),
+                        BulkDAGRunBody(dag_run_id=DAG1_RUN2_ID),
+                    ],
+                ),
+                dag_bag=_dag_bag_from_serialized(session),
+                session=session,
+                user=SimpleAuthManagerUser(username="test", role="admin"),
+            )
+
+    def _assert_only_the_first_run_was_cleared(self, session, second_run_state):
+        session.expire_all()
+        states = dict(
+            session.execute(select(DagRun.run_id, DagRun.state).where(DagRun.dag_id == DAG1_ID))
+            .tuples()
+            .all()
+        )
+        # The first run's clear was committed before the failure; the second run is untouched.
+        assert states[DAG1_RUN1_ID] == DagRunState.QUEUED
+        assert states[DAG1_RUN2_ID] == second_run_state
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_http_error_names_the_runs_already_cleared(self, session):
+        second_run_state = session.scalar(
+            select(DagRun.state).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            self._clear_two_runs_failing_on_the_second(
+                session, HTTPException(status.HTTP_404_NOT_FOUND, "Dag run not found")
+            )
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == (
+            f"Failed to clear Dag run {DAG1_ID}.{DAG1_RUN2_ID}; already cleared: ['{DAG1_ID}.{DAG1_RUN1_ID}']"
+        )
+        self._assert_only_the_first_run_was_cleared(session, second_run_state)
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_bulk_clear_unexpected_error_logs_the_runs_already_cleared(self, session):
+        second_run_state = session.scalar(
+            select(DagRun.state).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
+        )
+        with mock.patch("airflow.api_fastapi.core_api.routes.public.dag_run.log") as mock_log:
+            with pytest.raises(RuntimeError, match="lock timeout"):
+                self._clear_two_runs_failing_on_the_second(session, RuntimeError("lock timeout"))
+        mock_log.exception.assert_called_once_with(
+            "Failed to clear Dag run in bulk clear",
+            dag_id=DAG1_ID,
+            run_id=DAG1_RUN2_ID,
+            already_cleared=[f"{DAG1_ID}.{DAG1_RUN1_ID}"],
+        )
+        self._assert_only_the_first_run_was_cleared(session, second_run_state)
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_missing_run_clears_nothing(self, test_client, session):
