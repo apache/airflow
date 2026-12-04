@@ -33,12 +33,12 @@ for all the supported Python versions. The images we release are multi-platform 
 
 ## Regular and slim images
 
-You can find the following images there (Assuming Airflow version `3.4.0`):
+You can find the following images there (Assuming Airflow version `3.4.1`):
 
 * `apache/airflow:latest` - the latest released Airflow image with default Python version (3.12 currently)
 * `apache/airflow:latest-pythonX.Y` - the latest released Airflow image with specific Python version
-* `apache/airflow:3.4.0` - the versioned Airflow image with default Python version (3.12 currently)
-* `apache/airflow:3.4.0-pythonX.Y` - the versioned Airflow image with specific Python version
+* `apache/airflow:3.4.1` - the versioned Airflow image with default Python version (3.12 currently)
+* `apache/airflow:3.4.1-pythonX.Y` - the versioned Airflow image with specific Python version
 
 Those are "reference" regular images. They contain the most common set of extras, dependencies and providers that are
 often used by the users and they are good to "try-things-out" when you want to just take Airflow for a spin,
@@ -49,8 +49,8 @@ via [Building your image](https://airflow.apache.org/docs/docker-stack/build.htm
 
 * `apache/airflow:slim-latest`              - the latest released Airflow image with default Python version (3.12 currently)
 * `apache/airflow:slim-latest-pythonX.Y`    - the latest released Airflow image with specific Python version
-* `apache/airflow:slim-3.4.0`           - the versioned Airflow image with default Python version (3.12 currently)
-* `apache/airflow:slim-3.4.0-pythonX.Y` - the versioned Airflow image with specific Python version
+* `apache/airflow:slim-3.4.1`           - the versioned Airflow image with default Python version (3.12 currently)
+* `apache/airflow:slim-3.4.1-pythonX.Y` - the versioned Airflow image with specific Python version
 
 ## Building your image
 

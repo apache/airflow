@@ -17,7 +17,7 @@
 
 # This is an example Dockerfile. It is not intended for PRODUCTION use
 # [START Dockerfile]
-FROM apache/airflow:slim-3.4.0
+FROM apache/airflow:slim-3.4.1
 RUN PYTHON_MAJOR_MINOR="$(python -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')" \
   && pip install --no-cache-dir \
        "apache-airflow==${AIRFLOW_VERSION}" \

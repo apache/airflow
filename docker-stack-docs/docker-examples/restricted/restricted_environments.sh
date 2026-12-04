@@ -26,7 +26,7 @@ cp "${AIRFLOW_SOURCES}/Dockerfile" "${TEMP_DOCKER_DIR}"
 
 # [START download]
 mkdir -p docker-context-files
-export AIRFLOW_VERSION="3.4.0"
+export AIRFLOW_VERSION="3.4.1"
 export BASE_IMAGE="${BASE_IMAGE:-ghcr.io/apache/airflow/base/python:3.13.18-debian13-dev}"
 # The packages must be downloaded with the Python version of the base image
 [[ "${BASE_IMAGE}" =~ python:([0-9]+\.[0-9]+) ]]

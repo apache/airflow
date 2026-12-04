@@ -27,7 +27,7 @@ cp "${AIRFLOW_SOURCES}/Dockerfile" "${TEMP_DOCKER_DIR}"
 export DOCKER_BUILDKIT=1
 
 # [START build]
-export AIRFLOW_VERSION=3.4.0
+export AIRFLOW_VERSION=3.4.1
 export DOCKER_BUILDKIT=1
 
 docker build . \

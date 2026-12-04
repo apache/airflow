@@ -158,7 +158,7 @@ if you specify extra arguments. For example:
 
 .. code-block:: bash
 
-  docker run -it apache/airflow:3.4.0-python3.11 bash -c "ls -la"
+  docker run -it apache/airflow:3.4.1-python3.11 bash -c "ls -la"
   total 16
   drwxr-xr-x 4 airflow root 4096 Jun  5 18:12 .
   drwxr-xr-x 1 root    root 4096 Jun  5 18:12 ..
@@ -170,7 +170,7 @@ you pass extra parameters. For example:
 
 .. code-block:: bash
 
-  > docker run -it apache/airflow:3.4.0-python3.11 python -c "print('test')"
+  > docker run -it apache/airflow:3.4.1-python3.11 python -c "print('test')"
   test
 
 If first argument equals to ``airflow`` - the rest of the arguments is treated as an Airflow command
@@ -178,13 +178,13 @@ to execute. Example:
 
 .. code-block:: bash
 
-   docker run -it apache/airflow:3.4.0-python3.11 airflow webserver
+   docker run -it apache/airflow:3.4.1-python3.11 airflow webserver
 
 If there are any other arguments - they are simply passed to the "airflow" command
 
 .. code-block:: bash
 
-  > docker run -it apache/airflow:3.4.0-python3.11 help
+  > docker run -it apache/airflow:3.4.1-python3.11 help
     usage: airflow [-h] GROUP_OR_COMMAND ...
 
     Positional Arguments:
