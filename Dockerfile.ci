@@ -855,20 +855,9 @@ function install_database_clients() {
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
 }
 
-function apt_clean() {
-    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
-    rm -rf /var/lib/apt/lists/* /var/log/*
-}
-
-if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-    get_runtime_apt_deps
-    install_debian_runtime_dependencies
-    install_docker_cli
-    apt_clean
-else
+function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
-    check_no_system_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         link_python
         hold_hardened_python
@@ -885,7 +874,27 @@ else
         install_nodejs
     fi
     install_docker_cli
+    # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
+    # package since dropped from the dependencies - and a system libpython it pulled in - is still
+    # there until apt has installed the current ones and removed what nothing needs any more. Checking
+    # only now also covers every apt install above, not just the base dependencies.
+    apt-get autoremove -y --purge
+    check_no_system_python
     apt_clean
+}
+
+function apt_clean() {
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
+    rm -rf /var/lib/apt/lists/* /var/log/*
+}
+
+if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    get_runtime_apt_deps
+    install_debian_runtime_dependencies
+    install_docker_cli
+    apt_clean
+else
+    install_dev_os_dependencies
 fi
 install_database_clients
 
