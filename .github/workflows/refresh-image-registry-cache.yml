@@ -136,6 +136,12 @@ jobs:
   refresh-ci-cache-amd:
     name: "Refresh cache linux/amd64"
     needs: [build-info]
+    # One cache writer per branch and platform: main's runs have groups of their own (see above), and
+    # an older refresh finishing last would overwrite a newer cache. A newer pending refresh replaces
+    # an older pending one, which is fine - it builds the newer commit.
+    concurrency:
+      group: refresh-image-registry-cache-write-${{ github.ref }}-linux-amd64
+      cancel-in-progress: false
     uses: ./.github/workflows/push-image-cache.yml
     permissions:
       contents: read
@@ -165,6 +171,9 @@ jobs:
   refresh-ci-cache-arm:
     name: "Refresh cache linux/arm64"
     needs: [build-info]
+    concurrency:
+      group: refresh-image-registry-cache-write-${{ github.ref }}-linux-arm64
+      cancel-in-progress: false
     uses: ./.github/workflows/push-image-cache.yml
     permissions:
       contents: read
