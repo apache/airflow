@@ -16,9 +16,22 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { describe, expect, it } from "vitest";
 
-/** Rule will show a warning. */
-export const WARN = 1;
+import { shouldListReportError } from "./errorHandling";
 
-/** Rule will show an error. */
-export const ERROR = 2;
+describe("shouldListReportError", () => {
+  it("leaves a missing level to the header that already names it", () => {
+    expect(shouldListReportError({ status: 404 }, true)).toBe(false);
+  });
+
+  it("reports a 404 where no header accounts for it", () => {
+    expect(shouldListReportError({ status: 404 }, false)).toBe(true);
+  });
+
+  // The level loaded; this list failed on its own, so nothing else is saying why.
+  it("reports a failure that is the list's own", () => {
+    expect(shouldListReportError({ status: 500 }, true)).toBe(true);
+    expect(shouldListReportError(new Error("network"), true)).toBe(true);
+  });
+});

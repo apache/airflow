@@ -2411,16 +2411,18 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :return: DagRun
         """
-        info: Any = inspect(self)
         # If dag_run is loaded and not None, return it.
         # In early lifecycle phases (e.g. task_instance_mutation_hook),
         # dag_run may be marked as loaded but still be None.
-        if info.attrs.dag_run.loaded_value is not NO_VALUE and self.dag_run is not None:
+        # Not ``inspect(self).attrs``: it builds an AttributeState for every mapped attribute on first use, and
+        # this runs in the scheduler's dependency checks of every task instance.
+        loaded_dag_run: DagRun | None = inspect(self).dict.get("dag_run")
+        if loaded_dag_run is not None:
             if getattr(self, "task", None) is not None:
                 if TYPE_CHECKING:
                     assert self.task
-                self.dag_run.dag = self.task.dag
-            return self.dag_run
+                loaded_dag_run.dag = self.task.dag
+            return loaded_dag_run
 
         dr = self._get_dagrun(self.dag_id, self.run_id, session)
         if getattr(self, "task", None) is not None:

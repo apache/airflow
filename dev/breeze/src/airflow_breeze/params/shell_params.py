@@ -264,6 +264,7 @@ class ShellParams:
     upgrade_boto: bool = False
     upgrade_sqlalchemy: bool = False
     use_airflow_version: str | None = None
+    use_pinned_os_deps_images: bool = True
     use_distributions_from_dist: bool = False
     terminal_multiplexer: str = ALLOWED_TERMINAL_MULTIPLEXERS[0]
     use_uv: bool = False

@@ -2210,8 +2210,9 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} has more than one task with id {', '.join(map(repr, duplicates))}"
             )
-        # The schema also accepts a single alert and the UUIDs a stored Dag keeps, but storing a Dag
-        # needs each alert's definition.
+        # The schema also accepts a single alert and the UUIDs a stored Dag keeps. Writing a stored Dag
+        # again resolves those UUIDs, but a published Dag comes from its source, so it must carry each
+        # alert's definition.
         deadline = serialized_obj["dag"].get("deadline")
         if deadline is not None and not (
             isinstance(deadline, list) and all(isinstance(alert, dict) for alert in deadline)

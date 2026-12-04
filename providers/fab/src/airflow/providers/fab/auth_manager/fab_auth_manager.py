@@ -695,12 +695,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get the ids of the assets the user has access to.
 
-        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids.
+        Fab auth manager does not allow fine-grained access with assets. Thus, return all the asset ids if
+        the user has access to assets for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_asset(method=method, user=user):
+            return set()
         rows = session.execute(select(AssetModel.id)).scalars().all()
         return set(rows)
 
@@ -715,12 +718,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get connection ids (``conn_id``) the user has access to.
 
-        Fab auth manager does not allow fine-grained access with connections. Thus, return all the connection ids.
+        Fab auth manager does not allow fine-grained access with connections. Thus, return all the connection
+        ids if the user has access to connections for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_connection(method=method, user=user):
+            return set()
         rows = session.execute(select(Connection.conn_id)).scalars().all()
         return set(rows)
 
@@ -753,12 +759,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get pools the user has access to.
 
-        Fab auth manager does not allow fine-grained access with pools. Thus, return all the pool names.
+        Fab auth manager does not allow fine-grained access with pools. Thus, return all the pool names if
+        the user has access to pools for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_pool(method=method, user=user):
+            return set()
         rows = session.execute(select(Pool.pool)).scalars().all()
         return {r for r in rows if r is not None}
 
@@ -773,12 +782,15 @@ class FabAuthManager(BaseAuthManager[User]):
         """
         Get variable keys the user has access to.
 
-        Fab auth manager does not allow fine-grained access with variables. Thus, return all the variable keys.
+        Fab auth manager does not allow fine-grained access with variables. Thus, return all the variable keys
+        if the user has access to variables for ``method``, and none otherwise.
 
         :param user: the user
         :param method: the method to filter on
         :param session: the session
         """
+        if not self.is_authorized_variable(method=method, user=user):
+            return set()
         rows = session.execute(select(Variable.key)).scalars().all()
         return set(rows)
 
