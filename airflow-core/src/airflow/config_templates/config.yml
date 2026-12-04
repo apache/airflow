@@ -405,7 +405,8 @@ core:
       default: ""
     min_serialized_dag_update_interval:
       description: |
-        Updating serialized DAG can not be faster than a minimum interval to reduce database write rate.
+        Minimum interval in seconds between updates of a serialized Dag within the same bundle
+        version, to reduce database write rate. A new bundle version is always written.
       version_added: 1.10.7
       type: integer
       example: ~
