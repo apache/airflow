@@ -32,6 +32,7 @@ import click
 
 from airflow_breeze.branch_defaults import DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.commands.ci_image_commands import build_ci_image_if_needed
+from airflow_breeze.commands.common_image_options import option_use_pinned_os_deps_images
 from airflow_breeze.commands.common_options import (
     argument_doc_packages,
     option_airflow_extras,
@@ -366,6 +367,7 @@ option_load_default_connections = click.option(
 @option_upgrade_boto
 @option_upgrade_sqlalchemy
 @option_use_airflow_version
+@option_use_pinned_os_deps_images
 @option_allow_pre_releases
 @option_use_distributions_from_dist
 @option_use_uv
@@ -428,6 +430,7 @@ def shell(
     upgrade_boto: bool,
     upgrade_sqlalchemy: bool,
     use_airflow_version: str | None,
+    use_pinned_os_deps_images: bool,
     allow_pre_releases: bool,
     use_distributions_from_dist: bool,
     use_uv: bool,
@@ -504,6 +507,7 @@ def shell(
         upgrade_boto=upgrade_boto,
         upgrade_sqlalchemy=upgrade_sqlalchemy,
         use_airflow_version=use_airflow_version,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_distributions_from_dist=use_distributions_from_dist,
         use_uv=use_uv,
         verbose_commands=verbose_commands,
@@ -1122,7 +1126,8 @@ def build_docs(
     name="down",
     help=(
         "Stop Breeze projects with no worktree, in this checkout, or belonging to deleted worktrees. "
-        "Removes containers, networks and volumes without changing local files or images. "
+        "Removes containers, networks and volumes, except the build cache volume. "
+        "Local files and images are not changed. "
         "Use --all-worktrees to include other checkouts, or --project-name for one exact project."
     ),
 )
@@ -1146,7 +1151,8 @@ def build_docs(
 @click.option(
     "-b",
     "--cleanup-build-cache",
-    help="Additionally cleanup Build (pip/uv) cache.",
+    help="Also remove the build (pip/uv) cache volumes of the projects being brought down "
+    "(this checkout unless --all-worktrees or --project-name is used).",
     is_flag=True,
 )
 @click.option(
@@ -1179,6 +1185,7 @@ def down(
     current_worktree = str(AIRFLOW_ROOT_PATH.resolve()) if get_main_git_dir_for_worktree() else ""
     brought_down = bring_compose_projects_down(
         preserve_volumes=preserve_volumes,
+        cleanup_build_cache=cleanup_build_cache,
         all_worktrees=all_worktrees,
         only_project=project_name,
         current_worktree=current_worktree,
@@ -1214,9 +1221,6 @@ def down(
                 shutil.rmtree(hook_dir)
     if cleanup_pycache:
         run_command(["docker", "volume", "rm", "--force", PYCACHE_VOLUME_NAME])
-    if cleanup_build_cache:
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
 
 @main.command(name="exec", help="Joins the interactive shell of running airflow container.")
@@ -1344,10 +1348,15 @@ def doctor(ctx):
     if not get_dry_run() and given_answer == Answer.YES:
         cleanup_python_generated_files()
 
-    bring_compose_projects_down(all_worktrees=True)
+    given_answer = user_confirm(
+        "Are you sure with the removal of mypy cache, build cache volumes and build cache dir?"
+    )
+    if given_answer == Answer.QUIT:
+        sys.exit(0)
+    cleanup_caches = given_answer == Answer.YES
+    bring_compose_projects_down(all_worktrees=True, cleanup_build_cache=cleanup_caches)
 
-    given_answer = user_confirm("Are you sure with the removal of mypy cache and build cache dir?")
-    if given_answer == Answer.YES:
+    if cleanup_caches:
         console_print("\n[info]Cleaning mypy cache...\n")
         command_to_execute = ["docker", "volume", "rm", "--force", "mypy-cache-volume"]
         run_command(command_to_execute)
@@ -1355,10 +1364,6 @@ def doctor(ctx):
         if local_mypy_cache.exists():
             console_print(f"\n[info]Removing local mypy cache: {local_mypy_cache}\n")
             shutil.rmtree(local_mypy_cache)
-
-        console_print("\n[info]Cleaning build cache...\n")
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
         console_print("\n[info]Deleting .build cache dir...\n")
         dirpath = Path(".build")
