@@ -278,6 +278,39 @@ class TestCloudSecretManagerBackend:
         backend = CloudSecretManagerBackend(project_id="explicit-project")
         assert backend.project_id == "explicit-project"
 
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_lookups_share_one_client(self, mock_client_callable, mock_get_creds):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_client_callable.return_value.access_secret_version.return_value = AccessSecretVersionResponse(
+            payload={"data": VAR_VALUE.encode("UTF-8")}
+        )
+
+        backend = CloudSecretManagerBackend()
+        assert backend.get_variable(VAR_KEY) == VAR_VALUE
+        assert backend.get_conn_value(CONN_ID) == VAR_VALUE
+        assert backend.get_config(CONFIG_KEY) == VAR_VALUE
+
+        mock_client_callable.assert_called_once()
+        assert mock_client_callable.return_value.access_secret_version.call_count == 3
+
+    @mock.patch(MODULE_NAME + ".os.getpid", autospec=True)
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_client_is_rebuilt_after_fork(self, mock_client_callable, mock_get_creds, mock_getpid):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_getpid.return_value = 100
+
+        backend = CloudSecretManagerBackend()
+        parent_client = backend.client
+        assert backend.client is parent_client
+
+        mock_getpid.return_value = 101
+        child_client = backend.client
+
+        assert child_client is not parent_client
+        assert backend.client is child_client
+
 
 class TestCloudSecretManagerBackendTeamScope:
     """A team scoped secret must only be resolvable for the team it is stored for."""
