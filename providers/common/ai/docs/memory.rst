@@ -41,12 +41,16 @@ Memory is not the right tool when you need the conversation itself:
 Install
 -------
 
-``Memory`` is in ``pydantic-ai-harness`` 0.24.0 and later, the version the
-``code-mode`` extra already requires:
+Install the ``memory`` extra:
 
 .. code-block:: bash
 
-    pip install "pydantic-ai-harness>=0.24.0"
+    pip install "apache-airflow-providers-common-ai[memory]"
+
+``Memory`` and its SQLite, Postgres and in-memory stores are in ``pydantic-ai-harness``
+0.24.0 and later. ``FileStore(..., workspace=...)``, which
+:ref:`keeps memory in object storage <howto/memory:object-storage>`, needs 0.66.0, the
+extra's lower bound.
 
 ``pydantic-ai-harness`` is pre-1.0, and its API can change between minor releases.
 
@@ -73,6 +77,10 @@ the worker's local disk is not there for the next run:
         deployment. The file's directory must exist.
     * - ``PostgresMemoryStore(pool)``
       - Tasks run on several machines, or several tasks write the same memory at once.
+    * - ``FileStore(".", workspace=ObjectStorageWorkspace(url, conn_id=...))``
+      - Tasks run on several machines, one task at a time writes the memory, and you want
+        the storage credentials to come from an Airflow connection. It can be built in the
+        Dag file.
     * - ``InMemoryStore()``
       - Tests. It is lost when the task's process exits.
 
@@ -99,6 +107,52 @@ to the prompt:
 
     sync_crm hits HTTP 429 at 02:00 (first seen 2026-10-13)
     </memory>
+
+.. _howto/memory:object-storage:
+
+Keep memory in object storage
+-----------------------------
+
+.. note::
+
+    ``ObjectStorageWorkspace`` is experimental; see :doc:`stability`.
+
+:class:`~airflow.providers.common.ai.workspaces.ObjectStorageWorkspace` stores the
+agent's files under a path that Airflow's :class:`~airflow.sdk.ObjectStoragePath` can
+open, with the credentials from an Airflow connection. Pass it to ``FileStore`` as its
+``workspace``. The store is created in the Dag file and passed to ``AgentOperator``;
+nothing is read from storage, and no connection is looked up, until the task runs:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_memory.py
+    :language: python
+    :start-after: [START howto_agent_memory_object_storage]
+    :end-before: [END howto_agent_memory_object_storage]
+
+In storage the notebook is Markdown files under the path you gave, plus a
+``.memory-operations.json`` file that ``FileStore`` keeps its write records in. A directory
+the backend had to create empty also holds a hidden ``.airflow-workspace-dir`` file, since
+object stores have no empty directories. The agent never sees it: it is not listed, and
+the backend refuses any path with a part of that name.
+
+- ``s3://`` needs ``apache-airflow-providers-amazon[s3fs]``, and ``gs://`` needs the Google
+  provider. Tested: local disk and an in-memory store with no directories of its own, which
+  stands in for S3. By design, other bucket stores whose fsspec backend infers directories
+  from key prefixes, such as ``s3://`` and ``gs://``, fit too; those are untested.
+  Azure (``abfs://container/path`` with a ``conn_id`` that supplies the account) is untested
+  too. ADLS with a hierarchical namespace has real directories, so it is not expected to
+  work. sftp, ftp and hdfs are not supported: the backend does not create their parent
+  directories, and ``remove`` can leave empty directories behind.
+- ``path`` and ``conn_id`` are not rendered as templates, because ``Memory`` is not a
+  toolset. Write them literally.
+- A symlink inside a ``file://`` root can lead outside the root, because this backend does
+  not resolve symlinks when it checks that a path stays inside. For local disk, use Pydantic
+  AI's ``LocalWorkspaceBackend`` instead.
+
+``ObjectStorageWorkspace`` and :doc:`toolsets/object_storage` do different jobs.
+``ObjectStorageToolset`` gives the agent read-only tools for data you own, and the model
+sees those tools. ``ObjectStorageWorkspace`` holds the agent's own notes, and the model
+reaches it only through the four ``Memory`` tools. They can use the same connection, but
+do not point them at the same prefix.
 
 One memory per customer
 -----------------------
@@ -133,6 +187,13 @@ What to watch for
   write to the store.
 - Namespaces separate customers in the agent's tools. They are not access control on
   the database: anyone with the connection's credentials can read every namespace.
+- Write each ``FileStore`` directory from one place at a time. ``FileStore`` serializes its
+  own operations, so two stores, or two processes, writing one directory can drop updates.
+  Mapped tasks that write one directory lose updates even with different namespaces,
+  because the write records for the whole directory are one ``.memory-operations.json``
+  file. For concurrent writers use ``PostgresMemoryStore``.
+- Object stores such as S3 and GCS cannot rename a file, so ``FileStore`` rewrites each file
+  in place, as one upload of the whole file.
 - The stores have no expiry. What is injected is bounded: the guidance, ``MEMORY.md``
   and the list of other files share ``max_tokens`` (about 2,000 tokens by default), and
   ``MEMORY.md`` is cut at ``max_lines`` (200). The model reaches the rest with
