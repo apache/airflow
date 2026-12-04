@@ -77,7 +77,7 @@ The format otherwise avoids anything specific to one language. This ADR covers r
    - Arguments get the date, datetime, and duration coercion that operator and timetable arguments get, matched against the annotation of the parameter each one binds to.
 
 7. **`$import` is recognized under `with:` and on callback keys.**
-   - Under a `uses:` task's `with:`, `$import` may be an argument's value or nested in one, on any field, as `$const` may. It does not make the field render. If the field renders because of a `$t` elsewhere in it, the result is marked literal, so the operator does not render into it.
+   - Under a `uses:` task's `with:`, `$import` may be an argument's value or nested in one, on any field, as `$const` may. It does not make the field render. If the field renders because of a `$t` elsewhere in it, the result is marked literal, whether the object was called or not and whatever its type, so the operator never renders into it. A `$t` inside an `$import` never makes the enclosing field render.
    - At Dag and task level, `$import` is recognized only as the whole value of an `on_*_callback` key, or as an item of a list given there. Any other value on a callback key is an error. Other Dag- and task-level keys, and a timetable's `with:`, take their values without markers, as they do today, so an `$import` mapping in them is a literal mapping.
    - On a callback key, a called `$import` must return a callable, such as a notifier instance. Otherwise the error suggests dropping `args` and `kwargs`, so that a function written as `{$import: f, args:}` by mistake is caught when the Dag is built rather than when the callback fires.
    - In `run:`, `$import` is an error. A `run:` argument crosses the language boundary as JSON.
