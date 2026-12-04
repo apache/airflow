@@ -178,6 +178,13 @@ This will create the following test users:
     * op:op               (Op role)
     * testadmin:testadmin (Admin role)
 
+**KeycloakAuthManager**
+
+Run Breeze with ``--backend postgres --auth-manager KeycloakAuthManager`` to use the Keycloak auth manager. Breeze
+starts Keycloak and creates a realm and a client for Airflow, but no users or permissions. See
+`Setting up Keycloak Client for Breeze <../../../contributing-docs/21_keycloak_client_settings.rst>`_ for the
+next steps.
+
 .. note::
     ``airflow users`` command is only available when `FAB auth manager <https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/index.html>`_ is enabled.
 
@@ -809,8 +816,14 @@ Discovery includes volumes and networks even when no containers remain. Resource
 directly through Docker, so deleted worktrees do not need their Compose files restored.
 ``--preserve-volumes`` keeps named and anonymous volumes, including those from deleted worktrees.
 Shared MyPy and bytecode caches remain controlled by their explicit cleanup flags.
+``down`` keeps the build cache volume of each project (``/root/.cache`` in the container) until
+``--cleanup-build-cache`` is passed, which also works together with ``--preserve-volumes``.
+Without ``--preserve-volumes``, build cache volumes of deleted worktrees are removed without the flag.
+``breeze doctor`` removes the build cache volumes of existing worktrees only when you confirm the
+cache removal. Other commands that bring a project down, such as ``breeze shell --restart``, still
+remove its build cache volume with the other volumes.
 Unlike ``breeze cleanup``, ``down`` does not delete local source files, environments, images,
-or build caches unless an explicit cache-cleanup flag is passed.
+or the build caches of existing worktrees unless an explicit cache-cleanup flag is passed.
 
 These are all available flags of ``down`` command:
 

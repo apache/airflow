@@ -56,6 +56,9 @@ if TYPE_CHECKING:
     )
 
 
+_GET_LOG_EVENTS_MAX_LIMIT = 10_000
+
+
 def json_serialize_legacy(value: Any) -> str | None:
     """
     JSON serializer replicating legacy watchtower behavior.
@@ -265,21 +268,36 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         return messages, str_logs
 
-    def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
+    def stream(
+        self, relative_path: str, ti: RuntimeTI | None, *, tail_lines: int | None = None
+    ) -> StreamingLogResponse:
+        """
+        Read the stream at the path, or every stream under a path ending in ``/``.
+
+        With ``tail_lines``, read only the last ``tail_lines`` events of each stream, from its end.
+        """
+        # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
+        # One that can't be listed raises, as the S3 reader does.
+        names = self._list_log_stream_names(relative_path) if relative_path.endswith("/") else [relative_path]
+        messages: list[str] = []
         logs: list[RawLogStream] = []
-        messages = [
-            f"Reading remote log from Cloudwatch log_group: {self.log_group} log_stream: {relative_path}"
-        ]
-        try:
-            gen: RawLogStream = (
-                self._parse_log_event_as_dumped_json(event)
-                for event in self.get_cloudwatch_logs(relative_path, ti)
+        for name in names:
+            messages.append(
+                f"Reading remote log from Cloudwatch log_group: {self.log_group} log_stream: {name}"
             )
-            logs = [gen]
-        except Exception as e:
-            messages.append(str(e))
+            events = (
+                self.get_cloudwatch_logs(name, ti)
+                if tail_lines is None
+                else self.get_cloudwatch_logs_tail(name, ti, tail_lines=tail_lines)
+            )
+            logs.append(self._parse_log_event_as_dumped_json(event) for event in events)
 
         return messages, logs
+
+    def _list_log_stream_names(self, prefix: str) -> list[str]:
+        paginator = self.hook.conn.get_paginator("describe_log_streams")
+        pages = paginator.paginate(logGroupName=self.log_group, logStreamNamePrefix=prefix.replace(":", "_"))
+        return [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
 
     def get_cloudwatch_logs(
         self, stream_name: str, task_instance: RuntimeTI | None
@@ -292,13 +310,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         :return: string of all logs from the given log stream
         """
         stream_name = stream_name.replace(":", "_")
-        # If there is an end_date to the task instance, fetch logs until that date + 30 seconds
-        # 30 seconds is an arbitrary buffer so that we don't miss any logs that were emitted
-        end_time = (
-            None
-            if (end_date := getattr(task_instance, "end_date", None)) is None
-            else datetime_to_epoch_utc_ms(end_date + timedelta(seconds=30))
-        )
+        end_time = self._get_end_time(task_instance)
         events = self.hook.get_log_events(
             log_group=self.log_group,
             log_stream_name=stream_name,
@@ -309,24 +321,72 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             try:
                 yield from events
             except ClientError as e:
-                # A missing log stream means no logs were written for this stream
-                # (e.g. the task logged to stdout instead of remote storage, or has
-                # not produced any logs). Surface a hint instead of a 500 error, and
-                # instead of an empty view that looks like remote logging silently failed.
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
-                notice_ts = end_time or datetime_to_epoch_utc_ms(datetime.now(tz=UTC))
-                yield {
-                    "timestamp": notice_ts,
-                    "ingestionTime": notice_ts,
-                    "message": (
-                        f"No log stream found in CloudWatch (log_group={self.log_group}, "
-                        f"log_stream={stream_name}). The task may have logged to stdout only, "
-                        f"not produced any logs yet, or remote logging may be misconfigured."
-                    ),
-                }
+                yield self._missing_stream_notice(stream_name, end_time)
 
         return _iter_events()
+
+    def get_cloudwatch_logs_tail(
+        self, stream_name: str, task_instance: RuntimeTI | None, *, tail_lines: int
+    ) -> Generator[CloudWatchLogEvent, None, None]:
+        """Return the last ``tail_lines`` events of the given log stream, oldest first, read lazily from its end."""
+        stream_name = stream_name.replace(":", "_")
+        end_time = self._get_end_time(task_instance)
+
+        def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
+            pages: list[list[CloudWatchLogEvent]] = []
+            found = 0
+            token: str | None = None
+            try:
+                while found < tail_lines:
+                    response = self.hook.conn.get_log_events(
+                        logGroupName=self.log_group,
+                        logStreamName=stream_name,
+                        startFromHead=False,
+                        limit=min(tail_lines - found, _GET_LOG_EVENTS_MAX_LIMIT),
+                        **({"endTime": end_time} if end_time is not None else {}),
+                        **({"nextToken": token} if token is not None else {}),
+                    )
+                    pages.append(response["events"])
+                    found += len(response["events"])
+                    # The same token back means the head of the stream was reached.
+                    if response.get("nextBackwardToken") in (None, token):
+                        break
+                    token = response["nextBackwardToken"]
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
+                    raise
+                yield self._missing_stream_notice(stream_name, end_time)
+                return
+            # Each page is oldest first, and older than the one before it.
+            events = [event for page in reversed(pages) for event in page]
+            yield from events[-tail_lines:]
+
+        return _iter_events()
+
+    @staticmethod
+    def _get_end_time(task_instance: RuntimeTI | None) -> int | None:
+        # If there is an end_date to the task instance, fetch logs until that date + 30 seconds
+        # 30 seconds is an arbitrary buffer so that we don't miss any logs that were emitted
+        if (end_date := getattr(task_instance, "end_date", None)) is None:
+            return None
+        return datetime_to_epoch_utc_ms(end_date + timedelta(seconds=30))
+
+    def _missing_stream_notice(self, stream_name: str, end_time: int | None) -> CloudWatchLogEvent:
+        # A missing log stream means no logs were written for this stream (e.g. the task logged
+        # to stdout instead of remote storage, or has not produced any logs). Surface a hint
+        # instead of a 500 error, or an empty view that looks like remote logging silently failed.
+        notice_ts = end_time or datetime_to_epoch_utc_ms(datetime.now(tz=UTC))
+        return {
+            "timestamp": notice_ts,
+            "ingestionTime": notice_ts,
+            "message": (
+                f"No log stream found in CloudWatch (log_group={self.log_group}, "
+                f"log_stream={stream_name}). The task may have logged to stdout only, "
+                f"not produced any logs yet, or remote logging may be misconfigured."
+            ),
+        }
 
     def _parse_log_event_as_dumped_json(self, event: CloudWatchLogEvent) -> str:
         event_dt = datetime.fromtimestamp(event["timestamp"] / 1000.0, tz=UTC).isoformat()

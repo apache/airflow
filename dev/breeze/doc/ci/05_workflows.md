@@ -639,8 +639,10 @@ and skip the pinned resolution when that baseline already selects the target ver
 
 ### Spot interruptions of self-hosted runners
 
-Runs of `apache/airflow` committers and the canary run on self-hosted
-[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances. When AWS reclaims
+Runs of PRs from `apache/airflow` branches (committers', backports, the scheduled CI upgrade PRs and
+Dependabot's) and the canary run on self-hosted
+[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances (see
+[Self-hosted (RunsOn) vs. public runners](04_selective_checks.md#self-hosted-runson-vs-public-runners)). When AWS reclaims
 one, RunsOn fails the job with an error annotation titled "EC2 Spot interruption", and
 once the run finishes it re-runs the failed jobs, after attempts 1 and 2; attempt 3 is
 its last. An interrupted job ends with exit code 137 and no test failure in its log.

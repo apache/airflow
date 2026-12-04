@@ -116,10 +116,20 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
         logs: list[str] = []
         messages = [relative_path]
 
+        if relative_path.endswith("/"):
+            # Every object under the folder, such as an asset watcher's logs.
+            if not (paths := self.oss_list(relative_path)):
+                return messages, None
+            return paths, [self.oss_read(path, return_error=True) for path in paths]
         if self.oss_log_exists(relative_path):
             logs.append(self.oss_read(relative_path, return_error=True))
             return messages, logs
         return messages, None
+
+    def oss_list(self, remote_log_prefix) -> list[str]:
+        """Return the locations under the base folder that start with ``remote_log_prefix``, sorted."""
+        keys = self.hook.list_keys(self.bucket_name, f"{self.base_folder}/{remote_log_prefix}")
+        return sorted(key.removeprefix(f"{self.base_folder}/") for key in keys)
 
     def oss_log_exists(self, remote_log_location):
         """

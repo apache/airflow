@@ -1674,9 +1674,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             else:
                 session.execute(queued_update)
 
-            for ti in executable_tis:
-                ti.emit_state_change_metric(TaskInstanceState.QUEUED)
-
         for ti in executable_tis:
             make_transient(ti)
         return executable_tis
@@ -1814,8 +1811,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         Build the workloads of TaskInstances already committed as QUEUED and enqueue them in their executors.
 
+        Emits the batch's ``scheduled_duration`` metrics first: here they do not hold the critical-section lock,
+        and ``_enqueue_workloads_or_reset`` resets the batch to SCHEDULED if sending them fails.
+
         :return: How many workloads were enqueued.
         """
+        for ti in queued_tis:
+            ti.emit_state_change_metric(TaskInstanceState.QUEUED)
         # Committing the QUEUED state released the row locks the selection took, so another transaction may
         # have changed or deleted some of these task instances since. Building the workloads does not lock
         # them again: it only builds workloads for the ones still queued by this scheduler.
@@ -2587,6 +2589,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if callback_to_run:
                         self._send_dag_callbacks_to_processor(dag, callback_to_run)
         except Exception as e:  # should not fail the scheduler
+            # A failed flush leaves the session unusable, and the commit @provide_session runs on return
+            # would raise PendingRollbackError.
+            session.rollback()
             self.log.exception("Failed to update dag run state for paused dags due to %s", e)
 
     @provide_session
@@ -2691,7 +2696,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._find_and_purge_task_instances_without_heartbeats,
         )
 
-        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags)
+        # DagRun.update_state does not flush the run itself, so a run deleted mid-sweep fails the
+        # commit that @provide_session runs after the sweep's own exception handler.
+        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags, non_fatal=True)
         timers.call_regular_interval(5.0, self._finalize_draining_dags)
         timers.call_regular_interval(60.0, self._asset_partition_wait_monitor.check, non_fatal=True)
         timers.call_regular_interval(60.0, self._report_partition_cap_backlog, non_fatal=True)

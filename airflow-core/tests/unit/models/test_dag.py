@@ -399,6 +399,21 @@ class TestDag:
         assert dr.logical_date == past_logical_date
         assert dr.start_date == frozen_now
 
+    def test_dag_test_succeeds_with_deadline(self, dag_maker):
+        with dag_maker(
+            dag_id="test_dag_test_with_deadline",
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(hours=1),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
+
     def teardown_method(self) -> None:
         clear_db_runs()
         clear_db_dags()
