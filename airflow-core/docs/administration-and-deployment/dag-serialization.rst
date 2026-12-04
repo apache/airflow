@@ -80,7 +80,10 @@ Add the following settings in ``airflow.cfg``:
 *   ``min_serialized_dag_update_interval``: This flag sets the minimum interval (in seconds) after which
     the serialized Dags in the DB should be updated. This helps in reducing database write rate.
 *   ``num_dag_runs_to_retain_rendered_fields``: Controls the number of recent dag runs for which
-    Rendered Task Instance Fields are retained. Records from older runs are deleted during task execution.
+    Rendered Task Instance Fields are retained. After each task execution, the task's records from the next
+    ``num_dag_runs_to_retain_rendered_fields`` older Dag runs are deleted. Records from older runs than that,
+    which remain for tasks that skip many Dag runs or after this value is lowered, are only removed by
+    ``airflow db clean``.
 *   ``compress_serialized_dags``: This option controls whether to compress the Serialized Dag to the Database.
     It is useful when there are very large Dags in your cluster. When ``True``, this will disable the Dag dependencies view.
 
