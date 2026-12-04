@@ -209,3 +209,43 @@ def test_dev_dependencies_rerun_on_pinned_image_removes_gdb_and_its_libpython(tm
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "GOOD! System python is not installed" in result.stdout
     assert installed.read_text().split() == ["libpython-3.11"]
+
+
+RUSTUP_STUB = """#!/usr/bin/env bash
+echo "rustup $*" >> "${STUB_LOG}"
+"""
+
+
+@pytest.mark.parametrize(
+    ("rustup_installed", "expected_calls"),
+    [
+        pytest.param(True, ["rustup self uninstall -y"], id="rustup-of-a-pinned-image"),
+        pytest.param(False, [], id="no-rustup"),
+    ],
+)
+def test_rustup_already_in_the_image_is_removed(tmp_path, rustup_installed, expected_calls):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "bash").symlink_to(shutil.which("bash"))
+    cargo_bin = tmp_path / "cargo" / "bin"
+    cargo_bin.mkdir(parents=True)
+    if rustup_installed:
+        rustup = cargo_bin / "rustup"
+        rustup.write_text(RUSTUP_STUB)
+        rustup.chmod(0o755)
+    functions_file = tmp_path / "functions.sh"
+    functions_file.write_text(_extract_functions(SCRIPT_PATH))
+    log = tmp_path / "calls.log"
+    log.touch()
+    env = {"PATH": str(bin_dir), "CARGO_HOME": str(cargo_bin.parent), "STUB_LOG": str(log)}
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", f'set -euo pipefail; source "{functions_file}"; remove_existing_rustup'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert log.read_text().splitlines() == expected_calls

@@ -877,6 +877,15 @@ function install_nodejs() {
     corepack prepare "pnpm@${PNPM_VERSION}" --activate
 }
 
+function remove_existing_rustup() {
+    # A pinned OS-dependencies image already has rustup. rustup-init would update its toolchain in place,
+    # renaming directories of the lower overlayfs layer, which fails with EXDEV.
+    # See https://github.com/apache/airflow/issues/78115
+    if [[ -x "${CARGO_HOME}/bin/rustup" ]]; then
+        "${CARGO_HOME}/bin/rustup" self uninstall -y
+    fi
+}
+
 function install_rustup() {
     local arch
     arch="$(dpkg --print-architecture)"
@@ -900,6 +909,7 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    remove_existing_rustup
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
