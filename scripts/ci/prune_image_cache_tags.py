@@ -84,9 +84,14 @@ def delete_version(owner: str, package: str, version_id: int) -> bool:
         text=True,
         check=False,
     )
-    if result.returncode != 0:
-        print(f"Cannot delete version {version_id} of {package}: {result.stderr.strip()}")
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    # Overlapping refresh runs of main prune at the same time; the other one got there first.
+    if "HTTP 404" in result.stderr:
+        print(f"Version {version_id} of {package} is already deleted.")
+        return True
+    print(f"Cannot delete version {version_id} of {package}: {result.stderr.strip()}")
+    return False
 
 
 def main() -> int:
