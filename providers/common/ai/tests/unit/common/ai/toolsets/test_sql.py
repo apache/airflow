@@ -22,6 +22,7 @@ import json
 import re
 import sqlite3
 import traceback
+from contextlib import closing
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
@@ -1934,6 +1935,240 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
         _run_query(ts, sql)
 
         _assert_executed(ts._hook, sql)
+
+
+# The Kelvin sign and the long s, which str.casefold() folds to "k" and "s".
+_KELVIN_SIGN = "\u212a"
+_LONG_S = "\u017f"
+# "secret" with its first letter replaced by the long s.
+_LONG_S_SECRET = "secret".replace("s", _LONG_S, 1)
+
+_RECURSIVE_COUNTER = (
+    "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counter WHERE n < 3) "
+    "SELECT n FROM counter ORDER BY n"
+)
+
+
+class TestSQLToolsetNameMatching:
+    @pytest.mark.parametrize(
+        ("allowed_tables", "sql"),
+        [
+            pytest.param(
+                ["orders"], f"WITH {_LONG_S_SECRET} AS (SELECT 1 AS id) SELECT * FROM secret", id="cte-name"
+            ),
+            pytest.param(["customers"], f"SELECT * FROM cu{_LONG_S}tomers", id="table-name"),
+            pytest.param(["stats.orders"], f"SELECT * FROM {_LONG_S}tats.orders", id="schema-name"),
+            pytest.param(
+                ["orders"], f"WITH {_KELVIN_SIGN}eys AS (SELECT 1 AS id) SELECT * FROM keys", id="kelvin-sign"
+            ),
+        ],
+    )
+    def test_table_and_cte_names_are_matched_by_ascii_case_only(self, allowed_tables, sql):
+        ts = SQLToolset("c", allowed_tables=allowed_tables)
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        with pytest.raises(ModelRetry, match="not in the allowed tables list"):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("allowed_functions", "sql"),
+        [
+            pytest.param(
+                ["json_build_object"],
+                f"SELECT j{_LONG_S}on_build_object('id', id) FROM orders",
+                id="name-in-the-query",
+            ),
+            pytest.param(
+                [f"j{_LONG_S}on_build_object"],
+                "SELECT json_build_object('id', id) FROM orders",
+                id="name-in-allowed-functions",
+            ),
+        ],
+    )
+    def test_allowed_functions_are_matched_by_ascii_case_only(self, allowed_functions, sql):
+        ts = SQLToolset("c", allowed_tables=["orders"], allowed_functions=allowed_functions)
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        with pytest.raises(ModelRetry, match="cannot be checked against allowed_tables"):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT * FROM secret) SELECT * FROM secret", id="no-union"
+            ),
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT v FROM secret UNION ALL SELECT v FROM secret WHERE false) "
+                "SELECT * FROM secret",
+                id="first-branch",
+            ),
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT 'x' AS v UNION ALL SELECT v FROM secret UNION ALL "
+                "SELECT 'y') SELECT * FROM secret",
+                id="middle-of-three-branches",
+            ),
+        ],
+    )
+    def test_a_reference_in_the_non_recursive_part_of_a_cte_is_a_table_reference(self, sql):
+        ts = SQLToolset("c", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "duckdb"
+
+        with pytest.raises(ModelRetry, match="not in the allowed tables list: secret"):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(_RECURSIVE_COUNTER, id="union-all"),
+            pytest.param(
+                "WITH RECURSIVE counter(n) AS (SELECT 1 UNION SELECT c.n + 1 FROM counter c "
+                "JOIN orders o ON o.id = c.n WHERE c.n < 3) SELECT n FROM counter",
+                id="union-with-a-join",
+            ),
+            pytest.param(
+                "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT 2 UNION ALL "
+                "SELECT n + 1 FROM counter WHERE n < 3) SELECT n FROM counter",
+                id="last-of-three-branches",
+            ),
+        ],
+    )
+    def test_a_recursive_cte_does_not_need_to_be_in_allowed_tables(self, sql):
+        ts = SQLToolset("c", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "duckdb"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+
+
+class _ConnectHook(DbApiHook):
+    """A ``DbApiHook`` that connects with ``connect`` and reports ``dialect_name``."""
+
+    conn_name_attr = "connect_conn_id"
+    default_conn_name = "connect_default"
+
+    def __init__(self, connect, dialect_name: str) -> None:
+        super().__init__()
+        self._connect = connect
+        self.dialect_name = dialect_name
+
+    def get_conn(self):
+        return self._connect()
+
+
+def _build_name_matching_hook(connect, dialect_name: str) -> _ConnectHook:
+    """Return a hook over a database with an allowed ``public_data`` and another table ``secret``."""
+    with closing(connect()) as connection:
+        for statement in (
+            "CREATE TABLE public_data (id INTEGER, v VARCHAR)",
+            "INSERT INTO public_data VALUES (1, 'public')",
+            "CREATE TABLE secret (id INTEGER, v VARCHAR)",
+            f"INSERT INTO secret VALUES (1, '{_SENTINEL}-secret')",
+        ):
+            connection.execute(statement)
+        connection.commit()
+    return _ConnectHook(connect, dialect_name)
+
+
+def _connect_sqlite(path):
+    return lambda: sqlite3.connect(path)
+
+
+def _connect_duckdb(path):
+    duckdb = pytest.importorskip("duckdb")
+    return lambda: duckdb.connect(str(path))
+
+
+_NAME_MATCHING_ENGINES = pytest.mark.parametrize(
+    ("connect", "dialect_name"),
+    [
+        pytest.param(_connect_sqlite, "sqlite", id="sqlite"),
+        pytest.param(_connect_duckdb, "duckdb", id="duckdb"),
+    ],
+)
+
+
+class TestSQLToolsetNameMatchingOnDatabases:
+    @_NAME_MATCHING_ENGINES
+    def test_a_cte_named_like_another_table_in_non_ascii_case_does_not_stand_for_it(
+        self, tmp_path, connect, dialect_name
+    ):
+        hook = _build_name_matching_hook(connect(tmp_path / "db"), dialect_name)
+        sql = f"WITH {_LONG_S_SECRET} AS (SELECT 1 AS id, 'cte' AS v) SELECT v FROM secret"
+        with closing(hook.get_conn()) as connection:
+            assert _find_hidden_values(connection.execute(sql).fetchall()) != []
+        ts = SQLToolset("c", allowed_tables=["public_data"])
+        ts._hook = hook
+
+        with pytest.raises(ModelRetry, match="not in the allowed tables list: secret") as exc_info:
+            _run_query(ts, sql)
+        assert _find_hidden_values(exc_info.value.message) == []
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT * FROM secret) SELECT v FROM secret", id="no-union"
+            ),
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT v FROM secret UNION ALL SELECT v FROM secret WHERE false) "
+                "SELECT v FROM secret",
+                id="first-branch",
+            ),
+            pytest.param(
+                "WITH RECURSIVE secret AS (SELECT 'x' AS v UNION ALL BY NAME SELECT v FROM secret) "
+                "SELECT v FROM secret",
+                id="union-all-by-name",
+            ),
+            pytest.param(
+                "WITH secret AS (SELECT 'x' AS v UNION ALL SELECT v FROM secret) SELECT v FROM secret",
+                id="union-without-recursive",
+            ),
+        ],
+    )
+    def test_a_cte_reading_its_own_name_outside_the_recursive_member_reads_the_table(self, tmp_path, sql):
+        hook = _build_name_matching_hook(_connect_duckdb(tmp_path / "db"), "duckdb")
+        with closing(hook.get_conn()) as connection:
+            assert _find_hidden_values(connection.execute(sql).fetchall()) != []
+        ts = SQLToolset("c", allowed_tables=["public_data"])
+        ts._hook = hook
+
+        with pytest.raises(ModelRetry, match="not in the allowed tables list: secret") as exc_info:
+            _run_query(ts, sql)
+        assert _find_hidden_values(exc_info.value.message) == []
+
+    @_NAME_MATCHING_ENGINES
+    def test_a_recursive_cte_runs(self, tmp_path, connect, dialect_name):
+        ts = SQLToolset("c", allowed_tables=["public_data"])
+        ts._hook = _build_name_matching_hook(connect(tmp_path / "db"), dialect_name)
+
+        result = json.loads(_run_query(ts, _RECURSIVE_COUNTER))
+
+        assert result["rows"] == [[1], [2], [3]]
+
+    def test_a_recursive_cte_ordered_on_the_union_runs_on_sqlite(self, tmp_path):
+        connect = _connect_sqlite(tmp_path / "db")
+        ts = SQLToolset("c", allowed_tables=["public_data"])
+        ts._hook = _build_name_matching_hook(connect, "sqlite")
+        sql = (
+            "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counter WHERE n < 3 "
+            "ORDER BY 1 DESC) SELECT n FROM counter"
+        )
+        with closing(connect()) as connection:
+            expected = [list(row) for row in connection.execute(sql).fetchall()]
+
+        result = json.loads(_run_query(ts, sql))
+
+        assert result["rows"] == expected
+        assert sorted(expected) == [[1], [2], [3]]
 
 
 _CUSTOMER_COLUMNS = [
