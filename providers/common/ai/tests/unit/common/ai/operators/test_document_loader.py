@@ -317,10 +317,26 @@ def _build_docx_bytes(*blocks: str | list[list[str]]) -> bytes:
     return _get_docx_bytes(doc)
 
 
-def _load_docx_text(raw: bytes) -> str:
+def _build_docx_bytes_from_xml(body_xml: str) -> bytes:
+    """Build a DOCX whose body holds ``body_xml``, WordprocessingML written without namespaces."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    doc = _create_docx()
+    sect_pr = doc.element.body.sectPr
+    for element in list(parse_xml(f"<w:body {nsdecls('w')}>{body_xml}</w:body>")):
+        sect_pr.addprevious(element)
+    return _get_docx_bytes(doc)
+
+
+def _load_docx(raw: bytes) -> dict:
     op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".docx")
     (document,) = op.execute(context=MagicMock())
-    return document["text"]
+    return document
+
+
+def _load_docx_text(raw: bytes) -> str:
+    return _load_docx(raw)["text"]
 
 
 class TestPdfParser:
@@ -394,6 +410,25 @@ class TestPdfParser:
             op = DocumentLoaderOperator(task_id="test", source_path=str(f))
             with pytest.raises(AirflowOptionalProviderFeatureException):
                 op.execute(context=MagicMock())
+
+
+_ELEMENTS_REASON = "it has more than 15 elements, such as paragraphs, runs, tables, rows and cells"
+_ONE_COLUMN = "<w:tblGrid><w:gridCol/></w:tblGrid>"
+_GRID_BEFORE_3_ROW = '<w:tr><w:trPr><w:gridBefore w:val="3"/></w:trPr></w:tr>'
+_GRID_SPAN_3_ROW = '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/></w:tcPr></w:tc></w:tr>'
+# 21 elements: the table, 5 rows and 5 cells, then 2 more columns for the span in each row.
+_GRID_SPAN_TABLE = f"<w:tbl><w:tblGrid>{'<w:gridCol/>' * 3}</w:tblGrid>{_GRID_SPAN_3_ROW * 5}</w:tbl>"
+_LATE = "<w:p><w:r><w:t>late</w:t></w:r></w:p>"
+_PAGE_BREAK = '<w:br w:type="page"/>'
+
+
+def _build_merged_table_docx_bytes() -> bytes:
+    """Build a DOCX of 14 characters: 4 + 2 + 3, then the merge repeats "ab" on the second row: + 2 + 3."""
+    doc = _create_docx()
+    doc.add_paragraph("keep")
+    merged = doc.add_table(rows=2, cols=1)
+    merged.cell(0, 0).merge(merged.cell(1, 0)).text = "ab"
+    return _get_docx_bytes(doc)
 
 
 class TestDocxParser:
@@ -584,7 +619,7 @@ class TestDocxParser:
         tbl.remove(tbl.tr_lst[0])
         tbl.remove(tbl.tblGrid)
 
-        assert _load_docx_text(_get_docx_bytes(doc)) == ""
+        assert _load_docx(_get_docx_bytes(doc)) == {"text": "", "metadata": {}}
         assert not [message for message in caplog.messages if message.startswith("Skipping a table")]
 
     @pytest.mark.parametrize(
@@ -613,7 +648,7 @@ class TestDocxParser:
         # A row counts its text plus 3 characters per cell, so 6 + 6 fits the limit and 6 + 7 does not.
         raw = _build_docx_bytes([["abc"], ["abc"]], [["abc"], ["abcd"]])
 
-        assert _load_docx_text(raw) == "| abc |\n| abc |"
+        assert _load_docx(raw) == {"text": "| abc |\n| abc |", "metadata": {"truncated": True}}
         assert (
             "Skipping a table in <bytes:.docx>: "
             "ValueError('the table text exceeds the maximum of 12 characters')"
@@ -656,6 +691,195 @@ class TestDocxParser:
             "Skipping a table in <bytes:.docx>: "
             "ValueError('the table text exceeds the maximum of 20 characters')"
         ) in caplog.messages
+
+    def test_docx_paragraph_text_read_like_python_docx(self):
+        # The run elements that python-docx turns into text, a hyperlink, and elements it skips,
+        # including deleted text and a run inside a tracked insertion.
+        raw = _build_docx_bytes_from_xml(
+            "<w:p><w:pPr/><w:proofErr/>"
+            "<w:r><w:rPr/><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t>"
+            f"{_PAGE_BREAK}<w:cr/><w:t>d</w:t><w:noBreakHyphen/><w:t>e</w:t>"
+            '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/><w:lastRenderedPageBreak/></w:r>'
+            "<w:r><w:delText>deleted</w:delText></w:r>"
+            "<w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink>"
+            '<w:ins w:id="1" w:author="a"><w:r><w:t>inserted</w:t></w:r></w:ins>'
+            '<w:r><w:t xml:space="preserve"> z </w:t></w:r></w:p>'
+        )
+        docx = pytest.importorskip("docx", reason="needs the 'docx' extra")
+        (paragraph,) = docx.Document(io.BytesIO(raw)).paragraphs
+
+        # The literal keeps the comparison from passing on two empty strings.
+        assert _load_docx_text(raw) == paragraph.text == "a\tb\nc\nd-e\tlink z "
+
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 12)
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_ELEMENTS", 15)
+    @pytest.mark.parametrize(
+        ("build", "expected", "reason"),
+        [
+            # Each paragraph is 3 elements: the paragraph, its run and the run's w:t.
+            pytest.param(
+                lambda: _build_docx_bytes("aaaa", "bbbb", "cccc", "dddd"),
+                "aaaa\n\nbbbb\n\ncccc",
+                "its text exceeds 12 characters",
+                id="text-over-limit",
+            ),
+            # 4 + 3 + 3 separators + 3 is over the limit in the table's second row, and the
+            # paragraph after the table is left out too.
+            pytest.param(
+                lambda: _build_docx_bytes("keep", [["abc"], ["abc"]], "after"),
+                "keep",
+                "its text exceeds 12 characters",
+                id="text-over-limit-inside-table",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes(*[""] * 16, "late"),
+                "",
+                _ELEMENTS_REASON,
+                id="empty-paragraphs",
+            ),
+            # The table, its row and 4 cells, then 3 for each cell paragraph.
+            pytest.param(
+                lambda: _build_docx_bytes([["a", "b", "c", "d"]]),
+                "",
+                _ELEMENTS_REASON,
+                id="cells-and-their-paragraphs",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml("<w:tbl/>" * 16 + _LATE),
+                "",
+                _ELEMENTS_REASON,
+                id="empty-tables",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(f"<w:tbl>{_ONE_COLUMN}{'<w:tr/>' * 15}</w:tbl>{_LATE}"),
+                "",
+                _ELEMENTS_REASON,
+                id="empty-rows",
+            ),
+            # Without a paragraph in any of them, so only the w:tc elements are counted.
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(
+                    f"<w:tbl>{_ONE_COLUMN}<w:tr>{'<w:tc/>' * 14}</w:tr></w:tbl>{_LATE}"
+                ),
+                "",
+                _ELEMENTS_REASON,
+                id="cells-in-a-row",
+            ),
+            # The table and 4 rows, then 3 empty cells of padding in each row.
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(
+                    f"<w:tbl><w:tblGrid>{'<w:gridCol/>' * 3}</w:tblGrid>"
+                    f"{_GRID_BEFORE_3_ROW * 4}</w:tbl>{_LATE}"
+                ),
+                "",
+                _ELEMENTS_REASON,
+                id="grid-before-padding",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(_GRID_SPAN_TABLE + _LATE),
+                "",
+                _ELEMENTS_REASON,
+                id="grid-span-columns",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(f"<w:p>{'<w:r/>' * 15}</w:p>{_LATE}"),
+                "",
+                _ELEMENTS_REASON,
+                id="runs-in-a-paragraph",
+            ),
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(
+                    f"<w:p><w:hyperlink>{'<w:r/>' * 14}</w:hyperlink></w:p>{_LATE}"
+                ),
+                "",
+                _ELEMENTS_REASON,
+                id="runs-in-a-hyperlink",
+            ),
+            # Page breaks add no text, so only the element count stops them.
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(f"<w:p><w:r>{_PAGE_BREAK * 14}</w:r></w:p>{_LATE}"),
+                "",
+                _ELEMENTS_REASON,
+                id="breaks-in-a-run",
+            ),
+            # The table, its row and cell, then the cell paragraph and its 12 runs.
+            pytest.param(
+                lambda: _build_docx_bytes_from_xml(
+                    f"<w:tbl>{_ONE_COLUMN}<w:tr><w:tc><w:p>{'<w:r/>' * 12}</w:p></w:tc></w:tr></w:tbl>{_LATE}"
+                ),
+                "",
+                _ELEMENTS_REASON,
+                id="runs-in-a-cell-paragraph",
+            ),
+        ],
+    )
+    def test_docx_document_over_limit_stops_with_warning(self, build, expected, reason, caplog):
+        assert _load_docx(build()) == {"text": expected, "metadata": {"truncated": True}}
+        assert f"Stopped reading <bytes:.docx> because {reason}; the rest is left out." in caplog.messages
+
+    @pytest.mark.parametrize(
+        ("limit", "value", "build", "expected"),
+        [
+            # 12 characters, and 9 elements: each paragraph, its run and the run's w:t.
+            pytest.param(
+                "_DOCX_MAX_CHARS",
+                12,
+                lambda: _build_docx_bytes("aaaa", "bbbb", "cccc"),
+                "aaaa\n\nbbbb\n\ncccc",
+                id="text",
+            ),
+            pytest.param(
+                "_DOCX_MAX_ELEMENTS",
+                9,
+                lambda: _build_docx_bytes("aaaa", "bbbb", "cccc"),
+                "aaaa\n\nbbbb\n\ncccc",
+                id="elements",
+            ),
+            pytest.param(
+                "_DOCX_MAX_CHARS",
+                14,
+                _build_merged_table_docx_bytes,
+                "keep\n\n| ab |\n| ab |",
+                id="text-with-repeated-merge",
+            ),
+            # The 21 elements of the table, then 3 for the paragraph after it.
+            pytest.param(
+                "_DOCX_MAX_ELEMENTS",
+                24,
+                lambda: _build_docx_bytes_from_xml(_GRID_SPAN_TABLE + _LATE),
+                "late",
+                id="elements-with-grid-span-columns",
+            ),
+        ],
+    )
+    def test_docx_document_at_limit_read_in_full(self, limit, value, build, expected, caplog):
+        raw = build()
+        with patch(f"airflow.providers.common.ai.operators.document_loader.{limit}", value):
+            document = _load_docx(raw)
+
+        assert document == {"text": expected, "metadata": {}}
+        assert not [message for message in caplog.messages if message.startswith("Stopped reading")]
+
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 12)
+    def test_docx_repeated_merge_text_counts_toward_document_limit(self):
+        assert _load_docx_text(_build_merged_table_docx_bytes()) == "keep"
+
+    @patch("airflow.providers.common.ai.operators.document_loader._DOCX_MAX_CHARS", 10)
+    @patch.object(
+        DocumentLoaderOperator,
+        "_get_docx_table_rows",
+        autospec=True,
+        side_effect=DocumentLoaderOperator._get_docx_table_rows,
+    )
+    def test_docx_document_limit_stops_inside_a_cell_before_its_other_tables(self, read_table):
+        doc = _create_docx()
+        cell = doc.add_table(rows=1, cols=1).cell(0, 0)
+        for _ in range(5):
+            cell.add_table(rows=1, cols=1).cell(0, 0).text = "aaaa"
+
+        assert _load_docx_text(_get_docx_bytes(doc)) == ""
+        # The outer table and the first two nested ones: the second nested table goes over 10.
+        assert read_table.call_count == 3
 
     def test_docx_vmerge_continuation_lines_up_after_capped_grid_before(self):
         doc = _create_docx()
@@ -710,7 +934,10 @@ class TestDocxParser:
         doc.add_paragraph("After")
         _fill_docx_table(doc.add_table(rows=1, cols=2), [["Name", "Qty"]])
 
-        assert _load_docx_text(_get_docx_bytes(doc)) == "Before\n\nAfter\n\n| Name | Qty |"
+        assert _load_docx(_get_docx_bytes(doc)) == {
+            "text": "Before\n\nAfter\n\n| Name | Qty |",
+            "metadata": {"truncated": True},
+        }
         assert f"Skipping a table in <bytes:.docx>: {error}" in caplog.messages
 
     @pytest.mark.parametrize(
@@ -745,7 +972,10 @@ class TestDocxParser:
         nested.cell(0, 0)._tc.get_or_add_tcPr().get_or_add_vMerge()
         doc.add_paragraph("After")
 
-        assert _load_docx_text(_get_docx_bytes(doc)) == "Before\n\n| Name | Qty |\n| Apple |  |\n\nAfter"
+        assert _load_docx(_get_docx_bytes(doc)) == {
+            "text": "Before\n\n| Name | Qty |\n| Apple |  |\n\nAfter",
+            "metadata": {"truncated": True},
+        }
         assert (
             "Skipping a table in <bytes:.docx>: "
             "ValueError('w:vMerge continuation of cell 1 does not line up with a cell above it')"

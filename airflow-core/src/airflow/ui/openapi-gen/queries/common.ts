@@ -1,7 +1,7 @@
 // generated with @7nohe/openapi-react-query-codegen@1.6.2 
 
 import { UseQueryResult } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
+import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
 import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
 export type AssetServiceGetAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssets>>;
 export type AssetServiceGetAssetsQueryResult<TData = AssetServiceGetAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
@@ -964,16 +964,17 @@ export const UseAssetStateStoreServiceGetAssetStateStoreKeyFn = ({ assetId, key 
 export type TaskStateStoreServiceListTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof TaskStateStoreService.listTaskStateStore>>;
 export type TaskStateStoreServiceListTaskStateStoreQueryResult<TData = TaskStateStoreServiceListTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useTaskStateStoreServiceListTaskStateStoreKey = "TaskStateStoreServiceListTaskStateStore";
-export const UseTaskStateStoreServiceListTaskStateStoreKeyFn = ({ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
+export const UseTaskStateStoreServiceListTaskStateStoreKeyFn = ({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
+  includeReserved?: boolean;
   limit?: number;
   mapIndex?: number;
   offset?: number;
   regionId?: string;
   regionIndex?: number;
   taskId: string;
-}, queryKey?: Array<unknown>) => [useTaskStateStoreServiceListTaskStateStoreKey, ...(queryKey ?? [{ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }])];
+}, queryKey?: Array<unknown>) => [useTaskStateStoreServiceListTaskStateStoreKey, ...(queryKey ?? [{ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }])];
 export type TaskStateStoreServiceGetTaskStateStoreDefaultResponse = Awaited<ReturnType<typeof TaskStateStoreService.getTaskStateStore>>;
 export type TaskStateStoreServiceGetTaskStateStoreQueryResult<TData = TaskStateStoreServiceGetTaskStateStoreDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useTaskStateStoreServiceGetTaskStateStoreKey = "TaskStateStoreServiceGetTaskStateStore";
@@ -1070,6 +1071,15 @@ export const useTriggerServiceGetTriggerKey = "TriggerServiceGetTrigger";
 export const UseTriggerServiceGetTriggerKeyFn = ({ triggerId }: {
   triggerId: number;
 }, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerKey, ...(queryKey ?? [{ triggerId }])];
+export type TriggerServiceGetTriggerLogsDefaultResponse = Awaited<ReturnType<typeof TriggerService.getTriggerLogs>>;
+export type TriggerServiceGetTriggerLogsQueryResult<TData = TriggerServiceGetTriggerLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useTriggerServiceGetTriggerLogsKey = "TriggerServiceGetTriggerLogs";
+export const UseTriggerServiceGetTriggerLogsKeyFn = ({ accept, tailLines, token, triggerId }: {
+  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  tailLines?: number;
+  token?: string;
+  triggerId: number;
+}, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerLogsKey, ...(queryKey ?? [{ accept, tailLines, token, triggerId }])];
 export type VariableServiceGetVariableDefaultResponse = Awaited<ReturnType<typeof VariableService.getVariable>>;
 export type VariableServiceGetVariableQueryResult<TData = VariableServiceGetVariableDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useVariableServiceGetVariableKey = "VariableServiceGetVariable";
@@ -1219,6 +1229,17 @@ export const UseDeadlinesServiceGetCallbackLogsKeyFn = ({ accept, callbackId, da
   dagId: string;
   dagRunId: string;
 }, queryKey?: Array<unknown>) => [useDeadlinesServiceGetCallbackLogsKey, ...(queryKey ?? [{ accept, callbackId, dagId, dagRunId }])];
+export type DurableExecutionServiceGetDurableExecutionDefaultResponse = Awaited<ReturnType<typeof DurableExecutionService.getDurableExecution>>;
+export type DurableExecutionServiceGetDurableExecutionQueryResult<TData = DurableExecutionServiceGetDurableExecutionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useDurableExecutionServiceGetDurableExecutionKey = "DurableExecutionServiceGetDurableExecution";
+export const UseDurableExecutionServiceGetDurableExecutionKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
+  dagId: string;
+  dagRunId: string;
+  mapIndex?: number;
+  regionId?: string;
+  regionIndex?: number;
+  taskId: string;
+}, queryKey?: Array<unknown>) => [useDurableExecutionServiceGetDurableExecutionKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
 export type StructureServiceStructureDataDefaultResponse = Awaited<ReturnType<typeof StructureService.structureData>>;
 export type StructureServiceStructureDataQueryResult<TData = StructureServiceStructureDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useStructureServiceStructureDataKey = "StructureServiceStructureData";

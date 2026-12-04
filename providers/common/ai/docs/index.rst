@@ -115,6 +115,7 @@ waits for the result, use that vendor's provider.
     Supported services <supported_services>
     Operators and decorators <operators/index>
     Toolsets <toolsets/index>
+    Sandboxes <sandbox/index>
     Agent frameworks <frameworks/index>
     Document and RAG pipelines <rag_pipelines>
     Reliability and operations <operations>

@@ -36,6 +36,7 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import XComResponse
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
 from airflow.exceptions import TaskNotFound
+from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, AmbiguousProducerError, DynamicRegion
@@ -54,6 +55,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
@@ -546,6 +548,53 @@ def test_loop_task_reads_from_inside_the_loop_stay_on_one_pass(client, outside_l
     assert client.get(f"{step_url}/slice", params={"previous_iteration": True}).json() == ["step-1"]
     assert client.get(f"{fanout_url}/slice").json() == ["2-0", "2-1"]
     assert client.get(f"{fanout_url}/item/-1").json() == "2-1"
+
+
+def test_outside_caller_reads_every_iteration_of_a_mapped_loop_task(client, outside_loop_run):
+    dr = outside_loop_run[0]
+    url = get_loop_url(dr, "body.fanout")
+
+    response = client.get(url)
+
+    assert [r.status_code for r in response.history] == [307]
+    assert response.json() == LOOP_SEQUENCES["mapped"][1]
+    assert response.json() == client.get(f"{url}/slice").json()
+
+
+@pytest.mark.parametrize(
+    ("task_id", "params", "expected"),
+    [
+        pytest.param("body.step", {}, "step-2", id="unmapped"),
+        pytest.param("body.fanout", {"map_index": 1}, "2-1", id="mapped-one"),
+    ],
+)
+def test_inside_caller_reads_a_loop_task_on_its_own_pass(client, outside_loop_run, task_id, params, expected):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, task_id), params=params)
+
+    assert response.status_code == 200
+    assert response.json() == {"key": "key", "value": expected}
+
+
+def test_inside_caller_reads_every_instance_of_a_loop_task_on_its_own_pass(client, outside_loop_run):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, "body.fanout"))
+
+    assert [r.status_code for r in response.history] == [307]
+    assert response.json() == ["2-0", "2-1"]
+
+
+def test_inside_caller_reads_a_map_index_past_the_expansion_as_not_found(client, outside_loop_run):
+    dr, _, _, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[2])
+
+    response = client.get(get_loop_url(dr, "body.fanout"), params={"map_index": 2})
+
+    assert response.status_code == 404
 
 
 @pytest.fixture
@@ -1380,6 +1429,166 @@ class TestXComsGetEndpoint:
         assert "XCom" in response.json()["detail"]["message"]
 
 
+class TestXComsGetOmittedMapIndex:
+    """An omitted map index reads a task's value by how the task is defined."""
+
+    @pytest.fixture(autouse=True)
+    def dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            EmptyOperator(task_id="plain")
+            PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2], [3]])
+            PythonOperator.partial(task_id="empty", python_callable=str).expand(op_args=[])
+
+            @task_group
+            def group(value):
+                PythonOperator(task_id="inner", python_callable=str)
+                PythonOperator(task_id="sibling", python_callable=str)
+
+            group.expand(value=[1, 2])
+        dag_run = dag_maker.create_dagrun(run_id="runid")
+        tis = {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
+        # The mapped task's instance 1 pushes nothing.
+        values = {
+            ("plain", -1): "plain",
+            ("mapped", 0): "mapped 0",
+            ("mapped", 2): "mapped 2",
+            ("group.inner", 0): "inner 0",
+            ("group.inner", 1): "inner 1",
+        }
+        for coordinates, value in values.items():
+            session.add(XComModelV2(key=XCOM_RETURN_KEY, value=value, task_instance_id=tis[coordinates].id))
+        session.commit()
+        return dag_run
+
+    @staticmethod
+    def get(client, task_id, *, dag_id="dag", run_id="runid", **params):
+        return client.get(
+            f"/execution/xcoms/{dag_id}/{run_id}/{task_id}/{XCOM_RETURN_KEY}",
+            params=params,
+            follow_redirects=False,
+        )
+
+    @staticmethod
+    def assert_redirected_to_slice(response):
+        assert response.status_code == 307
+        location = response.headers["location"]
+        assert not urllib.parse.urlsplit(location).netloc  # Relative, so a proxy's URL is kept.
+        target = response.request.url.join(location)
+        assert target.path == f"{response.request.url.path}/slice"
+        assert target.query == response.request.url.query
+
+    @pytest.mark.parametrize(
+        ("task_id", "params", "expected"),
+        [
+            pytest.param("plain", {}, "plain", id="unmapped"),
+            pytest.param("plain", {"map_index": -1}, "plain", id="unmapped-minus-one"),
+            pytest.param("plain", {"map_index": 0}, None, id="unmapped-index"),
+            pytest.param("mapped", {"map_index": 0}, "mapped 0", id="mapped-one"),
+            pytest.param("mapped", {"map_index": 1}, None, id="mapped-one-not-pushed"),
+            pytest.param("mapped", {"map_index": 3}, None, id="mapped-past-end"),
+            pytest.param("mapped", {"map_index": -1}, None, id="mapped-minus-one"),
+            pytest.param("mapped", {"offset": -1}, "mapped 2", id="mapped-offset"),
+            pytest.param("mapped", {"include_prior_dates": True}, None, id="mapped-prior-dates"),
+            pytest.param("group.inner", {"map_index": 1}, "inner 1", id="mapped-group-one"),
+            pytest.param("missing", {}, None, id="unknown-task"),
+        ],
+    )
+    def test_read(self, client, task_id, params, expected):
+        response = self.get(client, task_id, **params)
+
+        if expected is None:
+            assert response.status_code == 404
+            assert response.json()["detail"]["reason"] == "not_found"
+        else:
+            assert response.status_code == 200
+            assert response.json() == {"key": XCOM_RETURN_KEY, "value": expected}
+
+    @pytest.mark.parametrize(
+        ("task_id", "params"),
+        [
+            pytest.param("mapped", {}, id="mapped"),
+            pytest.param("mapped", {"previous_iteration": True}, id="mapped-keeps-query"),
+            pytest.param("empty", {}, id="mapped-to-none"),
+            pytest.param("group.inner", {}, id="mapped-group"),
+        ],
+    )
+    def test_every_instance_is_redirected_to_the_slice(self, client, task_id, params):
+        self.assert_redirected_to_slice(self.get(client, task_id, **params))
+
+    @pytest.mark.parametrize(
+        ("sent_key", "expected"),
+        [
+            pytest.param("a%2Fb", "a%2Fb/slice", id="slash"),
+            pytest.param("%2E", "%2E/slice", id="dot"),
+            pytest.param("my%20key", "my%20key/slice", id="space"),
+        ],
+    )
+    def test_redirect_quotes_the_key_as_one_segment(self, client, sent_key, expected):
+        response = client.get(f"/execution/xcoms/dag/runid/mapped/{sent_key}", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["location"] == expected
+
+    @pytest.mark.parametrize("task_id", ["plain", "missing"])
+    def test_task_without_regional_instances_does_not_load_the_dag(self, client, mocker, task_id):
+        get_task = mocker.spy(TaskCoordinateResolver, "get_task")
+        self.get(client, task_id)
+        assert get_task.call_count == 0
+
+    @pytest.mark.parametrize("same_run_caller", [True, False], ids=["same-run-caller", "no-caller"])
+    def test_same_run_caller_reads_by_its_own_dag_version(
+        self, client, mocker, session, dag_run, authenticate_as, same_run_caller
+    ):
+        # The task's live instances disagree on its definition across Dag versions.
+        mocker.patch.object(
+            TaskCoordinateResolver, "_producer_task", side_effect=AmbiguousProducerError("differ")
+        )
+        if same_run_caller:
+            authenticate_as(dag_run.get_task_instance("plain", session=session))
+
+        response = self.get(client, "mapped")
+
+        if same_run_caller:
+            self.assert_redirected_to_slice(response)
+        else:
+            assert response.status_code == 409
+
+    def test_caller_in_the_same_mapped_group_reads_every_instance(
+        self, client, session, dag_run, authenticate_as
+    ):
+        """The caller's own map index doesn't narrow an omitted one, even for a task in its mapped group."""
+        sibling = next(
+            ti
+            for ti in dag_run.get_task_instances(session=session)
+            if ti.task_id == "group.sibling" and ti.region_index == 1
+        )
+        authenticate_as(sibling)
+
+        response = self.get(client, "group.inner")
+
+        self.assert_redirected_to_slice(response)
+
+    def test_another_dag_is_read_by_its_own_definition(
+        self, client, dag_maker, session, dag_run, authenticate_as
+    ):
+        # "plain" is mapped in the other Dag, and not in the caller's.
+        with dag_maker(dag_id="other", serialized=True):
+            PythonOperator.partial(task_id="plain", python_callable=str).expand(op_args=[[1], [2]])
+        other_run = dag_maker.create_dagrun(run_id="other_run")
+        for ti in other_run.get_task_instances(session=session):
+            session.add(
+                XComModelV2(key=XCOM_RETURN_KEY, value=f"other {ti.region_index}", task_instance_id=ti.id)
+            )
+        session.commit()
+        authenticate_as(dag_run.get_task_instance("plain", session=session))
+
+        other = self.get(client, "plain", dag_id="other", run_id="other_run")
+        own = self.get(client, "plain")
+
+        self.assert_redirected_to_slice(other)
+        assert own.status_code == 200
+        assert own.json() == {"key": XCOM_RETURN_KEY, "value": "plain"}
+
+
 class TestXComsSetEndpoint:
     @pytest.mark.parametrize(
         ("value", "expected_value"),
@@ -1779,6 +1988,17 @@ class TestXComTeamAccess:
     def _url(dag_id, key="k"):
         return f"/execution/xcoms/{dag_id}/run1/task/{key}"
 
+    @staticmethod
+    def _make_callback(session, bundle_name):
+        callback = ExecutorCallback(
+            callback_def=SyncCallback("os.getpid", kwargs={}),
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        )
+        callback.bundle_name = bundle_name
+        session.add(callback)
+        session.commit()
+        return callback
+
     def test_multi_team_disabled_allows_cross_team(self, client, exec_app, session, dag_maker):
         """With multi-team disabled, the check is a no-op even across teams."""
         _, requester_ti = self._make_dag(session, dag_maker, f"req_{uuid4().hex}", "team_a")
@@ -1870,3 +2090,60 @@ class TestXComTeamAccess:
 
         assert forbidden.status_code == 403, forbidden.json()
         assert allowed.status_code == 200, allowed.json()
+
+    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker):
+        """An execution token exchanged for a callback resolves its team via Callback.bundle_name."""
+        team_a_dag = f"team_a_{uuid4().hex}"
+        team_a_dr, _ = self._make_dag(session, dag_maker, team_a_dag, "team_a")
+        self._insert_xcom(session, team_a_dr, key="k", value="v")
+
+        team_b_dag = f"team_b_{uuid4().hex}"
+        self._make_dag(session, dag_maker, team_b_dag, "team_b")
+
+        callback = self._make_callback(session, f"bundle-{team_a_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            same_team = client.get(self._url(team_a_dag, key="k"))
+            other_team = client.get(self._url(team_b_dag, key="k"))
+
+        assert same_team.status_code == 200, same_team.json()
+        assert same_team.json() == {"key": "k", "value": "v"}
+        assert other_team.status_code == 403, other_team.json()
+
+    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
+        """A callback may write and delete XCom within its own team."""
+        dag_id = f"dag_{uuid4().hex}"
+        dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
+        self._insert_xcom(session, dag_run, key="existing", value="v")
+        callback = self._make_callback(session, f"bundle-{dag_id}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            write = client.post(self._url(dag_id, key="newkey"), json="w")
+            delete_ = client.delete(self._url(dag_id, key="existing"))
+
+        assert write.status_code == 201, write.json()
+        assert delete_.status_code == 200, delete_.json()
+
+    @pytest.mark.parametrize("method", ["post", "delete"])
+    @pytest.mark.parametrize(
+        "target_team",
+        [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
+    )
+    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
+        """A team callback cannot write or delete a global or another team's XCom."""
+        requester_dag = f"req_{uuid4().hex}"
+        self._make_dag(session, dag_maker, requester_dag, "team_a")
+        target_dag = f"tgt_{uuid4().hex}"
+        target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
+        self._insert_xcom(session, target_dr)
+        callback = self._make_callback(session, f"bundle-{requester_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        kwargs = {"json": "w"} if method == "post" else {}
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = getattr(client, method)(self._url(target_dag), **kwargs)
+
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"]["reason"] == "access_denied"

@@ -23,6 +23,7 @@ from unittest import mock
 from unittest.mock import PropertyMock
 
 import pytest
+from hdfs import HdfsError
 
 from airflow.providers.apache.hdfs.hooks.webhdfs import WebHDFSHook
 from airflow.providers.apache.hdfs.log.hdfs_task_handler import HdfsRemoteLogIO, HdfsTaskHandler
@@ -192,6 +193,37 @@ class TestHdfsTaskHandler:
         messages, logs = self.hdfs_task_handler.io.read("1.log", dummy_ti)
         mock_hook.return_value.check_for_path.assert_called_once_with(expected_file_path)
         assert messages == [f"No logs found on hdfs for ti={dummy_ti}"]
+        assert logs == []
+
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_of_a_directory_reads_the_files_in_its_subdirectories(self, mock_hook):
+        # An asset watcher's directory on one triggerer: the older parts of its log are in "rotated".
+        job_dir = os.path.join(self.hdfs_task_handler.io.remote_base, "triggers", "w")
+        listing = {
+            job_dir: [("trigger.log", {"type": "FILE"}), ("rotated", {"type": "DIRECTORY"})],
+            os.path.join(job_dir, "rotated"): [("trigger.000001.log", {"type": "FILE"})],
+        }
+        stored = {"trigger.000001.log": b"older", "trigger.log": b"newest"}
+        mock_hook.return_value.check_for_path.side_effect = lambda path: path in listing
+        mock_hook.return_value.get_conn.return_value.list.side_effect = lambda path, status: listing[path]
+        mock_hook.return_value.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, logs = self.hdfs_task_handler.io.read("triggers/w/", "dummy_ti")
+
+        assert messages == [
+            os.path.join(job_dir, "rotated", "trigger.000001.log"),
+            os.path.join(job_dir, "trigger.log"),
+        ]
+        assert logs == ["older", "newest"]
+
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_of_a_directory_that_does_not_exist_finds_no_logs(self, mock_hook):
+        mock_hook.return_value.check_for_path.return_value = False
+        mock_hook.return_value.get_conn.return_value.list.side_effect = HdfsError("File does not exist")
+
+        messages, logs = self.hdfs_task_handler.io.read("triggers/w/", "dummy_ti")
+
+        assert messages == ["No logs found on hdfs for ti=dummy_ti"]
         assert logs == []
 
     @mock.patch("shutil.rmtree")
