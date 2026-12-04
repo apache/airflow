@@ -557,7 +557,7 @@ An unmapped stub whose bindings need the new version, such as a reduce's `sequen
 ```
 
 [`get_task_map_length`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/airflow-core/src/airflow/serialization/definitions/xcom_arg.py#L150)
-reads `xcom.mapped_length` for an unmapped producer and counts the non-null rows of a mapped one
+reads `xcom.mapped_length` for an unmapped producer and counts the rows of a mapped one
 (see *Read path*). `zip` takes the `min` of its arguments, or the `max` when a fill value is set;
 `concat` takes the sum; `map` delegates to the argument it wraps, because it is elementwise and
 cannot change the count.
@@ -595,7 +595,7 @@ What the sidecar reads for each authoring form, and what the runtime receives.
 |---|---|---|
 | `.expand({ row: ["a", "b"] })` | nothing: the element is in the expand input | `literal` |
 | `.expand({ row: rows })` | `rows`, then element `i` | `literal`: element `i` of the row |
-| `.expand({ row: mappedUpstream })` | the producer's `i`-th non-null row, in map-index order | `literal`: that row |
+| `.expand({ row: mappedUpstream })` | the producer's `i`-th row, in map-index order | `literal`: that row |
 | `.expand({ a: …, b: … })` | each argument's element, picked as Python picks a cross product | one `literal` per argument |
 | `.partial({ region: … })` | the literal, or the upstream's whole value | the same value at every index |
 | `.expandKwargs(rows)` | element `i`, then each parameter's key, else its fallback | one `literal` per parameter |
@@ -609,7 +609,8 @@ What the sidecar reads for each authoring form, and what the runtime receives.
 
 An element of a dict expanded directly is its `(key, value)` pair in the stored value's order, the pair a Python task reading the same XCom gets.
 A runtime receives it as a two-item array, such as `["uk", 3]`.
-A mapped producer's null result gives the consumer no instance, so instance `i` reads the producer's `i`-th non-null row in map-index order rather than producer map index `i`, as Python's lazy sequence does. A Python producer writes no row for `None`. A Lang-SDK producer can store a null row ([#77281](https://github.com/apache/airflow/pull/77281)), so the map length the server counts and the sequence reads both leave out a JSON `null` row, as they leave out SQL `NULL`. Today the count is `count(map_index)` over every row and the reads filter only SQL `NULL`, so this ADR changes both.
+A mapped producer instance that writes no row gives the consumer no instance, as a Python task returning `None` does, so instance `i` reads the producer's `i`-th row in map-index order rather than producer map index `i`, as Python's lazy sequence does.
+A null the producer stores, explicitly or from a typed return ([#77281](https://github.com/apache/airflow/pull/77281)), is an element like any other, and its consumer instance receives null.
 With `.expandKwargs(…)`, each key of this index's dict follows *Which signature a call is checked against*.
 
 ### Acting on `expanded_ti_count`
