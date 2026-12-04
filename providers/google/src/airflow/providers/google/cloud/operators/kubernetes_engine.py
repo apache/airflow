@@ -944,6 +944,8 @@ class GKEStartPodOperator(GKEOperatorMixin, KubernetesPodOperator):
             poll_buffer = max(60, int(self.poll_interval * 2))
             defer_timeout = datetime.timedelta(seconds=max(remaining, 0) + poll_buffer)
 
+        init_container_logs = getattr(self, "init_container_logs", None)
+        optional_kwargs = {"init_container_logs": init_container_logs} if init_container_logs else {}
         pod_metadata = cast("k8s.V1ObjectMeta", cast("k8s.V1Pod", self.pod).metadata)
         self.defer(
             trigger=GKEStartPodTrigger(
@@ -953,7 +955,6 @@ class GKEStartPodOperator(GKEOperatorMixin, KubernetesPodOperator):
                 cluster_url=self.cluster_url,
                 ssl_ca_cert=self.ssl_ca_cert,
                 get_logs=self.get_logs,
-                init_container_logs=self.init_container_logs,
                 startup_timeout=self.startup_timeout_seconds,
                 schedule_timeout=self.schedule_timeout_seconds,
                 cluster_context=self.cluster_context,
@@ -967,6 +968,7 @@ class GKEStartPodOperator(GKEOperatorMixin, KubernetesPodOperator):
                 last_log_time=last_log_time,
                 use_dns_endpoint=self.use_dns_endpoint,
                 trigger_kwargs=trigger_kwargs,
+                **optional_kwargs,
             ),
             method_name="trigger_reentry",
             timeout=defer_timeout,

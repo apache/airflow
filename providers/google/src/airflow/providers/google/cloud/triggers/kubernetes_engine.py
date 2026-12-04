@@ -138,6 +138,9 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
         self._ssl_ca_cert = ssl_ca_cert
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
+        # Older cncf-kubernetes releases have no init_container_logs, so only serialize it when set.
+        init_container_logs = getattr(self, "init_container_logs", None)
+        optional_kwargs = {"init_container_logs": init_container_logs} if init_container_logs else {}
         return (
             "airflow.providers.google.cloud.triggers.kubernetes_engine.GKEStartPodTrigger",
             {
@@ -150,7 +153,6 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
                 "in_cluster": self.in_cluster,
                 "use_dns_endpoint": self.use_dns_endpoint,
                 "get_logs": self.get_logs,
-                "init_container_logs": self.init_container_logs,
                 "startup_timeout": self.startup_timeout,
                 "schedule_timeout": self.schedule_timeout,
                 "trigger_start_time": self.trigger_start_time,
@@ -162,6 +164,7 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
                 "logging_interval": self.logging_interval,
                 "last_log_time": self.last_log_time,
                 "trigger_kwargs": self.trigger_kwargs,
+                **optional_kwargs,
             },
         )
 

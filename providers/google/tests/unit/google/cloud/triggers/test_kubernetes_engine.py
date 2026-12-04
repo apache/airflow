@@ -131,7 +131,6 @@ class TestGKEStartPodTrigger:
             "cluster_context": CLUSTER_CONTEXT,
             "in_cluster": IN_CLUSTER,
             "get_logs": GET_LOGS,
-            "init_container_logs": None,
             "startup_timeout": STARTUP_TIMEOUT_SECS,
             "schedule_timeout": SCHEDULE_TIMEOUT_SECS,  # issue-66352: schedule_timeout properly serialized
             "trigger_start_time": TRIGGER_START_TIME,
@@ -147,6 +146,22 @@ class TestGKEStartPodTrigger:
             "use_dns_endpoint": False,
             "trigger_kwargs": {},
         }
+
+    @pytest.mark.parametrize("init_container_logs", [True, "init-a", ["init-a"]])
+    def test_serialize_includes_init_container_logs_when_set(self, init_container_logs):
+        trigger = GKEStartPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            trigger_start_time=TRIGGER_START_TIME,
+            cluster_url=CLUSTER_URL,
+            ssl_ca_cert=SSL_CA_CERT,
+            base_container_name=BASE_CONTAINER_NAME,
+            init_container_logs=init_container_logs,
+        )
+
+        _, kwargs_dict = trigger.serialize()
+
+        assert kwargs_dict["init_container_logs"] == init_container_logs
 
     def test_serialize_round_trip_preserves_on_finish_action(self):
         trigger = GKEStartPodTrigger(

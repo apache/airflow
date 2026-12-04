@@ -151,6 +151,8 @@ class EksPodTrigger(KubernetesPodTrigger):
         logging_interval: int | None = None,
         trigger_kwargs: dict | None = None,
     ):
+        # Older cncf-kubernetes releases do not accept init_container_logs, so only forward it when set.
+        optional_kwargs = {"init_container_logs": init_container_logs} if init_container_logs else {}
         super().__init__(
             pod_name=pod_name,
             pod_namespace=pod_namespace,
@@ -163,7 +165,6 @@ class EksPodTrigger(KubernetesPodTrigger):
             config_dict=config_dict,
             in_cluster=in_cluster,
             get_logs=get_logs,
-            init_container_logs=init_container_logs,
             startup_timeout=startup_timeout,
             startup_check_interval=startup_check_interval,
             schedule_timeout=schedule_timeout,
@@ -173,6 +174,7 @@ class EksPodTrigger(KubernetesPodTrigger):
             last_log_time=last_log_time,
             logging_interval=logging_interval,
             trigger_kwargs=trigger_kwargs,
+            **optional_kwargs,
         )
         self.eks_cluster_name = eks_cluster_name
         self._aws_conn_id = aws_conn_id
