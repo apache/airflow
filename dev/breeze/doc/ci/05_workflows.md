@@ -602,7 +602,9 @@ the workflow, in one of two forms, both with public runners as the fallback:
   that report its result (`check-timed-out-jobs`, `ci-passed`, `notify-slack`), as well as
   CodeQL's `detect-languages`, `dependency-review.yml` and `asf-allowlist-check.yml`. A change to a
   workflow from an external contributor is never approved automatically, so these jobs
-  cannot be repurposed without review.
+  cannot be repurposed without review. The hardened base image mirror
+  (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
 - **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
   `java-sdk-release-verify.yml`) follow the routing of selective checks'
   `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,
