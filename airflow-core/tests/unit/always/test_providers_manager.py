@@ -380,7 +380,6 @@ class TestProviderManager:
         assert [func.__module__ for func in sorted_cli_command_functions] == expected_functions_modules
         assert sorted_cli_command_providers == expected_providers
 
-    @xfail_on_python_315("SQL dialects of the providers excluded on Python 3.15 are not registered")
     def test_dialects(self):
         provider_manager = ProvidersManager()
         dialect_class_names = list(provider_manager.dialects)

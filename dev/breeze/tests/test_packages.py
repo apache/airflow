@@ -682,11 +682,12 @@ def test_get_exclusion_marker(provider_dependencies, expected):
     assert get_exclusion_marker(provider_dependencies) == expected
 
 
-def test_add_exclusion_markers_to_extras_marks_extras_that_already_existed():
+@pytest.mark.parametrize("suffix", ["", "  # use next version", ",  # use next version"])
+def test_add_exclusion_markers_to_extras_marks_extras_that_already_existed(suffix):
     """An extra written before the provider was excluded keeps an unmarked requirement otherwise."""
     optional_dependencies = [
         '"microsoft.azure" = [',
-        '    "apache-airflow-providers-microsoft-azure>=12.8.0"',
+        '    "apache-airflow-providers-microsoft-azure>=12.8.0"' + suffix,
         "]",
         '"amazon" = [',
         '    "apache-airflow-providers-amazon>=2.6.0",',
@@ -702,7 +703,7 @@ def test_add_exclusion_markers_to_extras_marks_extras_that_already_existed():
 
     assert add_exclusion_markers_to_extras(optional_dependencies, all_provider_dependencies) == [
         '"microsoft.azure" = [',
-        '    "apache-airflow-providers-microsoft-azure>=12.8.0; python_version != \\"3.15\\""',
+        '    "apache-airflow-providers-microsoft-azure>=12.8.0; python_version != \\"3.15\\""' + suffix,
         "]",
         '"amazon" = [',
         '    "apache-airflow-providers-amazon>=2.6.0",',

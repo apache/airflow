@@ -502,8 +502,8 @@ def get_exclusion_marker(provider_dependencies: dict[str, Any]) -> str:
 
 
 PROVIDER_REQUIREMENT_LINE = re.compile(
-    r"^(?P<indent>\s*)(?P<quote>[\"'])(?P<name>apache-airflow-providers-[a-z0-9-]+)"
-    r"(?P<rest>[^\"']*)(?P=quote)(?P<comma>,?)$"
+    r"^\s*(?P<quote>[\"'])(?P<name>apache-airflow-providers-[a-z0-9-]+)"
+    r"(?P<rest>[^\"']*)(?P=quote),?[ \t]*(?:#.*)?$"
 )
 
 
@@ -540,10 +540,8 @@ def add_exclusion_markers_to_extras(
         # get_exclusion_marker escapes quotes for a TOML basic string; a single-quoted line is literal.
         if quote == "'":
             requirement_marker = requirement_marker.replace('\\"', '"')
-        updated.append(
-            f"{match.group('indent')}{quote}{match.group('name')}{match.group('rest')}"
-            f"{requirement_marker}{quote}{match.group('comma')}"
-        )
+        insertion_point = match.end("rest")
+        updated.append(line[:insertion_point] + requirement_marker + line[insertion_point:])
     return updated
 
 
