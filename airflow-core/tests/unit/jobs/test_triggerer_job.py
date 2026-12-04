@@ -6617,44 +6617,44 @@ class TestTriggerFailureBackoff:
         ("triggerer", "failed_trigger_retry_max_delay"): "30",
     }
 
+    @conf_vars(BACKOFF)
     def test_retry_delay_doubles_with_consecutive_failures(self):
-        with conf_vars(self.BACKOFF):
-            tracker = TriggerFailureTracker(recovery_uptime=10)
-            assert tracker._retry_delay(1) == 5
-            assert tracker._retry_delay(3) == 20
-            assert tracker._retry_delay(7) == 30  # capped at the configured cap
+        tracker = TriggerFailureTracker(recovery_uptime=10)
+        assert tracker._retry_delay(1) == 5
+        assert tracker._retry_delay(3) == 20
+        assert tracker._retry_delay(7) == 30  # capped at the configured cap
 
+    @conf_vars({("triggerer", "failed_trigger_retry_delay"): "-1"})
     def test_retry_delay_rejects_negative_values(self):
-        with conf_vars({("triggerer", "failed_trigger_retry_delay"): "-1"}):
-            with pytest.raises(ValueError, match="failed_trigger_retry_delay"):
-                TriggerFailureTracker(recovery_uptime=10)
+        with pytest.raises(ValueError, match="failed_trigger_retry_delay"):
+            TriggerFailureTracker(recovery_uptime=10)
 
+    @conf_vars({("triggerer", "failed_trigger_retry_max_delay"): "-1"})
     def test_retry_max_delay_rejects_negative_values(self):
-        with conf_vars({("triggerer", "failed_trigger_retry_max_delay"): "-1"}):
-            with pytest.raises(ValueError, match="failed_trigger_retry_max_delay"):
-                TriggerFailureTracker(recovery_uptime=10)
+        with pytest.raises(ValueError, match="failed_trigger_retry_max_delay"):
+            TriggerFailureTracker(recovery_uptime=10)
 
+    @conf_vars(BACKOFF)
     def test_record_failure_sets_next_attempt(self):
-        with conf_vars(self.BACKOFF):
-            tracker = TriggerFailureTracker(recovery_uptime=10)
-            tracker.record_failure(1, now=1000.0)
-            assert not tracker.attempt_ready(1, 1004.9)
-            assert tracker.attempt_ready(1, 1005.0)
-            tracker.record_failure(1, now=1005.0)
-            assert not tracker.attempt_ready(1, 1014.9)
-            assert tracker.attempt_ready(1, 1015.0)
-            assert tracker.retry_in(1, 1005.0) == 10.0
-            assert tracker.retry_in(2, 1005.0) is None
+        tracker = TriggerFailureTracker(recovery_uptime=10)
+        tracker.record_failure(1, now=1000.0)
+        assert not tracker.attempt_ready(1, 1004.9)
+        assert tracker.attempt_ready(1, 1005.0)
+        tracker.record_failure(1, now=1005.0)
+        assert not tracker.attempt_ready(1, 1014.9)
+        assert tracker.attempt_ready(1, 1015.0)
+        assert tracker.retry_in(1, 1005.0) == 10.0
+        assert tracker.retry_in(2, 1005.0) is None
 
+    @conf_vars(BACKOFF)
     def test_continue_from_backs_off_immediately(self, mocker):
         mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=100.0)
-        with conf_vars(self.BACKOFF):
-            tracker = TriggerFailureTracker(recovery_uptime=10)
+        tracker = TriggerFailureTracker(recovery_uptime=10)
 
-            assert tracker.continue_from(7, 3) == 20.0
-            assert not tracker.attempt_ready(7, 100.0)
-            assert tracker.attempt_ready(7, 120.0)
-            assert tracker.continue_from(7, 3) is None
+        assert tracker.continue_from(7, 3) == 20.0
+        assert not tracker.attempt_ready(7, 100.0)
+        assert tracker.attempt_ready(7, 120.0)
+        assert tracker.continue_from(7, 3) is None
 
     @pytest.fixture
     def clock(self, mocker):
@@ -6673,35 +6673,36 @@ class TestTriggerFailureBackoff:
             req_id=req_id,
         )
 
+    @conf_vars(BACKOFF)
     def test_update_triggers_waits_for_backoff(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         build = mocker.patch.object(
             TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
         )
 
-        with conf_vars(self.BACKOFF):
-            self._fail(supervisored, 1)
-            supervisored.handle_failed_triggers()
-            supervisored.update_triggers({1})
-            build.assert_not_called()
+        self._fail(supervisored, 1)
+        supervisored.handle_failed_triggers()
+        supervisored.update_triggers({1})
+        build.assert_not_called()
 
-            clock.return_value += 5.0
-            supervisored.update_triggers({1})
-            build.assert_called_once_with(supervisored, {1})
+        clock.return_value += 5.0
+        supervisored.update_triggers({1})
+        build.assert_called_once_with(supervisored, {1})
 
+    @conf_vars(BACKOFF)
     def test_backed_off_triggers_still_reported(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         mocker.patch.object(
             TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
         )
 
-        with conf_vars(self.BACKOFF):
-            self._fail(supervisored, 1)
-            supervisored.handle_failed_triggers()
-            supervisored.update_triggers({1})
-            assert 1 not in supervisored.running_triggers
-            assert 1 in supervisored.failure_tracker.failures
+        self._fail(supervisored, 1)
+        supervisored.handle_failed_triggers()
+        supervisored.update_triggers({1})
+        assert 1 not in supervisored.running_triggers
+        assert 1 in supervisored.failure_tracker.failures
 
+    @conf_vars(BACKOFF)
     def test_failure_logs_the_backoff_once(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         mocker.patch.object(
@@ -6709,11 +6710,10 @@ class TestTriggerFailureBackoff:
         )
         log = mocker.MagicMock()
 
-        with conf_vars(self.BACKOFF):
-            self._fail(supervisored, 1, log=log)
-            supervisored.handle_failed_triggers()
-            supervisored.update_triggers({1})
-            supervisored.update_triggers({1})
+        self._fail(supervisored, 1, log=log)
+        supervisored.handle_failed_triggers()
+        supervisored.update_triggers({1})
+        supervisored.update_triggers({1})
 
         log.info.assert_called_once_with(
             "Trigger failed, re-creating it once its backoff has passed",
@@ -6722,6 +6722,7 @@ class TestTriggerFailureBackoff:
             retry_in=5.0,
         )
 
+    @conf_vars(BACKOFF)
     def test_task_trigger_failure_does_not_log_a_backoff(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         mocker.patch.object(
@@ -6730,28 +6731,27 @@ class TestTriggerFailureBackoff:
         log = mocker.MagicMock()
         supervisored.trigger_kinds[1] = "task"
 
-        with conf_vars(self.BACKOFF):
-            self._fail(supervisored, 1, log=log)
-            supervisored.handle_failed_triggers()
+        self._fail(supervisored, 1, log=log)
+        supervisored.handle_failed_triggers()
 
         log.info.assert_not_called()
 
+    @conf_vars(BACKOFF)
     def test_triggers_that_fail_together_back_off_together(self, supervisored, mocker, clock):
         mocker.patch.object(Trigger, "submit_failure", autospec=True)
         build = mocker.patch.object(
             TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
         )
 
-        with conf_vars(self.BACKOFF):
-            for trigger_id in (1, 2):
-                self._fail(supervisored, trigger_id, req_id=trigger_id)
-            supervisored.handle_failed_triggers()
-            supervisored.update_triggers({1, 2})
-            build.assert_not_called()
+        for trigger_id in (1, 2):
+            self._fail(supervisored, trigger_id, req_id=trigger_id)
+        supervisored.handle_failed_triggers()
+        supervisored.update_triggers({1, 2})
+        build.assert_not_called()
 
-            clock.return_value += 5.0
-            supervisored.update_triggers({1, 2})
-            build.assert_called_once_with(supervisored, {1, 2})
+        clock.return_value += 5.0
+        supervisored.update_triggers({1, 2})
+        build.assert_called_once_with(supervisored, {1, 2})
 
 
 class TestEncryptPlaintextTriggerKwargs:
