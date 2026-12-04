@@ -101,6 +101,11 @@ the upgrade they triggered ran far more often than anyone reviewed it.
   before an upgrade. The upgrade check for `main` takes longer when the images have to be rebuilt,
   as it waits for the build.
 * A pins file written before this change cannot be used: its pins carry no hash. It is emptied, and
-  the first upgrade after the change pins annotated images.
+  the first upgrade after the change pins annotated images. Images published before it lack the
+  annotation, and as their content tags would not change, a format version in the inputs hash makes
+  the first build after the change rebuild and annotate all of them.
+* The upgrade pins the OS-dependencies images of both the Python patch releases it moves to and the
+  ones the branch builds on now, so the pins PR works on its own, ahead of the patchlevel bump in the
+  upgrade PR.
 * Contributors who need a newer Python patch release mirrored straight away run the mirror workflow
   by hand, as before.

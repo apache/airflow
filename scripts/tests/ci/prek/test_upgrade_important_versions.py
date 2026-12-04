@@ -631,3 +631,29 @@ def test_legacy_python_version_fails_on_a_server_error_instead_of_picking_an_old
     with mock.patch.object(uiv.requests, "head", autospec=True, return_value=response):
         with pytest.raises(uiv.requests.HTTPError):
             uiv.get_latest_released_python_version("3.13", FTP_LISTING)
+
+
+@pytest.mark.parametrize(
+    ("pinned", "expected"),
+    [
+        pytest.param(
+            {"3.13.16-debian13-dev": OLD_DIGEST},
+            ["3.13.17-debian13-dev", "3.13.16-debian13-dev"],
+            id="patchlevel-bump-keeps-pinning-the-current-one",
+        ),
+        pytest.param(
+            {"3.13.17-debian13-dev": OLD_DIGEST},
+            ["3.13.17-debian13-dev"],
+            id="same-patchlevel-once",
+        ),
+        pytest.param(None, ["3.13.17-debian13-dev"], id="no-pins-file"),
+    ],
+)
+def test_os_deps_pins_cover_the_current_and_the_new_patchlevels(tmp_path, pinned, expected):
+    from ci.prek import upgrade_important_versions as uiv
+
+    pins_path = tmp_path / "hardened_python_image_digests.json"
+    if pinned is not None:
+        pins_path.write_text(json.dumps(pinned))
+
+    assert uiv.get_os_deps_pin_python_tags({"3.13.17-debian13-dev": NEW_DIGEST}, pins_path) == expected
