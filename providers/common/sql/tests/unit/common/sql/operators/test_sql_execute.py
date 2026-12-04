@@ -35,7 +35,7 @@ from airflow.providers.common.compat.openlineage.facet import (
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
-from airflow.providers.common.sql.triggers.sql import SQLExecuteQueryTrigger
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SQLExecuteQueryTrigger
 from airflow.providers.openlineage.extractors.base import OperatorLineage
 
 DATE = "2017-04-20"
@@ -604,6 +604,20 @@ class TestSQLExecuteQueryOperatorDeferrable:
         with pytest.raises(TaskDeferred) as exc:
             op.execute({})
         assert exc.value.trigger.read_only is False
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, DEFAULT_MAX_RESULT_BYTES, id="default"),
+            pytest.param({"max_result_bytes": 2048}, 2048, id="custom"),
+            pytest.param({"max_result_bytes": None}, None, id="unlimited"),
+        ],
+    )
+    def test_execute_passes_max_result_bytes_to_trigger(self, kwargs, expected):
+        op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1", deferrable=True, **kwargs)
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+        assert exc.value.trigger.max_result_bytes == expected
 
     def test_execute_raises_before_deferring_on_proven_write(self):
         op = SQLExecuteQueryOperator(

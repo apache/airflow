@@ -38,7 +38,7 @@ from airflow.providers.common.compat.sdk import (
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, return_single_query_results
 from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override
 from airflow.providers.common.sql.operators.read_only_guard import scan_for_writes
-from airflow.providers.common.sql.triggers.sql import SQLExecuteQueryTrigger
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SQLExecuteQueryTrigger
 from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
@@ -565,6 +565,10 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         to read-only, so a restart can only ever repeat a read. Set to ``False`` to permit writes. Do this
         **only** if your statements are idempotent. This flag does not make writes safe if they are not
         idempotent. (default: True).
+    :param max_result_bytes: (optional) Only effective when ``deferrable=True``. Maximum size, in bytes of
+        JSON, of the fetched results passed from the triggerer to the worker through the metadata
+        database. A larger result fails the task; use ``deferrable=False`` for those queries. Set to
+        ``None`` to remove the limit. (default: 1 MiB).
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -598,6 +602,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         requires_result_fetch: bool = False,
         deferrable: bool = False,
         enforce_read_only: bool = True,
+        max_result_bytes: int | None = DEFAULT_MAX_RESULT_BYTES,
         **kwargs,
     ) -> None:
         super().__init__(conn_id=conn_id, database=database, **kwargs)
@@ -612,6 +617,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         self.requires_result_fetch = requires_result_fetch
         self.deferrable = deferrable
         self.enforce_read_only = enforce_read_only
+        self.max_result_bytes = max_result_bytes
 
     def _process_output(
         self, results: list[Any], descriptions: list[Sequence[Sequence] | None]
@@ -662,6 +668,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
                     read_only=self.enforce_read_only,
                     hook_params=self.hook_params,
                     database=self.database,
+                    max_result_bytes=self.max_result_bytes,
                 ),
                 method_name="execute_complete",
             )
