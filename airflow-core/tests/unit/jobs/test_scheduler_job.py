@@ -19690,6 +19690,74 @@ def test_partition_oldest_pending_age_is_reset_once_nothing_is_left_to_evaluate(
 @pytest.mark.need_serialized_dag
 @pytest.mark.usefixtures("clear_asset_partition_rows")
 @mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
+def test_partition_oldest_pending_age_is_reset_while_only_new_apdrs_arrive_and_fire(
+    stats, dag_maker: DagMaker, session: Session
+):
+    """
+    Once the APDRs of the last pass have fired, a loop that evaluates only new APDRs, which fire, has
+    nothing to rotate over and ends no pass, so the age that pass reported is reset rather than kept.
+    """
+    now = timezone.utcnow()
+    keys = ["k1", "k2"]
+    blocked = _make_blocked_apdrs(
+        consumer_dag_id="drained-consumer", partition_keys=keys, session=session, dag_maker=dag_maker
+    )
+    for apdr in blocked:
+        apdr.created_at = now - timedelta(hours=1)
+    session.commit()
+    asset = Asset(name="arrivals-asset")
+    _make_n_satisfied_apdrs(
+        consumer_dag_id="arrivals-consumer",
+        asset=asset,
+        partition_keys=[],
+        session=session,
+        dag_maker=dag_maker,
+    )
+    runner = _make_runner()
+    runner._partition_ring = _PartitionRing(rng=_make_rng_starting_at(0))
+    runner._partition_ring.refresh_interval = 0.0
+
+    with time_machine.travel(now, tick=False):
+        # The first pass, partial, ends in the first loop, and the second one in the second loop.
+        for _ in range(2):
+            _create_dagruns_in_a_loop(runner, session)
+        # The second input arrives: both APDRs fire in the next loop, which ends a third pass.
+        for i, key in enumerate(keys):
+            _produce_and_register_asset_event(
+                dag_id=f"drained-consumer-b-producer-{i}",
+                asset=Asset(name="drained-consumer-b"),
+                partition_key=key,
+                session=session,
+                dag_maker=dag_maker,
+            )
+        _create_dagruns_in_a_loop(runner, session)
+        for i in range(3):
+            _produce_and_register_asset_event(
+                dag_id=f"arrivals-producer-{i}",
+                asset=asset,
+                partition_key=f"n{i}",
+                session=session,
+                dag_maker=dag_maker,
+            )
+            _create_dagruns_in_a_loop(runner, session)
+
+    ages = [
+        call.args[1]
+        for call in stats.gauge.call_args_list
+        if call.args[0] == "scheduler.asset_partitions.oldest_pending_age"
+    ]
+    assert ages == [3600.0, 3600.0, 0]
+    created = session.execute(
+        select(DagRun.dag_id, func.count())
+        .where(DagRun.dag_id.in_(["drained-consumer", "arrivals-consumer"]))
+        .group_by(DagRun.dag_id)
+    ).all()
+    assert sorted(created) == [("arrivals-consumer", 3), ("drained-consumer", 2)]
+
+
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+@mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
 def test_partition_oldest_pending_age_is_kept_while_another_scheduler_holds_every_apdr(
     stats, dag_maker: DagMaker, session: Session
 ):

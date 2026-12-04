@@ -714,8 +714,8 @@ that stay pending keep arriving at half a batch per loop or more, the rotation d
 get back to the older ones. The ``scheduler.asset_partitions.pass_loops`` metric reports about how many
 loops a full rotation takes, and ``scheduler.asset_partitions.oldest_pending_age`` the
 age of the oldest pending run evaluated in the scheduler's last full rotation that
-evaluated one, or 0 once none is left to evaluate, for example because their Dags are
-paused.
+evaluated one, or 0 once the rotation has none left to evaluate, for example because
+their Dags are paused.
 
 Inside partitioned Dag runs, access the resolved partition through
 ``dag_run.partition_key``. When the consumer's partition mapper can

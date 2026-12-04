@@ -678,7 +678,7 @@ metrics:
   - name: "scheduler.asset_partitions.oldest_pending_age"
     description: "Seconds since the oldest pending partition-driven Dag run that one scheduler evaluated
     in its last completed pass was queued. Emitted per completed pass in which the scheduler claimed a
-    run, and as 0 once none is left to evaluate."
+    run, and as 0 once the rotation has none left to evaluate."
     type: "gauge"
     legacy_name: "-"
     name_variables: []
