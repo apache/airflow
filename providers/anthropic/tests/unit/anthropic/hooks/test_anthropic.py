@@ -169,59 +169,116 @@ class TestEvaluateSessionState:
         assert result in err
 
 
+async def _aiter(items):
+    for item in items:
+        yield item
+
+
+class _SessionHarness:
+    """
+    One hook plus mocked client, driving either the sync or the async path.
+
+    The scenario tests below run against both paths with identical expectations; that is
+    the evidence that the two paths cannot drift apart.
+    """
+
+    def __init__(self, is_async: bool):
+        self.is_async = is_async
+        self.hook, self.client = _make_hook()
+        if is_async:
+            # ``async with`` must hand back the same client, and closing must be observable.
+            self.client = mock.MagicMock()
+            self.client.__aenter__.return_value = self.client
+            self.hook.get_async_conn = mock.AsyncMock(return_value=self.client)
+            sessions = self.client.beta.sessions
+            sessions.retrieve = mock.AsyncMock()
+            sessions.archive = mock.AsyncMock()
+            sessions.events.send = mock.AsyncMock()
+
+    def set_session(self, session):
+        self.client.beta.sessions.retrieve.return_value = session
+
+    def set_events(self, events):
+        if self.is_async:
+            self.client.beta.sessions.events.list.side_effect = lambda *a, **kw: _aiter(events)
+        else:
+            self.client.beta.sessions.events.list.return_value = events
+
+    async def poll(self, **kwargs):
+        if self.is_async:
+            return await self.hook.apoll_session_completion(SESSION_ID, **kwargs)
+        return self.hook.poll_session_completion(SESSION_ID, **kwargs)
+
+    async def archive(self, **kwargs):
+        if self.is_async:
+            return await self.hook.aarchive_session("sess_1", **kwargs)
+        return self.hook.archive_session("sess_1", **kwargs)
+
+    def assert_left_open(self):
+        if self.is_async:
+            self.client.__aexit__.assert_not_awaited()
+            self.hook.get_async_conn.assert_not_awaited()
+
+    def assert_closed(self):
+        if self.is_async:
+            self.client.__aexit__.assert_awaited_once()
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+def harness(request):
+    return _SessionHarness(is_async=request.param)
+
+
+@pytest.mark.asyncio
 class TestPollSessionCompletion:
-    def test_terminated_is_error(self):
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("terminated")
-        poll_result = hook.poll_session_completion(SESSION_ID)
+    async def test_terminated_is_error(self, harness):
+        harness.set_session(_session("terminated"))
+        poll_result = await harness.poll()
         assert poll_result.done is True
         assert poll_result.error_message is not None
         assert poll_result.stop_reason is None
+        harness.assert_closed()
 
-    def test_message_end_turn_success(self):
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("idle")
-        client.beta.sessions.events.list.return_value = [_idle_event("end_turn")]
-        assert hook.poll_session_completion(SESSION_ID, kickoff_event_id="evt_kick") == SessionPollResult(
+    async def test_message_end_turn_success(self, harness):
+        harness.set_session(_session("idle"))
+        harness.set_events([_idle_event("end_turn")])
+        assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
             done=True, error_message=None, stop_reason="end_turn"
         )
+        harness.assert_closed()
 
     @pytest.mark.parametrize("reason", ["requires_action", "retries_exhausted"])
-    def test_message_blocked_is_error(self, reason):
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("idle")
-        client.beta.sessions.events.list.return_value = [_idle_event(reason)]
-        poll_result = hook.poll_session_completion(SESSION_ID, kickoff_event_id="evt_kick")
+    async def test_message_blocked_is_error(self, harness, reason):
+        harness.set_session(_session("idle"))
+        harness.set_events([_idle_event(reason)])
+        poll_result = await harness.poll(kickoff_event_id="evt_kick")
         assert poll_result == SessionPollResult(done=True, error_message=mock.ANY, stop_reason=reason)
         assert reason in poll_result.error_message
 
-    def test_message_no_response_yet_not_done(self):
+    async def test_message_no_response_yet_not_done(self, harness):
         # newest event is our kickoff (agent hasn't responded) -> keep waiting (start race)
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("idle")
+        harness.set_session(_session("idle"))
         # Stub event: the SDK's event models are a discriminated union, so there is no single
         # class to spec against -- only ``type`` and ``id`` are read by the code under test.
         kickoff = mock.MagicMock(type="user.message", id="evt_kick")  # noqa: spec
-        client.beta.sessions.events.list.return_value = [kickoff]
-        assert hook.poll_session_completion(SESSION_ID, kickoff_event_id="evt_kick") == SessionPollResult(
+        harness.set_events([kickoff])
+        assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
             done=False, error_message=None, stop_reason=None
         )
 
-    def test_outcome_satisfied_skips_event_check(self):
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("idle", ["satisfied"])
-        assert hook.poll_session_completion(SESSION_ID, expect_outcome=True) == SessionPollResult(
+    async def test_outcome_satisfied_skips_event_check(self, harness):
+        harness.set_session(_session("idle", ["satisfied"]))
+        assert await harness.poll(expect_outcome=True) == SessionPollResult(
             done=True, error_message=None, stop_reason=None
         )
-        client.beta.sessions.events.list.assert_not_called()
+        harness.client.beta.sessions.events.list.assert_not_called()
 
-    def test_budget_reached_names_both_causes(self):
+    async def test_budget_reached_names_both_causes(self, harness):
         # A budget stop must not be reported as "configure an autonomous agent": that advice
         # is wrong, and the no-list-price cause is invisible without being named.
-        hook, client = _make_hook()
-        client.beta.sessions.retrieve.return_value = _session("idle")
-        client.beta.sessions.events.list.return_value = [_idle_event("budget_reached")]
-        poll_result = hook.poll_session_completion(SESSION_ID, kickoff_event_id="evt_kick")
+        harness.set_session(_session("idle"))
+        harness.set_events([_idle_event("budget_reached")])
+        poll_result = await harness.poll(kickoff_event_id="evt_kick")
         assert poll_result == SessionPollResult(
             done=True, error_message=mock.ANY, stop_reason="budget_reached"
         )
@@ -229,6 +286,83 @@ class TestPollSessionCompletion:
             assert named_cause in poll_result.error_message
         # The inverse matters just as much: the generic advice must not appear here.
         assert "autonomous agent" not in poll_result.error_message
+
+    async def test_event_walk_gives_up_after_the_scan_limit(self, harness):
+        # An idle event beyond the 100th event is not looked for, so one poll stays bounded.
+        harness.set_session(_session("idle"))
+        filler = [mock.MagicMock(type="agent.message", id=f"evt_{i}") for i in range(100)]  # noqa: spec
+        harness.set_events([*filler, _idle_event("end_turn")])
+        assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
+            done=False, error_message=None, stop_reason=None
+        )
+
+    async def test_event_walk_finds_an_idle_event_at_the_scan_limit(self, harness):
+        # The 100th event is the last one examined, so an idle event there is still found.
+        harness.set_session(_session("idle"))
+        filler = [mock.MagicMock(type="agent.message", id=f"evt_{i}") for i in range(99)]  # noqa: spec
+        harness.set_events([*filler, _idle_event("end_turn")])
+        assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
+            done=True, error_message=None, stop_reason="end_turn"
+        )
+
+    async def test_supplied_client_is_used_and_left_open(self):
+        harness = _SessionHarness(is_async=True)
+        harness.set_session(_session("terminated"))
+        poll_result = await harness.poll(client=harness.client)
+        assert poll_result.done is True
+        harness.client.beta.sessions.retrieve.assert_called_once_with(SESSION_ID)
+        harness.assert_left_open()
+
+    async def test_connection_is_loaded_asynchronously_when_not_cached(self):
+        # An uncached connection must go through get_async_connection: the sync lookup would
+        # block the triggerer's event loop when ``platform`` is read.
+        harness = _SessionHarness(is_async=True)
+        del harness.hook.__dict__["_connection"]
+        del harness.hook.__dict__["platform"]
+        harness.set_session(_session("terminated"))
+        with (
+            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
+            mock.patch.object(
+                AnthropicHook,
+                "get_connection",
+                new=staticmethod(
+                    mock.create_autospec(
+                        AnthropicHook.get_connection, side_effect=AssertionError("sync lookup")
+                    )
+                ),
+            ),
+        ):
+            mock_get_async_connection.return_value = _conn()
+            await harness.poll()
+        mock_get_async_connection.assert_awaited_once_with(harness.hook.conn_id, hook=harness.hook)
+
+    async def test_connection_is_loaded_asynchronously_even_with_a_supplied_client(self):
+        harness = _SessionHarness(is_async=True)
+        del harness.hook.__dict__["_connection"]
+        del harness.hook.__dict__["platform"]
+        harness.set_session(_session("terminated"))
+        with (
+            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
+            mock.patch.object(
+                AnthropicHook,
+                "get_connection",
+                new=staticmethod(
+                    mock.create_autospec(
+                        AnthropicHook.get_connection, side_effect=AssertionError("sync lookup")
+                    )
+                ),
+            ),
+        ):
+            mock_get_async_connection.return_value = _conn()
+            await harness.poll(client=harness.client)
+        mock_get_async_connection.assert_awaited_once_with(harness.hook.conn_id, hook=harness.hook)
+
+    async def test_unsupported_platform_is_rejected_before_any_client_is_built(self):
+        harness = _SessionHarness(is_async=True)
+        harness.hook.__dict__["platform"] = "bedrock"
+        with pytest.raises(AnthropicError, match="Managed Agents"):
+            await harness.poll()
+        harness.hook.get_async_conn.assert_not_awaited()
 
 
 class TestBuildBudget:
@@ -289,39 +423,86 @@ class _StubResponse:
     request = None
 
 
+class _ServerErrorResponse(_StubResponse):
+    status_code = 500
+
+
+def _make_server_error() -> APIStatusError:
+    return APIStatusError("upstream failure", response=_ServerErrorResponse(), body=None)  # type: ignore[arg-type]
+
+
 def _make_bad_request(message="cannot be archived while its status is running") -> BadRequestError:
     """A real SDK BadRequestError -- archive_session only interrupts on this, not on any error."""
     return BadRequestError(message, response=_StubResponse(), body=None)  # type: ignore[arg-type]
 
 
+@pytest.mark.asyncio
 class TestArchiveSession:
-    def test_archives_directly_when_the_session_is_stoppable(self):
-        hook, client = _make_hook()
-        hook.archive_session("sess_1")
-        client.beta.sessions.archive.assert_called_once_with("sess_1")
-        client.beta.sessions.events.send.assert_not_called()
+    async def test_archives_directly_when_the_session_is_stoppable(self, harness):
+        await harness.archive()
+        harness.client.beta.sessions.archive.assert_called_once_with("sess_1")
+        harness.client.beta.sessions.events.send.assert_not_called()
+        harness.assert_closed()
 
+    async def test_supplied_client_is_used_and_left_open(self):
+        harness = _SessionHarness(is_async=True)
+        await harness.archive(client=harness.client)
+        harness.client.beta.sessions.archive.assert_called_once_with("sess_1")
+        harness.assert_left_open()
+
+    @mock.patch(f"{HOOK_PATH}.asyncio.sleep", autospec=True)
     @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
-    def test_interrupts_and_retries_when_the_session_is_running(self, mock_sleep):
+    async def test_interrupts_and_retries_when_the_session_is_running(
+        self, mock_time_sleep, mock_async_sleep, harness
+    ):
         # A running session is refused by both archive and delete, so without the interrupt
         # it keeps accruing billable runtime with no way to release it.
-        hook, client = _make_hook()
         archived = object()
-        client.beta.sessions.archive.side_effect = [_make_bad_request(), archived]
-        assert hook.archive_session("sess_1") is archived
-        client.beta.sessions.events.send.assert_called_once_with(
+        harness.client.beta.sessions.archive.side_effect = [_make_bad_request(), archived]
+        assert await harness.archive() is archived
+        harness.client.beta.sessions.events.send.assert_called_once_with(
             "sess_1", events=[{"type": "user.interrupt"}]
         )
-        assert client.beta.sessions.archive.call_count == 2
+        assert harness.client.beta.sessions.archive.call_count == 2
+        harness.assert_closed()
 
+    @mock.patch(f"{HOOK_PATH}.asyncio.sleep", autospec=True)
     @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
-    def test_gives_up_after_the_retry_budget(self, mock_sleep):
-        hook, client = _make_hook()
-        client.beta.sessions.archive.side_effect = _make_bad_request()
+    async def test_gives_up_after_the_retry_budget(self, mock_time_sleep, mock_async_sleep, harness):
+        harness.client.beta.sessions.archive.side_effect = _make_bad_request()
         with pytest.raises(BadRequestError):
-            hook.archive_session("sess_1")
+            await harness.archive()
         # one initial attempt plus the bounded retry loop
-        assert client.beta.sessions.archive.call_count == 7
+        assert harness.client.beta.sessions.archive.call_count == 7
+        harness.assert_closed()
+
+    @mock.patch(f"{HOOK_PATH}.asyncio.sleep", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)
+    async def test_waits_with_the_sleep_that_matches_the_path(
+        self, mock_time_sleep, mock_async_sleep, harness
+    ):
+        # The async path must not block the event loop with time.sleep, and the sync path
+        # must not have an event loop to await on.
+        harness.client.beta.sessions.archive.side_effect = [
+            _make_bad_request(),
+            _make_bad_request(),
+            object(),
+        ]
+        await harness.archive(wait_seconds=3)
+        used, unused = (
+            (mock_async_sleep, mock_time_sleep) if harness.is_async else (mock_time_sleep, mock_async_sleep)
+        )
+        assert used.call_args_list == [mock.call(3)]
+        unused.assert_not_called()
+
+    @pytest.mark.parametrize("error", [RuntimeError("boom"), _make_server_error()], ids=["runtime", "5xx"])
+    async def test_other_errors_are_reraised_without_an_interrupt(self, harness, error):
+        # A transient failure must not send user.interrupt to a session that was working fine.
+        harness.client.beta.sessions.archive.side_effect = error
+        with pytest.raises(type(error)):
+            await harness.archive()
+        harness.client.beta.sessions.events.send.assert_not_called()
+        harness.assert_closed()
 
 
 class TestUpdateSession:
