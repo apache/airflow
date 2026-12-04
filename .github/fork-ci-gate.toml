@@ -50,14 +50,14 @@ job_statuses = true
 # check-fork-ci-gate-config hook rejects a new or changed instant that is in the past.
 [pilot]
 # "login-three" = 2026-10-20T00:00:00Z
-"aaron-y-chen" = 2026-11-16T00:00:00Z
-"Andrushika" = 2026-11-16T00:00:00Z
-"Dev-iL" = 2026-11-16T00:00:00Z
-"justinpakzad" = 2026-11-16T00:00:00Z
-"Prab-27" = 2026-11-16T00:00:00Z
-"SameerMesiah97" = 2026-11-16T00:00:00Z
-"sreecharan-desu" = 2026-11-16T00:00:00Z
-"stephen-bracken" = 2026-11-16T00:00:00Z
-"raphaelauv" = 2026-11-16T00:00:00Z
-"yuseok89" = 2026-11-16T00:00:00Z
-"meel-ayush" = 2026-11-11T00:00:00Z
+"aaron-y-chen" = 2026-12-15T00:00:00Z
+"Andrushika" = 2026-12-15T00:00:00Z
+"Dev-iL" = 2026-12-15T00:00:00Z
+"justinpakzad" = 2026-12-15T00:00:00Z
+"Prab-27" = 2026-12-15T00:00:00Z
+"SameerMesiah97" = 2026-12-15T00:00:00Z
+"sreecharan-desu" = 2026-12-15T00:00:00Z
+"stephen-bracken" = 2026-12-15T00:00:00Z
+"raphaelauv" = 2026-12-15T00:00:00Z
+"yuseok89" = 2026-12-15T00:00:00Z
+"meel-ayush" = 2026-12-15T00:00:00Z
