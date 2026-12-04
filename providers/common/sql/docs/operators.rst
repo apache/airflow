@@ -45,8 +45,11 @@ driver provides one, and only takes effect with drivers that handle signals whil
 example ``psycopg``, ``trino`` or ``oracledb`` in its default thin mode). Drivers that block in C until the statement completes, such as ``psycopg2``, ``sqlite3``,
 ``mysqlclient`` or ``mysql-connector-python``, do not run the cancellation while the statement is running, so the
 statement keeps running on the database until it completes. The same applies when the driver has no ``cancel()``
-extension, in which case a warning is logged, or when the hook runs statements without going through
-``DbApiHook.run``. Hooks can override ``cancel_query`` to cancel the statement in a database specific way.
+extension, or when the hook runs statements without going through ``DbApiHook.run``. The task log says whether a
+cancellation was sent, once ``run`` has returned: ``on_kill`` and ``cancel_query`` do not log, because they run in
+the ``SIGTERM`` handler, where a log call can wait forever for the log output's lock held by the call it
+interrupted. Hooks can override ``cancel_query`` to cancel the statement in a database specific way, and should not
+log from it either.
 A kill also keeps ``DbApiHook.run`` from going on to the next statement: a kill that comes while no statement is
 running (while connecting, or between two statements) keeps the next statement from starting, and a cancelled
 statement that the driver returns from normally (for example with ``trino``) raises ``RuntimeError`` instead of

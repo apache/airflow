@@ -286,6 +286,65 @@ class TestSQLExecuteQueryOperator:
 
         hook.cancel_query.assert_called_once_with()
         assert "Failed to cancel the running SQL statement" in caplog.text
+        assert "connection is closed" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("cancel_query", "level", "message"),
+        [
+            pytest.param(
+                {"return_value": True},
+                logging.INFO,
+                "Task instance was killed, the running SQL statement was cancelled",
+                id="cancel-sent",
+            ),
+            pytest.param(
+                {"return_value": False},
+                logging.INFO,
+                "sent no cancellation to the database",
+                id="nothing-cancelled",
+            ),
+            pytest.param(
+                {"side_effect": RuntimeError("connection is closed")},
+                logging.ERROR,
+                "Failed to cancel the running SQL statement",
+                id="cancel-fails",
+            ),
+        ],
+    )
+    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    def test_on_kill_does_not_log_and_execute_logs_the_outcome(
+        self, mock_get_hook, caplog, cancel_query, level, message
+    ):
+        # ``on_kill`` runs in the ``SIGTERM`` handler, where a log call can wait forever for the lock of the
+        # log output held by the log call it interrupted
+        hook = mock.create_autospec(DbApiHook, instance=True)
+        hook.cancel_query.configure_mock(**cancel_query)
+        mock_get_hook.return_value = hook
+        operator = self._construct_operator("SELECT pg_sleep(600);", do_xcom_push=False)
+        log_calls_in_on_kill = []
+
+        def kill(*args, **kwargs):
+            log = MagicMock()
+            with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock, return_value=log):
+                operator.on_kill()
+            log_calls_in_on_kill.extend(log.method_calls)
+
+        hook.run.side_effect = kill
+
+        with caplog.at_level(logging.INFO):
+            operator.execute(context={})
+
+        assert log_calls_in_on_kill == []
+        assert [r.levelno for r in caplog.records if message in r.getMessage()] == [level]
+
+    def test_on_kill_does_not_log_when_no_statement_is_running(self):
+        operator = self._construct_operator("SELECT pg_sleep(600);")
+
+        log = MagicMock()
+        with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock, return_value=log):
+            operator.on_kill()
+
+        assert log.method_calls == []
 
     @pytest.mark.parametrize("cancel_on_kill", [True, False])
     @mock.patch.object(SQLExecuteQueryOperator, "get_hook")

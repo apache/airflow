@@ -594,16 +594,35 @@ class TestDbApiHookCancelQuery:
         method.side_effect = cancel
         return outcome
 
-    def test_nothing_to_cancel_when_no_statement_is_running(self, caplog):
+    def test_nothing_to_cancel_when_no_statement_is_running(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         hook = self._hook_with_cursor(cursor)
 
-        with caplog.at_level(logging.INFO):
-            assert hook.cancel_query() is False
+        assert hook.cancel_query() is False
 
-        assert "the next one will not be started" in caplog.text
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         cursor.cancel.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("cursor_spec", "tracked", "expected"),
+        [
+            pytest.param([*CURSOR_SPEC, "cancel"], False, False, id="no-statement-tracked"),
+            pytest.param([*CURSOR_SPEC, "cancel"], True, True, id="cancel-sent"),
+            pytest.param(CURSOR_SPEC, True, False, id="driver-cannot-cancel"),
+        ],
+    )
+    def test_cancel_query_does_not_log(self, cursor_spec, tracked, expected):
+        # ``on_kill`` calls it from the ``SIGTERM`` handler, where a log call can wait forever for the lock
+        # of the log output held by the log call it interrupted
+        cursor = MagicMock(spec=cursor_spec)
+        hook = self._hook_with_cursor(cursor)
+        if tracked:
+            hook._running_cursor = cursor
+        log = MagicMock()
+
+        with patch.object(type(hook), "log", new_callable=PropertyMock, return_value=log):
+            assert hook.cancel_query() is expected
+
+        assert log.method_calls == []
 
     def test_cancel_through_cursor(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
@@ -630,20 +649,16 @@ class TestDbApiHookCancelQuery:
         cursor.connection.cancel.assert_called_once_with()
         assert hook._running_cursor is None
 
-    def test_cancel_not_supported_by_driver(self, caplog):
+    def test_cancel_not_supported_by_driver(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "connection"])
         cursor.connection = MagicMock(spec=["commit", "close"])
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.execute)
 
-        with (
-            caplog.at_level(logging.WARNING),
-            pytest.raises(RuntimeError, match="while the SQL statement was running"),
-        ):
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
             hook.run("select pg_sleep(600)")
 
         assert outcome == [False]
-        assert "does not support cancelling a running SQL statement" in caplog.text
 
     def test_cancel_while_handler_fetches_results(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
@@ -805,5 +820,33 @@ class TestDbApiHookCancelQuery:
         with caplog.at_level(logging.ERROR), pytest.raises(AirflowTaskTimeout):
             hook.run("select pg_sleep(600)")
 
-        assert "Failed to cancel the running SQL statement" in caplog.text
+        assert "Failed to cancel the SQL statement interrupted by AirflowTaskTimeout" in caplog.text
         assert hook._running_cursor is None
+
+    @pytest.mark.parametrize(
+        ("cursor_spec", "level", "message"),
+        [
+            pytest.param(
+                [*CURSOR_SPEC, "cancel"],
+                logging.INFO,
+                "Cancelled the SQL statement interrupted by AirflowTaskTimeout",
+                id="cancel-sent",
+            ),
+            pytest.param(
+                CURSOR_SPEC,
+                logging.WARNING,
+                "could not cancel the SQL statement interrupted by AirflowTaskTimeout",
+                id="driver-cannot-cancel",
+            ),
+        ],
+    )
+    def test_timeout_logs_whether_the_statement_was_cancelled(self, caplog, cursor_spec, level, message):
+        cursor = MagicMock(spec=cursor_spec)
+        cursor.execute.side_effect = AirflowTaskTimeout()
+        hook = self._hook_with_cursor(cursor)
+        hook.cancel_on_interrupt = True
+
+        with caplog.at_level(logging.INFO), pytest.raises(AirflowTaskTimeout):
+            hook.run("select pg_sleep(600)")
+
+        assert [r.levelno for r in caplog.records if message in r.getMessage()] == [level]

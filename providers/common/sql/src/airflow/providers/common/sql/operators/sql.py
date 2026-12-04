@@ -559,6 +559,9 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         # The hook ``execute`` runs the statements on, for ``on_kill``
         self._running_hook: DbApiHook | None = None
         self._killed = False
+        # What ``on_kill`` got from ``cancel_query``, logged by ``execute`` (``on_kill`` must not log)
+        self._kill_cancel_sent = False
+        self._kill_cancel_error: Exception | None = None
 
     def _process_output(
         self, results: list[Any], descriptions: list[Sequence[Sequence] | None]
@@ -589,6 +592,8 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     def execute(self, context):
         self.log.info("Executing: %s", self.sql)
         self._killed = False
+        self._kill_cancel_sent = False
+        self._kill_cancel_error = None
         hook = self.get_db_hook()
         # The hook cancels a statement interrupted by the ``execution_timeout`` itself, before ``on_kill``
         hook.cancel_on_interrupt = self.cancel_on_kill
@@ -614,6 +619,8 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         finally:
             # ``on_kill`` is called again after an ``execution_timeout``, when nothing is running anymore
             self._running_hook = None
+            if self._killed:
+                self._log_kill(hook)
         if not self._should_run_output_processing():
             return None
         if return_single_query_results(self.sql, self.return_last, self.split_statements):
@@ -637,6 +644,10 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         statement interrupted by the ``execution_timeout`` of the task is already cancelled by the hook
         before this method is called. When the task instance is killed while ``execute`` is still creating
         the hook, no statement is started.
+
+        It does not log: the ``SIGTERM`` handler can run while the main thread is writing a log line, and a
+        log call here would then wait forever for the lock that line holds, before the statement is
+        cancelled. ``execute`` logs what happened once ``run`` has returned.
         """
         if not self.cancel_on_kill:
             return
@@ -645,15 +656,25 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         # that has nothing to cancel
         hook = self._running_hook
         if hook is None:
-            self.log.info(
-                "Task instance is being killed while no SQL statement is running, nothing to cancel"
-            )
             return
-        self.log.info("Task instance is being killed, cancelling the running SQL statement if there is one")
         try:
-            hook.cancel_query()
-        except Exception:
-            self.log.exception("Failed to cancel the running SQL statement")
+            self._kill_cancel_sent = hook.cancel_query()
+        except Exception as e:
+            self._kill_cancel_error = e
+
+    def _log_kill(self, hook: DbApiHook) -> None:
+        """Log what ``on_kill`` did, from ``execute`` rather than from the signal handler."""
+        if self._kill_cancel_error is not None:
+            self.log.error(
+                "Failed to cancel the running SQL statement when the task instance was killed",
+                exc_info=self._kill_cancel_error,
+            )
+        elif self._kill_cancel_sent:
+            self.log.info("Task instance was killed, the running SQL statement was cancelled")
+        else:
+            self.log.info(
+                "Task instance was killed, %s sent no cancellation to the database", type(hook).__name__
+            )
 
     def prepare_template(self) -> None:
         """Parse template file for attribute parameters."""

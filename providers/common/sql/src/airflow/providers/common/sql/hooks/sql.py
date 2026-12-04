@@ -969,20 +969,34 @@ class DbApiHook(BaseHook):
             return
         if self._cancel_requested:
             self._cancel_requested = False
-            raise RuntimeError(
-                f"{type(self).__name__}.cancel_query() was called before the SQL statement started"
-            )
+            raise self._cancelled_before_start()
         self._running_cursor = cur
         try:
             yield
         except Exception:
             raise
-        except BaseException:
+        except BaseException as interruption:
+            # Not in a signal handler anymore: the interruption has unwound out of the frame it was raised
+            # in, including any log call it interrupted, so logging is safe here
             if self.cancel_on_interrupt:
                 try:
-                    self.cancel_query()
+                    cancelled = self.cancel_query()
                 except Exception:
-                    self.log.exception("Failed to cancel the running SQL statement")
+                    self.log.exception(
+                        "Failed to cancel the SQL statement interrupted by %s", type(interruption).__name__
+                    )
+                else:
+                    if cancelled:
+                        self.log.info(
+                            "Cancelled the SQL statement interrupted by %s", type(interruption).__name__
+                        )
+                    else:
+                        self.log.warning(
+                            "%s could not cancel the SQL statement interrupted by %s, it keeps running on "
+                            "the database until it completes",
+                            type(self).__name__,
+                            type(interruption).__name__,
+                        )
             raise
         finally:
             self._running_cursor = None
@@ -992,6 +1006,11 @@ class DbApiHook(BaseHook):
             raise RuntimeError(
                 f"{type(self).__name__}.cancel_query() was called while the SQL statement was running"
             )
+
+    def _cancelled_before_start(self) -> RuntimeError:
+        return RuntimeError(
+            f"{type(self).__name__}.cancel_query() was called before the SQL statement started"
+        )
 
     def cancel_query(self) -> bool:
         """
@@ -1021,27 +1040,23 @@ class DbApiHook(BaseHook):
         databases can override this method and cancel the statement in a database specific way, for
         example by issuing a ``KILL QUERY`` command on a separate connection.
 
+        This method does not log, and overrides should not either: ``on_kill`` calls it from the ``SIGTERM``
+        handler, which can interrupt the main thread while it is writing a log line, and a log call in the
+        handler then waits forever for the lock of the log output that the interrupted call holds. The
+        caller logs the outcome once it is back in normal code.
+
         :return: ``True`` if a cancellation request was sent to the database, ``False`` if no running
             statement is tracked or the driver does not support cancelling a running statement.
         """
         self._cancel_requested = True
         cur = self._running_cursor
         if cur is None:
-            self.log.info(
-                "No SQL statement is running in %s, the next one will not be started.", type(self).__name__
-            )
             return False
-        for name, target in (("cursor", cur), ("connection", getattr(cur, "connection", None))):
+        for target in (cur, getattr(cur, "connection", None)):
             cancel = getattr(target, "cancel", None)
             if callable(cancel):
-                self.log.info("Cancelling the running SQL statement through %s.cancel()", name)
                 cancel()
                 return True
-        self.log.warning(
-            "The database driver used by %s does not support cancelling a running SQL statement; "
-            "the statement keeps running on the database until it completes.",
-            type(self).__name__,
-        )
         return False
 
     def set_autocommit(self, conn, autocommit):
