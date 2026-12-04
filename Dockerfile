@@ -925,6 +925,22 @@ function install_database_clients() {
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
 }
 
+function remove_dropped_dev_packages() {
+    # Packages earlier versions of this script installed and no longer do. A rerun on a pinned
+    # OS-dependencies image still has them, and gdb pulls in Debian's libpython3.13 (on trixie even
+    # gdb-minimal depends on gdb).
+    local package
+    local -a installed=()
+    for package in gdb gdb-minimal; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${package}" 2>/dev/null)" == ii* ]]; then
+            installed+=("${package}")
+        fi
+    done
+    if (( ${#installed[@]} )); then
+        apt-get purge -y "${installed[@]}"
+    fi
+}
+
 function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
@@ -946,8 +962,9 @@ function install_dev_os_dependencies() {
     install_docker_cli
     # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
     # package since dropped from the dependencies - and a system libpython it pulled in - is still
-    # there until apt has installed the current ones and removed what nothing needs any more. Checking
-    # only now also covers every apt install above, not just the base dependencies.
+    # there until it is purged and apt has removed what nothing needs any more. Checking only now also
+    # covers every apt install above, not just the base dependencies.
+    remove_dropped_dev_packages
     apt-get autoremove -y --purge
     check_no_system_python
     apt_clean

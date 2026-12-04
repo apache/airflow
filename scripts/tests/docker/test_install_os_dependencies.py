@@ -137,25 +137,42 @@ if [[ $1 == -l ]]; then
 fi
 """
 
+DPKG_QUERY_INSTALLED_STUB = """#!/usr/bin/env bash
+if grep -q -x "${@: -1}" "${STUB_INSTALLED_FILE}"; then
+    printf 'ii '
+else
+    exit 1
+fi
+"""
+
 APT_GET_PACKAGES_STUB = """#!/usr/bin/env bash
 echo "apt-get $*" >> "${STUB_LOG}"
-if [[ $1 == install && " $* " == *" gdb-minimal "* ]]; then
-    # gdb-minimal conflicts with gdb, so apt removes gdb and leaves its libpython auto-installed
-    grep -v -x gdb "${STUB_INSTALLED_FILE}" > "${STUB_INSTALLED_FILE}.new"
-    echo gdb-minimal >> "${STUB_INSTALLED_FILE}.new"
+remove() {
+    grep -v -x "$1" "${STUB_INSTALLED_FILE}" > "${STUB_INSTALLED_FILE}.new" || true
     mv "${STUB_INSTALLED_FILE}.new" "${STUB_INSTALLED_FILE}"
+}
+if [[ $1 == purge ]]; then
+    for package in "${@:3}"; do
+        remove "${package}"
+    done
 elif [[ $1 == autoremove ]]; then
-    grep -v -x libpython3.13 "${STUB_INSTALLED_FILE}" > "${STUB_INSTALLED_FILE}.new"
-    mv "${STUB_INSTALLED_FILE}.new" "${STUB_INSTALLED_FILE}"
+    # libpython3.13 was pulled in by gdb, so it is unused once gdb is gone
+    if ! grep -q -x gdb "${STUB_INSTALLED_FILE}"; then
+        remove libpython3.13
+    fi
 fi
 exit 0
 """
 
 
-def test_dev_dependencies_rerun_on_pinned_image_drops_libpython_of_replaced_package(tmp_path):
+def test_dev_dependencies_rerun_on_pinned_image_removes_gdb_and_its_libpython(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("apt-get", APT_GET_PACKAGES_STUB), ("dpkg", DPKG_STUB)):
+    for name, body in (
+        ("apt-get", APT_GET_PACKAGES_STUB),
+        ("dpkg", DPKG_STUB),
+        ("dpkg-query", DPKG_QUERY_INSTALLED_STUB),
+    ):
         stub = bin_dir / name
         stub.write_text(body)
         stub.chmod(0o755)
@@ -166,19 +183,18 @@ def test_dev_dependencies_rerun_on_pinned_image_drops_libpython_of_replaced_pack
     log = tmp_path / "calls.log"
     log.touch()
     installed = tmp_path / "installed"
-    installed.write_text("gdb\nlibpython3.13\nlibpython-3.11\n")
+    installed.write_text("gdb\ngdb-minimal\nlibpython3.13\nlibpython-3.11\n")
     env = {
         "PATH": str(bin_dir),
         "AIRFLOW_IMAGE_FLAVOR": "hardened",
         "INSTALLATION_TYPE": "CI",
-        "ADDITIONAL_DEV_APT_DEPS": "git gdb-minimal",
         "STUB_LOG": str(log),
         "STUB_INSTALLED_FILE": str(installed),
     }
     stubbed_steps = (
         "get_dev_apt_deps install_debian_dev_dependencies link_python hold_hardened_python "
-        "restore_thread_stack_size compile_python_stdlib install_rustup install_golang install_jdk "
-        "install_nodejs install_docker_cli apt_clean"
+        "restore_thread_stack_size compile_python_stdlib install_additional_dev_dependencies "
+        "install_rustup install_golang install_jdk install_nodejs install_docker_cli apt_clean"
     )
     script = (
         f'set -euo pipefail; source "{functions_file}"; '
@@ -192,4 +208,4 @@ def test_dev_dependencies_rerun_on_pinned_image_drops_libpython_of_replaced_pack
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "GOOD! System python is not installed" in result.stdout
-    assert installed.read_text().split() == ["libpython-3.11", "gdb-minimal"]
+    assert installed.read_text().split() == ["libpython-3.11"]
