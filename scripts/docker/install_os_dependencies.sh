@@ -49,7 +49,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -371,6 +372,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -396,9 +399,11 @@ function install_debian_dev_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -693,9 +698,11 @@ function install_debian_runtime_dependencies() {
         refresh_ldconfig_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates

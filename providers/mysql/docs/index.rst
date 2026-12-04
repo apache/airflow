@@ -107,7 +107,7 @@ PIP package                                 Version required
 ``mysql-connector-python``                  ``>=9.1.0,!=9.7.0; python_version >= "3.12"``
 ``asyncmy``                                 ``>=0.2.16``
 ``aiomysql``                                ``>=0.2.0``
-``pymysql``                                 ``>=1.0.3,<1.2``
+``pymysql``                                 ``>=1.2.2``
 ==========================================  =============================================
 
 Optional cross provider package dependencies

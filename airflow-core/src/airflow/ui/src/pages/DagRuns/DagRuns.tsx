@@ -54,7 +54,7 @@ import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useConfig } from "src/queries/useConfig";
 import { formatNumber, useAutoRefresh, hasDagRunConfig, isStatePending, useDocumentTitle } from "src/utils";
@@ -407,6 +407,9 @@ export const DagRuns = () => {
           modelName="common:dagRun"
           nextCursor={nextCursor}
           onStateChange={setTableURLState}
+          prefixSearch={[dagIdPatternArg, runIdPatternArg, triggeringUserArg, partitionKeyArg].some(
+            isPrefixSearch,
+          )}
           presentationActions={
             dagRuns.length > 0 ? (
               <ExpandCollapseButtons
