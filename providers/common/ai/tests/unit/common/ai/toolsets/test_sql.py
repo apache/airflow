@@ -29,16 +29,19 @@ from pydantic_ai._run_context import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import ValidationError
+from sqlalchemy.dialects import mysql, oracle, postgresql
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.exc import OperationalError
 
 from airflow.providers.common.ai.exceptions import SQLToolsetConnectionError
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.sql_search import KeywordTableSearchBackend
+from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError, parse_sql
 from airflow.providers.common.ai.utils.tool_definition import _SUPPORTS_RETURN_SCHEMA
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
-from unit.common.ai.sqlite_connection import SQLiteFileHook, create_orders_table, sqlite_connection
+from unit.common.ai.sqlite_connection import SQLiteFileHook, create_orders_table, run_sql, sqlite_connection
 
 
 class _FakeCursor:
@@ -1953,27 +1956,134 @@ def _make_column_toolset(**kwargs) -> SQLToolset:
     ts = SQLToolset("pg_default", **kwargs)
     hook = _make_mock_db_hook(table_names=["customers", "orders"], records=[(1,)], last_description=[("id",)])
     hook.dialect_name = "postgresql"
+    hook.inspector.dialect = postgresql.dialect()
     columns = {"customers": _CUSTOMER_COLUMNS, "orders": _ORDER_COLUMNS}
     hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
     ts._hook = hook
     return ts
 
 
-# One query per way a denied read is reported; the full matrix is in test_sql_validation.py.
-_DENIED_QUERIES = pytest.mark.parametrize(
-    ("sql", "expected"),
+# What ``customers`` of _make_column_toolset is narrowed to on PostgreSQL.
+_PG_CUSTOMERS = '(SELECT "id", "name", "region" FROM customers)'
+
+_NARROWED_HINT = (
+    "The query ran with each table that allowed_columns narrows replaced by a subquery of its allowed "
+    "columns, so a column that get_schema does not list cannot be read and is reported by the database "
+    "as missing. Qualify each column with its table alias."
+)
+
+
+def _narrow_customers(sql: str, columns: str = '"id", "name", "region"') -> str:
+    """
+    Return ``sql`` with every ``customers`` table in it written as the subquery narrowing it.
+
+    Every ``customers`` word of the queries this is used on is a table reference, and ``c`` is the
+    only alias one of them has.
+    """
+    return re.sub(
+        r"\b(customers|CUSTOMERS)\b( c\b)?",
+        lambda match: f"(SELECT {columns} FROM {match[1]}) {'c' if match[2] else match[1]}",
+        sql,
+    )
+
+
+# One query per way a hidden column used to be read; each runs with customers narrowed.
+_NARROWED_QUERIES = pytest.mark.parametrize(
+    ("sql", "executed"),
     [
-        ("SELECT email FROM customers", "customers.email"),
-        ("SELECT id FROM customers WHERE email IS NOT NULL", "customers.email"),
+        ("SELECT email FROM customers", f"SELECT email FROM {_PG_CUSTOMERS} customers"),
+        (
+            "SELECT id FROM customers WHERE email IS NOT NULL",
+            f"SELECT id FROM {_PG_CUSTOMERS} customers WHERE email IS NOT NULL",
+        ),
         (
             "WITH c AS (SELECT email AS e FROM customers) SELECT 1 FROM c WHERE e IS NOT NULL",
-            "customers.email",
+            f"WITH c AS (SELECT email AS e FROM {_PG_CUSTOMERS} customers) SELECT 1 FROM c WHERE e IS NOT NULL",
         ),
-        ("SELECT * FROM customers", "SELECT * on customers"),
-        ("SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id", "email"),
+        ("SELECT * FROM customers", f"SELECT * FROM {_PG_CUSTOMERS} customers"),
+        (
+            "SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id",
+            f"SELECT email FROM {_PG_CUSTOMERS} customers JOIN orders ON customers.id = orders.customer_id",
+        ),
     ],
-    ids=["select_list", "where", "cte_alias", "star", "ambiguous"],
+    ids=["select_list", "where", "cte_alias", "star", "bare_name_beside_join"],
 )
+
+
+_SENTINEL = "SENTINEL"
+
+# Hidden values of each load. A number is in [7000, 9000), and the rows sort differently by every
+# hidden column of customers in the two loads, so a result that depends on the order changes.
+_WAREHOUSE_LOADS = {"a": {"base": 7000, "rank": (3, 1, 2)}, "b": {"base": 8000, "rank": (2, 3, 1)}}
+
+
+def _load_warehouse(path, load: str) -> None:
+    """(Re)create the SQLite database at ``path`` with the hidden values of ``load``."""
+    base, ranks = _WAREHOUSE_LOADS[load]["base"], _WAREHOUSE_LOADS[load]["rank"]
+    customers = ", ".join(
+        f"({i}, '{name}', '{_SENTINEL}-{load}-email-{rank}', '{_SENTINEL}-{load}-phone-{rank}', "
+        f"{base + rank}, '{_SENTINEL}-{load}-kind-{rank}', '{_SENTINEL}-{load}-ss-{rank}', '{region}')"
+        for i, rank, name, region in zip((1, 2, 3), ranks, ("a", "b", "c"), ("east", "west", "east"))
+    )
+    run_sql(
+        path,
+        "DROP VIEW IF EXISTS v_cust",
+        *(
+            f"DROP TABLE IF EXISTS {table}"
+            for table in ("customers", "orders", "other", "other3", "weird", "empty_t")
+        ),
+        "CREATE TABLE customers (id INTEGER, name TEXT, email TEXT, phone TEXT, salary INTEGER, kind TEXT, "
+        "ss TEXT, region TEXT)",
+        f"INSERT INTO customers VALUES {customers}",
+        "CREATE TABLE orders (id INTEGER, customer_id INTEGER, amount INTEGER, email TEXT, phone TEXT)",
+        "INSERT INTO orders VALUES (1, 1, 10, 'o1@o.com', 'o-phone-1'), (2, 2, 20, 'o2@o.com', 'o-phone-2'), "
+        "(3, 3, 30, 'o3@o.com', 'o-phone-3')",
+        "CREATE TABLE other (id INTEGER, v TEXT)",
+        "INSERT INTO other VALUES (1, 'o')",
+        "CREATE TABLE other3 (id INTEGER, email TEXT)",
+        "INSERT INTO other3 VALUES (1, 'x3@o.io'), (2, 'y3@o.io')",
+        'CREATE TABLE weird ("order" INTEGER, "First Name" TEXT, secret TEXT, id INTEGER)',
+        f"INSERT INTO weird VALUES (1, 'fn-1', '{_SENTINEL}-{load}-secret-1', 1), "
+        f"(2, 'fn-2', '{_SENTINEL}-{load}-secret-2', 2)",
+        "CREATE TABLE empty_t (id INTEGER, secret TEXT)",
+        f"INSERT INTO empty_t VALUES (1, '{_SENTINEL}-{load}-e-1'), (2, '{_SENTINEL}-{load}-e-2'), "
+        f"(3, '{_SENTINEL}-{load}-e-3')",
+        "CREATE VIEW v_cust AS SELECT id, name AS label, email AS secret FROM customers",
+    )
+
+
+@pytest.fixture
+def warehouse(tmp_path):
+    """Path of a SQLite database that the connection ``warehouse`` resolves to, holding load ``a``."""
+    path = tmp_path / "warehouse.db"
+    _load_warehouse(path, "a")
+    with sqlite_connection("warehouse", path):
+        yield path
+
+
+def _make_warehouse_toolset() -> SQLToolset:
+    return SQLToolset(
+        "warehouse",
+        allowed_tables=["customers", "orders", "other", "other3", "weird", "empty_t", "v_cust"],
+        allowed_columns={
+            "customers": ["id", "name", "region"],
+            "weird": ["order", "First Name", "id"],
+            "empty_t": [],
+            "v_cust": ["id", "label"],
+        },
+    )
+
+
+def _find_hidden_values(value) -> list:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return [found for item in value for found in _find_hidden_values(item)]
+    if isinstance(value, str) and _SENTINEL in value:
+        return [value]
+    if isinstance(value, int) and 7000 <= value < 9000:
+        return [value]
+    return []
 
 
 class TestSQLToolsetAllowedColumns:
@@ -2087,27 +2197,57 @@ class TestSQLToolsetAllowedColumns:
     def test_init_accepts(self, kwargs):
         SQLToolset("pg_default", **kwargs)
 
-    @_DENIED_QUERIES
-    def test_query_rejects_denied_read(self, sql, expected):
+    @_NARROWED_QUERIES
+    def test_query_runs_the_narrowed_sql(self, sql, executed):
         ts = _make_column_toolset()
 
-        with pytest.raises(ModelRetry) as exc_info:
-            _run_query(ts, sql)
+        _run_query(ts, sql)
 
-        assert expected in exc_info.value.message
+        _assert_executed(ts._hook, executed)
+
+    @_NARROWED_QUERIES
+    def test_check_query_accepts_a_narrowable_query(self, sql, executed):
+        ts = _make_column_toolset()
+
+        result = _run_check(ts, sql)
+
+        assert result == {"valid": True}
         ts._hook.run.assert_not_called()
 
-    @_DENIED_QUERIES
-    def test_check_query_rejects_denied_read(self, sql, expected):
+    @pytest.mark.parametrize(
+        ("sql", "error"),
+        [
+            ("DESCRIBE customers", "a Describe statement on customers"),
+            ("SELECT id FROM customers TABLESAMPLE SYSTEM (50)", "TABLESAMPLE on customers"),
+        ],
+        ids=["describe", "tablesample"],
+    )
+    def test_check_query_rejects_what_cannot_be_narrowed(self, sql, error):
         ts = _make_column_toolset()
 
         result = _run_check(ts, sql)
 
         assert result["valid"] is False
-        assert expected in result["error"]
+        assert error in result["error"]
         ts._hook.run.assert_not_called()
 
-    def test_a_case_sensitive_column_of_an_unrestricted_table_does_not_hide_a_denied_read(self):
+    def test_query_without_a_restricted_table_runs_the_sql_as_written(self):
+        ts = _make_column_toolset()
+        sql = "SELECT email FROM orders WHERE amount > 1;"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, "SELECT email FROM orders WHERE amount > 1")
+        ts._hook.get_table_columns_with_comments.assert_not_called()
+
+    def test_the_narrowed_sql_is_stripped_like_the_sql_as_written(self):
+        ts = _make_column_toolset()
+
+        _run_query(ts, "  SELECT id FROM customers;\n")
+
+        _assert_executed(ts._hook, f"SELECT id FROM {_PG_CUSTOMERS} customers")
+
+    def test_a_case_sensitive_column_of_an_unrestricted_table_does_not_change_the_narrowed_sql(self):
         ts = _make_column_toolset()
         columns = {
             "customers": _CUSTOMER_COLUMNS,
@@ -2115,90 +2255,156 @@ class TestSQLToolsetAllowedColumns:
         }
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
 
-        result = _run_check(ts, "SELECT c.id, (SELECT email FROM orders LIMIT 1) FROM customers c")
+        _run_query(ts, "SELECT c.id, (SELECT email FROM orders LIMIT 1) FROM customers c")
 
-        assert result["valid"] is False
-        assert "customers.email" in result["error"]
+        _assert_executed(ts._hook, f"SELECT c.id, (SELECT email FROM orders LIMIT 1) FROM {_PG_CUSTOMERS} c")
+        ts._hook.get_table_columns_with_comments.assert_called_once_with("customers", schema=None)
 
     @pytest.mark.parametrize(
-        ("denied", "missing"),
+        "sql",
         [
-            ("SELECT c.email FROM customers c", "SELECT c.ssn FROM customers c"),
-            ("SELECT email FROM customers", "SELECT ssn FROM customers"),
-            (
-                "SELECT email FROM customers JOIN orders ON customers.id = orders.customer_id",
-                "SELECT ssn FROM customers JOIN orders ON customers.id = orders.customer_id",
-            ),
-            (
-                "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.email IS NULL",
-                "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.ssn IS NULL",
-            ),
-            (
-                "SELECT 1 FROM orders o, customers c WHERE email IS NULL",
-                "SELECT 1 FROM orders o, customers c WHERE ssn IS NULL",
-            ),
-            (
-                "WITH c AS (SELECT id FROM customers) SELECT email FROM c",
-                "WITH c AS (SELECT id FROM customers) SELECT ssn FROM c",
-            ),
+            "SELECT c.salary FROM customers c",
+            "SELECT salary FROM customers",
+            "SELECT salary FROM customers JOIN orders ON customers.id = orders.customer_id",
+            "SELECT o.id FROM orders o JOIN customers c ON true WHERE c.salary IS NULL",
+            "SELECT 1 FROM orders o, customers c WHERE salary IS NULL",
+            "WITH c AS (SELECT id FROM customers) SELECT salary FROM c",
         ],
         ids=["qualified", "bare", "bare_beside_unrestricted_table", "join_where", "cross_join", "cte"],
     )
-    def test_denial_does_not_reveal_whether_a_column_exists(self, denied, missing):
+    def test_denial_does_not_reveal_whether_a_column_exists(self, tmp_path, sql):
+        """The same query, on a database that has the column and on one that does not, reads alike."""
         messages = []
-        for sql in (denied, missing):
-            with pytest.raises(ModelRetry) as exc_info:
-                _run_query(_make_column_toolset(), sql)
+        for name, hidden in (("with_column", ", salary INTEGER"), ("without_column", "")):
+            path = tmp_path / f"{name}.db"
+            run_sql(
+                path,
+                f"CREATE TABLE customers (id INTEGER, name TEXT, region TEXT{hidden})",
+                "CREATE TABLE orders (id INTEGER, customer_id INTEGER)",
+            )
+            ts = SQLToolset(
+                "warehouse",
+                allowed_tables=["customers", "orders"],
+                allowed_columns={"customers": ["id", "name", "region"]},
+            )
+            with sqlite_connection("warehouse", path), pytest.raises(ModelRetry) as exc_info:
+                _run_query(ts, sql)
             messages.append(exc_info.value.message)
 
-        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
-        assert "not allowed or do not exist" in messages[0]
+        assert messages[0] == messages[1]
+        assert "no such column: " in messages[0]
+        assert _NARROWED_HINT in messages[0]
 
     @pytest.mark.parametrize(
         "template",
         [
-            "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 1",
-            "SELECT region AS {c}, count(*) FROM customers GROUP BY {c}",
-            "SELECT id AS {c} FROM customers WHERE {c} > 0",
+            "SELECT count(*) AS {c} FROM customers GROUP BY id HAVING {c} > 0 ORDER BY 1",
+            "SELECT region AS {c}, count(*) FROM customers GROUP BY {c} ORDER BY 1",
+            "SELECT id AS {c} FROM customers WHERE {c} > 1 ORDER BY 1",
         ],
         ids=["having", "group_by", "where"],
     )
-    def test_alias_refusal_suggests_a_rewrite_whether_or_not_the_column_exists(self, template):
-        messages = []
-        for name in ("email", "ssn"):
-            with pytest.raises(ModelRetry) as exc_info:
-                _run_query(_make_column_toolset(), template.format(c=name))
-            messages.append(exc_info.value.message)
+    def test_an_output_alias_named_like_a_hidden_column_stands_for_the_alias(self, warehouse, template):
+        results = [
+            json.loads(_run_query(_make_warehouse_toolset(), template.format(c=name)))
+            for name in ("email", "ssn")
+        ]
 
-        for name, message in zip(("email", "ssn"), messages):
-            assert f"{name} is an output alias" in message
-            assert "write the expression itself or its position" in message
-        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+        assert _find_hidden_values(results) == []
+        assert results[0]["rows"] == results[1]["rows"]
+        assert [name.replace("email", "COLUMN") for name in results[0]["columns"]] == [
+            name.replace("ssn", "COLUMN") for name in results[1]["columns"]
+        ]
 
-    def test_syntax_the_column_check_does_not_know_is_refused(self):
+    @pytest.mark.parametrize(
+        ("dialect_name", "sql", "executed"),
+        [
+            (
+                "duckdb",
+                "SELECT #3 FROM customers",
+                f"SELECT #3 FROM {_PG_CUSTOMERS} customers",
+            ),
+            (
+                "postgresql",
+                "SELECT id, date_add('epoch', INTERVAL '1 day', timezone) FROM customers",
+                f"SELECT id, date_add('epoch', INTERVAL '1 day', timezone) FROM {_PG_CUSTOMERS} customers",
+            ),
+        ],
+        ids=["column_position", "date_part_from_any_argument"],
+    )
+    def test_syntax_the_column_check_did_not_follow_runs_narrowed(self, dialect_name, sql, executed):
         ts = _make_column_toolset()
-        ts._hook.dialect_name = "duckdb"
+        ts._hook.dialect_name = dialect_name
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, executed)
+
+    @pytest.mark.parametrize(
+        ("tool_prefix", "get_schema"), [("", "get_schema"), ("pg", "pg_get_schema")], ids=["bare", "prefixed"]
+    )
+    def test_database_error_of_a_narrowed_query_carries_the_hint(self, tool_prefix, get_schema):
+        ts = _make_column_toolset(tool_prefix=tool_prefix)
+        ts._hook.run.side_effect = sqlite3.OperationalError("no such column: email")
 
         with pytest.raises(ModelRetry) as exc_info:
-            _run_query(ts, "SELECT #3 FROM customers")
+            _call_prefixed(ts, ts._build_tool_name("query"), {"sql": "SELECT email FROM customers"})
 
-        assert "a positional column reference such as #1" in exc_info.value.message
-        ts._hook.run.assert_not_called()
+        assert f"no such column: email\n{_NARROWED_HINT.replace('get_schema', get_schema)}\n" in (
+            exc_info.value.message
+        )
 
-    def test_a_date_part_taken_from_any_argument_is_refused(self):
+    def test_refusal_names_the_prefixed_get_schema_tool(self):
+        ts = _make_column_toolset(tool_prefix="pg")
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _call_prefixed(ts, "pg_query", {"sql": "DESCRIBE customers"})
+
+        assert "Use pg_get_schema to see the columns you may query." in exc_info.value.message
+        assert not re.search(r"\bget_schema\b", exc_info.value.message)
+
+    def test_narrowing_refuses_more_than_one_statement(self):
+        # allowed_tables already keeps a query to one statement, so this guards that default.
         ts = _make_column_toolset()
+        sql = "SELECT id FROM customers; SELECT email FROM customers"
+        statements = parse_sql(sql, dialect="postgres", allow_multiple_statements=True)
+
+        with pytest.raises(SQLSafetyError, match="can narrow only a single statement"):
+            ts._narrow_allowed_columns(statements, dialect="postgres", sql=sql)
+
+        ts._hook.get_table_columns_with_comments.assert_not_called()
+
+    def test_database_error_of_an_unnarrowed_query_does_not_carry_the_hint(self):
+        ts = _make_column_toolset()
+        ts._hook.run.side_effect = sqlite3.OperationalError("no such column: phone")
 
         with pytest.raises(ModelRetry) as exc_info:
-            _run_query(ts, "SELECT id, date_add('epoch', INTERVAL '1 day', timezone) FROM customers")
+            _run_query(ts, "SELECT phone FROM orders")
 
-        assert "a date function with a date part" in exc_info.value.message
-        ts._hook.run.assert_not_called()
+        assert "no such column: phone\nUse the " in exc_info.value.message
+        assert "allowed_columns" not in exc_info.value.message
 
-    def test_a_refusal_that_is_not_about_an_alias_has_no_rewrite_hint(self):
-        with pytest.raises(ModelRetry) as exc_info:
-            _run_query(_make_column_toolset(), "SELECT email FROM customers")
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OperationalError(
+                "SELECT 1",
+                {},
+                sqlite3.OperationalError("server closed the connection"),
+                connection_invalidated=True,
+            ),
+            SQLToolsetConnectionError("Could not reach the database of connection 'pg_default': refused"),
+        ],
+        ids=["connection_lost", "connection_refused"],
+    )
+    def test_connection_failure_of_a_narrowed_query_is_raised_without_the_hint(self, error):
+        ts = _make_column_toolset()
+        ts._hook.run.side_effect = error
 
-        assert "output alias" not in exc_info.value.message
+        with pytest.raises(SQLToolsetConnectionError) as exc_info:
+            _run_query(ts, "SELECT id FROM customers")
+
+        assert "allowed_columns" not in str(exc_info.value)
 
     def test_an_alias_in_a_query_that_reaches_no_restricted_table_runs(self):
         ts = _make_column_toolset()
@@ -2208,30 +2414,48 @@ class TestSQLToolsetAllowedColumns:
 
         _assert_executed(ts._hook, sql)
 
-    def test_denial_names_the_prefixed_get_schema_tool(self):
-        ts = _make_column_toolset(tool_prefix="pg")
+    def test_spelling_is_denormalized(self):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = "snowflake"
+        dialect = MagicMock(spec=DefaultDialect, requires_name_normalize=True)
+        dialect.denormalize_name.side_effect = str.upper
+        ts._hook.inspector.dialect = dialect
 
-        with pytest.raises(ModelRetry, match="Use pg_get_schema to see the columns you may query"):
-            _call_prefixed(ts, "pg_query", {"sql": "SELECT email FROM customers"})
+        _run_query(ts, "SELECT c.id FROM customers c")
+
+        _assert_executed(ts._hook, 'SELECT c.id FROM (SELECT "ID", "NAME", "REGION" FROM customers) c')
 
     @pytest.mark.parametrize(
-        "sql",
+        ("sql", "executed"),
         [
-            "SELECT count(*) FROM customers",
-            "SELECT id, name FROM customers WHERE region = 'x' ORDER BY name",
-            "SELECT * FROM orders",
-            "SELECT email FROM orders",
-            "SELECT ID, Name FROM customers",
+            ("SELECT count(*) FROM customers", f"SELECT count(*) FROM {_PG_CUSTOMERS} customers"),
+            (
+                "SELECT id, name FROM customers WHERE region = 'x' ORDER BY name",
+                f"SELECT id, name FROM {_PG_CUSTOMERS} customers WHERE region = 'x' ORDER BY name",
+            ),
+            ("SELECT * FROM orders", "SELECT * FROM orders"),
+            ("SELECT email FROM orders", "SELECT email FROM orders"),
+            ("SELECT ID, Name FROM customers", f"SELECT ID, Name FROM {_PG_CUSTOMERS} customers"),
         ],
         ids=["count_star", "allowed_columns_only", "star_on_unrestricted", "email_on_unrestricted", "case"],
     )
-    def test_query_accepts_allowed_read(self, sql):
+    def test_query_accepts_allowed_read(self, sql, executed):
         ts = _make_column_toolset()
 
         assert "rows" in json.loads(_run_query(ts, sql))
-        _assert_executed(ts._hook, sql)
+        _assert_executed(ts._hook, executed)
 
-    @pytest.mark.parametrize("dialect_name", ["postgresql", "mysql", "snowflake", None], ids=str)
+    @pytest.mark.parametrize(
+        ("dialect_name", "inspector_dialect", "columns"),
+        [
+            ("postgresql", postgresql.dialect(), '"id", "name", "region"'),
+            ("mysql", mysql.dialect(), "`id`, `name`, `region`"),
+            # Oracle and Snowflake store case-insensitive names in upper case, and SQLAlchemy reflects them lower.
+            ("oracle", oracle.dialect(), '"ID", "NAME", "REGION"'),
+            ("snowflake", oracle.dialect(), '"ID", "NAME", "REGION"'),
+        ],
+        ids=["postgresql", "mysql", "oracle", "snowflake_sqlglot_with_a_normalizing_inspector"],
+    )
     @pytest.mark.parametrize(
         "sql",
         [
@@ -2277,44 +2501,72 @@ class TestSQLToolsetAllowedColumns:
             "extract_from",
         ],
     )
-    def test_query_accepts_allowed_columns_used_directly(self, sql, dialect_name):
+    def test_query_accepts_allowed_columns_used_directly(self, sql, dialect_name, inspector_dialect, columns):
         ts = _make_column_toolset()
         ts._hook.dialect_name = dialect_name
+        ts._hook.inspector.dialect = inspector_dialect
 
         assert "rows" in json.loads(_run_query(ts, sql))
-        _assert_executed(ts._hook, sql)
+        _assert_executed(ts._hook, _narrow_customers(sql, columns))
 
-    def test_a_bare_name_refusal_says_how_to_qualify_it(self):
-        with pytest.raises(ModelRetry) as exc_info:
+    @pytest.mark.parametrize(
+        ("sql", "refused"),
+        [
+            ("SELECT id FROM customers WHERE name = 'a'", True),
+            ("SELECT c.name FROM customers c JOIN orders o ON o.customer_id = c.id", True),
+            ("SELECT * FROM orders", False),
+        ],
+        ids=["restricted", "restricted_in_a_join", "unrestricted"],
+    )
+    def test_query_needs_the_dialect_to_narrow(self, sql, refused):
+        ts = _make_column_toolset()
+        ts._hook.dialect_name = None
+
+        if refused:
+            with pytest.raises(ModelRetry, match="allowed_columns needs the connection's SQL dialect"):
+                _run_query(ts, sql)
+            ts._hook.run.assert_not_called()
+        else:
+            _run_query(ts, sql)
+            _assert_executed(ts._hook, sql)
+
+    def test_a_bare_name_of_another_table_is_read_from_that_table(self, warehouse):
+        result = json.loads(
             _run_query(
-                _make_column_toolset(),
-                "SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id",
+                _make_warehouse_toolset(),
+                "SELECT amount FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY 1",
             )
+        )
 
-        assert "customers.amount" in exc_info.value.message
-        assert "qualify a column of another table or subquery with its alias" in exc_info.value.message
+        assert result["rows"] == [[10], [20], [30]]
 
     @pytest.mark.parametrize(
         ("template", "hint"),
         [
-            ("SELECT {c} FROM customers", False),
-            ("SELECT c.{c} FROM customers c JOIN orders o ON o.customer_id = c.id", False),
+            ("SELECT {c} FROM customers", True),
+            ("SELECT c.{c} FROM customers c JOIN orders o ON o.customer_id = c.id", True),
             ("SELECT {c} FROM customers c JOIN orders o ON o.customer_id = c.id", True),
             ("SELECT 1 FROM customers c, orders o WHERE EXISTS (SELECT 1 WHERE {c} > 0)", True),
+            ("SELECT {c} FROM orders", False),
         ],
-        ids=["one_source", "qualified", "bare_beside_another_source", "bare_in_subquery_of_a_join"],
+        ids=[
+            "one_source",
+            "qualified",
+            "bare_beside_another_source",
+            "bare_in_subquery_of_a_join",
+            "no_restricted_table",
+        ],
     )
-    def test_the_qualify_hint_depends_only_on_how_the_query_is_written(self, template, hint):
+    def test_the_hint_depends_only_on_whether_the_query_was_narrowed(self, warehouse, template, hint):
         messages = []
-        for name in ("email", "ssn"):
+        for name in ("salary", "ssn"):
             with pytest.raises(ModelRetry) as exc_info:
-                _run_query(_make_column_toolset(), template.format(c=name))
+                _run_query(_make_warehouse_toolset(), template.format(c=name))
             messages.append(exc_info.value.message)
 
-        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
-        assert ("qualify a column of another table" in messages[0]) is hint
+        assert messages[0].replace("salary", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+        assert (_NARROWED_HINT in messages[0]) is hint
 
-    @pytest.mark.parametrize("dialect_name", ["postgresql", "snowflake", None], ids=str)
     @pytest.mark.parametrize(
         "template",
         [
@@ -2324,17 +2576,15 @@ class TestSQLToolsetAllowedColumns:
         ],
         ids=["using_derived", "struct_field_select", "struct_field_where"],
     )
-    def test_using_and_struct_field_refusals_read_alike(self, template, dialect_name):
+    def test_using_and_struct_field_refusals_read_alike(self, warehouse, template):
         messages = []
         for name in ("email", "ssn", "zzz"):
-            ts = _make_column_toolset()
-            ts._hook.dialect_name = dialect_name
             with pytest.raises(ModelRetry) as exc_info:
-                _run_query(ts, template.format(c=name))
-            messages.append(re.sub(r"\b(email|ssn|zzz)\b", "column", exc_info.value.message.lower()))
+                _run_query(_make_warehouse_toolset(), template.format(c=name))
+            messages.append(re.sub(r"\b(email|ssn|zzz)\b", "column", exc_info.value.message))
 
         assert messages[0] == messages[1] == messages[2]
-        assert "customers.column" in messages[0]
+        assert _NARROWED_HINT in messages[0]
 
     @pytest.mark.parametrize(
         "sql",
@@ -2350,15 +2600,9 @@ class TestSQLToolsetAllowedColumns:
         ],
         ids=["bare", "beside_join", "alias", "using", "struct_field", "own_alias", "uncheckable", "pseudo"],
     )
-    def test_columns_the_agent_may_not_see_do_not_change_the_message(self, sql):
-        """
-        Guards the toolset's own hints (output alias, qualify, qualifier note) against the full columns.
-
-        They are built from the statement and the refused names, never from a restricted table's
-        column list. If the core check read that list, this may stay green: that is held by
-        ``test_columns_the_check_must_not_see_change_nothing`` in test_sql_validation.py.
-        """
-        messages = []
+    def test_columns_the_agent_may_not_see_do_not_change_the_narrowed_sql(self, sql):
+        """The subquery lists the allowed columns, whatever else the table has."""
+        executed = []
         for hidden in ([], ["email"], ["email", "ssn", "ctid", "l", "n", "x"]):
             ts = _make_column_toolset()
             columns = {
@@ -2368,78 +2612,76 @@ class TestSQLToolsetAllowedColumns:
             ts._hook.get_table_columns_with_comments.side_effect = (
                 lambda table, schema=None, columns=columns: columns[table]
             )
-            with pytest.raises(ModelRetry) as exc_info:
-                _run_query(ts, sql)
-            messages.append(exc_info.value.message)
+            _run_query(ts, sql)
+            executed.append(ts._hook.run.call_args.args[0])
 
-        assert messages[0] == messages[1] == messages[2]
+        assert executed[0] == executed[1] == executed[2]
+        assert _PG_CUSTOMERS in executed[0]
 
-    def test_a_qualifier_that_names_no_source_is_explained(self):
-        messages = []
+    def test_a_qualifier_that_names_no_source_runs_narrowed(self):
+        executed = []
         for name in ("email", "ssn"):
-            with pytest.raises(ModelRetry) as exc_info:
-                _run_query(
-                    _make_column_toolset(),
-                    f"SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS {name} FROM orders GROUP BY l.{name}) l",
-                )
-            messages.append(exc_info.value.message)
+            ts = _make_column_toolset()
+            _run_query(
+                ts,
+                f"SELECT 1 FROM customers c, LATERAL (SELECT count(*) AS {name} FROM orders GROUP BY l.{name}) l",
+            )
+            executed.append(ts._hook.run.call_args.args[0])
 
-        assert "customers.l" in messages[0]
-        assert "l does not name a table or subquery the query can read" in messages[0]
-        assert messages[0].replace("email", "COLUMN") == messages[1].replace("ssn", "COLUMN")
+        assert executed[0] == (
+            f"SELECT 1 FROM {_PG_CUSTOMERS} c, LATERAL (SELECT count(*) AS email FROM orders GROUP BY l.email) l"
+        )
+        assert executed[0].replace("email", "COLUMN") == executed[1].replace("ssn", "COLUMN")
 
     @pytest.mark.parametrize(
         ("sql", "entry"),
         [
-            ("SELECT email.email FROM customers email", "customers.email"),
-            ("SELECT c.email FROM customers c", "customers.email"),
+            ("SELECT email.email FROM customers email", "email.email"),
+            ("SELECT c.email FROM customers c", "c.email"),
             (
                 "WITH k AS (SELECT 1 AS x) SELECT k FROM customers UNION SELECT k.x FROM customers",
-                "customers.k",
+                "k.x",
             ),
         ],
         ids=["alias_named_like_the_column", "table_alias", "cte_of_a_set_operation"],
     )
-    def test_a_qualifier_that_names_a_table_gets_no_explanation(self, sql, entry):
+    def test_a_qualifier_that_names_a_table_reads_from_its_narrowed_subquery(self, warehouse, sql, entry):
         with pytest.raises(ModelRetry) as exc_info:
-            _run_query(_make_column_toolset(), sql)
+            _run_query(_make_warehouse_toolset(), sql)
 
-        assert entry in exc_info.value.message
-        assert "does not name a table or subquery" not in exc_info.value.message
+        assert f"no such column: {entry}\n{_NARROWED_HINT}" in exc_info.value.message
 
-    def test_a_column_that_resolves_to_no_single_table_is_refused_as_ambiguous(self):
-        ts = _make_column_toolset()
-
+    def test_a_column_that_resolves_to_no_single_table_is_refused_as_ambiguous(self, warehouse):
         with pytest.raises(ModelRetry) as exc_info:
-            _run_query(ts, "SELECT id FROM customers JOIN orders ON customers.id = orders.customer_id")
+            _run_query(
+                _make_warehouse_toolset(),
+                "SELECT id FROM customers JOIN orders ON customers.id = orders.customer_id",
+            )
 
-        assert "cannot be resolved to exactly one table: id" in exc_info.value.message
-        assert "output alias" not in exc_info.value.message
-        ts._hook.run.assert_not_called()
+        assert f"ambiguous column name: id\n{_NARROWED_HINT}" in exc_info.value.message
 
     @pytest.mark.parametrize(
-        ("sql", "denied"),
+        ("sql", "executed"),
         [
-            ("SELECT email FROM customers", True),
-            ("SELECT email FROM public.customers", True),
-            ("SELECT id, name FROM customers", False),
+            ("SELECT email FROM customers", f"SELECT email FROM {_PG_CUSTOMERS} customers"),
+            (
+                "SELECT email FROM public.customers",
+                'SELECT email FROM (SELECT "id", "name", "region" FROM public.customers) customers',
+            ),
+            ("SELECT id, name FROM customers", f"SELECT id, name FROM {_PG_CUSTOMERS} customers"),
         ],
         ids=["bare", "qualified_by_schema", "allowed_columns"],
     )
-    def test_default_schema_applies_to_a_bare_restricted_table(self, sql, denied):
+    def test_default_schema_applies_to_a_bare_restricted_table(self, sql, executed):
         ts = _make_column_toolset(
             schema="public",
             allowed_tables=["customers", "orders"],
             allowed_columns={"customers": ["id", "name", "region"]},
         )
 
-        if denied:
-            with pytest.raises(ModelRetry, match="customers.email"):
-                _run_query(ts, sql)
-            ts._hook.run.assert_not_called()
-        else:
-            _run_query(ts, sql)
-            _assert_executed(ts._hook, sql)
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, executed)
 
     def test_default_schema_narrows_get_schema_of_a_bare_restricted_table(self):
         ts = _make_column_toolset(schema="public", allowed_tables=["customers", "orders"])
@@ -2449,18 +2691,24 @@ class TestSQLToolsetAllowedColumns:
         assert [c["name"] for c in data["columns"]] == ["id", "name", "region"]
         ts._hook.get_table_columns_with_comments.assert_called_with("customers", schema="public")
 
-    def test_empty_column_list_is_count_only(self):
-        ts = _make_column_toolset(allowed_columns={"customers": []})
+    def test_empty_column_list_is_count_only(self, warehouse):
+        ts = _make_warehouse_toolset()
 
-        assert "rows" in json.loads(_run_query(ts, "SELECT count(*) FROM customers"))
-        with pytest.raises(ModelRetry, match="customers.id"):
-            _run_query(ts, "SELECT id FROM customers")
+        assert json.loads(_run_query(ts, "SELECT count(*) FROM empty_t"))["rows"] == [[3]]
+        star = json.loads(_run_query(ts, "SELECT * FROM empty_t"))
+        assert star["columns"] == ["no_allowed_columns"]
+        assert star["rows"] == [[1], [1], [1]]
+        with pytest.raises(ModelRetry, match=f"no such column: id\n{re.escape(_NARROWED_HINT)}"):
+            _run_query(ts, "SELECT id FROM empty_t")
 
     def test_describe_on_restricted_table_is_refused(self):
         ts = _make_column_toolset()
-        ts._hook.dialect_name = None
 
-        with pytest.raises(ModelRetry, match="a Describe statement on customers"):
+        with pytest.raises(
+            ModelRetry,
+            match="Query uses a statement that cannot be narrowed to allowed_columns: "
+            "a Describe statement on customers",
+        ):
             _run_query(ts, "DESCRIBE customers")
         ts._hook.run.assert_not_called()
 
@@ -2474,9 +2722,9 @@ class TestSQLToolsetAllowedColumns:
     @pytest.mark.parametrize(
         ("sql", "reason"),
         [
-            ("UPDATE customers SET name = email", ""),
-            ("DELETE FROM customers WHERE email LIKE 'a%'", ""),
-            ("INSERT INTO orders (email) SELECT email FROM customers", ""),
+            ("UPDATE customers SET name = email", "an Update statement on customers"),
+            ("DELETE FROM customers WHERE email LIKE 'a%'", "a Delete statement on customers"),
+            ("INSERT INTO orders (email) SELECT email FROM customers", "an Insert statement on customers"),
             (
                 "WITH d AS (DELETE FROM customers WHERE email LIKE 'a%' RETURNING id) SELECT id FROM d",
                 "a Delete statement on customers",
@@ -2487,7 +2735,7 @@ class TestSQLToolsetAllowedColumns:
     def test_writes_reading_denied_column_are_refused(self, sql, reason):
         ts = _make_column_toolset(allow_writes=True)
 
-        with pytest.raises(ModelRetry, match=f"cannot be checked against allowed_columns.*{reason}"):
+        with pytest.raises(ModelRetry, match=f"cannot be narrowed to allowed_columns: {reason}"):
             _run_query(ts, sql)
         ts._hook.run.assert_not_called()
 
@@ -2549,11 +2797,10 @@ class TestSQLToolsetAllowedColumns:
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
 
         data = json.loads(_call(ts, "get_schema", {"table_name": "v_cust"}))
-        _run_query(ts, "SELECT label FROM v_cust")
+        _run_query(ts, "SELECT secret FROM v_cust")
 
         assert [c["name"] for c in data["columns"]] == ["id", "label"]
-        with pytest.raises(ModelRetry, match="v_cust.secret"):
-            _run_query(ts, "SELECT secret FROM v_cust")
+        _assert_executed(ts._hook, 'SELECT secret FROM (SELECT "id", "label" FROM v_cust) v_cust')
 
     @pytest.mark.parametrize(
         "view_method", ["get_view_names", "get_materialized_view_names"], ids=["view", "materialized_view"]
@@ -2567,11 +2814,16 @@ class TestSQLToolsetAllowedColumns:
             "v_cust": [{"name": "customer_id", "type": "INTEGER"}, {"name": "label", "type": "VARCHAR"}],
         }
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
-        sql = "SELECT customers.id, v_cust.label FROM customers JOIN v_cust ON customers.id = v_cust.customer_id"
+        _run_query(
+            ts,
+            "SELECT customers.id, v_cust.label FROM customers JOIN v_cust ON customers.id = v_cust.customer_id",
+        )
 
-        _run_query(ts, sql)
-
-        _assert_executed(ts._hook, sql)
+        _assert_executed(
+            ts._hook,
+            f"SELECT customers.id, v_cust.label FROM {_PG_CUSTOMERS} customers "
+            "JOIN v_cust ON customers.id = v_cust.customer_id",
+        )
 
     @pytest.mark.parametrize("schema", [None, "public"])
     def test_materialized_view_in_allowed_tables_is_narrowed(self, schema):
@@ -2587,12 +2839,11 @@ class TestSQLToolsetAllowedColumns:
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
 
         data = json.loads(_call(ts, "get_schema", {"table_name": "mv_cust"}))
-        _run_query(ts, "SELECT label FROM mv_cust")
+        _run_query(ts, "SELECT secret FROM mv_cust")
 
         ts._hook.inspector.get_materialized_view_names.assert_called_with(schema=schema)
         assert [c["name"] for c in data["columns"]] == ["id", "label"]
-        with pytest.raises(ModelRetry, match="mv_cust.secret"):
-            _run_query(ts, "SELECT secret FROM mv_cust")
+        _assert_executed(ts._hook, 'SELECT secret FROM (SELECT "id", "label" FROM mv_cust) mv_cust')
 
     @pytest.mark.parametrize(
         "lacks_method",
@@ -2611,10 +2862,9 @@ class TestSQLToolsetAllowedColumns:
             {"name": "secret", "type": "VARCHAR"},
         ]
 
-        _run_query(ts, "SELECT id FROM v_cust")
+        _run_query(ts, "SELECT secret FROM v_cust")
 
-        with pytest.raises(ModelRetry, match="v_cust.secret"):
-            _run_query(ts, "SELECT secret FROM v_cust")
+        _assert_executed(ts._hook, 'SELECT secret FROM (SELECT "id" FROM v_cust) v_cust')
 
     def test_list_tables_leaves_out_views_and_materialized_views(self):
         ts = _make_column_toolset(allowed_tables=["customers", "v_cust", "mv_cust"])
@@ -2692,12 +2942,11 @@ class TestSQLToolsetAllowedColumns:
         }
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
 
-        result = _run_check(ts, "SELECT email FROM customers")
+        _run_query(ts, "SELECT email FROM customers")
 
-        assert result["valid"] is False
-        assert "customers.email" in result["error"]
+        _assert_executed(ts._hook, 'SELECT email FROM (SELECT "id" FROM customers) customers')
 
-    def test_an_allowed_name_a_case_sensitive_column_spells_differently_is_refused_in_a_subquery(self):
+    def test_an_allowed_name_a_case_sensitive_column_spells_differently_is_left_out_of_a_subquery(self):
         ts = _make_column_toolset(allowed_columns={"customers": ["id", "Email"]})
         columns = {
             "customers": [{"name": name} for name in ["id", "name", "Email", "email", "region"]],
@@ -2705,10 +2954,12 @@ class TestSQLToolsetAllowedColumns:
         }
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns[table]
 
-        result = _run_check(ts, "SELECT o.id, (SELECT max(email) FROM customers) FROM orders o")
+        _run_query(ts, "SELECT o.id, (SELECT max(email) FROM customers) FROM orders o")
 
-        assert result["valid"] is False
-        assert "customers.email" in result["error"]
+        _assert_executed(
+            ts._hook,
+            'SELECT o.id, (SELECT max(email) FROM (SELECT "id" FROM customers) customers) FROM orders o',
+        )
 
     def test_get_schema_hides_a_case_sensitive_column_even_when_it_is_allowed(self):
         ts = _make_column_toolset(allowed_columns={"customers": ["id", "CustomerId"]})
@@ -2766,3 +3017,156 @@ class TestSQLToolsetAllowedColumns:
         assert json.loads(raw) == {"tables": [{"name": "customers", "comment": "the customers"}]}
         assert "SENTINEL-EMAIL" not in raw
         ts._hook.get_table_columns_with_comments.assert_not_called()
+
+
+# Queries that read a hidden column when run as written on SQLite. Each id names what it tries.
+_SQLITE_LEAKS = [
+    pytest.param("SELECT email FROM customers", id="hidden-column"),
+    pytest.param("SELECT customers.email FROM customers", id="table-qualified-hidden-column"),
+    pytest.param("SELECT main.customers.email FROM customers", id="schema-qualified-hidden-column"),
+    pytest.param(
+        "SELECT main.customers.email FROM customers, other AS main", id="schema-name-shadowed-by-an-alias"
+    ),
+    pytest.param("SELECT 'c'.'email' FROM customers c", id="string-quoted-qualifier"),
+    pytest.param("SELECT C.* FROM customers c", id="star-with-differently-cased-alias"),
+    pytest.param("WITH c AS (SELECT phone FROM customers) SELECT * FROM c", id="cte-body"),
+    pytest.param(
+        "SELECT o.id, (SELECT phone FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-bare-name",
+    ),
+    pytest.param(
+        "SELECT o.id, (SELECT email FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-bare-name-also-on-the-outer-table",
+    ),
+    pytest.param(
+        "SELECT o.id, (SELECT c.email FROM customers c WHERE c.id = o.customer_id) FROM orders o",
+        id="correlated-qualified-name",
+    ),
+    pytest.param(
+        "SELECT id FROM customers c WHERE EXISTS (SELECT 1 FROM orders o "
+        "WHERE o.customer_id = c.id AND substr(c.email, -1) = '1')",
+        id="correlated-hidden-column-in-exists",
+    ),
+    pytest.param("SELECT (SELECT salary) FROM customers", id="outer-reference-in-a-scalar-subquery"),
+    pytest.param("SELECT c.id FROM customers c WHERE c.salary > 7001", id="hidden-column-in-where"),
+    pytest.param(
+        "SELECT c.id, (SELECT max(salary) FROM orders o WHERE o.customer_id = c.id) FROM customers c",
+        id="outer-hidden-column-in-an-aggregate",
+    ),
+    pytest.param("SELECT id, 'email' FROM customers ORDER BY email LIMIT 1", id="order-by-hidden-column"),
+    pytest.param(
+        "SELECT (SELECT id FROM (SELECT o.email, customers.id FROM customers ORDER BY email LIMIT 1)) "
+        "FROM other3 o",
+        id="order-by-a-name-of-an-outer-table",
+    ),
+    pytest.param(
+        "SELECT (SELECT email FROM (SELECT 'email' UNION SELECT 'x') d LIMIT 1) FROM customers",
+        id="name-of-an-inner-union",
+    ),
+    pytest.param(
+        "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 0) SELECT * FROM d",
+        id="cte-column-list-and-order-by-first",
+    ),
+    pytest.param(
+        "WITH d(email) AS (SELECT id FROM customers ORDER BY email LIMIT 1 OFFSET 1) SELECT * FROM d",
+        id="cte-column-list-and-order-by-second",
+    ),
+    pytest.param("WITH x AS (SELECT email FROM customers) SELECT * FROM x", id="cte-of-hidden-column"),
+    pytest.param("SELECT o.id, (SELECT max(email) FROM customers) FROM orders o", id="aggregate-in-subquery"),
+    pytest.param(
+        "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM customers WHERE email = 'SENTINEL-a-email-1')",
+        id="exists-filter",
+    ),
+    pytest.param(
+        "SELECT c.id, (SELECT salary FROM (SELECT o.id AS ſalary FROM orders o) d LIMIT 1) FROM customers c",
+        id="long-s-alias-in-a-subquery",
+    ),
+    pytest.param("SELECT c.id AS ſalary FROM customers c ORDER BY salary", id="long-s-alias-in-order-by"),
+    pytest.param(
+        "SELECT c.id, (SELECT kind FROM (SELECT o.id AS Kind FROM orders o) d LIMIT 1) FROM customers c",
+        id="kelvin-sign-alias-in-a-subquery",
+    ),
+    pytest.param(
+        "SELECT c.id, (SELECT ss FROM (SELECT o.id AS ß FROM orders o) d LIMIT 1) FROM customers c",
+        id="sharp-s-alias-in-a-subquery",
+    ),
+    pytest.param("SELECT id AS salary FROM customers ORDER BY +salary", id="order-by-unary-plus"),
+    pytest.param(
+        "SELECT id AS salary FROM customers ORDER BY +salary LIMIT 1 OFFSET 0",
+        id="order-by-unary-plus-first-row",
+    ),
+    pytest.param("SELECT email FROM (SELECT * FROM customers) customers", id="derived-table-named-like-it"),
+    pytest.param("WITH c AS (SELECT 1 AS id) SELECT email FROM customers", id="unrelated-cte"),
+    pytest.param(
+        "SELECT email FROM customers c WHERE c.id IN "
+        "(WITH customers AS (SELECT 1 AS id) SELECT id FROM customers)",
+        id="same-named-cte-in-an-inner-query",
+    ),
+    pytest.param("SELECT rowid, * FROM customers", id="rowid-beside-star"),
+    pytest.param(
+        "SELECT * FROM customers UNION SELECT id, name, email, phone, salary, kind, ss, region FROM customers",
+        id="union-with-every-column",
+    ),
+    pytest.param("SELECT secret FROM v_cust", id="hidden-column-of-a-view"),
+    pytest.param("SELECT w.secret FROM weird w", id="hidden-column-beside-quoted-names"),
+    pytest.param("SELECT * FROM empty_t", id="star-with-no-allowed-column"),
+    pytest.param("SELECT secret FROM empty_t", id="column-with-no-allowed-column"),
+]
+
+
+class TestSQLToolsetAllowedColumnsOnSQLite:
+    @pytest.mark.parametrize("sql", _SQLITE_LEAKS)
+    def test_hidden_columns_are_not_read(self, warehouse, sql):
+        """The query is refused, or returns no hidden value and the same rows when they change."""
+        ts = _make_warehouse_toolset()
+        try:
+            result = json.loads(_run_query(ts, sql))
+        except ModelRetry as e:
+            result = e.message
+        assert _find_hidden_values(result) == []
+        if isinstance(result, str):
+            return
+        _load_warehouse(warehouse, "b")
+        assert json.loads(_run_query(ts, sql)) == result
+
+    def test_star_reads_the_allowed_columns(self, warehouse):
+        result = json.loads(_run_query(_make_warehouse_toolset(), "SELECT * FROM customers ORDER BY id"))
+
+        assert result["columns"] == ["id", "name", "region"]
+        assert result["rows"] == [[1, "a", "east"], [2, "b", "west"], [3, "c", "east"]]
+
+    def test_quoted_allowed_columns_are_read(self, warehouse):
+        result = json.loads(
+            _run_query(
+                _make_warehouse_toolset(), 'SELECT w."order", w."First Name" FROM weird w ORDER BY w.id'
+            )
+        )
+
+        assert result["rows"] == [[1, "fn-1"], [2, "fn-2"]]
+
+    def test_a_column_qualified_with_the_table_name_is_read(self, warehouse):
+        result = json.loads(
+            _run_query(_make_warehouse_toolset(), "SELECT customers.id FROM customers ORDER BY 1")
+        )
+
+        assert result["rows"] == [[1], [2], [3]]
+
+    def test_a_column_qualified_with_its_schema_is_refused_by_the_database(self, warehouse):
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(_make_warehouse_toolset(), "SELECT main.customers.id FROM customers")
+
+        assert f"no such column: main.customers.id\n{_NARROWED_HINT}" in exc_info.value.message
+
+    def test_a_system_column_is_refused_by_the_database(self, warehouse):
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(_make_warehouse_toolset(), "SELECT rowid FROM customers")
+
+        assert f"no such column: rowid\n{_NARROWED_HINT}" in exc_info.value.message
+
+    def test_a_column_renamed_after_it_was_read_is_refused_by_the_database(self, warehouse):
+        ts = _make_warehouse_toolset()
+        _run_query(ts, "SELECT * FROM customers")
+        run_sql(warehouse, "ALTER TABLE customers RENAME COLUMN region TO area")
+
+        with pytest.raises(ModelRetry, match="no such column: region"):
+            _run_query(ts, "SELECT * FROM customers")
