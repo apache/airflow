@@ -1287,7 +1287,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             tags=tags,
         )
 
-        capacity_left = self.capacity - len(self.running_triggers)
+        # A trigger waiting out its backoff is not running but is still assigned here, as `assign_unassigned`
+        # counts it, so it does not free a slot.
+        waiting_for_retry = len(self.failure_tracker.failures.keys() - self.running_triggers)
+        capacity_left = self.capacity - len(self.running_triggers) - waiting_for_retry
         stats.gauge(
             "triggerer.capacity_left",
             capacity_left,

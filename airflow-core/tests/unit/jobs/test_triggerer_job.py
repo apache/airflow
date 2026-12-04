@@ -6338,6 +6338,21 @@ class TestTriggerMetrics:
             mock.call("triggers.failing", 2, tags={"hostname": hostname, "trigger_kind": "asset_watcher"}),
         ]
 
+    def test_capacity_left_counts_triggers_waiting_for_retry(self, supervisor_builder, mocker):
+        supervisor = supervisor_builder()
+        supervisor.running_triggers = {1, 3}
+        # Trigger 2 waits out its backoff and is not running; trigger 3 was re-created and is.
+        supervisor.failure_tracker.continue_from(2, 1)
+        supervisor.failure_tracker.continue_from(3, 2)
+        gauge = mocker.patch("airflow.jobs.triggerer_job_runner.stats.gauge")
+
+        supervisor.emit_metrics()
+
+        hostname = supervisor.job.hostname
+        assert [c for c in gauge.call_args_list if c.args[0] == "triggerer.capacity_left"] == [
+            mock.call("triggerer.capacity_left", 7, tags={"hostname": hostname})
+        ]
+
     @pytest.mark.parametrize(
         ("kwargs", "expected"),
         [
