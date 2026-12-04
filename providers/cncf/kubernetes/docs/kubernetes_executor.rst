@@ -287,6 +287,9 @@ On Airflow 3.3 and later, the KubernetesExecutor also runs executor callbacks, s
 pod, built from the same ``pod_template_file`` and image as task pods.  The pod is labeled
 ``airflow-workload-type=callback`` and carries a ``callback_id`` annotation instead of task annotations.
 
+The `example_deadline_callback <https://github.com/apache/airflow/blob/main/airflow-core/src/airflow/example_dags/example_deadline_callback.py>`__
+example Dag sets a deadline that has already passed, so its callback runs in a pod as soon as the Dag run is created.
+
 The ``pod_mutation_hook`` also runs on callback pods.  The executor does not set ``dag_id``, ``task_id`` or ``run_id``
 labels or annotations on them, so a hook that reads those keys, such as ``pod.metadata.labels["dag_id"]``, fails every
 callback with a ``PodMutationHookException``.  Check for the ``airflow-workload-type=callback`` label before
