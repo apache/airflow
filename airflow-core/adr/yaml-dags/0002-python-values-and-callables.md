@@ -45,6 +45,8 @@ on_success_callback:
     text: {$t: "{{ dag.dag_id }} succeeded"}
 ```
 
+How a `$t` inside a notifier's arguments renders is specified in [ADR-0004](./0004-templated-objects.md).
+
 The format otherwise avoids anything specific to one language. This ADR covers referencing Python objects only. Referencing objects in other languages is drafted in [ADR-0003](./0003-references-in-other-languages.md); this ADR leaves room for it (Decision 9).
 
 ## Decision
@@ -88,7 +90,7 @@ The format otherwise avoids anything specific to one language. This ADR covers r
    - `$const`, `$f`, and nested `$import` are allowed anywhere.
    - `$x` is an error. It would pass an XCom reference into arbitrary code while the Dag is built.
    - `$expand` is an error. The call happens once, when the Dag is built.
-   - `$t` is allowed only when the call returns an object with `template_fields`, such as a notifier, and only on an argument that binds to a parameter named there. The importer then trims the object's `template_fields` as it does an operator's: an argument marked `$t` renders, an argument left unset keeps the object's own default, and any other argument is not rendered. This is the rule operators follow, so values stay literal by default inside a notifier as well.
+   - `$t` is an error, except in the arguments of a call that returns a templated object, such as a notifier. [ADR-0004](./0004-templated-objects.md) specifies that case.
 
 9. **`$import` references Python objects, and leaves room for other languages.**
    - A task-level callback given with `$import` is a Python callback, as one on the equivalent Python task. A `run:` task is built as `@task.stub`, so its callback behaves as a Python callback on `@task.stub` in a Python Dag.
