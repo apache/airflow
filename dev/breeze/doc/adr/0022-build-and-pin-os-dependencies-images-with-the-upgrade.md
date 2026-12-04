@@ -80,6 +80,13 @@ the upgrade they triggered ran far more often than anyone reviewed it.
 4. **The upgrade check runs twice a week** - `main` on Monday and Friday, the release branches on
    Tuesday and Thursday - and, as before, on demand before every beta and RC.
 
+5. **`main`'s image cache follows the pins.** The registry cache PRs build from was pushed only by
+   the scheduled canary, so for up to six hours after the pins, a Dockerfile or `scripts/docker/`
+   changed, every PR rebased on it rebuilt the lower layers and everything above them. The "Refresh
+   image registry cache" workflow now also runs on such a push to `main`, so PR image builds take
+   about the same time whichever day they run, and miss the cache only for what the PR itself
+   changes.
+
 ## Alternatives considered
 
 * **Keep the daily build and auto-merge a pins PR after every build.** It keeps the pins at most a

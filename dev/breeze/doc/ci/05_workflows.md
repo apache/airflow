@@ -380,6 +380,11 @@ keeps running the full CI on every push.
 
 The CI image cache of `vX-Y-test` and providers branches is still refreshed on every push, by
 [`refresh-image-registry-cache.yml`](../../../../.github/workflows/refresh-image-registry-cache.yml).
+The same workflow also refreshes `main`'s cache on a push that changes the inputs of the lower image
+layers - the base and OS-dependencies image pins, `Dockerfile`, `Dockerfile.ci` or `scripts/docker/` -
+so PRs rebased on such a merge find a matching cache within one refresh run instead of rebuilding
+those layers until the next canary. Other pushes to `main` refresh nothing there; the canary covers
+them.
 
 ### Branch Detection Logic
 
