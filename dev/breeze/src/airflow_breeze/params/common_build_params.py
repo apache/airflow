@@ -34,6 +34,7 @@ from airflow_breeze.global_constants import (
     get_hardened_python_base_image,
 )
 from airflow_breeze.utils.console import console_print
+from airflow_breeze.utils.image_cache import compute_image_cache_key
 from airflow_breeze.utils.os_deps_images import get_pinned_os_deps_image
 from airflow_breeze.utils.platforms import get_normalized_platform
 
@@ -110,6 +111,7 @@ class CommonBuildParams:
         extra_flags = []
         extra_flags.append(f"--progress={self.build_progress}")
         if self.docker_cache == "registry":
+            extra_flags.append(f"--cache-from={self.get_keyed_cache(self.platform)}")
             extra_flags.append(f"--cache-from={self.get_cache(self.platform)}")
         elif self.docker_cache == "disabled":
             extra_flags.append("--no-cache")
@@ -187,6 +189,14 @@ class CommonBuildParams:
             sys.exit(1)
         platform_tag = get_normalized_platform(single_platform).replace("/", "-")
         return f"{self.airflow_image_name}:cache-{platform_tag}"
+
+    def get_keyed_cache(self, single_platform: str) -> str:
+        """Return the cache written only by builds of the same image inputs as this tree's.
+
+        A build of older inputs that finishes last cannot overwrite it, unlike the plain cache,
+        which stays as the fallback for builds whose inputs no published cache matches.
+        """
+        return f"{self.get_cache(single_platform)}-{compute_image_cache_key()}"
 
     def is_multi_platform(self) -> bool:
         return "," in self.platform

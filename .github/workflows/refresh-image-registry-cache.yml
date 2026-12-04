@@ -67,7 +67,8 @@ concurrency:
   # is not the one you want.
   #
   # Each push to main has a group of its own: most of them refresh nothing, and one of those must
-  # not replace a pending run of an earlier push that does; the refresh jobs queue below.
+  # not replace a pending run of an earlier push that does. Overlapping refreshes of main are fine:
+  # each writes the cache keyed by its own image inputs (`breeze`'s `IMAGE_CACHE_KEY_INPUTS`).
   group: >-
     refresh-image-registry-cache-${{ github.ref }}-${{ github.event_name }}${{
     github.event_name == 'push' && github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
@@ -100,6 +101,7 @@ jobs:
         # Every push to a release-prep or providers branch, and every manual run, refreshes. A push
         # to main refreshes only when it changes the inputs of the lower image layers - and also when
         # the previous commit cannot be fetched, as a refresh too many is cheaper than a stale cache.
+        # The paths are breeze's `IMAGE_CACHE_KEY_INPUTS`; `test_image_cache.py` keeps them equal.
         run: |
           if [[ "${EVENT_NAME}" != "push" || "${REF}" != "refs/heads/main" ]]; then
             echo "refresh-needed=true" >> "${GITHUB_OUTPUT}"
@@ -136,11 +138,6 @@ jobs:
   refresh-ci-cache-amd:
     name: "Refresh cache linux/amd64"
     needs: [build-info]
-    # One refresh writes a branch's cache per platform at a time. A newer queued refresh replaces an
-    # older queued one, and whichever runs builds the branch head (see `push-image-cache.yml`).
-    concurrency:
-      group: refresh-image-registry-cache-write-${{ github.ref }}-linux-amd64
-      cancel-in-progress: false
     uses: ./.github/workflows/push-image-cache.yml
     permissions:
       contents: read
@@ -170,9 +167,6 @@ jobs:
   refresh-ci-cache-arm:
     name: "Refresh cache linux/arm64"
     needs: [build-info]
-    concurrency:
-      group: refresh-image-registry-cache-write-${{ github.ref }}-linux-arm64
-      cancel-in-progress: false
     uses: ./.github/workflows/push-image-cache.yml
     permissions:
       contents: read
@@ -193,3 +187,30 @@ jobs:
     if: >-
       needs.build-info.outputs.refresh-needed == 'true' &&
       (github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'linux/arm64')
+
+  # Every change to the image inputs leaves an input-keyed cache tag behind (see
+  # `airflow_breeze/utils/image_cache.py`); keep the newest few of each image and platform.
+  prune-keyed-cache-tags:
+    name: "Prune input-keyed cache tags"
+    needs: [build-info, refresh-ci-cache-amd, refresh-ci-cache-arm]
+    runs-on: ["ubuntu-22.04"]
+    permissions:
+      contents: read
+      packages: write
+    if: >-
+      always() && github.repository == 'apache/airflow' &&
+      needs.build-info.outputs.refresh-needed == 'true'
+    steps:
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Prune input-keyed cache tags"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ needs.build-info.outputs.default-branch }}
+          PYTHON_VERSIONS: ${{ needs.build-info.outputs.python-versions }}
+        run: >
+          python3 scripts/ci/prune_image_cache_tags.py
+          --repository "${REPOSITORY}" --branch "${BRANCH}" --python-versions "${PYTHON_VERSIONS}"

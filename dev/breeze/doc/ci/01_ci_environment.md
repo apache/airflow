@@ -82,6 +82,13 @@ The latest GitHub registry cache is kept as `:cache-linux-amd64` and
 metadata and cache for all segments in the image,
 and cache is kept separately for different platforms.
 
+Each cache is also written as `:cache-linux-<arch>-<key>`, where the key hashes
+what the lower layers are built from (`IMAGE_CACHE_KEY_INPUTS` in
+`airflow_breeze/utils/image_cache.py`). Builds read the keyed cache first and
+the plain one as the fallback, so a build of older inputs finishing last
+cannot replace the cache that matches `main`. The refresh workflow keeps the
+newest three keyed tags per image and platform.
+
 The `latest` images of CI and PROD are `amd64` only images for CI,
 because there is no easy way to push multiplatform images without
 merging the manifests, and it is not really needed nor used for cache.

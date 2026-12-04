@@ -129,39 +129,6 @@ jobs:
         uses: ./.github/actions/merge-with-base
         with:
           merge-with: ${{ inputs.merge-with }}
-      # A canary or refresh that started before a merge changing the image inputs could otherwise
-      # finish after that merge's refresh (`refresh-image-registry-cache.yml`) and put older layers
-      # back under the cache tag. Building the head instead makes every publisher push the latest
-      # inputs; one that cannot see the head pushes no cache at all. Refresh runs also queue per
-      # platform; the canary does not, as a queued job replaced by a newer one would fail it.
-      # Keep the paths in sync with "Check the image inputs" in `refresh-image-registry-cache.yml`.
-      - name: "Move to the branch head if it changed the image inputs"
-        id: head
-        if: inputs.merge-with == ''
-        env:
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          fetched=false
-          for attempt in 1 2 3; do
-            if git fetch --quiet --depth=1 origin "refs/heads/${REF_NAME}"; then
-              fetched=true
-              break
-            fi
-            sleep $((attempt * 10))
-          done
-          if [[ "${fetched}" != "true" ]]; then
-            echo "Cannot fetch ${REF_NAME} - not pushing a cache that may be older than its own."
-            echo "skip-cache=true" >> "${GITHUB_OUTPUT}"
-          elif ! git diff --quiet HEAD FETCH_HEAD -- \
-              Dockerfile Dockerfile.ci scripts/docker \
-              dev/breeze/src/airflow_breeze/files/hardened_python_image_digests.json \
-              dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json; then
-            HEAD_SHA="$(git rev-parse FETCH_HEAD)"
-            echo "${REF_NAME} changed the image inputs since ${COMMIT_SHA} - building ${HEAD_SHA}."
-            git checkout --quiet --detach FETCH_HEAD
-            echo "COMMIT_SHA=${HEAD_SHA}" >> "${GITHUB_ENV}"
-            echo "moved=true" >> "${GITHUB_OUTPUT}"
-          fi
       - name: "Free up disk space"
         run: ./scripts/tools/free_up_disk_space.sh
       - name: "Install Breeze"
@@ -180,13 +147,9 @@ jobs:
           --builder airflow_cache
           --platform "${PLATFORM}"
           --push
-        # `latest` belongs to the commit the canary tested, not to a newer head.
-        if: >-
-          inputs.push-latest-images == 'true' && inputs.platform == 'linux/amd64' &&
-          steps.head.outputs.moved != 'true'
+        if: inputs.push-latest-images == 'true' && inputs.platform == 'linux/amd64'
         # yamllint disable-line rule:line-length
       - name: "Push CI ${{ inputs.cache-type }} cache:${{ env.PYTHON_MAJOR_MINOR_VERSION }}:${{ inputs.platform }}"
-        if: steps.head.outputs.skip-cache != 'true'
         env:
           PLATFORM: ${{ inputs.platform }}
         run: >
