@@ -806,6 +806,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
