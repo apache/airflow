@@ -24,7 +24,7 @@ import pytest
 from fastapi import HTTPException, Request
 from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 
@@ -71,6 +71,7 @@ from airflow.models import Connection, Pool, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.log import Log
 from airflow.models.trigger import Trigger
 
 from tests_common.test_utils.asserts import assert_queries_count
@@ -848,6 +849,79 @@ class TestFastApiSecurity:
         assert "event_log_id" in exc_info.value.detail
         mock_get_auth_manager.assert_not_called()
         lookup_session.execute.assert_not_called()
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize("dialect", ["postgresql", "mysql", "sqlite"])
+    @pytest.mark.parametrize(
+        ("event_log_id", "valid_int32", "valid_int64"),
+        [
+            (-(2**63) - 1, False, False),
+            (-(2**63), False, True),
+            (-(2**31) - 1, False, True),
+            (-(2**31), True, True),
+            (2**31 - 1, True, True),
+            (2**31, False, True),
+            (2**63 - 1, False, True),
+            (2**63, False, False),
+        ],
+    )
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    async def test_requires_access_event_log_id_range_by_dialect(
+        self, mock_get_auth_manager, dialect, event_log_id, valid_int32, valid_int64, lookup_session
+    ):
+        lookup_session.get_bind.return_value.dialect.name = dialect
+        lookup_session.execute.return_value = Mock(spec=["one_or_none"])
+        lookup_session.execute.return_value.one_or_none.return_value = None
+        mock_get_auth_manager.return_value.is_authorized_dag.return_value = True
+        request = Mock(spec=Request)
+        request.path_params = {"event_log_id": str(event_log_id)}
+        request.query_params = {}
+
+        valid_id = valid_int64 if dialect == "sqlite" else valid_int32
+        if valid_id:
+            await requires_access_event_log("GET")(request, Mock(spec=BaseUser))
+
+            lookup_session.execute.assert_awaited_once()
+            statement = lookup_session.execute.call_args.args[0]
+            assert statement.compile().params == {"id_1": event_log_id}
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                await requires_access_event_log("GET")(request, Mock(spec=BaseUser))
+
+            assert exc_info.value.status_code == 400
+            id_limit = 2 ** (63 if dialect == "sqlite" else 31)
+            assert exc_info.value.detail == (f"'event_log_id' must be between {-id_limit} and {id_limit - 1}")
+            lookup_session.execute.assert_not_called()
+            mock_get_auth_manager.assert_not_called()
+
+    @pytest.mark.db_test
+    @pytest.mark.backend("sqlite")
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.create_session_async", autospec=True)
+    async def test_requires_access_event_log_sqlite_id_above_int32(
+        self, mock_create_session, mock_get_auth_manager, async_engine_without_pool
+    ):
+        event_log_id = 2**31
+        request = Mock(spec=Request)
+        request.path_params = {"event_log_id": str(event_log_id)}
+        request.query_params = {}
+        user = Mock(spec=BaseUser)
+        mock_get_auth_manager.return_value.authorize_view.return_value = True
+
+        async with settings.async_engine.connect() as connection:
+            async with connection.begin():
+                async with AsyncSession(bind=connection) as db_session:
+                    mock_create_session.return_value.__aenter__.return_value = db_session
+                    await db_session.execute(
+                        insert(Log).values(id=event_log_id, event="event_log_id_range_test", dag_id=None)
+                    )
+                    await requires_access_event_log("GET")(request, user)
+
+                    mock_get_auth_manager.return_value.authorize_view.assert_called_once_with(
+                        access_view=AccessView.AUDIT_LOGS_ALL, user=user
+                    )
+                    mock_get_auth_manager.return_value.is_authorized_dag.assert_not_called()
+                    await db_session.rollback()
 
     @pytest.mark.db_test
     @patch.object(DagModel, "get_team_name_async", autospec=True)

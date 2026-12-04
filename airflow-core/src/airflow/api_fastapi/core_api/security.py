@@ -705,6 +705,13 @@ def requires_access_event_log(
             # Select the id alongside dag_id: a NULL dag_id and a missing row both come back
             # as None from a bare ``Log.dag_id`` scalar, and they authorize differently.
             async with create_session_async() as session:
+                # Log.id supports signed 64-bit values on SQLite, but only 32-bit values on PostgreSQL and MySQL.
+                id_limit = 2 ** (63 if session.get_bind().dialect.name == "sqlite" else 31)
+                if not -id_limit <= event_log_id < id_limit:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"'event_log_id' must be between {-id_limit} and {id_limit - 1}",
+                    )
                 row = (
                     await session.execute(select(Log.id, Log.dag_id).where(Log.id == event_log_id))
                 ).one_or_none()
