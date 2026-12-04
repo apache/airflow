@@ -30,7 +30,7 @@ import os
 import subprocess
 import sys
 import traceback
-from collections.abc import Collection, Mapping, MutableMapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from functools import cache
 from importlib import import_module
@@ -443,14 +443,20 @@ def _return_unchanged(stored_exception: Any) -> Any:
     return stored_exception
 
 
-def _disable_exception_rebuild(backend: BaseBackend) -> None:
+@contextlib.contextmanager
+def _disable_exception_rebuild(backend: BaseBackend) -> Iterator[None]:
     """
-    Make ``backend`` return FAILURE, RETRY and REVOKED results in their stored form.
+    Make ``backend`` return FAILURE, RETRY and REVOKED results in their stored form inside the block.
 
     The executor only uses the task state, so it has no need for Celery to rebuild the stored
-    exception.
+    exception. The backend is shared by everything using its Celery app, so the change is undone
+    on exit.
     """
     backend.exception_to_python = _return_unchanged  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        del backend.exception_to_python
 
 
 def send_workload_to_executor(
@@ -500,10 +506,9 @@ def send_workload_to_executor(
         import redis.client  # noqa: F401
 
     try:
-        with timeout(seconds=OPERATION_TIMEOUT):
-            # With a Redis result backend, publishing subscribes to the task's result and, after a
-            # lost connection, reads the stored results of every subscribed task.
-            _disable_exception_rebuild(celery_app.backend)
+        # With a Redis result backend, publishing subscribes to the task's result and, after a
+        # lost connection, reads the stored results of every subscribed task.
+        with _disable_exception_rebuild(celery_app.backend), timeout(seconds=OPERATION_TIMEOUT):
             result = celery_task.apply_async(args=args, queue=queue, task_id=celery_task_id)
     except (Exception, AirflowTaskTimeout) as e:
         exception_traceback = f"Celery Task ID: {key}\n{traceback.format_exc()}"
@@ -532,8 +537,7 @@ def fetch_celery_task_state(async_result: AsyncResult) -> tuple[str, str | Excep
         import redis.client  # noqa: F401
 
     try:
-        with timeout(seconds=OPERATION_TIMEOUT):
-            _disable_exception_rebuild(async_result.backend)
+        with _disable_exception_rebuild(async_result.backend), timeout(seconds=OPERATION_TIMEOUT):
             # Accessing state property of celery task (workload execution) triggers a network request
             # to get the current state of the task.
             info = async_result.info if hasattr(async_result, "info") else None

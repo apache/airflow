@@ -2102,6 +2102,7 @@ def test_fetch_celery_task_state_does_not_rebuild_stored_exception():
         _STORED_EXCEPTION,
     )
     assert _StoredException.built == 0
+    assert isinstance(async_result.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
     app.close()
 
 
@@ -2122,4 +2123,5 @@ def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(i
     assert result.task_id == "celery-a"
     client.mget.assert_called_once_with({b"celery-task-meta-celery-a"})
     assert _StoredException.built == 0
+    assert isinstance(app.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
     app.close()
