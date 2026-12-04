@@ -30,12 +30,11 @@ import { Modal } from "src/system-components";
 
 import { AssetProgressCell } from "src/components/AssetProgressCell";
 import { DataTable } from "src/components/DataTable";
+import { usePageSize } from "src/components/DataTable/usePageSize";
 import type { DataTableFeatures } from "src/components/DataTable/features";
 import type { TableState } from "src/components/DataTable/types";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import Time from "src/components/Time";
-
-import { useConfig } from "src/queries/useConfig";
 
 type PartitionScheduleModalProps = {
   readonly dagId: string;
@@ -80,7 +79,7 @@ const getColumns = (
 
 export const PartitionScheduleModal = ({ dagId, onClose, open }: PartitionScheduleModalProps) => {
   const { t: translate } = useTranslation();
-  const pageSize = (useConfig("fallback_page_limit") as number | undefined) ?? 100;
+  const pageSize = usePageSize();
   const [pageIndex, setPageIndex] = useState(0);
   const tableState = {
     pagination: {
