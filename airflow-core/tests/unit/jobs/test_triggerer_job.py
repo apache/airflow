@@ -6185,7 +6185,7 @@ class TestTriggerFailureRecording:
             event
             for event in cap_structlog
             if event.get("event")
-            == "Trigger failed on another triggerer, re-creating it once its backoff has passed"
+            == "Trigger has recorded failures, re-creating it once its backoff has passed"
         ]
         assert [(event["id"], event["consecutive_failures"], event["retry_in"]) for event in backoff] == [
             (1, 4, 30.0)

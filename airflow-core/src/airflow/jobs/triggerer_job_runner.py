@@ -1515,7 +1515,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     new_trigger_id, new_trigger_orm.consecutive_failures
                 ):
                     log.info(
-                        "Trigger failed on another triggerer, re-creating it once its backoff has passed",
+                        "Trigger has recorded failures, re-creating it once its backoff has passed",
                         id=new_trigger_id,
                         consecutive_failures=new_trigger_orm.consecutive_failures,
                         retry_in=retry_in,
