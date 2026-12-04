@@ -16,7 +16,12 @@
 # under the License.
 from __future__ import annotations
 
-from ci.prune_image_cache_tags import get_package_path, select_versions_to_delete
+import subprocess
+from unittest import mock
+
+import pytest
+
+from ci.prune_image_cache_tags import delete_version, get_package_path, select_versions_to_delete
 
 
 def make_version(version_id: int, day: int, *tags: str) -> dict:
@@ -53,3 +58,17 @@ def test_quotes_the_package_name():
         get_package_path("apache", "airflow/main/ci/python3.12")
         == "/orgs/apache/packages/container/airflow%2Fmain%2Fci%2Fpython3.12"
     )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "deleted"),
+    [
+        pytest.param(0, "", True, id="deleted"),
+        pytest.param(1, "gh: Not Found (HTTP 404)", True, id="already-deleted"),
+        pytest.param(1, "gh: Forbidden (HTTP 403)", False, id="forbidden"),
+    ],
+)
+@mock.patch("ci.prune_image_cache_tags.subprocess.run", autospec=True)
+def test_delete_version_tolerates_a_concurrent_deletion(mock_run, returncode, stderr, deleted):
+    mock_run.return_value = subprocess.CompletedProcess([], returncode, stdout="", stderr=stderr)
+    assert delete_version("apache", "airflow/main/ci/python3.12", 42) is deleted

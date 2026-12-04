@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import yaml
@@ -71,7 +72,12 @@ def test_builds_read_the_keyed_cache_before_the_plain_one():
     assert cache_from == [f"--cache-from={keyed}", f"--cache-from={params.get_cache(params.platform)}"]
 
 
-def test_cache_builds_write_the_keyed_and_the_plain_cache():
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils.get_and_use_docker_context",
+    autospec=True,
+    return_value="default",
+)
+def test_cache_builds_write_the_keyed_and_the_plain_cache(_):
     params = BuildCiParams(docker_cache="registry", builder="default")
     command = prepare_docker_build_cache_command(params)
     assert [flag for flag in command if flag.startswith("--cache-to=")] == [
