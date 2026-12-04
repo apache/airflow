@@ -437,10 +437,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         else:
             self._allowed_tables = frozenset(allowed_tables)
         self._db_conn_id = db_conn_id
-        # Case-folded so matching a query's function names (also case-folded) is
-        # case-insensitive, mirroring how allowed_tables is compared.
+        # ASCII-case-folded so matching a query's function names (folded the same way)
+        # ignores ASCII case only, mirroring how allowed_tables is compared.
         self._allowed_functions: frozenset[str] = (
-            frozenset(f.casefold() for f in allowed_functions) if allowed_functions else frozenset()
+            frozenset(fold_ascii_case(f) for f in allowed_functions) if allowed_functions else frozenset()
         )
         self._schema = schema
         self._allow_writes = allow_writes
@@ -458,7 +458,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         # discovery hit, a get_schema arg, or a table parsed out of a query -- is
         # normalised to the same shape and matched against this set.
         #
-        # Identifiers are case-folded: databases reflect them in their own case
+        # Identifiers are ASCII-case-folded: databases reflect them in their own case
         # (Snowflake stores unquoted names uppercase but reflects them lowercased), so
         # a byte-exact match against the user's entries would silently miss. Unqualified
         # entries resolve to the default ``schema`` (``None`` when unset) so that
@@ -550,7 +550,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
     def _build_canonical_ref(
         catalog: str | None, schema: str | None, table: str
     ) -> tuple[str | None, str | None, str]:
-        """Normalise a ``(catalog, schema, table)`` reference to its case-folded comparison key."""
+        """Normalise a ``(catalog, schema, table)`` reference to its ASCII-case-folded comparison key."""
         return build_table_key(catalog, schema, table)
 
     def _is_ref_allowed(self, catalog: str | None, schema: str | None, table: str) -> bool:
@@ -728,7 +728,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         tables: list[tuple[str | None, str, str]] = []
         # Dedupe by (schema, table) so a table reachable both qualified and via the
         # default schema (e.g. "public.users" and "users" with schema="public") is
-        # listed once. Case-folded because databases reflect identifiers in their case.
+        # listed once. ASCII-case-folded because databases reflect identifiers in their case.
         seen: set[tuple[str | None, str | None, str]] = set()
 
         def add(schema: str | None, name: str, display: str) -> None:

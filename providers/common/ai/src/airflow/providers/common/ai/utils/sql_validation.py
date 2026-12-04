@@ -183,13 +183,15 @@ def _same_identifier(a: exp.Identifier, b: exp.Identifier) -> bool:
     """
     Compare two identifiers under standard identifier-folding rules.
 
-    Unquoted names fold (case-insensitive); quoted names are case-preserving and
-    distinct from unquoted ones. Used to decide whether a table reference names a CTE:
-    being *stricter* here is safe -- a near-miss falls through to the allow-list check.
+    Unquoted names fold their ASCII letters only, as databases fold unquoted identifiers, so
+    names that differ in any other character are different names; quoted names are
+    case-preserving and distinct from unquoted ones. Used to decide whether a table
+    reference names a CTE: being *stricter* here is safe -- a near-miss falls through to
+    the allow-list check.
     """
     aq, bq = bool(a.args.get("quoted")), bool(b.args.get("quoted"))
     if not aq and not bq:
-        return str(a.this).casefold() == str(b.this).casefold()
+        return fold_ascii_case(str(a.this)) == fold_ascii_case(str(b.this))
     if aq and bq:
         return str(a.this) == str(b.this)
     return False
@@ -205,7 +207,36 @@ def _enclosing_cte(table: exp.Expr, with_: exp.With) -> exp.CTE | None:
     return None
 
 
-def _is_in_scope_cte(table: exp.Table) -> bool:
+# The args a body can set and still count as a recursive ``UNION`` or ``UNION ALL``: its branches,
+# ``DISTINCT``, a ``WITH`` on the body, and ``ORDER BY``/``LIMIT``/``OFFSET`` on the union, with which
+# SQLite still reads the CTE in the last branch and DuckDB rejects the query. Any other set arg makes
+# the body not count as recursive, since it was not checked against an engine: DuckDB reads the table
+# of the CTE's name in the last branch of a ``UNION ALL BY NAME``.
+_PLAIN_UNION_ARGS = frozenset({"this", "expression", "distinct", "with_", "order", "limit", "offset"})
+
+
+def _is_in_recursive_member(table: exp.Table, cte: exp.CTE) -> bool:
+    """
+    Report whether ``table`` sits in the recursive member of ``cte``.
+
+    That is the last branch of a ``UNION`` or ``UNION ALL`` body that sets no arg outside
+    ``_PLAIN_UNION_ARGS`` (a plain one, so not DuckDB ``BY NAME``). Only there is a reference to
+    the CTE's own name taken for the CTE. Anywhere else in the body, even with ``RECURSIVE`` -- a body
+    with no plain ``UNION``, the first branch, a middle branch of three -- DuckDB reads the table of
+    that name.
+    """
+    body = cte.this
+    if not isinstance(body, exp.Union) or any(
+        value is not None and value is not False and value != []
+        for key, value in body.args.items()
+        if key not in _PLAIN_UNION_ARGS
+    ):
+        return False
+    member = body.expression
+    return any(node is member for node in _list_ancestors(table))
+
+
+def _is_in_scope_cte(table: exp.Table, *, any_self_reference: bool = False) -> bool:
     """
     Report whether ``table`` is a bare reference resolved by a CTE visible at its scope.
 
@@ -218,6 +249,9 @@ def _is_in_scope_cte(table: exp.Table) -> bool:
     CTE order matters too: inside one CTE's body only *earlier* siblings are in scope
     (forward references need ``RECURSIVE``), so ``WITH a AS (SELECT * FROM secret),
     secret AS (...) SELECT * FROM a`` still reports the real ``secret`` read by ``a``.
+    With ``RECURSIVE``, a CTE is in scope inside its own body only in its recursive member
+    (see :func:`_is_in_recursive_member`); ``any_self_reference`` takes it to be in scope
+    anywhere in its own body.
     """
     ref = table.this
     if not isinstance(ref, exp.Identifier):
@@ -237,14 +271,16 @@ def _is_in_scope_cte(table: exp.Table) -> bool:
             ctes = list(with_.expressions)
             enclosing = _enclosing_cte(table, with_)
             # If the reference sits inside CTE E's own body, only CTEs defined *before*
-            # E are visible there (plus E itself when RECURSIVE); a CTE defined after E
-            # is not yet in scope. In the main query body every CTE is visible.
+            # E are visible there (plus E itself in its recursive member when RECURSIVE); a
+            # CTE defined after E is not yet in scope. In the main query body every CTE is visible.
             enclosing_idx = next((i for i, c in enumerate(ctes) if c is enclosing), None)
             for idx, cte in enumerate(ctes):
                 if enclosing_idx is not None:
                     if idx > enclosing_idx:
                         continue
-                    if idx == enclosing_idx and not recursive:
+                    if idx == enclosing_idx and not (
+                        recursive and (any_self_reference or _is_in_recursive_member(table, cte))
+                    ):
                         continue
                 alias = cte.args.get("alias")
                 cte_ident = alias.this if isinstance(alias, exp.TableAlias) else None
@@ -267,14 +303,22 @@ def _find_write_target_ids(statement: exp.Expr) -> set[int]:
     return {id(t) for t in target.find_all(exp.Table)} if target is not None else set()
 
 
-def _is_cte_reference(table: exp.Table, target_ids: Collection[int]) -> bool:
+def _is_cte_reference(
+    table: exp.Table, target_ids: Collection[int], *, any_self_reference: bool = False
+) -> bool:
     """
     Report whether ``table`` reads a CTE rather than a real table.
 
     A bare, non-target reference may be a CTE; a qualified one or a DML target (see
-    :func:`_find_write_target_ids`) never is.
+    :func:`_find_write_target_ids`) never is. ``any_self_reference`` is passed on to
+    :func:`_is_in_scope_cte`.
     """
-    return id(table) not in target_ids and not table.db and not table.catalog and _is_in_scope_cte(table)
+    return (
+        id(table) not in target_ids
+        and not table.db
+        and not table.catalog
+        and _is_in_scope_cte(table, any_self_reference=any_self_reference)
+    )
 
 
 def collect_table_references(
@@ -323,7 +367,7 @@ def collect_table_references(
       a query (recoverable), it never leaks.
 
     :param statements: Parsed sqlglot statements (from :func:`parse_sql`).
-    :param allowed_functions: Case-folded names of otherwise-unrecognized functions to
+    :param allowed_functions: ASCII-case-folded names of otherwise-unrecognized functions to
         allow (e.g. ``{"json_build_object"}``). Empty by default, so every function
         sqlglot cannot type is rejected while an allow-list is active.
     :return: A :class:`TableScan` of real table references and unverifiable constructs.
@@ -372,7 +416,7 @@ def collect_table_references(
             {
                 name
                 for fn in stmt.find_all(exp.Anonymous)
-                if (name := fn.name.casefold()) not in allowed_functions
+                if (name := fold_ascii_case(fn.name)) not in allowed_functions
             }
         )
         if unknown:
@@ -431,21 +475,21 @@ def collect_table_references(
     return TableScan(tables=tables, unverifiable_sources=unverifiable)
 
 
-#: ``(catalog, schema, table)``, each part case-folded, ``None`` when absent.
+#: ``(catalog, schema, table)``, each part ASCII-case-folded, ``None`` when absent.
 _TableKey = tuple[str | None, str | None, str]
 
 
 def build_table_key(catalog: str | None, schema: str | None, table: str) -> _TableKey:
-    """Return the case-folded ``(catalog, schema, table)`` key used to compare table references."""
+    """Return the ASCII-case-folded ``(catalog, schema, table)`` key used to compare table references."""
     return (
-        catalog.casefold() if catalog else None,
-        schema.casefold() if schema else None,
-        table.casefold(),
+        fold_ascii_case(catalog) if catalog else None,
+        fold_ascii_case(schema) if schema else None,
+        fold_ascii_case(table),
     )
 
 
 def _get_table_key(table: exp.Table, default_schema: str | None) -> _TableKey:
-    """Return the case-folded key of ``table``, filling in ``default_schema`` for an unqualified one."""
+    """Return the ASCII-case-folded key of ``table``, filling in ``default_schema`` for an unqualified one."""
     return build_table_key(table.catalog, table.db or default_schema, table.name)
 
 
@@ -542,8 +586,10 @@ def _get_display_name(table: exp.Table) -> str:
 
 def _is_in_same_named_cte(table: exp.Table) -> bool:
     """Report whether ``table`` sits inside the definition of a CTE with the same name."""
-    name = table.name.casefold()
-    return any(isinstance(node, exp.CTE) and node.alias.casefold() == name for node in _list_ancestors(table))
+    name = fold_ascii_case(table.name)
+    return any(
+        isinstance(node, exp.CTE) and fold_ascii_case(node.alias) == name for node in _list_ancestors(table)
+    )
 
 
 def _find_restricted_references(
@@ -553,14 +599,14 @@ def _find_restricted_references(
     Return every reference in ``statement`` to a table with a column policy, with its key.
 
     A reference taken for a CTE that sits inside a same-named CTE's own definition is refused: with
-    ``RECURSIVE`` it is taken for that CTE, but DuckDB reads the table there when the definition is
-    not a recursive ``UNION`` and in the first branch of one.
+    ``RECURSIVE`` it is taken for that CTE wherever it sits in the definition, but DuckDB reads the
+    table there when the definition is not a recursive ``UNION`` and in the first branch of one.
     """
     target_ids = _find_write_target_ids(statement)
     references = []
     for table in statement.find_all(exp.Table):
         key = _get_table_key(table, default_schema)
-        if _is_cte_reference(table, target_ids):
+        if _is_cte_reference(table, target_ids, any_self_reference=True):
             if key in column_policy and _is_in_same_named_cte(table):
                 raise SQLSafetyError(
                     f"Query uses a CTE named {_get_display_name(table)} inside its own definition, "
