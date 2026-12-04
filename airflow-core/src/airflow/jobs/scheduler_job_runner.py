@@ -734,6 +734,11 @@ class _PartitionRing:
         self._last_pick = (fresh, rotation, end_at)
         return picked
 
+    @property
+    def rotated(self) -> bool:
+        """Whether the last :meth:`pick` found rows to rotate over, besides the rows not seen before."""
+        return bool(self._last_pick[1])
+
     def _update_ring(self, dags: frozenset[str]) -> None:
         if self._ring_dags is not None and dags > self._ring_dags:
             # Usually the first pending row of a Dag, read by the tail read: merge rather than rebuild.
@@ -3465,7 +3470,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
         # New rows take at most half the cap, so that the rotation keeps at least half of each tick.
         candidates = ring.pick(eligible, limit=limit, fresh_limit=cap // 2)
-        if not candidates:
+        if not ring.rotated:
+            # With no row to rotate over, no pass goes on to report the age again. Rows not seen
+            # before, if any, are evaluated in this loop.
             self._reset_partition_age_gauge()
         claimed: dict[int, AssetPartitionDagRun] = {}
         tried = 0
@@ -3499,7 +3506,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         return sorted(claimed.values(), key=lambda apdr: (apdr.created_at, apdr.id))
 
     def _reset_partition_age_gauge(self) -> None:
-        """Report an oldest pending age of 0 once nothing is left to evaluate; gauges keep their last value."""
+        """Report an oldest pending age of 0 once nothing is left to rotate over; gauges keep their last value."""
         if self._partition_age_reported:
             stats.gauge("scheduler.asset_partitions.oldest_pending_age", 0)
             self._partition_age_reported = False
