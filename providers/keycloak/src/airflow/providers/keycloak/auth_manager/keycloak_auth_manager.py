@@ -1028,6 +1028,8 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         # continue to show this one.
         if KeycloakAuthManager._token_subject(access_token) != user.get_id():
             raise InvalidTokenError("Keycloak access token does not belong to this Airflow session")
+        if refresh_token and KeycloakAuthManager._token_subject(refresh_token) != user.get_id():
+            raise InvalidTokenError("Keycloak refresh token does not belong to this Airflow session")
         user.access_token = access_token
         user.refresh_token = refresh_token
         return user
