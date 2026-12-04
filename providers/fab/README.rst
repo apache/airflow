@@ -73,6 +73,7 @@ PIP package                                 Version required
 ``cachetools``                              ``>=6.0``
 ``marshmallow``                             ``>=3``
 ``flask_limiter``                           ``>3``
+``limits``                                  ``>=3.13``
 ==========================================  =====================================
 
 Optional dependencies

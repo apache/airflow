@@ -989,6 +989,7 @@ def build_ci_image_if_needed(command_params: ShellParams | BuildCiParams) -> Non
         skip_image_upgrade_check=command_params.skip_image_upgrade_check,
         skip_provider_dependencies_check=command_params.skip_provider_dependencies_check,
         upgrade_to_newer_dependencies=False,
+        use_pinned_os_deps_images=command_params.use_pinned_os_deps_images,
         warn_image_upgrade_needed=command_params.warn_image_upgrade_needed,
         # upgrade on failure is disabled on CI but enabled locally, to make sure we are not
         # accidentally upgrading dependencies on CI
