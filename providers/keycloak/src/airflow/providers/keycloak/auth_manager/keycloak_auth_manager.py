@@ -280,6 +280,12 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             tokens = self.refresh_tokens(user=user)
 
             if tokens:
+                # The refresh token came from a cookie, so bind what Keycloak issued for it to the
+                # session identity as _attach_keycloak_tokens does for the cookie tokens.
+                if self._token_subject(tokens["access_token"]) != user.get_id():
+                    raise InvalidTokenError(
+                        "Refreshed Keycloak access token does not belong to this Airflow session"
+                    )
                 user.refresh_token = tokens["refresh_token"]
                 user.access_token = tokens["access_token"]
                 return user
@@ -1028,6 +1034,8 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         # continue to show this one.
         if KeycloakAuthManager._token_subject(access_token) != user.get_id():
             raise InvalidTokenError("Keycloak access token does not belong to this Airflow session")
+        if refresh_token and KeycloakAuthManager._token_subject(refresh_token) != user.get_id():
+            raise InvalidTokenError("Keycloak refresh token does not belong to this Airflow session")
         user.access_token = access_token
         user.refresh_token = refresh_token
         return user

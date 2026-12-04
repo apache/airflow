@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from httpx2 import Response
 
 MODULE = "airflow.providers.keycloak.auth_manager.middleware"
+REFRESH_TOKEN = keycloak_token("user_id")
 
 _default_cookies = [
     "_token=issued_token; HttpOnly; Path=/; SameSite=lax",
@@ -214,7 +215,7 @@ def mock_user():
         user_id="user_id",
         name="name",
         access_token=keycloak_token("user_id"),
-        refresh_token="refresh_token",
+        refresh_token=REFRESH_TOKEN,
     )
 
 
@@ -308,7 +309,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -337,7 +338,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -350,7 +351,7 @@ class TestKeycloakJWTMiddleware:
         assert seen["user"] is refreshed_user
         assert seen["authenticated_via"] is trusted_marker
         mock_auth_manager.refresh_user.assert_any_call(
-            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, "refresh_token")
+            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, REFRESH_TOKEN)
         )
         mock_auth_manager.generate_jwt.assert_any_call(refreshed_user)
         assert _get_browser_cookies(response) == {
@@ -396,7 +397,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/auth/logout", follow_redirects=False)
 
@@ -414,7 +415,7 @@ class TestKeycloakJWTMiddleware:
     @pytest.mark.parametrize(
         ("refresh_token", "expected_calls"),
         [
-            pytest.param("refresh_token", [call("refresh_token")], id="with_refresh_token"),
+            pytest.param(REFRESH_TOKEN, [call(REFRESH_TOKEN)], id="with_refresh_token"),
             pytest.param(None, [], id="without_refresh_token"),
         ],
     )
@@ -479,7 +480,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: keycloak_token("user_id"),
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/auth/logout", follow_redirects=False)
 
@@ -524,7 +525,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -539,7 +540,7 @@ class TestKeycloakJWTMiddleware:
                 user_id="user_id",
                 name="name",
                 access_token=keycloak_token("user_id"),
-                refresh_token="refresh_token",
+                refresh_token=REFRESH_TOKEN,
             )
         )
         mock_auth_manager.generate_jwt.return_value = "new_token"
@@ -550,7 +551,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: keycloak_token("user_id"),
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/stream")
 
@@ -571,7 +572,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -591,7 +592,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         )
 
@@ -619,7 +620,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         )
 
@@ -660,7 +661,7 @@ class TestKeycloakJWTMiddleware:
                 cookies={
                     COOKIE_NAME_JWT_TOKEN: "valid_token",
                     COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                    COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                    COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
                 },
             )
 
@@ -669,16 +670,23 @@ class TestKeycloakJWTMiddleware:
         assert ("Secure" in response.headers["set-cookie"]) is expected_secure
 
     @pytest.mark.asyncio
-    async def test_dispatch_expired_keycloak_token(
-        self,
-        mock_auth_manager,
-    ):
+    @pytest.mark.parametrize(
+        "refresh_error",
+        [
+            pytest.param(AuthManagerRefreshTokenExpiredException, id="refresh-token-expired"),
+            pytest.param(
+                InvalidTokenError("Refreshed Keycloak access token does not belong to this Airflow session"),
+                id="refreshed-token-of-another-subject",
+            ),
+        ],
+    )
+    async def test_dispatch_expired_keycloak_token(self, mock_auth_manager, refresh_error):
         access_token = keycloak_token("user_id")
         mock_user = KeycloakAuthManagerUser(
             user_id="user_id", name="name", access_token="", refresh_token=None
         )
         mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
-        mock_auth_manager.refresh_user.side_effect = AuthManagerRefreshTokenExpiredException
+        mock_auth_manager.refresh_user.side_effect = refresh_error
 
         with patch.object(KeycloakAuthManager, "_token_expired", return_value=True):
             app, _ = _build_app()
@@ -688,13 +696,13 @@ class TestKeycloakJWTMiddleware:
                 cookies={
                     COOKIE_NAME_JWT_TOKEN: "token",
                     COOKIE_NAME_ACCESS_TOKEN: access_token,
-                    COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                    COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
                 },
             ).get("/api/v2/dags")
 
         mock_auth_manager.get_user_from_token.assert_called_once_with("token", should_return_user=True)
         mock_auth_manager.refresh_user.assert_called_once_with(
-            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, "refresh_token")
+            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, REFRESH_TOKEN)
         )
 
         assert _get_browser_cookies(response) == {
@@ -737,7 +745,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -772,7 +780,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -811,7 +819,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
 
@@ -826,7 +834,7 @@ class TestKeycloakJWTMiddleware:
         )
         assert seen["authenticated_via"] is trusted_marker
         mock_auth_manager.refresh_user.assert_any_call(
-            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, "refresh_token")
+            user=KeycloakAuthManager._attach_keycloak_tokens(mock_user, access_token, REFRESH_TOKEN)
         )
         assert all(c == call(refreshed_user) for c in mock_auth_manager.generate_jwt.mock_calls)
         assert _get_browser_cookies(response) == {
@@ -846,7 +854,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "stale_token",
                 COOKIE_NAME_ACCESS_TOKEN: "access_token",
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/auth/login_callback")
 
@@ -884,7 +892,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: jwt_token,
                 COOKIE_NAME_ACCESS_TOKEN: keycloak_token("user_id"),
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
         ).get("/api/v2/dags")
         assert _get_browser_cookies(response) == {
@@ -894,10 +902,22 @@ class TestKeycloakJWTMiddleware:
         }
 
     @pytest.mark.asyncio
-    async def test_get_user_from_token_rejects_another_subjects_token(self, mock_auth_manager):
+    @pytest.mark.parametrize(
+        ("access_token", "refresh_token"),
+        [
+            pytest.param(keycloak_token("someone_else"), REFRESH_TOKEN, id="access-token"),
+            pytest.param(
+                keycloak_token("user_id", expires_in=-300),
+                keycloak_token("someone_else"),
+                id="refresh-token-with-expired-access-token",
+            ),
+        ],
+    )
+    async def test_get_user_from_token_rejects_another_subjects_token(
+        self, mock_auth_manager, access_token, refresh_token
+    ):
         """A Keycloak token naming a different subject must not attach to this session."""
-        access_token = keycloak_token("someone_else")
-        mock_user = _build_user("user_id", "name", access_token, "refresh_token")
+        mock_user = _build_user("user_id", "name", access_token, refresh_token)
         mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
 
         app, _ = _build_app()
@@ -906,7 +926,7 @@ class TestKeycloakJWTMiddleware:
             cookies={
                 COOKIE_NAME_JWT_TOKEN: "valid_token",
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
-                COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+                COOKIE_NAME_REFRESH_TOKEN: refresh_token,
             },
         ).get("/api/v2/dags")
         assert _get_browser_cookies(response) == {
@@ -914,13 +934,14 @@ class TestKeycloakJWTMiddleware:
             (COOKIE_NAME_ACCESS_TOKEN, "/"): None,
             (COOKIE_NAME_REFRESH_TOKEN, "/"): None,
         }
+        mock_auth_manager.refresh_user.assert_not_called()
 
 
 ENDED_KEYCLOAK_SESSIONS = [
     pytest.param(
         {
             COOKIE_NAME_ACCESS_TOKEN: keycloak_token(subject="user_id", expires_in=-300),
-            COOKIE_NAME_REFRESH_TOKEN: "refresh_token",
+            COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
         },
         id="expired_refresh_token",
     ),
@@ -991,7 +1012,7 @@ class TestKeycloakJWTMiddlewareInTheApiServer:
     def test_session_with_keycloak_tokens_keeps_its_cookie(self, client, revoke_token):
         client.cookies.set(COOKIE_NAME_JWT_TOKEN, "token")
         client.cookies.set(COOKIE_NAME_ACCESS_TOKEN, keycloak_token(subject="user_id", expires_in=300))
-        client.cookies.set(COOKIE_NAME_REFRESH_TOKEN, "refresh_token")
+        client.cookies.set(COOKIE_NAME_REFRESH_TOKEN, REFRESH_TOKEN)
 
         response = client.get("/user")
 
@@ -1054,7 +1075,7 @@ class TestKeycloakJWTMiddlewareInTheApiServer:
         token_validator.avalidated_claims.side_effect = InvalidTokenError("Token has been revoked")
         client.cookies.set(COOKIE_NAME_JWT_TOKEN, "token")
         client.cookies.set(COOKIE_NAME_ACCESS_TOKEN, keycloak_token(subject="user_id", expires_in=300))
-        client.cookies.set(COOKIE_NAME_REFRESH_TOKEN, "refresh_token")
+        client.cookies.set(COOKIE_NAME_REFRESH_TOKEN, REFRESH_TOKEN)
 
         response = client.get("/user")
 

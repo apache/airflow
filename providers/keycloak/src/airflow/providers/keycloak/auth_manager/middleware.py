@@ -299,7 +299,10 @@ class KeycloakJWTMiddleware(JWTRefreshMiddleware):
             # On logout return the user as new_user without refreshing to allow the Keycloak
             # Cookies to be cleared by get_extra_cookies().
             return user, user
-        return await run_in_threadpool(get_auth_manager().refresh_user, user=user), user
+        try:
+            return await run_in_threadpool(get_auth_manager().refresh_user, user=user), user
+        except InvalidTokenError:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid JWT token")
 
     @staticmethod
     async def generate_new_user_token(request, new_user):
