@@ -59,6 +59,7 @@ from airflow_breeze.global_constants import (
     NUMBER_OF_LOW_DEP_SLICES,
     PROVIDER_TEST_SPLITS,
     PROVIDERS_COMPATIBILITY_TESTS_MATRIX,
+    PROVIDERS_INTEGRATION_SERVER_VERSIONS,
     PUBLIC_AMD_RUNNERS,
     PUBLIC_ARM_RUNNERS,
     RUNS_ON_AMD_IN_MEMORY_RUNNER_TEMPLATE,
@@ -262,7 +263,8 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^\.github/workflows/(?!("
             r"asf-allowlist-check|automatic-backport|backport-cli|ci-duration-monitor|ci-notification|"
             r"codeql-analysis|e2e-flaky-tests-report|milestone-tag-assistant|notify-uv-lock-conflicts|"
-            r"publish-docs-to-s3|recheck-old-bug-report|scheduled-verify-release-calendar|stale"
+            r"publish-docs-to-s3|recheck-old-bug-report|scheduled-verify-improvement-proposals-wiki|"
+            r"scheduled-verify-release-calendar|stale"
             r")\.yml$)",
             r"^dev/breeze/src",
             r"^dev/breeze/pyproject\.toml",
@@ -1218,6 +1220,21 @@ class SelectiveChecks:
 
     def _get_previous_file_content(self, path: str) -> str | None:
         if self._fork_merge_base:
+            commit_check = run_command(
+                ["git", "cat-file", "-e", f"{self._fork_merge_base}^{{commit}}"],
+                capture_output=True,
+                cwd=AIRFLOW_ROOT_PATH,
+                check=False,
+            )
+            if commit_check.returncode == 0:
+                result = run_command(
+                    ["git", "show", f"{self._fork_merge_base}:{path}"],
+                    capture_output=True,
+                    text=True,
+                    cwd=AIRFLOW_ROOT_PATH,
+                    check=False,
+                )
+                return result.stdout if result.returncode == 0 else None
             return get_upstream_file(path=path, ref=self._fork_merge_base)
         result = run_command(
             ["git", "show", f"{self._commit_ref}^:{path}"],
@@ -1611,6 +1628,11 @@ class SelectiveChecks:
     @cached_property
     @_scoped_to_component_branch
     def run_task_sdk_tests(self) -> bool:
+        # A uv.lock bump can upgrade a library the Task SDK imports, e.g. kubernetes in serde.
+        return self._task_sdk_files_changed or self.is_uv_lock_update
+
+    @cached_property
+    def _task_sdk_files_changed(self) -> bool:
         return self._should_be_run(FileGroupForCi.TASK_SDK_FILES)
 
     @cached_property
@@ -1764,6 +1786,7 @@ class SelectiveChecks:
             or self.run_ui_tests
             or self.pyproject_toml_changed
             or self.any_provider_yaml_or_pyproject_toml_changed
+            or self.is_uv_lock_update
             or self.prod_image_build
             # prek hooks no longer force the full test matrix (they are static checks, not
             # tests), but they still need the CI image so mypy-scripts and the image-based
@@ -1921,7 +1944,7 @@ class SelectiveChecks:
             return []
         if self.upgrade_to_newer_dependencies:
             return ["Providers"]
-        if self.full_tests_needed or self.run_task_sdk_tests:
+        if self.full_tests_needed or self._task_sdk_files_changed:
             if split_to_individual_providers:
                 return list(providers_test_type())
             return ["Providers"]
@@ -2447,7 +2470,10 @@ class SelectiveChecks:
                 prek_hooks_to_skip.add("mypy-dev")
             if not self._matching_files(FileGroupForCi.ALL_SCRIPTS_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-scripts")
-            if not self._matching_files(FileGroupForCi.TASK_SDK_FILES, CI_FILE_GROUP_MATCHES):
+            if (
+                not self._matching_files(FileGroupForCi.TASK_SDK_FILES, CI_FILE_GROUP_MATCHES)
+                and not self.is_uv_lock_update
+            ):
                 prek_hooks_to_skip.add("mypy-task-sdk")
             if not self._matching_files(FileGroupForCi.ALL_DEVEL_COMMON_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-devel-common")
@@ -2624,11 +2650,11 @@ class SelectiveChecks:
         the PR's own workflow files and breeze, so a fork can request a RunsOn label directly -
         that restriction has to be enforced by the RunsOn stack and the repository's Actions
         settings, not here. Routed there: pushes, schedules and dispatches, and PRs from
-        apache/airflow branches except bots' (e.g. Dependabot's and the ``ci-upgrade-*`` PRs),
-        except the backport PRs that ``cherry_picker`` opens as ``github-actions[bot]`` from
-        ``backport-*`` branches; a committer's merge or a dispatch by a user with write access started
-        those. A fork PR goes there while it carries the ``use self-hosted runners`` label, a
-        committer has approved its head commit and no committer's request for changes is outstanding.
+        apache/airflow branches, whoever opened them. Only committers, the repository's own
+        workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
+        write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
+        label, a committer has approved its head commit and no committer's request for changes is
+        outstanding.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2646,15 +2672,6 @@ class SelectiveChecks:
         if NON_COMMITTER_BUILD_LABEL in self._pr_labels:
             return False
         pull_request = self._github_context_dict.get("event", {}).get("pull_request", {})
-        # The PR author, not github.actor: a committer rebasing a Dependabot PR becomes the actor.
-        # The branch too: anyone can open their own PR from a Dependabot branch.
-        user = pull_request.get("user") or {}
-        head_ref = pull_request.get("head", {}).get("ref", "")
-        is_automatic_backport = user.get("login") == "github-actions[bot]" and head_ref.startswith(
-            "backport-"
-        )
-        if not is_automatic_backport and (user.get("type") == "Bot" or head_ref.startswith("dependabot/")):
-            return False
         # A PR from a deleted fork has no head repo.
         head_repo = (pull_request.get("head", {}).get("repo") or {}).get("full_name")
         return head_repo == APACHE_AIRFLOW_GITHUB_REPOSITORY
@@ -2800,7 +2817,14 @@ class SelectiveChecks:
 
     @cached_property
     def testable_providers_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # A provider dependency bump runs no unit tests, but it can break the client/server
+        # compatibility that the provider's integration tests check.
+        provider_config_changed = bool(
+            self._matching_files(
+                FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
+            )
+        )
+        if not self.run_unit_tests and not provider_config_changed:
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every provider integration.
@@ -2821,6 +2845,31 @@ class SelectiveChecks:
                 # No providers affected by the change.
                 selected = []
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
+
+    @cached_property
+    def testable_providers_integrations_matrix(self) -> str:
+        """
+        GitHub matrix ``include`` entries for the provider integration test jobs.
+
+        An integration listed in ``PROVIDERS_INTEGRATION_SERVER_VERSIONS`` gets one entry per server
+        version, carrying that version as ``<integration>-version``. The ``id`` is unique per entry so
+        each job gets distinct names and artifacts.
+        """
+        entries: list[dict[str, str]] = []
+        for integration in self.testable_providers_integrations:
+            versions = PROVIDERS_INTEGRATION_SERVER_VERSIONS.get(integration)
+            if not versions:
+                entries.append({"integration": integration, "id": integration})
+                continue
+            entries.extend(
+                {
+                    "integration": integration,
+                    "id": f"{integration}-{version}",
+                    f"{integration}-version": version,
+                }
+                for version in versions
+            )
+        return json.dumps(entries)
 
     @cached_property
     def is_committer_build(self):

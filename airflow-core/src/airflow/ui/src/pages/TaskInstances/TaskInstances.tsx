@@ -49,12 +49,16 @@ import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
+import {
+  mergePersistentSearchParams,
+  usePersistentSearchParamKeys,
+} from "src/constants/persistentSearchParams";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useConfig } from "src/queries/useConfig";
 import { useLoopGroupIds } from "src/queries/useIsLoopGroup";
 import { formatNumber, useAutoRefresh, isStatePending, useDocumentTitle } from "src/utils";
+import { shouldListReportError } from "src/utils/errorHandling";
 import { getTaskInstanceLink } from "src/utils/links";
 
 import BulkClearTaskInstancesButton from "./BulkClearTaskInstancesButton";
@@ -63,6 +67,7 @@ import BulkMarkTaskInstancesAsButton from "./BulkMarkTaskInstancesAsButton";
 import DeleteTaskInstanceButton from "./DeleteTaskInstanceButton";
 import TaskInstanceNoteButton from "./TaskInstanceNoteButton";
 import { TaskInstancesFilter } from "./TaskInstancesFilter";
+import { useTaskInstanceSearchArgs } from "./useTaskInstanceSearchArgs";
 
 type TaskInstanceRow = { row: { original: TaskInstanceResponse } };
 
@@ -72,7 +77,6 @@ const getRowKey = (ti: TaskInstanceResponse) =>
   ti.region_id === undefined ? `${ti.dag_id}.${ti.dag_run_id}.${ti.task_id}[${ti.map_index}]` : ti.id;
 
 const {
-  DAG_ID_PATTERN: DAG_ID_PATTERN_PARAM,
   DAG_VERSION: DAG_VERSION_PARAM,
   DURATION_GTE: DURATION_GTE_PARAM,
   DURATION_LTE: DURATION_LTE_PARAM,
@@ -80,14 +84,8 @@ const {
   LOGICAL_DATE_GTE: LOGICAL_DATE_GTE_PARAM,
   LOGICAL_DATE_LTE: LOGICAL_DATE_LTE_PARAM,
   MAP_INDEX: MAP_INDEX_PARAM,
-  NAME_PATTERN: NAME_PATTERN_PARAM,
-  OPERATOR_NAME_PATTERN: OPERATOR_NAME_PATTERN_PARAM,
-  POOL_NAME_PATTERN: POOL_NAME_PATTERN_PARAM,
-  QUEUE_NAME_PATTERN: QUEUE_NAME_PATTERN_PARAM,
-  RENDERED_MAP_INDEX: RENDERED_MAP_INDEX_PARAM,
   RUN_AFTER_GTE: RUN_AFTER_GTE_PARAM,
   RUN_AFTER_LTE: RUN_AFTER_LTE_PARAM,
-  RUN_ID_PATTERN: RUN_ID_PATTERN_PARAM,
   START_DATE: START_DATE_PARAM,
   TASK_STATE: STATE_PARAM,
   TEAMS: TEAMS_PARAM,
@@ -96,6 +94,7 @@ const {
 
 type ColumnProps = {
   readonly dagId?: string;
+  readonly getLink: (ti: TaskInstanceResponse) => string;
   readonly hasLoopIteration: boolean;
   readonly runId?: string;
   readonly taskId?: string;
@@ -104,6 +103,7 @@ type ColumnProps = {
 
 const taskInstanceColumns = ({
   dagId,
+  getLink,
   hasLoopIteration,
   multiTeam,
   runId,
@@ -141,7 +141,7 @@ const taskInstanceColumns = ({
           accessorKey: "run_after",
           cell: ({ row: { original } }: TaskInstanceRow) =>
             Boolean(taskId) ? (
-              <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+              <RouterLink fontWeight="bold" to={getLink(original)}>
                 <Time datetime={original.run_after} />
               </RouterLink>
             ) : (
@@ -166,7 +166,7 @@ const taskInstanceColumns = ({
         {
           accessorKey: "task_display_name",
           cell: ({ row: { original } }: TaskInstanceRow) => (
-            <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+            <RouterLink fontWeight="bold" to={getLink(original)}>
               <TruncatedText text={original.task_display_name} />
             </RouterLink>
           ),
@@ -179,7 +179,7 @@ const taskInstanceColumns = ({
     // Map index remains visible before a mapped task instance starts.
     cell: ({ row: { original } }) =>
       original.map_index >= 0 ? (
-        <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+        <RouterLink fontWeight="bold" to={getLink(original)}>
           {original.rendered_map_index ?? original.map_index}
         </RouterLink>
       ) : (
@@ -235,7 +235,7 @@ const taskInstanceColumns = ({
     accessorKey: "start_date",
     cell: ({ row: { original } }) =>
       Boolean(taskId) && Boolean(runId) ? (
-        <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+        <RouterLink fontWeight="bold" to={getLink(original)}>
           <Time datetime={original.start_date} />
         </RouterLink>
       ) : (
@@ -313,6 +313,10 @@ export const TaskInstances = () => {
   const { i18n, t: translate } = useTranslation();
   const { dagId, groupId, runId, taskId } = useParams();
   const loopsHere = useLoopGroupIds(groupId ?? taskId);
+  // The Dag, run and task headers report a missing level; the mapped and group levels have no
+  // header that does, so a 404 there is the list's to state.
+  const isScopedToDagLevel =
+    dagId !== undefined && groupId === undefined && !(runId !== undefined && taskId !== undefined);
 
   // Only the standalone list page owns the tab title; nested tabs inherit their parent page's title.
   useDocumentTitle(dagId === undefined ? translate("common:taskInstance_other") : undefined);
@@ -354,66 +358,18 @@ export const TaskInstances = () => {
   const parsedIteration = iterationFilter === null ? Number.NaN : Number.parseInt(iterationFilter, 10);
   const startDate = searchParams.get(START_DATE_PARAM);
   const endDate = searchParams.get(END_DATE_PARAM);
-  const poolNamePattern = searchParams.get(POOL_NAME_PATTERN_PARAM);
-  const queueNamePattern = searchParams.get(QUEUE_NAME_PATTERN_PARAM);
-  const operatorNamePattern = searchParams.get(OPERATOR_NAME_PATTERN_PARAM);
-  const renderedMapIndexFilter = searchParams.get(RENDERED_MAP_INDEX_PARAM);
-  const filteredDagIdPattern = searchParams.get(DAG_ID_PATTERN_PARAM);
-  const filteredRunId = searchParams.get(RUN_ID_PATTERN_PARAM);
   const hasFilteredState = filteredState.length > 0;
-  const taskDisplayNamePattern = searchParams.get(NAME_PATTERN_PARAM);
   const teams = searchParams.getAll(TEAMS_PARAM);
 
   const refetchInterval = useAutoRefresh({});
 
-  const dagIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "dagIdPattern",
-    prefixApiKey: "dagIdPrefixPattern",
-    storageKey: DAG_ID_PATTERN_PARAM,
-    value: filteredDagIdPattern,
-  });
-  const runIdPatternArg = useAdvancedSearchArg({
-    patternApiKey: "runIdPattern",
-    prefixApiKey: "runIdPrefixPattern",
-    storageKey: RUN_ID_PATTERN_PARAM,
-    value: filteredRunId,
-  });
-  const taskDisplayNameArg = useAdvancedSearchArg({
-    patternApiKey: "taskDisplayNamePattern",
-    prefixApiKey: "taskDisplayNamePrefixPattern",
-    storageKey: NAME_PATTERN_PARAM,
-    value: taskDisplayNamePattern,
-  });
-  const operatorNameArg = useAdvancedSearchArg({
-    patternApiKey: "operatorNamePattern",
-    prefixApiKey: "operatorNamePrefixPattern",
-    storageKey: OPERATOR_NAME_PATTERN_PARAM,
-    value: operatorNamePattern,
-  });
-  const poolNameArg = useAdvancedSearchArg({
-    patternApiKey: "poolNamePattern",
-    prefixApiKey: "poolNamePrefixPattern",
-    storageKey: POOL_NAME_PATTERN_PARAM,
-    value: poolNamePattern,
-  });
-  const queueNameArg = useAdvancedSearchArg({
-    patternApiKey: "queueNamePattern",
-    prefixApiKey: "queueNamePrefixPattern",
-    storageKey: QUEUE_NAME_PATTERN_PARAM,
-    value: queueNamePattern,
-  });
-  const renderedMapIndexArg = useAdvancedSearchArg({
-    patternApiKey: "renderedMapIndexPattern",
-    prefixApiKey: "renderedMapIndexPrefixPattern",
-    storageKey: RENDERED_MAP_INDEX_PARAM,
-    value: renderedMapIndexFilter,
-  });
+  const { prefixSearch, searchArgs } = useTaskInstanceSearchArgs({ runId, searchParams });
 
   const { data, error, isLoading } = useTaskInstanceServiceGetTaskInstances(
     {
       cursor: cursor ?? "",
       dagId: dagId ?? "~",
-      ...dagIdPatternArg,
+      ...searchArgs,
       dagRunId: runId ?? "~",
       durationGte: durationGte !== null && durationGte !== "" ? Number(durationGte) : undefined,
       durationLte: durationLte !== null && durationLte !== "" ? Number(durationLte) : undefined,
@@ -427,17 +383,11 @@ export const TaskInstances = () => {
       logicalDateLte: logicalDateLte ?? undefined,
       loopId: loopInScope ? loopFilter : undefined,
       mapIndex: mapIndexFilter !== null && mapIndexFilter !== "" ? [Number(mapIndexFilter)] : undefined,
+      orderBy,
       runAfterGte: runAfterGte ?? undefined,
       runAfterLte: runAfterLte ?? undefined,
-      ...operatorNameArg,
-      orderBy,
-      ...poolNameArg,
-      ...queueNameArg,
-      ...renderedMapIndexArg,
-      ...runIdPatternArg,
       startDateGte: startDate ?? undefined,
       state: hasFilteredState ? filteredState : undefined,
-      ...taskDisplayNameArg,
       taskGroupId: groupId ?? undefined,
       taskId: Boolean(groupId) ? undefined : taskId,
       teams: teams.length > 0 ? teams : undefined,
@@ -471,8 +421,24 @@ export const TaskInstances = () => {
 
   const pluginActions = usePluginActions("task_instance");
 
+  const persistentKeys = usePersistentSearchParamKeys();
+  // Inside a Dag the grid and the log panel stay on screen, so a row link keeps their filters
+  // the way a tab link does.
+  const getLink = (ti: TaskInstanceResponse) => {
+    const link = getTaskInstanceLink(ti);
+
+    if (dagId === undefined) {
+      return link;
+    }
+    const [pathname = "", linkSearch] = link.split("?");
+    const query = mergePersistentSearchParams(searchParams.toString(), linkSearch, persistentKeys);
+
+    return query === "" ? pathname : `${pathname}?${query}`;
+  };
+
   const columns = taskInstanceColumns({
     dagId,
+    getLink,
     hasLoopIteration: (data?.task_instances ?? []).some(
       (ti) => ti.loop_iteration !== null && ti.loop_iteration !== undefined,
     ),
@@ -493,13 +459,16 @@ export const TaskInstances = () => {
         <DataTable
           columns={columns}
           data={data?.task_instances ?? []}
-          errorMessage={<ErrorAlert error={error} />}
+          errorMessage={
+            shouldListReportError(error, isScopedToDagLevel) ? <ErrorAlert error={error} /> : undefined
+          }
           filterActions={<TaskInstancesFilter />}
           initialState={tableURLState}
           isLoading={isLoading}
           modelName="common:taskInstance"
           nextCursor={nextCursor}
           onStateChange={setTableURLState}
+          prefixSearch={prefixSearch}
           previousCursor={previousCursor}
           total={data?.total_entries ?? 0}
           totalEntriesLimit={data?.total_entries_limit ?? undefined}

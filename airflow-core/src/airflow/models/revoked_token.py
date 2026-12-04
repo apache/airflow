@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 
 import structlog
@@ -74,6 +74,9 @@ class RevokedToken(Base):
         if now - cls._last_cleanup_time >= cleanup_interval:
             cls._last_cleanup_time = now
             try:
-                session.execute(delete(cls).where(cls.exp < datetime.now(tz=UTC)))
+                # A token is still accepted up to ``jwt_leeway`` past its expiry, so its revocation
+                # must outlive that window too.
+                leeway = timedelta(seconds=conf.getint("api_auth", "jwt_leeway"))
+                session.execute(delete(cls).where(cls.exp < datetime.now(tz=UTC) - leeway))
             except Exception:
                 log.exception("Failed to clean up expired revoked tokens")

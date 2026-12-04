@@ -4678,6 +4678,7 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
             prevent_running_task=False,
             run_on_latest_version=False,
             whole_task_keys=set(),
+            keep_task_state=False,
         )
 
     def test_clear_taskinstance_is_called_with_invalid_task_ids(self, test_client, session):
@@ -5383,9 +5384,13 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         assert self._task_state_rows(session, dag_id)
 
     @pytest.mark.db_test
-    @mock.patch.object(MetastoreBackend, "clear", side_effect=RuntimeError("boom"))
+    @mock.patch(
+        "airflow.models.taskinstance._discard_task_state_store",
+        autospec=True,
+        side_effect=RuntimeError("boom"),
+    )
     def test_clear_task_state_store_discard_failure_fails_request(self, mock_clear, test_client, session):
-        """A backend.clear() failure fails the whole request instead of reporting a partial clear as success."""
+        """A discard failure fails the whole request instead of reporting a partial clear as success."""
         dag_id = "example_python_operator"
         self.create_task_instances(
             session,
@@ -5548,6 +5553,26 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         assert response.status_code == 200
         response_tis = response.json()["task_instances"]
         assert sorted((ti["task_id"], ti["map_index"]) for ti in response_tis) == expected
+
+    def test_clear_lists_task_instances_in_the_order_they_ran(self, test_client, dag_maker, session):
+        dag_id = "clear_in_execution_order"
+        with dag_maker(session=session, dag_id=dag_id, start_date=DEFAULT_DATETIME_1, serialized=True):
+            for task_id in ("a", "b", "c", "d"):
+                BaseOperator(task_id=task_id)
+        dr = dag_maker.create_dagrun(run_id="run1", logical_date=DEFAULT_DATETIME_1)
+        started = {"c": 1, "a": 2, "d": 3, "b": 4}
+        for ti in dr.get_task_instances(session=session):
+            ti.start_date = DEFAULT_DATETIME_1 + timedelta(minutes=started[ti.task_id])
+            ti.state = State.SUCCESS
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{dag_id}/clearTaskInstances",
+            json={"dry_run": True, "only_failed": False, "dag_run_id": dr.run_id},
+        )
+
+        assert response.status_code == 200
+        assert [ti["task_id"] for ti in response.json()["task_instances"]] == ["c", "a", "d", "b"]
 
 
 class TestPostClearTaskInstancesDependentDags(TestTaskInstanceEndpoint):

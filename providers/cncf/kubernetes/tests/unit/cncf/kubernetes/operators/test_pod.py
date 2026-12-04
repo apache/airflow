@@ -58,6 +58,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowNotFoundException,
     AirflowSkipException,
+    AirflowTaskTimeout,
     TaskDeferred,
     timezone,
 )
@@ -215,6 +216,7 @@ class TestKubernetesPodOperator:
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
         self._default_client_mock = self._default_client_patch.start()
+        patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
 
         try:
             from airflow.sdk.execution_time.context import TaskStateStoreAccessor
@@ -453,6 +455,29 @@ class TestKubernetesPodOperator:
         pod = k.build_pod_request_obj(create_context(k))
         assert pod.spec.security_context == security_context
 
+    @pytest.mark.parametrize(
+        ("security_context", "expected_user"),
+        [(None, 1000), ({}, 1000), ({"runAsUser": 2000}, 2000)],
+    )
+    def test_inherits_pod_template_security_context(self, security_context, expected_user):
+        template = {
+            "spec": {
+                "containers": [{"name": "base", "image": "alpine"}],
+                "securityContext": {"runAsUser": 1000, "runAsNonRoot": True},
+            }
+        }
+        operator = KubernetesPodOperator(
+            task_id="task",
+            pod_template_dict=template,
+            security_context=security_context,
+        )
+
+        pod = operator.build_pod_request_obj(dry_run=True)
+
+        assert pod.spec.security_context.run_as_user == expected_user
+        if not security_context:
+            assert pod.spec.security_context.run_as_non_root is True
+
     def test_host_aliases(self):
         host_aliases = [k8s.V1HostAlias(ip="192.0.2.1", hostnames=["my.service.com"])]
         k = KubernetesPodOperator(
@@ -469,7 +494,10 @@ class TestKubernetesPodOperator:
             task_id="task",
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[0].security_context == container_security_context
+        assert (
+            self.sanitize_for_serialization(pod.spec.containers[0].security_context)
+            == container_security_context
+        )
 
     def test_envs_from_configmaps(self):
         env_from = [k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="test-config-map"))]
@@ -617,6 +645,7 @@ class TestKubernetesPodOperator:
         type(hook_mock.return_value).is_in_cluster = mock.PropertyMock(
             side_effect=RuntimeError("kube config not available")
         )
+        hook_mock.return_value.get_namespace.return_value = "default"
         k = KubernetesPodOperator(
             name="test",
             task_id="task",
@@ -753,7 +782,7 @@ class TestKubernetesPodOperator:
     @pytest.mark.parametrize(
         "val",
         [
-            pytest.param([k8s.V1LocalObjectReference("fakeSecret")], id="current"),
+            pytest.param([k8s.V1LocalObjectReference(name="fakeSecret")], id="current"),
             pytest.param("fakeSecret", id="backcompat"),
         ],
     )
@@ -986,6 +1015,8 @@ class TestKubernetesPodOperator:
             task_id="task",
             name="hello",
             log_pod_spec_on_failure=False,
+            # With XCom on, a succeeded pod's result can't be read back, so it is still recreated.
+            do_xcom_push=True,
         )
         k.reattach_on_restart = True
         context = create_context(k)
@@ -1038,6 +1069,7 @@ class TestKubernetesPodOperator:
             task_id="task",
             name="hello",
             log_pod_spec_on_failure=False,
+            do_xcom_push=True,
         )
         k.reattach_on_restart = True
         context = create_context(k)
@@ -1109,7 +1141,7 @@ class TestKubernetesPodOperator:
                 do_xcom_push=True,
             )
             pod = k.build_pod_request_obj(create_context(k))
-            assert pod.spec.containers[1].resources == resources
+            assert self.sanitize_for_serialization(pod.spec.containers[1].resources) == resources
 
     def test_xcom_sidecar_container_security_context_default(self):
         k = KubernetesPodOperator(
@@ -1134,7 +1166,7 @@ class TestKubernetesPodOperator:
             do_xcom_push=True,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].security_context == security_context
+        assert self.sanitize_for_serialization(pod.spec.containers[1].security_context) == security_context
 
     @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context")
     def test_xcom_sidecar_container_security_context_operator_overrides_connection(
@@ -1149,7 +1181,10 @@ class TestKubernetesPodOperator:
             xcom_sidecar_container_security_context=operator_security_context,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].security_context == operator_security_context
+        assert (
+            self.sanitize_for_serialization(pod.spec.containers[1].security_context)
+            == operator_security_context
+        )
 
     @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context")
     def test_xcom_sidecar_container_security_context_empty_operator_overrides_connection(
@@ -1163,7 +1198,7 @@ class TestKubernetesPodOperator:
             xcom_sidecar_container_security_context={},
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].security_context == {}
+        assert self.sanitize_for_serialization(pod.spec.containers[1].security_context) == {}
 
     def test_image_pull_policy_correctly_set(self):
         k = KubernetesPodOperator(
@@ -2058,7 +2093,7 @@ class TestKubernetesPodOperator:
     @patch(HOOK_CLASS, new=MagicMock)
     def test_patch_already_checked(self):
         """Make sure we patch the pods with the right label"""
-        k = KubernetesPodOperator(task_id="task")
+        k = KubernetesPodOperator(task_id="task", namespace="default")
         pod = k.build_pod_request_obj()
         k.patch_already_checked(pod)
         k.client.patch_namespaced_pod.assert_called_once_with(
@@ -2759,6 +2794,7 @@ class TestKubernetesPodOperatorDurableExecution:
         self.create_mock = self.create_pod_patch.start()
         self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
         self._default_client_mock = self._default_client_patch.start()
+        patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
 
         yield
 
@@ -2833,10 +2869,16 @@ class TestKubernetesPodOperatorDurableExecution:
         self.create_mock.assert_not_called()
         assert result == running_pod
 
-    @pytest.mark.parametrize("pod_phase", [PodPhase.SUCCEEDED, PodPhase.FAILED])
+    @pytest.mark.parametrize(
+        ("pod_phase", "do_xcom_push"),
+        [
+            pytest.param(PodPhase.SUCCEEDED, True, id="succeeded-with-xcom"),
+            pytest.param(PodPhase.FAILED, False, id="failed"),
+        ],
+    )
     @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
     def test_durable_reconnect_terminal_state_runs_existing_handling(
-        self, mock_process_pod_deletion, pod_phase
+        self, mock_process_pod_deletion, pod_phase, do_xcom_push
     ):
         k = KubernetesPodOperator(
             image="ubuntu:16.04",
@@ -2845,6 +2887,7 @@ class TestKubernetesPodOperatorDurableExecution:
             task_id="task",
             name="hello",
             log_pod_spec_on_failure=False,
+            do_xcom_push=do_xcom_push,
         )
         context = create_context(k)
         task_state_store = MagicMock()
@@ -2869,6 +2912,34 @@ class TestKubernetesPodOperatorDurableExecution:
         mock_process_pod_deletion.assert_called_once_with(terminal_pod)
         self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
         assert result == mock_pod_request_obj
+
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
+    def test_durable_reconnect_reuses_succeeded_pod_without_xcom(self, mock_process_pod_deletion):
+        k = KubernetesPodOperator(
+            image="ubuntu:16.04",
+            cmds=["bash", "-cx"],
+            arguments=["echo 10"],
+            task_id="task",
+            name="hello",
+        )
+        context = create_context(k)
+        task_state_store = MagicMock()
+        task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
+        context["task_state_store"] = task_state_store
+
+        succeeded_pod = MagicMock()
+        succeeded_pod.status.phase = PodPhase.SUCCEEDED
+        succeeded_pod.status.reason = None
+        succeeded_pod.metadata.name = "prior-pod"
+        k.hook.get_pod = MagicMock(return_value=succeeded_pod)
+        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "new-pod"}}
+
+        result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
+
+        mock_process_pod_deletion.assert_not_called()
+        self.create_mock.assert_not_called()
+        assert result == succeeded_pod
 
     def test_durable_reconnect_skips_already_checked_pod_and_creates_fresh(self):
         k = KubernetesPodOperator(
@@ -2914,6 +2985,90 @@ class TestKubernetesPodOperatorDurableExecution:
             {"name": "new-pod", "namespace": "default"},
         )
         assert result == mock_pod_request_obj
+
+    @pytest.mark.parametrize(
+        (
+            "durable",
+            "on_kill_action",
+            "try_number",
+            "has_retry_policy",
+            "expect_pod_kept",
+            "declined_because",
+        ),
+        [
+            pytest.param(True, "keep_pod", 1, False, True, None, id="durable_keep_pod"),
+            pytest.param(
+                True, "keep_pod", 2, False, False, "this is the last try", id="durable_keep_pod_last_try"
+            ),
+            pytest.param(True, "delete_pod", 1, False, False, None, id="durable_default_on_kill"),
+            pytest.param(
+                False, "keep_pod", 1, False, False, "durable execution is off", id="not_durable_keep_pod"
+            ),
+            pytest.param(
+                True,
+                "keep_pod",
+                1,
+                True,
+                False,
+                "a retry_policy is set and may not retry",
+                id="durable_keep_pod_with_retry_policy",
+            ),
+        ],
+    )
+    def test_execution_timeout_keeps_pod_only_when_durable_and_keep_pod(
+        self, durable, on_kill_action, try_number, has_retry_policy, expect_pod_kept, declined_because, caplog
+    ):
+        from unit.cncf.kubernetes.test_callbacks import MockKubernetesPodOperatorCallback, MockWrapper
+
+        MockWrapper.reset()
+        k = KubernetesPodOperator(
+            image="ubuntu:16.04",
+            task_id="task",
+            name="hello",
+            log_pod_spec_on_failure=False,
+            durable=durable,
+            on_kill_action=on_kill_action,
+            callbacks=MockKubernetesPodOperatorCallback,
+        )
+        if has_retry_policy:
+            # Set directly: the retry_policy argument only exists on Airflow 3.3+.
+            k.retry_policy = MagicMock()
+        context = create_context(k)
+        context["ti"] = MagicMock(spec=TaskInstance, try_number=try_number, max_tries=1)
+        running_pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="running-pod", namespace="default"),
+            status=k8s.V1PodStatus(phase="Running"),
+        )
+
+        with (
+            patch.object(k, "build_pod_request_obj", return_value=k8s.V1Pod(metadata=k8s.V1ObjectMeta())),
+            patch.object(k, "get_or_create_pod", return_value=running_pod),
+            patch.object(k, "find_pod", return_value=running_pod),
+            patch.object(k, "await_pod_start"),
+            patch.object(k, "await_init_containers_completion"),
+            patch.object(k, "await_pod_completion", side_effect=AirflowTaskTimeout("timed out")),
+            patch.object(k, "patch_already_checked", autospec=True) as mock_patch_already_checked,
+            patch.object(k, "process_pod_deletion", autospec=True) as mock_process_pod_deletion,
+        ):
+            # Without keep, cleanup raises its own failure for the non-succeeded pod, replacing the timeout.
+            with pytest.raises(AirflowTaskTimeout if expect_pod_kept else AirflowException):
+                k.execute_sync(context)
+
+        if expect_pod_kept:
+            mock_patch_already_checked.assert_not_called()
+            mock_process_pod_deletion.assert_not_called()
+            MockWrapper.mock_callbacks.on_pod_cleanup.assert_not_called()
+        else:
+            mock_patch_already_checked.assert_called_once()
+            mock_process_pod_deletion.assert_called_once()
+        if declined_because:
+            assert {
+                "event": "on_kill_action is keep_pod, but the pod is cleaned up after execution_timeout "
+                f"because {declined_because}.",
+                "log_level": "info",
+            } in caplog
+        else:
+            assert {"event": re.compile(r"on_kill_action is keep_pod, but .*")} not in caplog
 
     def test_durable_true_without_state_store_fallsback(self):
         """No task_state_store key in context (e.g. Airflow <3.3): unchanged label-search behavior."""
@@ -3254,6 +3409,7 @@ class TestKubernetesPodOperatorAsync:
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
         self._default_client_mock = self._default_client_patch.start()
+        patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
         self.await_pod_get = self.await_pod_get_patch.start()
         self.dag_maker = dag_maker
 
@@ -4350,11 +4506,11 @@ class TestKubernetesPodOperatorAsync:
     @patch(POD_MANAGER_CLASS)
     @patch(HOOK_CLASS)
     def test_async_trigger_reentry_returns_when_pod_gcd_on_success(self, mocked_hook, mock_manager):
-        """Pod GC'd between trigger firing and reentry should not fail a successful task."""
+        """Pod GC'd between trigger firing and reentry should not fail a successful task (no XCom)."""
         mocked_hook.return_value.get_pod.side_effect = ApiException(status=404, reason="Not Found")
-        k = KubernetesPodOperator(task_id="task", deferrable=True)
+        k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=False)
         context = create_context(k)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=TaskInstance)
 
         # Should return cleanly without raising
         result = k.trigger_reentry(
@@ -4370,6 +4526,33 @@ class TestKubernetesPodOperatorAsync:
         assert result is None
         # await_pod_completion in _clean must not be called with self.pod=None
         mock_manager.return_value.await_pod_completion.assert_not_called()
+
+    @patch(POD_MANAGER_CLASS)
+    @patch(HOOK_CLASS)
+    def test_async_trigger_reentry_raises_pod_not_found_on_success_when_xcom_push(
+        self, mocked_hook, mock_manager
+    ):
+        """Pod GC'd before reentry with do_xcom_push=True must not silently succeed (issue #73117).
+
+        The XCom sidecar died with the pod, so returning success would leave the task
+        SUCCESS with no return_value XCom, unrecoverably breaking downstream tasks.
+        Raising lets the task fail/retry so a fresh pod reproduces the result.
+        """
+        mocked_hook.return_value.get_pod.side_effect = ApiException(status=404, reason="Not Found")
+        k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=True)
+        context = create_context(k)
+        context["ti"] = MagicMock(spec=TaskInstance)
+
+        with pytest.raises(PodNotFoundException, match="not found after resuming from deferral"):
+            k.trigger_reentry(
+                context=context,
+                event={
+                    "status": "success",
+                    "message": TEST_SUCCESS_MESSAGE,
+                    "name": TEST_NAME,
+                    "namespace": TEST_NAMESPACE,
+                },
+            )
 
     @patch(POD_MANAGER_CLASS)
     @patch(HOOK_CLASS)

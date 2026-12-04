@@ -321,6 +321,7 @@ class DagWarningType(str, Enum):
     """
 
     ASSET_CONFLICT = "asset conflict"
+    ASSET_PARTITION_PENDING = "asset partition pending"
     DUPLICATE_DAG_ID = "duplicate dag id"
     NON_EXISTENT_POOL = "non-existent pool"
     RUNTIME_VARYING_VALUE = "runtime varying value"
@@ -571,6 +572,13 @@ class ProcessorWorkClaimBody(BaseModel):
     claim_sequence: Annotated[int, Field(ge=1, le=9007199254740991, title="Claim Sequence")]
     bundle_names: Annotated[list[str], Field(max_length=1000, min_length=1, title="Bundle Names")]
     limit: Annotated[int | None, Field(ge=1, le=100, title="Limit")] = 20
+    replay_only: Annotated[
+        bool | None,
+        Field(
+            description="Return only previously claimed work. Record an empty receipt if the claim never arrived.",
+            title="Replay Only",
+        ),
+    ] = False
 
 
 class TIAwaitingInputStatePayload(BaseModel):
@@ -598,7 +606,7 @@ class TIDeferredStatePayload(BaseModel):
     )
     state: Annotated[Literal["deferred"], Field(title="State")] = "deferred"
     classpath: Annotated[str, Field(title="Classpath")]
-    trigger_kwargs: Annotated[dict[str, JsonValue | None] | str | None, Field(title="Trigger Kwargs")] = None
+    trigger_kwargs: Annotated[dict[str, JsonValue | None] | None, Field(title="Trigger Kwargs")] = None
     trigger_timeout: Annotated[timedelta | None, Field(title="Trigger Timeout")] = None
     queue: Annotated[str | None, Field(title="Queue")] = None
     next_method: Annotated[str, Field(title="Next Method")]
