@@ -38,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
@@ -554,21 +555,20 @@ OS_DEPS_IMAGE_INPUTS_HASH_ANNOTATION = "org.apache.airflow.os-deps.inputs-hash"
 
 
 def fetch_os_deps_image_digests(
-    python_image_digests: dict[str, str], current_pins: dict[str, dict[str, str]]
+    python_tags: Iterable[str], current_pins: dict[str, dict[str, str]]
 ) -> dict[str, dict[str, str]]:
     """
-    Fetch the pin of every OS-dependencies image of the Python patch releases being pinned.
+    Fetch the pin of every OS-dependencies image of the given Python patch releases.
 
-    The mirror workflow builds the OS-dependencies images daily, while the base image pins move several
-    times a day, so the latest published image of each Python patch release is pinned - whatever base
-    image digest it was built on. It carries its own Python, so it need not share the base image pin's
+    The latest published image of each Python patch release is pinned - whatever base image digest it
+    was built on. It carries its own Python, so it need not share the base image pin's
     digest. A pin is its digest and the hash of the inputs the image was built from, which breeze
     compares with its own before it uses the image. When none is published for a patch release yet - a
     new one, typically - the current pin stays if it is for the same patch release, and the image is
     left unpinned otherwise. An image published without the hash counts as not published.
     """
     pins: dict[str, dict[str, str]] = {}
-    for python_tag in python_image_digests:
+    for python_tag in python_tags:
         if not python_tag.endswith(f"-debian{OS_DEPS_IMAGE_DEBIAN_RELEASE}-dev"):
             continue
         for image_type in OS_DEPS_IMAGE_TYPES:
@@ -591,8 +591,20 @@ def fetch_os_deps_image_digests(
     return pins
 
 
+def get_os_deps_pin_python_tags(python_image_digests: dict[str, str], pins_path: Path) -> list[str]:
+    """
+    Return the base image tags to pin OS-dependencies images for: the new ones and the pinned ones.
+
+    The image pins PR carries the OS-dependencies pins alone, without this upgrade's Python patchlevel
+    bump, so it needs pins for the patch releases the branch builds on now as well. Read before the
+    upgrade overwrites the base image pins.
+    """
+    pinned_tags = list(json.loads(pins_path.read_text())) if pins_path.exists() else []
+    return list(dict.fromkeys([*python_image_digests, *pinned_tags]))
+
+
 def compute_os_deps_image_pins(
-    python_image_digests: dict[str, str], current_pins: dict[str, dict[str, str]], branch: str
+    python_tags: Iterable[str], current_pins: dict[str, dict[str, str]], branch: str
 ) -> dict[str, dict[str, str]]:
     """Return the OS-dependencies image pins of a branch - none anywhere but on main."""
     if branch != "main":
@@ -600,7 +612,7 @@ def compute_os_deps_image_pins(
             f"[yellow]The OS-dependencies images are built from main only - {branch} does not pin them."
         )
         return {}
-    return fetch_os_deps_image_digests(python_image_digests, current_pins)
+    return fetch_os_deps_image_digests(python_tags, current_pins)
 
 
 def write_pins_file(path: Path, pins: dict) -> bool:
@@ -1478,6 +1490,7 @@ def main() -> None:
     log_special_versions(versions)
     latest_python_versions = fetch_python_versions()
     python_image_digests = fetch_python_image_digests(latest_python_versions)
+    os_deps_python_tags = get_os_deps_pin_python_tags(python_image_digests, PYTHON_IMAGE_DIGESTS_PATH)
 
     legacy_python_versions = fetch_legacy_python_versions()
 
@@ -1486,7 +1499,7 @@ def main() -> None:
         changed = write_pins_file(PYTHON_IMAGE_DIGESTS_PATH, python_image_digests) or changed
         if OS_DEPS_IMAGE_DIGESTS_PATH.exists():
             os_deps_image_digests = compute_os_deps_image_pins(
-                python_image_digests,
+                os_deps_python_tags,
                 json.loads(OS_DEPS_IMAGE_DIGESTS_PATH.read_text()),
                 read_airflow_branch(),
             )
