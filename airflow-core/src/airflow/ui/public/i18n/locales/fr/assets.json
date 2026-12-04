@@ -58,6 +58,15 @@
   "group": "Group",
   "lastAssetEvent": "Dernier événement d'Asset",
   "name": "Nom",
+  "partitions": {
+    "consumerRuns": "Runs consommateurs",
+    "consumerRunsHelp": "Exécutions de Dag ayant consommé le dernier événement d'Asset de la partition",
+    "lastProducerRun": "Dernier Run producteur",
+    "status": {
+      "in_progress": "En cours",
+      "materialized": "Matérialisée"
+    }
+  },
   "producingTasks": "Tasks productrices",
   "scheduledDags": "Dags planifiés",
   "scheduling": "Planification",
@@ -66,5 +75,11 @@
   "watcher_many": "Observateurs",
   "watcher_one": "Observateur",
   "watcher_other": "Observateurs",
+  "watcherFailing_many": "Observateurs en échec",
+  "watcherFailing_one": "Observateur en échec",
+  "watcherFailing_other": "Observateurs en échec",
+  "watcherOrphaned_many": "Observateurs orphelins",
+  "watcherOrphaned_one": "Observateur orphelin",
+  "watcherOrphaned_other": "Observateurs orphelins",
   "watchers": "Observateurs"
 }
