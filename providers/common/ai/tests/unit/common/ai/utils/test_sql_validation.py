@@ -3783,6 +3783,31 @@ class TestNarrowRestrictedTables:
         with pytest.raises(SQLSafetyError, match=f"^{re.escape(message)}$"):
             _narrow(sql, dialect)
 
+    @pytest.mark.parametrize(
+        ("sql", "statement"),
+        [
+            pytest.param("DESCRIBE customers", "a Describe statement on customers", id="names-the-table"),
+            pytest.param("PRAGMA table_info(customers)", "a Pragma statement", id="names-no-table"),
+        ],
+    )
+    def test_the_refusal_names_the_tool_given_for_the_schema(self, sql, statement):
+        message = (
+            f"Query uses a statement that cannot be narrowed to allowed_columns: {statement}. "
+            "Use pg_get_schema to see the columns you may query."
+        )
+        statement_node = parse_sql(sql, dialect="duckdb")[0]
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(message)}$"):
+            narrow_restricted_tables(
+                statement_node,
+                sql,
+                column_policy=_NARROW_POLICY,
+                get_column_names=_NARROW_COLUMNS.__getitem__,
+                spell_column=_keep_spelling,
+                default_schema=None,
+                dialect="duckdb",
+                schema_tool_name="pg_get_schema",
+            )
+
     def test_refuses_when_the_name_is_not_at_its_position(self):
         """The refusal comes before any table is read."""
         read = []

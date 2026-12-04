@@ -1937,6 +1937,7 @@ def narrow_restricted_tables(
     spell_column: Callable[[str], str],
     default_schema: str | None,
     dialect: str | None,
+    schema_tool_name: str = "get_schema",
 ) -> str:
     """
     Return ``sql`` with each restricted table replaced by a subquery of its allowed columns.
@@ -1965,6 +1966,8 @@ def narrow_restricted_tables(
     :param spell_column: Returns the spelling the database needs for a reflected column name.
     :param default_schema: Schema of an unqualified table reference, or ``None``.
     :param dialect: sqlglot dialect of ``sql``.
+    :param schema_tool_name: Name of the tool that lists a table's allowed columns, as the agent
+        sees it, for the refusal messages.
     :return: The SQL to run; ``sql`` itself when the statement reaches no restricted table.
     :raises SQLSafetyError: If the statement cannot be narrowed. The message names only tables and
         syntax, never the parser's own text.
@@ -1974,7 +1977,7 @@ def narrow_restricted_tables(
         raise SQLSafetyError(
             "Query uses a statement that cannot be narrowed to allowed_columns: "
             f"{'an' if name[0] in 'AEIOU' else 'a'} {name} statement. "
-            "Use get_schema to see the columns you may query."
+            f"Use {schema_tool_name} to see the columns you may query."
         )
     references = _find_restricted_references(statement, column_policy, default_schema)
     if not references:
@@ -1996,7 +1999,7 @@ def narrow_restricted_tables(
     if unnarrowable is not None:
         raise SQLSafetyError(
             "Query uses a statement that cannot be narrowed to allowed_columns: "
-            f"{_describe_statement(unnarrowable, where)}. Use get_schema to see the columns you may query."
+            f"{_describe_statement(unnarrowable, where)}. Use {schema_tool_name} to see the columns you may query."
         )
     spans = []
     for table, key in references:

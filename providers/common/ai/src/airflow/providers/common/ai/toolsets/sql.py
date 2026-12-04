@@ -29,10 +29,8 @@ try:
         SQLSafetyError,
         build_table_key,
         collect_table_references,
-        find_column_violations,
-        find_qualifiers_read_as_columns,
         find_visible_column_names,
-        has_bare_column_beside_other_sources,
+        narrow_restricted_tables,
         parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
@@ -138,6 +136,10 @@ _CHECK_QUERY_SCHEMA: dict[str, Any] = {
     },
     "required": ["sql"],
 }
+
+
+class _NarrowedQueryError(Exception):
+    """The database refused a query that ran with its restricted tables narrowed to their allowed columns."""
 
 
 def _build_connection_error(conn_id: str, error: Exception) -> SQLToolsetConnectionError:
@@ -306,52 +308,44 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
         out of reach. Keys use the same format as ``allowed_tables`` and must be on that list,
         which this requires; matching is case-insensitive. Only the tables listed here are
-        narrowed. An empty list means no column at all, so ``COUNT(*)`` runs and nothing else
-        does.
+        narrowed. With no ``schema``, a table listed both bare and schema-qualified in
+        ``allowed_tables`` needs an entry for each spelling with the same columns, or
+        ``ValueError`` is raised.
 
-        A column counts as read whenever the result depends on it: in the select list, but
-        also in ``WHERE``, ``JOIN``, ``GROUP BY``, ``ORDER BY``, a window, a function or
-        ``CASE``, a subquery, a CTE or a set operation, including a CTE column reached
-        through an alias. Every column is resolved to its table before the query runs, and
-        anything that cannot be resolved is rejected rather than allowed: a ``*`` or ``t.*`` in
-        a query over a restricted table, wherever it sits (only a plain ``COUNT(*)`` is exempt),
-        a ``t.*`` whose ``t`` names no table or subquery in the query, a bare column name that
-        matches no table or more than one, a quoted column identifier, a ``NATURAL JOIN``, a
-        whole-row reference such as ``row_to_json(t)``, and ``DESCRIBE`` or any write that reaches
-        a restricted table. Such a query may also use only the syntax and functions the check is
-        known to follow; anything else, such as a positional column (``$1``, DuckDB ``#3``), a DuckDB
-        ``COLUMNS(...)`` expression, a column alias list on a restricted table, ``PIVOT``, or,
-        outside Snowflake, BigQuery, SQL Server and MySQL, a
-        date function that takes a date part (only ``EXTRACT(year FROM x)`` passes), is refused by
-        name. The rejection names the offending column so the
-        agent can retry; it reads the same whether the column is denied or does not exist on
-        that table, because the names of the columns a restricted table does not allow are
-        dropped before the query is checked, and a query sqlglot cannot analyze gets one fixed
-        sentence rather than sqlglot's message. In a query that reaches a
-        restricted table, an output alias never stands for a column, at any depth, a derived
-        table, CTE or ``LATERAL`` subquery included: it passes only as a bare ``ORDER BY`` name on
-        PostgreSQL, MySQL, SQLite and DuckDB, and in the ``ORDER BY`` of a set operation. Anywhere
-        else, on any dialect, write the expression or its position (``GROUP BY 1``, ``ORDER BY 2``).
-        Only an unquoted ``AS`` alias or a column written in the select list (on SQLite only an
-        ``AS`` alias) names an output column; a literal or ``CAST`` without an alias, or a quoted alias, does not.
-        A bare column name, a ``JOIN ... USING`` name and the column of a struct field
-        (``address.city``) are refused when a restricted table they could be read from does not
-        allow them, even if another table has that column: qualify it with that table's alias.
-        With no ``schema``, a table listed both bare and schema-qualified in ``allowed_tables``
-        needs an entry for each spelling with the same columns, or ``ValueError`` is raised.
+        Before a query runs, each reference to a narrowed table is replaced by a subquery of its
+        allowed columns: ``FROM customers c`` runs as ``FROM (SELECT "id", "name" FROM customers) c``,
+        and the rest of the query runs as written. The database resolves every column itself, so
+        a column that is not allowed does not exist for the query. The database's error is passed
+        back to the agent with a sentence saying why, and may show the narrowed query. ``*`` and
+        ``t.*`` expand to the allowed columns. A column qualified with its schema
+        (``main.customers.id``) and system columns such as ``rowid`` or ``ctid`` no longer resolve,
+        and ``NATURAL JOIN`` matches on the allowed columns only. A bare column name that a
+        narrowed table no longer has can resolve to another table or to an outer query instead of
+        failing, so qualify every column with its table alias. An empty list allows no column:
+        ``COUNT(*)`` still counts the rows, and ``SELECT *`` returns one placeholder column,
+        ``no_allowed_columns``.
+
+        A query that cannot be narrowed is refused before it runs: ``DESCRIBE``, ``PRAGMA``,
+        ``SHOW`` and any write that reaches a narrowed table; a narrowed table outside ``FROM`` and
+        ``JOIN`` or with syntax attached to it (``TABLESAMPLE``, ``PIVOT``, ``ONLY``, a table hint,
+        time travel); a CTE named like a narrowed table that reads that name inside its own
+        definition; and any query that reaches a narrowed table when the connection's SQL dialect
+        cannot be resolved. ``check_query`` makes these checks without running the query, so it
+        does not report a column that is not allowed: the database reports it when ``query``
+        runs.
+
         ``get_schema`` lists only the allowed columns, and its summary of a wide table counts
         only those. On dialects other than SQLite, DuckDB and MySQL, an allowed name that a
         column of the table also has in another case (``"Email"`` beside ``email``) allows
         neither, and a column whose name is case-sensitive (``"CustomerId"``) is not shown even
         when it is listed, because the toolset cannot read it.
 
-        The first query that reaches a restricted table reads the columns of every table it
-        reaches from the database, and the toolset keeps them. ``check_query`` therefore needs
-        the database for such a query. A schema change after that, on any of those tables, can
-        make the database read a query differently from the check: create a new toolset after
-        one. Table comments are not filtered. See the note under ``allowed_tables``:
-        the same limits apply, and a column-level ``GRANT`` or a masking policy is the
-        boundary that holds.
+        The first query that reaches a narrowed table reads that table's columns from the
+        database, and the toolset keeps them. ``check_query`` therefore needs the database for
+        such a query. A column added after that stays out of the subquery, and one renamed after
+        it makes the query fail: create a new toolset after a schema change. Table comments are
+        not filtered. See the note under ``allowed_tables``: the same limits apply, and a
+        column-level ``GRANT`` or a masking policy is the boundary that holds.
 
     :param schema: Default schema/namespace for table listing and introspection,
         used for unqualified ``allowed_tables`` entries and unqualified
@@ -890,13 +884,25 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
     def _query(self, sql: str) -> str:
         hook = self._get_db_hook()
         dialect = self._dialect_for_validation()
-        self._validate_for_execution(sql, dialect=dialect, require_parse=False)
+        to_run = self._validate_for_execution(sql, dialect=dialect, require_parse=False)
 
         # One row beyond the cap, so "there is more" is knowable without fetching the
         # rest. strip_sql_string mirrors what get_records did for the hooks that
         # override it (Trino rejects a trailing semicolon) and is a no-op elsewhere.
         fetch = _CappedFetch(self._max_rows + 1)
-        rows = hook.run(hook.strip_sql_string(sql), handler=fetch) or []
+        try:
+            rows = hook.run(hook.strip_sql_string(to_run), handler=fetch) or []
+        except Exception as e:
+            if to_run == sql or isinstance(e, SQLToolsetConnectionError) or _is_lost_connection(e):
+                raise
+            # Added whenever the query was narrowed, whatever the database said, so whether it
+            # appears tells nothing about which columns exist.
+            raise _NarrowedQueryError(
+                f"{e}\nThe query ran with each table that allowed_columns narrows replaced by a "
+                "subquery of its allowed columns, so a column that "
+                f"{self._build_tool_name('get_schema')} does not list cannot be read and is reported "
+                "by the database as missing. Qualify each column with its table alias."
+            ) from e
 
         col_names: list[str] = []
         if hook.last_description:
@@ -911,14 +917,16 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             total_rows=fetch.total_rows,
         )
 
-    def _validate_for_execution(self, sql: str, *, dialect: str | None, require_parse: bool) -> None:
+    def _validate_for_execution(self, sql: str, *, dialect: str | None, require_parse: bool) -> str:
         """
-        Apply the checks ``query`` runs before executing ``sql``, raising when it would be refused.
+        Apply the checks ``query`` runs before executing ``sql`` and return the SQL to execute.
 
-        ``check_query`` shares this so it never reports valid for a statement ``query`` refuses.
-        ``require_parse`` makes ``check_query`` syntax-check writes too; ``query`` leaves a write
-        unparsed unless ``allowed_tables`` needs the AST, so a statement sqlglot cannot parse
-        still reaches the database.
+        That is ``sql`` with each table ``allowed_columns`` narrows replaced by a subquery of its
+        allowed columns, and ``sql`` itself when the query reaches none. Raises when the query
+        would be refused. ``check_query`` shares this so it never reports valid for a statement
+        ``query`` refuses. ``require_parse`` makes ``check_query`` syntax-check writes too;
+        ``query`` leaves a write unparsed unless ``allowed_tables`` needs the AST, so a statement
+        sqlglot cannot parse still reaches the database.
         """
         statements: list[Any] | None = None
         if not self._allow_writes:
@@ -933,9 +941,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             statements = _parse_sql(
                 sql, dialect=dialect, allow_multiple_statements=self._allowed_canonical is None
             )
-        if statements is not None:
-            self._enforce_allowed_tables(statements)
-            self._enforce_allowed_columns(statements, dialect=dialect, sql=sql)
+        if statements is None:
+            return sql
+        self._enforce_allowed_tables(statements)
+        return self._narrow_allowed_columns(statements, dialect=dialect, sql=sql)
 
     def _check_query(self, sql: str) -> str:
         # Resolve the dialect best-effort: if the connection can't be reached we
@@ -983,92 +992,40 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 f"{', '.join(sorted(set(disallowed)))}. Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
 
-    def _enforce_allowed_columns(self, statements: list[Any], *, dialect: str | None, sql: str) -> None:
+    def _narrow_allowed_columns(self, statements: list[Any], *, dialect: str | None, sql: str) -> str:
         """
-        Reject a parsed query that reads a column ``allowed_columns`` does not allow.
+        Return ``sql`` with each table ``allowed_columns`` narrows replaced by a subquery of its allowed columns.
 
-        No-op when ``allowed_columns`` is unset, and for a query that reaches no table it
-        narrows: nothing is read from the database for those. Otherwise the columns of every
-        table the query reaches are resolved (see :func:`find_column_violations`) and any read of
-        a denied column, or any construct that cannot be traced to a column, is refused with
-        :class:`SQLSafetyError`. ``call_tool`` turns that into a ``ModelRetry`` and
-        ``check_query`` reports it invalid.
+        ``sql`` itself when ``allowed_columns`` is unset or the query reaches no table it narrows:
+        no column is read from the database for those. See :func:`narrow_restricted_tables`; a
+        query it cannot narrow raises :class:`SQLSafetyError`, which ``call_tool`` turns into a
+        ``ModelRetry`` and ``check_query`` reports as invalid.
         """
         if not self._column_policy:
-            return
-        scan = collect_table_references(statements, allowed_functions=self._allowed_functions)
-        keys = {
-            self._build_canonical_ref(catalog, schema or self._schema, table)
-            for catalog, schema, table in scan.tables
-        }
-        if keys.isdisjoint(self._column_policy):
-            return
-        table_columns = {key: self._get_table_column_names(key) for key in keys}
-        denied: set[str] = set()
-        ambiguous: set[str] = set()
-        unverifiable: set[str] = set()
-        output_aliases: set[str] = set()
-        for statement in statements:
-            found = find_column_violations(
-                statement,
-                column_policy=self._column_policy,
-                table_columns=table_columns,
-                default_schema=self._schema,
-                dialect=dialect,
-                sql=sql,
-            )
-            denied.update(found.denied)
-            ambiguous.update(found.ambiguous)
-            unverifiable.update(found.unverifiable)
-            output_aliases.update(found.output_aliases)
-        get_schema = self._build_tool_name("get_schema")
-        # Only whether the name is an output alias decides this, never whether a column of that
-        # name exists, so the hint cannot be used to tell.
-        alias_hint = (
-            f" {', '.join(sorted(output_aliases))} is an output alias, which may be read as a column "
-            "here: write the expression itself or its position (for example GROUP BY 1 or ORDER BY 2) "
-            "instead."
-            if output_aliases
-            else ""
+            return sql
+        # allowed_columns requires allowed_tables, which keeps the query to one statement.
+        if len(statements) != 1:
+            raise SQLSafetyError("allowed_columns can narrow only a single statement: send one at a time.")
+        return narrow_restricted_tables(
+            statements[0],
+            sql,
+            column_policy=self._column_policy,
+            get_column_names=self._get_table_column_names,
+            spell_column=self._spell_column,
+            default_schema=self._schema,
+            dialect=dialect,
+            schema_tool_name=self._build_tool_name("get_schema"),
         )
-        # Only how the query is written decides this, never whether a column of that name exists.
-        bare_denied = {entry.rsplit(".", 1)[-1] for entry in denied}
-        qualify_hint = (
-            " A column written without a table alias is checked against every restricted table it "
-            "could be read from, so qualify a column of another table or subquery with its alias."
-            if any(has_bare_column_beside_other_sources(statement, bare_denied) for statement in statements)
-            else ""
-        )
-        qualifiers = sorted(
-            {
-                name
-                for statement in statements
-                for name in find_qualifiers_read_as_columns(statement, bare_denied)
-            }
-        )
-        qualifier_hint = (
-            f" {', '.join(qualifiers)} does not name a table or subquery the query can read where it is "
-            "used as a qualifier, so it was checked as a column."
-            if qualifiers
-            else ""
-        )
-        if unverifiable:
-            raise SQLSafetyError(
-                f"Query uses a construct that cannot be checked against allowed_columns: "
-                f"{'; '.join(sorted(unverifiable))}. List the allowed columns explicitly: "
-                f"use {get_schema} to see them."
-            )
-        if ambiguous:
-            raise SQLSafetyError(
-                f"Query has columns that cannot be resolved to exactly one table: "
-                f"{', '.join(sorted(ambiguous))}. Qualify each column with its table or alias, e.g. c.name.{alias_hint}"
-            )
-        if denied:
-            raise SQLSafetyError(
-                f"Query reads columns that are not allowed or do not exist: "
-                f"{', '.join(sorted(denied))}. Use {get_schema} to see the columns you may query.{qualify_hint}"
-                f"{qualifier_hint}{alias_hint}"
-            )
+
+    def _spell_column(self, name: str) -> str:
+        """
+        Return the spelling the database needs for a column name as SQLAlchemy reflected it.
+
+        SQLAlchemy reflects a case-insensitive name in lower case on databases that store it in
+        upper case (Snowflake, Oracle), and the subquery quotes every column name.
+        """
+        dialect = self._get_inspector().dialect
+        return dialect.denormalize_name(name) if dialect.requires_name_normalize else name
 
     def _get_table_column_names(self, key: tuple[str | None, str | None, str]) -> tuple[str, ...]:
         """Return the columns of the table with canonical ``key``, read from the database once."""
@@ -1083,8 +1040,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         display = ".".join(part for part in key if part)
         if key not in self._reflected_tables:
             raise SQLSafetyError(
-                f"Table {display} was not found in the database, so its columns cannot be checked "
-                "against allowed_columns."
+                f"Table {display} was not found in the database, so it cannot be narrowed to allowed_columns."
             )
         schema, name = self._reflected_tables[key]
         # Called for its side effect, as in get_schema: setup failures surface as SQLToolsetConnectionError.
@@ -1095,7 +1051,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             if _is_lost_connection(e):
                 raise
             raise SQLSafetyError(
-                f"Could not read the columns of table {display} to check allowed_columns: {e}"
+                f"Could not read the columns of table {display} to narrow it to allowed_columns: {e}"
             ) from e
         names = tuple(column["name"] for column in columns)
         self._table_column_names = {**self._table_column_names, cache_key: names}
