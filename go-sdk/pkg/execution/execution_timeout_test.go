@@ -310,6 +310,59 @@ func TestRunTaskCancelsTheTaskContextWhenItReturns(t *testing.T) {
 	assert.ErrorIs(t, taskCtx.Err(), context.Canceled)
 }
 
+// TestRunTaskKeepsTheTerminalStateTheLastFrame pins that a task which ignores its timeout and
+// calls the client with its own ctx after the SIGTERM cannot send after the terminal frame. It
+// calls SendFinal as Serve does, since reaching this point through Serve needs a real SIGTERM.
+func TestRunTaskKeepsTheTerminalStateTheLastFrame(t *testing.T) {
+	timedOut := make(chan struct{})
+	callAgain := make(chan struct{})
+	callErrs := make(chan error, 1)
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("task", func(ctx contexttest.Context) error {
+			<-ctx.Done()
+			close(timedOut)
+			<-callAgain
+			_, err := ctx.Client().
+				GetVariable(context.Background(), "go_sdk_after_terminal_only_key")
+			callErrs <- err
+			return nil
+		})
+	})
+	details := newStartupDetails("task")
+	details.TIContext.ExecutionTimeout = 0.05
+
+	// Keep the reader open: at EOF the dispatcher would fail the call before it reaches the write.
+	responses, supervisor := io.Pipe()
+	defer supervisor.Close()
+	reply := encodeResponseFrame(t, 0, map[string]any{}, nil)
+	go func() { _ = writeFrame(supervisor, reply) }()
+	var sent chunkWriter
+	comm := NewCoordinatorComm(responses, &sent, discardLogger())
+
+	shutdown, sigterm := context.WithCancel(context.Background())
+	defer sigterm()
+	go func() {
+		<-timedOut
+		sigterm()
+	}()
+	result := RunTask(shutdown, b, details, comm, discardLogger())
+	require.NoError(t, comm.SendFinal(0, result))
+	close(callAgain)
+
+	select {
+	case err := <-callErrs:
+		assert.ErrorIs(t, err, ErrCommClosed)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the task's call after the terminal frame was sent to the supervisor")
+	}
+	frames := sent.frames(t)
+	require.Len(t, frames, 2)
+	assert.Equal(t, "SetExecutionTimeout", rawToMap(t, frames[0].Body)["type"])
+	terminal := rawToMap(t, frames[1].Body)
+	assert.Equal(t, "TaskState", terminal["type"])
+	assert.Equal(t, "failed", terminal["state"])
+}
+
 // TestEnabledExecutionTimeoutReportsAtTheSupervisorStop pins that the runtime waits for a task that
 // ignores its ctx after the timeout until the supervisor's SIGTERM, and then reports the timeout
 // without waiting for the task any longer.
