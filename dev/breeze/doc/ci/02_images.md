@@ -312,8 +312,11 @@ How it fits together:
   dependencies that do not match its inputs. Breeze does not start from a pinned image built from other
   scripts in the first place (see "Using the pins"); the marker is the safety net for anything else.
 * **Building and publishing.** The "Mirror hardened base images" workflow runs
-  `breeze release-management build-os-deps-images` and `publish-os-deps-images` daily, building
-  each image only when one of its inputs changed. They are published as
+  `breeze release-management build-os-deps-images` and `publish-os-deps-images`, building each image
+  only when one of its inputs changed. It has no schedule of its own: `main`'s upgrade check
+  (Monday and Friday) runs it and waits for it, so the images are built right before they are
+  pinned ([ADR 22](../adr/0022-build-and-pin-os-dependencies-images-with-the-upgrade.md)).
+  They are published as
   `ghcr.io/apache/airflow/base/os-deps:<type>-<X.Y.Z>-debian13-dev` (the latest image of a Python
   patch release), and every image keeps a tag that encodes all its inputs and never moves. The
   hash of those inputs (all of them but the base image) is also set on the image as the
@@ -321,12 +324,14 @@ How it fits together:
 * **Pinning.** The upgrade check (`breeze ci upgrade`) pins the latest image of each Python patch
   release in `dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json`, together
   with the base image pins, in the PR that has to pass the full CI. Each pin holds the image digest
-  and its inputs hash. Only `main` carries these pins.
+  and its inputs hash. When the pins move, it also opens `[main] Move the pinned OS-dependencies
+  images` with the pins alone, so they do not wait for everything else the upgrade PR carries. Only
+  `main` carries these pins.
 * **Using the pins.** `breeze ci-image build` and `breeze prod-image build` pass the pinned images
   unless the build uses another base image, Debian version or flavor, custom apt dependencies or
   custom database clients - or the pin's inputs hash differs from the one of the scripts, keys and
-  Dockerfile stages being built. The pins move only with the upgrade PR, so after a change to the
-  OS-dependency scripts they lag behind until the next one, and in the meantime every build
+  Dockerfile stages being built. The pins move only with an upgrade, so after a change to the
+  OS-dependency scripts they lag behind until the next pins PR merges, and in the meantime every build
   installs the OS dependencies on `BASE_IMAGE` instead of running the changed installation on top of
   an older image. `--no-use-pinned-os-deps-images` (`USE_PINNED_OS_DEPS_IMAGES=false`)
   turns them off. In CI, the "disable image cache" label turns them off, and so does a PR that

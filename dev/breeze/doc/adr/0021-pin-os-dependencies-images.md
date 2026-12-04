@@ -34,7 +34,7 @@ Date: 2026-11-01
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 22](0022-build-and-pin-os-dependencies-images-with-the-upgrade.md).
 
 ## Context
 
@@ -69,7 +69,8 @@ bypassed that path entirely.
    `dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json`. CI and release builds
    pass the pinned images, so day-to-day CI installs no system package from a live repository.
 
-2. **They are rebuilt daily, and pinned only through the upgrade PR.** The "Mirror hardened base
+2. **They are rebuilt daily, and pinned only through the upgrade PR.** (Amended by [ADR 22](0022-build-and-pin-os-dependencies-images-with-the-upgrade.md):
+   they are built by the upgrade check itself, twice a week, and pinned in a PR of their own.) The "Mirror hardened base
    images" workflow builds and publishes them once a day, natively per platform, and only when an
    input changed: every input - the base image digest, the scripts and keys, the Dockerfile stage and
    the build args - is part of the image's tag. The upgrade check moves their pins together with the
@@ -82,14 +83,8 @@ bypassed that path entirely.
    inputs. A PR that changes the OS-dependency scripts or repository keys does not use the pins at
    all in CI: installing on top would only test additions, as whatever the PR drops would still be
    there from the pinned layer. It builds from `BASE_IMAGE` and tests its change in full, and the
-   next upgrade pins a fresh image.
-
-   *Amended:* until that upgrade lands, every other build would install the changed scripts on top
-   of the older pinned image - testing additions only, and rerunning each installer on its own
-   earlier result, which not all of them survive (gdb, rustup). So each pin now also records the
-   hash of the inputs its image was built from (published as an image annotation), and breeze uses
-   a pinned image only while that hash matches the tree being built. Otherwise it builds from
-   `BASE_IMAGE`, like the PR that changed the scripts. The marker stays as the safety net.
+   next upgrade pins a fresh image. (Amended by [ADR 22](0022-build-and-pin-os-dependencies-images-with-the-upgrade.md):
+   every other build, too, uses a pin only while it was built from the tree's scripts.)
 
 4. **Only the default build uses the pins.** Builds with a custom base image, a non-default Debian
    version, the legacy flavor, custom apt dependencies or custom database clients start from

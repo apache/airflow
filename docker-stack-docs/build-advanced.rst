@@ -245,7 +245,7 @@ previous images that can matter when you extend or run the image are:
   it. A package upgrade therefore does not replace a configuration file that differs from the
   package's version.
 * **The tags are rebuilt in place, so the default is pinned to a digest.** Docker republishes the same tags
-  as CVEs are fixed, and Airflow refreshes its mirror every six hours, so building from a tag alone can pick
+  as CVEs are fixed, and Airflow refreshes its mirror twice a week, so building from a tag alone can pick
   up a newer base at any time. The default ``BASE_IMAGE`` therefore names the digest as well, and Airflow's
   regular dependency upgrade moves it - in a pull request that has to pass the full CI before the new base
   is used. Pass a tag without a digest to build on the newest mirrored base instead. The mirror also copies
@@ -255,7 +255,7 @@ previous images that can matter when you extend or run the image are:
   repository: it moves on - and drops the package versions it replaced - whenever Docker rebuilds its
   images, so installing the OS dependencies from it can fail for a commit that built fine before. Airflow's
   CI and release builds therefore start their OS dependencies - the database clients included - from
-  images in which ``install_os_dependencies.sh`` already ran, built daily on the mirrored base images and
+  images in which ``install_os_dependencies.sh`` already ran, built on the mirrored base images by the upgrade and
   pinned to a digest by the same upgrade, passed as ``DEV_OS_DEPS_IMAGE`` and ``RUNTIME_OS_DEPS_IMAGE``. The
   script records what it installed with and does nothing when nothing differs, so a build with other apt
   dependencies or database clients still installs them. A plain ``docker build`` leaves both at
