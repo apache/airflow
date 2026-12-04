@@ -62,6 +62,7 @@ from airflow.sdk._shared.secrets_masker import mask_secret
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetEventResponse,
     AssetProfile,
     AssetResponse,
@@ -6384,8 +6385,6 @@ def test_nondumpable_noop_on_non_linux():
 
 
 def test_in_process_api_server_serves_only_this_sdk_api_version():
-    from airflow.sdk.api.datamodels._generated import API_VERSION
-
     in_process_api_server.cache_clear()
     try:
         assert in_process_api_server().only_version == API_VERSION

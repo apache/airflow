@@ -1477,6 +1477,13 @@ def _run_dag_run_to_completion(
             {x for x in all_tis if x.state not in FINISHED_STATES} - scheduled_tis - awaiting_input_tis
         )
         unfinished = {(x.id, x.state) for x in all_tis if x.state not in FINISHED_STATES}
+        new_retries = {
+            ti.task_id
+            for ti in ids_unrunnable
+            if ti.state == TaskInstanceState.UP_FOR_RETRY and (ti.id, ti.state) not in previous_unfinished
+        }
+        if new_retries:
+            log.info("Waiting for tasks to retry: %s", ", ".join(sorted(new_retries)))
         # A pass decides only the tasks whose upstream tasks were done when it started: after a failure, it
         # marks the next tasks upstream_failed, and the pass after marks theirs. Only a pass that changed
         # nothing waits, even while another task waits for input, to retry or to reschedule.
