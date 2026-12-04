@@ -1239,6 +1239,8 @@ class TestRdsResyncIntegrationOperator:
             integration_identifier="my-integration",
             wait_for_completion=False,
             deferrable=True,
+            waiter_delay=-1,
+            waiter_max_attempts=0,
             **scope,
         )
         op.hook = hook
@@ -1255,6 +1257,16 @@ class TestRdsResyncIntegrationOperator:
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", **scope)
         op.hook = hook
         with pytest.raises(ValueError, match="tables"):
+            op.execute({})
+        hook.conn.resync_integration.assert_not_called()
+
+    @pytest.mark.parametrize(("name", "value"), [("waiter_delay", -1), ("waiter_max_attempts", 0)])
+    def test_invalid_waiter_config_does_not_submit(self, hook, name, value):
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="id", full_resync=True, **{name: value}
+        )
+        op.hook = hook
+        with pytest.raises(ValueError, match=name):
             op.execute({})
         hook.conn.resync_integration.assert_not_called()
 

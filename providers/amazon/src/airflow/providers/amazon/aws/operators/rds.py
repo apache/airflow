@@ -1011,8 +1011,8 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
     :param wait_for_completion: Wait for the integration to return to ``active``. Defaults to True.
     :param deferrable: Release the worker while waiting. Defaults to the ``[operators] default_deferrable``
         configuration setting (False by default).
-    :param waiter_delay: Seconds between status checks. Defaults to 30.
-    :param waiter_max_attempts: Maximum number of status checks. Defaults to 120.
+    :param waiter_delay: Seconds between status checks, at least 0. Defaults to 30.
+    :param waiter_max_attempts: Maximum number of status checks, at least 1. Defaults to 120.
     """
 
     aws_hook_class = RdsHook
@@ -1042,6 +1042,11 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
     def execute(self, context: Context) -> str:
         if (self.full_resync and self.tables is not None) or (not self.full_resync and not self.tables):
             raise ValueError("Specify either a nonempty tables list or full_resync=True.")
+        if self.wait_for_completion:
+            if self.waiter_delay < 0:
+                raise ValueError("waiter_delay must be at least 0.")
+            if self.waiter_max_attempts < 1:
+                raise ValueError("waiter_max_attempts must be at least 1.")
         client = self.hook.conn
         resync = getattr(client, "resync_integration", None)
         if resync is None:
