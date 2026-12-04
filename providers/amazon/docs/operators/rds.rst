@@ -207,9 +207,9 @@ To stop an Amazon RDS DB instance or cluster you can use
 Resynchronize tables from Aurora PostgreSQL to Amazon S3 Tables
 ===============================================================
 
-Use :class:`~airflow.providers.amazon.aws.operators.rds.RdsResyncIntegrationOperator` to reload
-selected source tables after resolving a replication issue. Supply an existing integration and
-a list of table selectors, or set ``full_resync=True`` to reload all tables in its data rules.
+Use :class:`~airflow.providers.amazon.aws.operators.rds.RdsResyncIntegrationOperator` to reload tables
+in an existing integration. Pass table selectors in ``tables``, or set ``full_resync=True`` to reload
+all tables selected by the integration's data rules.
 
 .. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_rds_resync_integration.py
     :language: python
@@ -217,17 +217,13 @@ a list of table selectors, or set ``full_resync=True`` to reload all tables in i
     :start-after: [START howto_operator_rds_resync_integration]
     :end-before: [END howto_operator_rds_resync_integration]
 
-The worker needs botocore 1.44.18 or later and permission to call ``rds:ResyncIntegration``.
-By default the task waits for the integration to return to ``active``, which also requires
-``rds:DescribeIntegrations``. Individual tables have their own replication status.
-Set ``wait_for_completion=False`` to return the integration ARN immediately after submission.
-For deferrable execution, the triggerer needs the Amazon provider's ``aiobotocore`` extra and permission
-to describe the integration. Use separate worker and triggerer environments when the installed
-``aiobotocore`` version requires an older botocore than the worker.
-RDS does not accept an idempotency token for this operation. Retrying or clearing the task
-can submit another reload.
-When waiting, if RDS accepts the request without reporting ``syncing``, the task fails without
-retrying because it cannot confirm that the reload started.
+By default, the task waits for the integration to return to ``active``. Individual tables have their
+own replication status. If RDS accepts the request without reporting ``syncing``, the task fails
+without retrying. Running the task again can submit another reload.
+
+The worker requires botocore 1.44.18 or later and ``rds:ResyncIntegration``. Waiting requires
+``rds:DescribeIntegrations``. In deferrable mode, install the Amazon provider's ``aiobotocore`` extra
+on the triggerer. Use separate environments if it requires an older botocore than the worker.
 
 Sensors
 -------
