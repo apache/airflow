@@ -931,6 +931,11 @@ class TestSqlglotDriftTripwires:
                 assert not issubclass(allowed, denied), f"{allowed.__name__} is a kind of {denied.__name__}"
                 assert not issubclass(denied, allowed), f"{denied.__name__} is a kind of {allowed.__name__}"
 
+    @pytest.mark.parametrize("arg", sorted(sql_validation._NARROWABLE_TABLE_ARGS))
+    def test_narrowable_table_arg_is_still_a_table_arg(self, arg):
+        """A renamed Table arg would no longer be kept as written and every table using it would be refused."""
+        assert arg in exp.Table.arg_types, f"exp.Table has no {arg!r} arg; review _NARROWABLE_TABLE_ARGS"
+
     @pytest.mark.parametrize("dialect", _DIALECTS)
     @pytest.mark.parametrize(
         ("key", "node_type"), list(_WRITE_NODE_TYPES.items()), ids=list(_WRITE_NODE_TYPES)
