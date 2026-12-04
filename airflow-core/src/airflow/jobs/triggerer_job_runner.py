@@ -1917,8 +1917,8 @@ class TriggerRunner:
         the ones ``BaseTrigger`` renders, so those are what this records. Rendering the rest would
         need the Dag file, which the triggerer deliberately does not load.
 
-        An attempt a worker has already started records nothing: the worker wrote the task's own
-        fields when it started, and the triggerer's subset must not replace them.
+        Nothing is recorded for an attempt a worker has already started: that worker wrote the
+        task's own fields when it started, and the triggerer's subset must not replace them.
 
         Call this after ``trigger.render_template_fields()``, so the values are the rendered ones.
         """
