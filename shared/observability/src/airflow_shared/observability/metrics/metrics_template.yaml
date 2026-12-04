@@ -668,9 +668,10 @@ metrics:
   - name: "scheduler.asset_partitions.pass_loops"
     description: "Number of scheduler loops one scheduler took to evaluate every pending partition-driven
     Dag run of a Dag that can be scheduled (not paused, draining or stale) once. 1 when they all fit in
-    one loop; otherwise about their number divided by the number one loop takes from the rotation, which
-    is the per-loop batch less the new runs it evaluates first. Consecutive passes can differ by one
-    loop. Emitted per completed pass."
+    one loop; otherwise about the number pending when the pass started divided by the number one loop
+    takes from the rotation, which is the per-loop batch less the new runs it evaluates first. The runs
+    added during a pass wait for the next one. Consecutive passes can differ by one loop. Emitted per
+    completed pass."
     type: "gauge"
     legacy_name: "-"
     name_variables: []

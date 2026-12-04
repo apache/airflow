@@ -19866,10 +19866,12 @@ def test_partition_pass_after_a_time_with_nothing_pending_leaves_out_the_apdrs_o
         for call in stats.gauge.call_args_list
         if call.args[0] == "scheduler.asset_partitions.oldest_pending_age"
     ]
-    # 0 once nothing is pending, then the age of the APDRs added an hour later.
-    assert len(ages) == 2
+    # 0 once nothing is pending, then only the age of the APDRs added an hour later. How many passes
+    # end in the three loops depends on whether the new APDRs reuse the ids of the deleted ones, as
+    # on SQLite: a pass whose APDRs have all gone ends in the next loop.
     assert ages[0] == 0
-    assert ages[1] < 60
+    assert len(ages) > 1
+    assert all(age < 60 for age in ages[1:])
 
 
 @pytest.mark.db_test
@@ -20167,7 +20169,8 @@ class TestPartitionRing:
 
         assert ring.max_seen == 6
         assert self._claim(ring, {"a"}, limit=3) == [4, 6, 3]
-        # The rotation reaches the new rows too, once it gets to them.
+        # The rotation reaches the new rows too, in the pass after the one they were added in.
+        assert self._claim(ring, {"a"}, limit=3) == [1, 2, 3]
         assert self._claim(ring, {"a"}, limit=3) == [4, 6, 1]
 
     def test_refresh_marks_rows_it_had_not_seen_as_new_except_on_the_first_read(self):
@@ -20239,7 +20242,8 @@ class TestPartitionRing:
 
         ring.rewind()  # at the start of the next loop
 
-        assert self._claim(ring, {"a"}, limit=2, fresh_limit=1) == [4, 5]
+        # Row 5 is not claimed as new again: it waits for the next pass, which starts at row 1.
+        assert self._claim(ring, {"a"}, limit=2, fresh_limit=1) == [4, 1]
 
     def test_rows_a_full_read_found_new_stay_new_after_a_rewind(self):
         ring = _PartitionRing(rng=_make_rng_starting_at(0))
@@ -20364,6 +20368,37 @@ class TestPartitionRing:
         # Claimed: [2, 3] (reaches the end: the first, partial, pass ends), [1, 2], [3, 1] (passes
         # the end), [2, 3] (reaches the end), [1, 2].
         assert reported == [None, None, (2, 2.0, None), (1, 1.0, None), None]
+
+    def test_a_pass_ends_at_the_highest_id_it_started_with_while_new_rows_keep_arriving(self):
+        # Two new rows per loop that stay pending take the two new-row slots, and the rotation gets
+        # the other two: an end that moved with the new rows would never be reached.
+        ring = _PartitionRing(rng=_make_rng_starting_at(0))
+        ring.refresh([(apdr_id, "a") for apdr_id in range(1, 5)], max_id=4, now=0.0)
+        next_id = 5
+        reported = []
+        for now in range(1, 31):
+            ring.add_tail([(next_id, "a", None), (next_id + 1, "a", None)])
+            next_id += 2
+            ring.advance(len(ring.pick({"a"}, limit=4, fresh_limit=2)), [], now=float(now))
+            reported.append(ring.commit())
+
+        # The first, partial, pass ends at row 6, the highest when it started, in loop 3. Each pass then
+        # covers the rows pending when it started (10, then 20), which double meanwhile.
+        assert [pass_.loops for pass_ in reported if pass_] == [5, 10]
+
+    def test_rewind_restores_the_end_of_the_pass_in_progress(self):
+        ring = _PartitionRing(rng=_make_rng_starting_at(0))
+        ring.refresh([(1, "a"), (2, "a")], max_id=2, now=0.0)
+        self._claim(ring, {"a"}, limit=2, fresh_limit=0)
+        ring.commit()
+        ring.add_tail([(3, "a", None)])
+        # A loop that ends the pass, and so moves the end to row 3, is rolled back.
+        assert self._claim(ring, {"a"}, limit=3, fresh_limit=0) == [1, 2, 3]
+        assert ring.pass_end == 3
+
+        ring.rewind()
+
+        assert ring.pass_end == 2
 
     @pytest.mark.parametrize("read", ["tail-read", "full-read"])
     def test_a_rotation_that_fits_in_one_loop_takes_one_loop_after_the_row_at_the_cursor_leaves(
