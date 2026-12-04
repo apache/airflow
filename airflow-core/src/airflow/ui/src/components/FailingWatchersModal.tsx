@@ -31,9 +31,8 @@ import type {
 
 import { Modal, RouterLink } from "src/system-components";
 
-import { useConfig } from "src/queries/useConfig";
-
 import { DataTable } from "./DataTable";
+import { usePageSize } from "./DataTable/usePageSize";
 import type { CardDef } from "./DataTable/types";
 import { StatusMessage } from "./StatusMessage";
 import Time from "./Time";
@@ -116,7 +115,7 @@ const cardDef = (dagId: string): CardDef<TriggerDetailResponse> => ({
 /** The failing watchers that hold a Dag up, in the same modal as the Dag's import error and warnings. */
 export const FailingWatchersModal = ({ dagId, onClose, open }: Props) => {
   const { t: translate } = useTranslation("dag");
-  const pageSize = useConfig("fallback_page_limit") as number;
+  const pageSize = usePageSize();
   const [pageIndex, setPageIndex] = useState(0);
   const { data, isLoading } = useTriggerServiceGetTriggers(
     { ...getFailingWatchersParams(dagId), limit: pageSize, offset: pageIndex * pageSize },
