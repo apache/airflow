@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from copy import deepcopy
 from functools import cached_property
@@ -388,7 +388,14 @@ class PostgresHook(DbApiHook):
         send_sql_hook_lineage(context=self, sql=sql, sql_parameters=parameters)
         return result
 
-    def copy_to(self, destination: PostgresHook, sql: str, table: str) -> None:
+    def copy_to(
+        self,
+        destination: PostgresHook,
+        sql: str,
+        table: str,
+        *,
+        target_fields: Sequence[str] | None = None,
+    ) -> None:
         """
         Stream a PostgreSQL query into a table using the COPY protocol.
 
@@ -401,13 +408,19 @@ class PostgresHook(DbApiHook):
         rollback. This is not a distributed transaction.
 
         The transfer uses UTF-8 text COPY. Source query columns must match the
-        destination table's column order and compatible data types.
+        destination column order (or target_fields, if supplied) and compatible
+        data types.
         The caller is responsible for staging, retry idempotency, and finalization.
         The source query must be trusted and read-only.
 
         :param destination: PostgresHook for the target database.
-        :param sql: Source SELECT query without a trailing semicolon.
+        :param sql: Trusted source SELECT query; a trailing semicolon is allowed.
         :param table: Destination table name, optionally schema-qualified.
+            Names are quoted as provided and are case-sensitive; omit quote characters.
+        :param target_fields: Optional ordered destination column names. Identifiers
+            are safely quoted and must match the source query column order.
+
+        An unsupported destination hook raises TypeError.
         """
         if not USE_PSYCOPG3:
             raise AirflowOptionalProviderFeatureException(
@@ -417,20 +430,42 @@ class PostgresHook(DbApiHook):
         if not isinstance(destination, PostgresHook):
             raise TypeError("destination must be a PostgresHook")
 
-        query = sql.strip()
-        if not query or query.endswith(";"):
-            raise ValueError("sql must be a non-empty query without a trailing semicolon")
+        query = self.strip_sql_string(sql).strip()
+        if not query:
+            raise ValueError("sql must be a non-empty query")
 
         table_parts = table.split(".")
         if len(table_parts) not in (1, 2) or any(not part or part != part.strip() for part in table_parts):
             raise ValueError("table must be a valid table or schema.table name")
 
-        source_copy_sql = psycopg.sql.SQL("COPY ({}) TO STDOUT WITH (ENCODING 'UTF8')").format(
+        if target_fields is not None:
+            if (
+                isinstance(target_fields, (str, bytes))
+                or not target_fields
+                or any(
+                    not isinstance(field, str) or not field or field != field.strip()
+                    for field in target_fields
+                )
+            ):
+                raise ValueError("target_fields must contain non-empty column names")
+
+        source_copy_sql = psycopg.sql.SQL("COPY (\n{}\n) TO STDOUT WITH (ENCODING 'UTF8')").format(
             psycopg.sql.SQL(query)
         )
-        destination_copy_sql = psycopg.sql.SQL("COPY {} FROM STDIN WITH (ENCODING 'UTF8')").format(
-            psycopg.sql.Identifier(*table_parts)
+
+        destination_columns = (
+            psycopg.sql.SQL(" ({})").format(
+                psycopg.sql.SQL(", ").join(psycopg.sql.Identifier(field) for field in target_fields)
+            )
+            if target_fields is not None
+            else psycopg.sql.SQL("")
         )
+
+        destination_copy_sql = psycopg.sql.SQL("COPY {}{} FROM STDIN WITH (ENCODING 'UTF8')").format(
+            psycopg.sql.Identifier(*table_parts), destination_columns
+        )
+
+        self.log.info("Streaming PostgreSQL COPY into table: %s", table)
 
         with destination.get_conn() as destination_conn, self.get_conn() as source_conn:
             source_conn.autocommit = False
@@ -448,6 +483,17 @@ class PostgresHook(DbApiHook):
                 ):
                     for chunk in reader:
                         writer.write(chunk)
+
+                send_sql_hook_lineage(
+                    context=self,
+                    sql=source_copy_sql.as_string(),
+                    cur=source_cursor,
+                )
+                send_sql_hook_lineage(
+                    context=destination,
+                    sql=destination_copy_sql.as_string(),
+                    cur=destination_cursor,
+                )
 
     def copy_expert(self, sql: str, filename: str) -> None:
         """

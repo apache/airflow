@@ -20,12 +20,14 @@ from __future__ import annotations
 import json
 import os
 from unittest import mock
+from unittest.mock import MagicMock, call
 
 import pandas as pd
 import polars as pl
 import pytest
 import sqlalchemy
 
+import airflow.providers.postgres.hooks.postgres as postgres_module
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.providers.postgres.dialects.postgres import PostgresDialect
@@ -1388,3 +1390,461 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
             "fast_executemany=True has no effect when using psycopg3. "
             "psycopg3's executemany already uses pipelining for optimal performance."
         )
+
+
+@pytest.fixture
+def streaming_setup(monkeypatch):
+    if not postgres_module.USE_PSYCOPG3:
+        pytest.skip("psycopg 3 and SQLAlchemy 2.x required")
+
+    source = PostgresHook(postgres_conn_id="source")
+    destination = PostgresHook(postgres_conn_id="destination")
+
+    source_conn = MagicMock(spec=postgres_module.psycopg.Connection)
+    destination_conn = MagicMock(spec=postgres_module.psycopg.Connection)
+
+    source_conn.__enter__.return_value = source_conn
+    destination_conn.__enter__.return_value = destination_conn
+
+    source_cursor = MagicMock(spec=postgres_module.psycopg.Cursor)
+    destination_cursor = MagicMock(spec=postgres_module.psycopg.Cursor)
+
+    source_conn.cursor.return_value = source_cursor
+    destination_conn.cursor.return_value = destination_cursor
+
+    source_cursor.__enter__.return_value = source_cursor
+    destination_cursor.__enter__.return_value = destination_cursor
+
+    reader = MagicMock(spec=postgres_module.psycopg.Copy)
+    writer = MagicMock(spec=postgres_module.psycopg.Copy)
+
+    source_cursor.copy.return_value.__enter__.return_value = reader
+    destination_cursor.copy.return_value.__enter__.return_value = writer
+
+    monkeypatch.setattr(source, "get_conn", MagicMock(spec=source.get_conn, return_value=source_conn))
+    monkeypatch.setattr(
+        destination, "get_conn", MagicMock(spec=destination.get_conn, return_value=destination_conn)
+    )
+
+    return source, destination, source_conn, destination_conn, reader, writer
+
+
+class TestPostgresHookCopyTo:
+    def test_copy_to_streams_without_materializing(self, streaming_setup):
+        source, destination, source_conn, destination_conn, reader, writer = streaming_setup
+
+        chunks = [b"1\talpha\n", b"2\t\\N\n", b"3\tomega\n"]
+        reader.__iter__.return_value = iter(chunks)
+
+        source.copy_to(destination, "SELECT id, name FROM events", "public.events")
+
+        writer.write.assert_has_calls([call(chunk) for chunk in chunks])
+        assert writer.write.call_count == len(chunks)
+        source.get_conn.assert_called_once_with()
+        destination.get_conn.assert_called_once_with()
+        source_conn.__exit__.assert_called_once()
+        destination_conn.__exit__.assert_called_once()
+
+    def test_copy_to_propagates_failure_for_transaction_rollback(self, streaming_setup):
+        source, destination, source_conn, destination_conn, reader, writer = streaming_setup
+
+        def failing_reader():
+            yield b"first chunk\n"
+            raise RuntimeError("Source COPY failed")
+
+        reader.__iter__.return_value = failing_reader()
+
+        with pytest.raises(RuntimeError, match="Source COPY failed"):
+            source.copy_to(destination, "SELECT * FROM events", "public.events")
+
+        writer.write.assert_called_once_with(b"first chunk\n")
+        assert destination_conn.__exit__.call_args.args[0] is RuntimeError
+        assert source_conn.__exit__.call_args.args[0] is RuntimeError
+
+    @pytest.mark.parametrize("table", ["", ".events", "public.", "public..events"])
+    def test_copy_to_rejects_invalid_table(self, streaming_setup, table):
+        source, destination, *_ = streaming_setup
+
+        with pytest.raises(ValueError, match="table"):
+            source.copy_to(destination, "SELECT 1", table)
+
+    @pytest.mark.parametrize("query", ["", "  ", ";", " ; "])
+    def test_copy_to_rejects_invalid_query(self, streaming_setup, query):
+        source, destination, *_ = streaming_setup
+
+        with pytest.raises(ValueError, match="sql"):
+            source.copy_to(destination, query, "public.events")
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("SELECT 1", "SELECT 1"),
+            ("SELECT 1;", "SELECT 1"),
+            ("SELECT 1 -- latest", "SELECT 1 -- latest"),
+            ("  SELECT 1;  ", "SELECT 1"),
+        ],
+    )
+    def test_copy_to_normalizes_query(self, streaming_setup, query, expected):
+        source, destination, source_conn, _, reader, _ = streaming_setup
+        reader.__iter__.return_value = iter([b"1\n"])
+
+        source.copy_to(destination, query, "public.events")
+
+        statement = source_conn.cursor.return_value.copy.call_args.args[0]
+
+        assert statement.as_string() == (f"COPY (\n{expected}\n) TO STDOUT WITH (ENCODING 'UTF8')")
+
+    def test_copy_to_quotes_target_fields(self, streaming_setup):
+        source, destination, _, destination_conn, reader, _ = streaming_setup
+        reader.__iter__.return_value = iter([b"1\talpha\n"])
+
+        source.copy_to(
+            destination,
+            "SELECT 1, 'alpha'",
+            "public.Events",
+            target_fields=["EventID", "Payload"],
+        )
+
+        statement = destination_conn.cursor.return_value.copy.call_args.args[0]
+
+        assert statement.as_string() == (
+            'COPY "public"."Events" ("EventID", "Payload") FROM STDIN WITH (ENCODING \'UTF8\')'
+        )
+
+    @pytest.mark.parametrize(
+        "target_fields",
+        [[], [""], [" "], [" id"], "id", b"id", [None]],
+    )
+    def test_copy_to_rejects_invalid_target_fields(self, streaming_setup, target_fields):
+        source, destination, *_ = streaming_setup
+
+        with pytest.raises(ValueError, match="target_fields"):
+            source.copy_to(
+                destination,
+                "SELECT 1",
+                "public.events",
+                target_fields=target_fields,
+            )
+
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
+
+    def test_copy_to_rejects_unknown_keyword_before_io(self, streaming_setup):
+        source, destination, *_ = streaming_setup
+
+        with pytest.raises(TypeError, match="target_fieds"):
+            source.copy_to(
+                destination,
+                "SELECT 1",
+                "public.events",
+                target_fieds=["id"],
+            )
+
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
+
+    def test_copy_to_reports_lineage_for_both_hooks(self, streaming_setup, mocker):
+        source, destination, source_conn, destination_conn, reader, writer = streaming_setup
+
+        lineage = mocker.patch.object(
+            postgres_module,
+            "send_sql_hook_lineage",
+            autospec=True,
+        )
+
+        reader.__iter__.return_value = iter([b"1\n"])
+
+        source.copy_to(
+            destination,
+            "SELECT id FROM events",
+            "public.events",
+            target_fields=["id"],
+        )
+
+        writer.write.assert_called_once_with(b"1\n")
+
+        assert lineage.call_args_list == [
+            call(
+                context=source,
+                sql="COPY (\nSELECT id FROM events\n) TO STDOUT WITH (ENCODING 'UTF8')",
+                cur=source_conn.cursor.return_value,
+            ),
+            call(
+                context=destination,
+                sql='COPY "public"."events" ("id") FROM STDIN WITH (ENCODING \'UTF8\')',
+                cur=destination_conn.cursor.return_value,
+            ),
+        ]
+
+    def test_copy_to_does_not_report_lineage_on_stream_failure(self, streaming_setup, mocker):
+        source, destination, _, _, reader, writer = streaming_setup
+
+        lineage = mocker.patch.object(
+            postgres_module,
+            "send_sql_hook_lineage",
+            autospec=True,
+        )
+
+        reader.__iter__.return_value = iter([b"1\n"])
+        writer.write.side_effect = RuntimeError("COPY failed")
+
+        with pytest.raises(RuntimeError, match="COPY failed"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+        lineage.assert_not_called()
+
+    def test_copy_to_normalizes_both_sessions(self, streaming_setup, mocker):
+        source, destination, source_conn, destination_conn, reader, _ = streaming_setup
+
+        mocker.patch.object(
+            postgres_module,
+            "send_sql_hook_lineage",
+            autospec=True,
+        )
+
+        reader.__iter__.return_value = iter([b"1\n"])
+
+        source.copy_to(destination, "SELECT 1", "public.events")
+
+        expected = [
+            call("SET LOCAL DateStyle TO ISO, YMD"),
+            call("SET LOCAL IntervalStyle TO iso_8601"),
+            call("SET LOCAL extra_float_digits TO 3"),
+        ]
+
+        assert source_conn.cursor.return_value.execute.call_args_list == expected
+        assert destination_conn.cursor.return_value.execute.call_args_list == expected
+
+    def test_copy_to_requires_psycopg3(self, monkeypatch):
+        source = PostgresHook(postgres_conn_id="source")
+        destination = PostgresHook(postgres_conn_id="destination")
+        monkeypatch.setattr(postgres_module, "USE_PSYCOPG3", False)
+
+        with pytest.raises(AirflowOptionalProviderFeatureException, match="psycopg 3"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+    def test_copy_to_rejects_non_postgres_destination(self, streaming_setup):
+        source, _, *_ = streaming_setup
+
+        with pytest.raises(TypeError, match="PostgresHook"):
+            source.copy_to(object(), "SELECT 1", "public.events")
+
+    def test_copy_to_finalizes_source_before_destination(self, streaming_setup):
+        source, destination, source_conn, destination_conn, reader, _ = streaming_setup
+
+        reader.__iter__.return_value = iter([b"1\n"])
+        events = []
+
+        source_conn.__exit__.side_effect = lambda *args: events.append("source")
+        destination_conn.__exit__.side_effect = lambda *args: events.append("destination")
+
+        source.copy_to(destination, "SELECT 1", "public.events")
+
+        assert events == ["source", "destination"]
+        assert source_conn.autocommit is False
+        assert destination_conn.autocommit is False
+
+    def test_copy_to_source_finalization_failure(self, streaming_setup):
+        source, destination, source_conn, destination_conn, reader, _ = streaming_setup
+
+        reader.__iter__.return_value = iter([b"1\n"])
+
+        source_conn.__exit__.side_effect = RuntimeError("Source transaction finalization failed")
+
+        with pytest.raises(RuntimeError, match="Source transaction finalization failed"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+        assert destination_conn.__exit__.call_args.args[0] is RuntimeError
+
+    def test_copy_to_destination_writer_failure(self, streaming_setup):
+        source, destination, source_conn, destination_conn, reader, writer = streaming_setup
+
+        reader.__iter__.return_value = iter([b"1\n", b"2\n"])
+        writer.write.side_effect = RuntimeError("Destination COPY failed")
+
+        with pytest.raises(RuntimeError, match="Destination COPY failed"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+        writer.write.assert_called_once_with(b"1\n")
+        assert source_conn.__exit__.call_args.args[0] is RuntimeError
+        assert destination_conn.__exit__.call_args.args[0] is RuntimeError
+
+    def test_copy_to_interleaves_reads_and_writes(self, streaming_setup):
+        source, destination, _, _, reader, writer = streaming_setup
+
+        def chunks():
+            yield b"first\n"
+            writer.write.assert_called_once_with(b"first\n")
+            yield b"second\n"
+
+        reader.__iter__.return_value = chunks()
+
+        source.copy_to(destination, "SELECT 1", "public.events")
+
+        assert writer.write.call_args_list == [
+            call(b"first\n"),
+            call(b"second\n"),
+        ]
+
+    @pytest.mark.backend("postgres")
+    @pytest.mark.skipif(not postgres_module.USE_PSYCOPG3, reason="psycopg 3 required")
+    def test_copy_to_real_postgres_roundtrip(
+        self,
+    ):
+        """COPY preserves special values when transferring between connections."""
+        source = PostgresHook()
+        destination = PostgresHook()
+
+        with source.get_conn() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("DROP TABLE IF EXISTS airflow_stream_copy_source")
+                cursor.execute(
+                    "CREATE TABLE airflow_stream_copy_source (id INTEGER PRIMARY KEY, payload TEXT)"
+                )
+                cursor.execute(
+                    "INSERT INTO airflow_stream_copy_source VALUES "
+                    "(1, 'plain'), (2, NULL), (3, E'tab\\tnewline\\n'), "
+                    "(4, 'Unicode café'), (5, E'\\\\N')"
+                )
+
+        try:
+            with destination.get_conn() as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("DROP TABLE IF EXISTS airflow_stream_copy_target")
+                    cursor.execute(
+                        "CREATE TABLE airflow_stream_copy_target (id INTEGER PRIMARY KEY, payload TEXT)"
+                    )
+
+            source.copy_to(
+                destination,
+                "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                "public.airflow_stream_copy_target",
+            )
+
+            with destination.get_conn() as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SELECT id, payload FROM airflow_stream_copy_target ORDER BY id")
+                    assert cursor.fetchall() == [
+                        (1, "plain"),
+                        (2, None),
+                        (3, "tab\tnewline\n"),
+                        (4, "Unicode café"),
+                        (5, r"\N"),
+                    ]
+        finally:
+            with destination.get_conn() as conn:
+                conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_target")
+            with source.get_conn() as conn:
+                conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_source")
+
+    @pytest.mark.backend("postgres")
+    @pytest.mark.skipif(not postgres_module.USE_PSYCOPG3, reason="psycopg 3 required")
+    def test_copy_to_real_postgres_rolls_back_on_duplicate_key(
+        self,
+    ):
+        """A failed COPY does not commit partially inserted rows."""
+        source = PostgresHook()
+        destination = PostgresHook()
+
+        with source.get_conn() as conn:
+            conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_source")
+            conn.execute("CREATE TABLE airflow_stream_copy_source (id INTEGER PRIMARY KEY, payload TEXT)")
+            conn.execute(
+                "INSERT INTO airflow_stream_copy_source VALUES (1, 'first'), (2, 'second'), (3, 'third')"
+            )
+
+        try:
+            with destination.get_conn() as conn:
+                conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_target")
+                conn.execute("CREATE TABLE airflow_stream_copy_target (id INTEGER PRIMARY KEY, payload TEXT)")
+                conn.execute("INSERT INTO airflow_stream_copy_target VALUES (2, 'existing')")
+
+            with pytest.raises(postgres_module.psycopg.errors.UniqueViolation):
+                source.copy_to(
+                    destination,
+                    "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                    "public.airflow_stream_copy_target",
+                )
+
+            with destination.get_conn() as conn:
+                rows = conn.execute(
+                    "SELECT id, payload FROM airflow_stream_copy_target ORDER BY id"
+                ).fetchall()
+                assert rows == [(2, "existing")]
+
+            with destination.get_conn() as conn:
+                conn.execute("TRUNCATE airflow_stream_copy_target")
+
+            source.copy_to(
+                destination,
+                "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                "public.airflow_stream_copy_target",
+            )
+
+            with destination.get_conn() as conn:
+                assert conn.execute("SELECT COUNT(*) FROM airflow_stream_copy_target").fetchone()[0] == 3
+        finally:
+            with destination.get_conn() as conn:
+                conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_target")
+            with source.get_conn() as conn:
+                conn.execute("DROP TABLE IF EXISTS airflow_stream_copy_source")
+
+    @pytest.mark.backend("postgres")
+    @pytest.mark.skipif(not postgres_module.USE_PSYCOPG3, reason="psycopg 3 required")
+    @pytest.mark.parametrize("suffix", ["", ";", " -- latest"])
+    def test_copy_to_real_postgres_session_normalization(self, suffix):
+        """Preserve values across differently configured PostgreSQL sessions."""
+        source = PostgresHook(
+            options="-c DateStyle=German,DMY -c IntervalStyle=sql_standard -c extra_float_digits=0"
+        )
+        destination = PostgresHook(options="-c DateStyle=SQL,MDY -c IntervalStyle=postgres_verbose")
+        verification = PostgresHook(options="-c DateStyle=ISO,YMD -c IntervalStyle=postgres")
+
+        query = (
+            "SELECT DATE '2026-12-03', "
+            "TIMESTAMP '2026-12-03 14:15:16.123456', "
+            "INTERVAL '2 days 03:04:05.123456', "
+            "1.2345678901234567::double precision, "
+            "NULL::text"
+        )
+
+        try:
+            with verification.get_conn() as conn:
+                conn.execute('DROP TABLE IF EXISTS public."AirflowCopyFidelity"')
+                conn.execute(
+                    'CREATE TABLE public."AirflowCopyFidelity" ('
+                    '"EventDate" DATE, '
+                    '"EventTime" TIMESTAMP, '
+                    '"Duration" INTERVAL, '
+                    '"Measurement" DOUBLE PRECISION, '
+                    '"Payload" TEXT, '
+                    "\"Status\" TEXT DEFAULT 'pending')"
+                )
+
+                expected = conn.execute(query).fetchone()
+
+            source.copy_to(
+                destination,
+                query + suffix,
+                "public.AirflowCopyFidelity",
+                target_fields=[
+                    "EventDate",
+                    "EventTime",
+                    "Duration",
+                    "Measurement",
+                    "Payload",
+                ],
+            )
+
+            with verification.get_conn() as conn:
+                actual = conn.execute(
+                    'SELECT "EventDate", "EventTime", "Duration", '
+                    '"Measurement", "Payload", "Status" '
+                    'FROM public."AirflowCopyFidelity"'
+                ).fetchall()
+
+            assert actual == [(*expected, "pending")]
+
+        finally:
+            with verification.get_conn() as conn:
+                conn.execute('DROP TABLE IF EXISTS public."AirflowCopyFidelity"')
