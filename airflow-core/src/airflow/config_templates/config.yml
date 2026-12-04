@@ -405,7 +405,8 @@ core:
       default: ""
     min_serialized_dag_update_interval:
       description: |
-        Updating serialized DAG can not be faster than a minimum interval to reduce database write rate.
+        Minimum interval in seconds between updates of a serialized Dag within the same bundle
+        version, to reduce database write rate. A new bundle version is always written.
       version_added: 1.10.7
       type: integer
       example: ~
@@ -424,7 +425,10 @@ core:
     num_dag_runs_to_retain_rendered_fields:
       description: |
         Number of recent dag runs for which Rendered Task Instance Fields are retained.
-        Records from older runs are deleted during task execution.
+        After each task execution, the task's records from the next
+        ``num_dag_runs_to_retain_rendered_fields`` older Dag runs are deleted. Records from older runs
+        than that, which remain for tasks that skip many Dag runs or after this value is lowered, are
+        only removed by ``airflow db clean``.
         Keeping this number small may cause an error when you try to view ``Rendered`` tab in
         TaskInstance view for older tasks.
       version_added: 3.2.0
