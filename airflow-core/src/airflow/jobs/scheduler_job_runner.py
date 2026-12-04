@@ -3482,8 +3482,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     select(AssetPartitionDagRun).where(
                         AssetPartitionDagRun.id.in_(chunk),
                         AssetPartitionDagRun.created_dag_run_id.is_(None),
-                        # Checked again in the locking statement, as on main: a Dag paused, draining or
-                        # stale since the eligibility read keeps its runs pending.
+                        # Eligibility is checked again on the locked row: a Dag paused, draining or
+                        # stale since the eligibility read keeps its runs pending, and on SQLite the
+                        # id may have been reused by a row of another Dag since the ring read it.
                         select(DagModel.dag_id)
                         .where(
                             DagModel.dag_id == AssetPartitionDagRun.target_dag_id,
@@ -3497,10 +3498,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     session=session,
                 )
             ):
-                # Eligibility is decided on the locked row: on SQLite its id may have been reused
-                # by a row of another Dag since the ring read it.
-                if apdr.target_dag_id in eligible:
-                    claimed[apdr.id] = apdr
+                claimed[apdr.id] = apdr
         ring.advance(tried, claimed.values(), now=now)
         return sorted(claimed.values(), key=lambda apdr: (apdr.created_at, apdr.id))
 
