@@ -65,7 +65,7 @@ The format otherwise avoids anything specific to one language. This ADR covers r
    - Arguments are never written beside `$import`, so options can be added later without clashing with a callee's parameter names.
 
 4. **The operand is an import path or a nested `$import`.**
-   - A nested `$import` is evaluated first, and the outer marker applies Decision 2 to its result. `{$import: {$import: f, kwargs: {x: 1}}, args:}` is `f(x=1)()`.
+   - A nested `$import` is evaluated first, and the outer marker applies Decision 2 to its result. `{$import: {$import: f, kwargs: {x: 1}}, args: []}` is `f(x=1)()`.
    - Any other operand is an error, so a string operand is always an import path.
    - There is no spelling for attribute access, subscripts, or other expressions on a result. A function in the bundle that returns the wanted value covers them.
 
@@ -82,7 +82,7 @@ The format otherwise avoids anything specific to one language. This ADR covers r
 7. **`$import` is recognized under `with:` and on callback keys.**
    - Under a `uses:` task's `with:`, `$import` may be an argument's value or nested in one, on any field, as `$const` may. It does not make the field render. If the field renders because of a `$t` elsewhere in it, the result is marked literal, whether the object was called or not and whatever its type, so the operator never renders into it. A `$t` inside an `$import` never makes the enclosing field render.
    - At Dag and task level, `$import` is recognized only as the whole value of an `on_*_callback` key, or as an item of a list given there. Any other value on a callback key is an error. Other Dag- and task-level keys, and a timetable's `with:`, take their values without markers, as they do today, so an `$import` mapping in them is a literal mapping.
-   - On a callback key, a called `$import` must return a callable, such as a notifier instance. Otherwise the error suggests dropping `args` and `kwargs`, so that a function written as `{$import: f, args:}` by mistake is caught when the Dag is built rather than when the callback fires.
+   - On a callback key, a called `$import` must return a callable, such as a notifier instance. Otherwise the error suggests dropping `args` and `kwargs`, so that a function written as `{$import: f, args: []}` by mistake is caught when the Dag is built rather than when the callback fires.
    - A called `$import` that returns an operator, or anything else that registers itself with the Dag being built, such as a task group, is an error. The Dag is built inside its context, so constructing one would add it to the Dag as a side effect.
    - In `run:`, `$import` is an error. A `run:` argument crosses the language boundary as JSON.
    - `$import` is not a source to expand over ([ADR-0001](0001-task-mapping-authoring-interface.md) Decision 2), and it is an error in a literal list being expanded, whose items are literal. In a literal row of a `$expand` key, it follows the rules of a value under `with:` on a `uses:` task, and is an error on a `run:` task.
@@ -113,7 +113,7 @@ tasks:
   - id: ingest
     uses: my_company.operators.IngestOperator
     with:
-      client: {$import: my_pkg.clients.make_client, args:}
+      client: {$import: my_pkg.clients.make_client, args: []}
       target:
         $import: airflow.sdk.ObjectStoragePath
         args: ["s3://bucket/incoming"]
@@ -124,19 +124,19 @@ on_failure_callback:
   $import:
     $import: my_pkg.alerts.make_handler
     kwargs: {env: prod}
-  args:
+  args: []
 ```
 
 | Written | Python equivalent |
 |---|---|
 | `{$import: a.b.f}` | `f` |
-| `{$import: a.b.f, args:}` | `f()` |
-| `{$import: a.b.f, kwargs:}` | `f()` |
+| `{$import: a.b.f, args: []}` | `f()` |
+| `{$import: a.b.f, kwargs: {}}` | `f()` |
 | `{$import: a.b.f, args: [1]}` | `f(1)` |
 | `{$import: a.b.f, kwargs: {x: 1}}` | `f(x=1)` |
 | `{$import: a.b.f, args: [1], kwargs: {x: 2}}` | `f(1, x=2)` |
-| `{$import: {$import: a.b.f, kwargs: {x: 1}}, args:}` | `f(x=1)()` |
-| `{$import: a.b.f, kwargs: {x: {$import: a.b.g, args:}}}` | `f(x=g())` |
+| `{$import: {$import: a.b.f, kwargs: {x: 1}}, args: []}` | `f(x=1)()` |
+| `{$import: a.b.f, kwargs: {x: {$import: a.b.g, args: []}}}` | `f(x=g())` |
 | `{$import: a.b.f, x: 1}` | error: `x` belongs under `kwargs:` |
 
 ## Consequences
