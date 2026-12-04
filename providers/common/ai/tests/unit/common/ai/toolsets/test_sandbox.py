@@ -1101,6 +1101,68 @@ class TestExports:
         assert backend.destroyed == ["box-1"]
 
 
+class TestSpecEnv:
+    """``SandboxSpec.env`` values are rendered by AgentOperator through ``_spec_env``."""
+
+    @pytest.mark.asyncio
+    async def test_create_receives_the_rendered_env_and_the_other_fields_unchanged(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(
+            backend,
+            spec=SandboxSpec(
+                env={"API_TOKEN": "{{ conn.my_api.password }}"},
+                block_network=True,
+                allow_egress_to=["pypi.org"],
+            ),
+        )
+        # What the templater writes after construction.
+        ts._spec_env = {"API_TOKEN": "s3cret"}
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        (spec,) = backend.created
+        assert spec.env == {"API_TOKEN": "s3cret"}
+        assert spec.block_network is True
+        assert spec.allow_egress_to == ["pypi.org"]
+
+    @pytest.mark.asyncio
+    async def test_for_run_instance_carries_the_rendered_env(self):
+        backend = _RecordingBackend()
+        base = SandboxToolset(backend, spec=SandboxSpec(env={"K": "{{ params.k }}"}))
+        base._spec_env = {"K": "rendered"}
+
+        forked = await base.for_run(_ctx())
+        async with forked:
+            await _call(forked, "run_command", {"command": "x"})
+
+        assert forked._spec_env == {"K": "rendered"}
+        assert backend.created[0].env == {"K": "rendered"}
+
+    @pytest.mark.asyncio
+    async def test_env_stays_none_when_the_spec_has_none(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(block_network=False))
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env is None
+
+    @pytest.mark.asyncio
+    async def test_an_empty_env_stays_empty(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={}))
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {}
+
+    def test_env_is_opted_in_to_agent_rendering(self):
+        assert "_spec_env" in SandboxToolset.agent_template_fields
+
+
 class TestAttachMode:
     """
     ``attach_to``: use a sandbox another task provisioned, and leave it standing.
