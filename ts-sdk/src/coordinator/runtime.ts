@@ -37,7 +37,7 @@
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
 import { resolveArgs, type BoundArgs } from "./arg-binding.js";
-import { createCoordinatorClient, type CoordinatorClient } from "./client.js";
+import { createCoordinatorClient, XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
 import {
@@ -54,15 +54,30 @@ import {
   type RuntimeTaskState,
   type StartupDetails,
 } from "./protocol.js";
+import type { LoopDecisionPayload } from "../generated/supervisor.js";
+import { createLoopSource } from "./loop-context.js";
 import { getArgNames } from "../sdk/arg-names.js";
-import { bundleDags, bundleDagTaskIds, getBundleTask, type Bundle } from "../sdk/bundle.js";
-import { finalizeDag } from "../sdk/dag.js";
+import {
+  bundleDags,
+  bundleDagTaskIds,
+  BundleTaskKind,
+  getBundleTask,
+  type Bundle,
+  type BundleTask,
+} from "../sdk/bundle.js";
+import { finalizeDag, getAllIterationsArgNames, type Dag } from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
-import type { OperatorOutcome } from "../sdk/operator.js";
-import { runInTaskScope, type TaskContext, type TaskFunction } from "../sdk/task.js";
+import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import {
+  runInTaskScope,
+  type TaskContext,
+  type TaskFunction,
+  type TaskScope,
+} from "../sdk/task.js";
 import type { JsonValue } from "../sdk/client-types.js";
+import { errorMessage, errorStack } from "../sdk/error-message.js";
 
 export const ABORT_GRACE_PERIOD_MS = 30_000;
 export const COORDINATOR_RESPONSE_TIMEOUT_MS = 30_000;
@@ -314,7 +329,7 @@ function handleParse(
         },
       });
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail = errorMessage(err);
       logs.error("Dag could not be serialized", { dag_id: dag.dagId, detail });
       failures.push(`Dag "${dag.dagId}": ${detail}`);
     }
@@ -346,7 +361,29 @@ async function handleTask(
   signal: AbortSignal,
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
-  const task = getBundleTask(bundle, ti.dag_id, ti.task_id);
+  // How a task ends as a failure: log the reason, then report the task as failed (or for retry, if
+  // it has retries left). Each operator gets this, and the catches below use it for any error
+  // reading the Dag or an operator throws.
+  const fail = (
+    message: string,
+    options?: Parameters<OperatorContext["fail"]>[1],
+    stack?: string | null,
+  ) => {
+    const { logEvent = "Task failed", logFields, ...ending } = options ?? {};
+    logs.error(logEvent, {
+      ...logFields,
+      task_id: ti.task_id,
+      error: message,
+      ...(stack !== undefined && { stack }),
+    });
+    return buildFailureResponse(details, message, ending);
+  };
+  let task: BundleTask | undefined;
+  try {
+    task = getBundleTask(bundle, ti.dag_id, ti.task_id);
+  } catch (err) {
+    return fail(errorMessage(err), undefined, errorStack(err));
+  }
 
   if (!task) {
     logs.warning("No handler registered for task", {
@@ -366,27 +403,72 @@ async function handleTask(
 
   const ctx = buildContext(details, signal);
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
-  if (task.kind === "handler") {
-    return runHandler(details, task.fn, ctx, client, logs);
+  const loop = details.ti_context.loop;
+  const scope: TaskScope = {
+    ctx,
+    client,
+    ...(loop != null && { loop: createLoopSource(loop, client) }),
+  };
+  const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
+  if (task.kind === BundleTaskKind.HANDLER) {
+    return runHandler(details, task.fn, scope, client, logs, allIterationsArgs);
   }
 
-  // How an operator ends the task as a failure: log the reason, then report the task
-  // as failed (or for retry, if it has retries left). Each operator gets this, and the
-  // catch below uses it for any error an operator throws.
-  const fail = (message: string) => {
-    logs.error("Task failed", { task_id: ctx.taskId, error: message });
-    return buildFailureResponse(details, message);
-  };
   try {
     switch (task.kind) {
-      case "operator":
+      case BundleTaskKind.OPERATOR:
         return await runOperator(
           task.operator,
-          buildOperatorContext({ details, dag: task.dag, ctx, client, logs, fail }),
+          buildOperatorContext({
+            details,
+            dag: task.dag,
+            ctx,
+            client,
+            logs,
+            fail,
+            scope,
+            ...(allIterationsArgs && { allIterationsArgs }),
+          }),
         );
     }
   } catch (err) {
-    return fail((err as Error).message ?? String(err));
+    return fail(errorMessage(err), undefined, errorStack(err));
+  }
+}
+
+/**
+ * The arguments task `taskId` reads every iteration of a loop task through, as `all()` recorded them
+ * in this bundle's Dag. None for a Python Dag's task, whose graph this bundle does not hold.
+ */
+function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<string> | undefined {
+  return dag === undefined ? undefined : getAllIterationsArgNames(dag, taskId);
+}
+
+/** Bind a handler's arguments, or the failure to report when they cannot be bound. */
+async function bindArgs(
+  details: StartupDetails,
+  handler: TaskFunction,
+  scope: TaskScope,
+  client: CoordinatorClient,
+  logs: LogChannel,
+  allIterationsArgs?: ReadonlySet<string>,
+): Promise<BoundArgs | RuntimeRetryTask | RuntimeTaskState> {
+  try {
+    return await resolveArgs(details.ti_context?.arg_bindings, {
+      client,
+      signal: scope.ctx.signal,
+      logs,
+      argNames: getArgNames(handler),
+      ...(allIterationsArgs && { allIterationsArgs }),
+    });
+  } catch (err) {
+    // Before the handler ran, so nothing it might have written is at stake.
+    const message = errorMessage(err);
+    logs.error("Cannot bind this task's call arguments", {
+      task_id: scope.ctx.taskId,
+      error: message,
+    });
+    return buildFailureResponse(details, message);
   }
 }
 
@@ -394,27 +476,14 @@ async function handleTask(
 async function runHandler(
   details: StartupDetails,
   handler: TaskFunction,
-  ctx: TaskContext,
+  scope: TaskScope,
   client: CoordinatorClient,
   logs: LogChannel,
+  allIterationsArgs?: ReadonlySet<string>,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
-  let bound: BoundArgs;
-  try {
-    bound = await resolveArgs(details.ti_context?.arg_bindings, {
-      client,
-      signal: ctx.signal,
-      logs,
-      argNames: getArgNames(handler),
-    });
-  } catch (err) {
-    // Before the handler ran, so nothing it might have written is at stake.
-    const message = (err as Error).message ?? String(err);
-    logs.error("Cannot bind this task's call arguments", {
-      task_id: ctx.taskId,
-      error: message,
-    });
-    return buildFailureResponse(details, message);
-  }
+  const { ctx } = scope;
+  const bound = await bindArgs(details, handler, scope, client, logs, allIterationsArgs);
+  if (!("args" in bound)) return bound;
   // Startup-details fields already logged above (`Received task
   // startup details`); this line just marks the handler-call boundary.
   logs.debug("Dispatching to handler", { task_id: ctx.taskId, bound_args: bound.names });
@@ -423,9 +492,9 @@ async function runHandler(
     // The scope is installed around the call, not awaited inside it: the store
     // follows the handler across every `await` it makes, so `getContext()` and
     // `getClient()` work at any depth without the handler being handed either.
-    const result = await runInTaskScope({ ctx, client }, () => handler(bound.args as never));
+    const result = await runInTaskScope(scope, () => handler(bound.args as never));
     if (result !== undefined) {
-      await client.setXCom({ key: "return_value", value: result as JsonValue });
+      await client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue });
     }
     // SucceedTask MUST include task_outlets and outlet_events as
     // empty lists, since the Execution API's TISuccessStatePayload
@@ -438,11 +507,11 @@ async function runHandler(
     };
     return response;
   } catch (err) {
-    const message = (err as Error).message ?? String(err);
+    const message = errorMessage(err);
     logs.error("Task failed", {
       task_id: ctx.taskId,
       error: message,
-      stack: (err as Error).stack ?? null,
+      stack: errorStack(err),
       // A handler that destructured a bound argument under a name nothing
       // folds to gets no error of its own, so a failing task says what its
       // call actually delivered.
@@ -464,7 +533,7 @@ async function sendSupervisorResponse(
   } catch (err) {
     logs.error("Failed to send response to supervisor", {
       response_type: responseType(body),
-      error: (err as Error).message ?? String(err),
+      error: errorMessage(err),
     });
     throw err;
   }
@@ -473,9 +542,13 @@ async function sendSupervisorResponse(
 function buildFailureResponse(
   details: StartupDetails,
   message: string,
+  {
+    retry = true,
+    loopDecision,
+  }: { readonly retry?: boolean; readonly loopDecision?: LoopDecisionPayload } = {},
 ): RuntimeRetryTask | RuntimeTaskState {
   const endDate = new Date().toISOString();
-  if (details.ti_context.should_retry) {
+  if (retry && details.ti_context.should_retry) {
     return {
       type: "RetryTask",
       end_date: endDate,
@@ -486,6 +559,7 @@ function buildFailureResponse(
     type: "TaskState",
     state: "failed",
     end_date: endDate,
+    ...(loopDecision !== undefined && { loop_decision: loopDecision }),
   };
 }
 

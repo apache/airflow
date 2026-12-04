@@ -49,12 +49,17 @@ import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
+import {
+  mergePersistentSearchParams,
+  usePersistentSearchParamKeys,
+} from "src/constants/persistentSearchParams";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useConfig } from "src/queries/useConfig";
 import { useLoopGroupIds } from "src/queries/useIsLoopGroup";
 import { formatNumber, useAutoRefresh, isStatePending, useDocumentTitle } from "src/utils";
+import { shouldListReportError } from "src/utils/errorHandling";
 import { getTaskInstanceLink } from "src/utils/links";
 
 import BulkClearTaskInstancesButton from "./BulkClearTaskInstancesButton";
@@ -96,6 +101,7 @@ const {
 
 type ColumnProps = {
   readonly dagId?: string;
+  readonly getLink: (ti: TaskInstanceResponse) => string;
   readonly hasLoopIteration: boolean;
   readonly runId?: string;
   readonly taskId?: string;
@@ -104,6 +110,7 @@ type ColumnProps = {
 
 const taskInstanceColumns = ({
   dagId,
+  getLink,
   hasLoopIteration,
   multiTeam,
   runId,
@@ -141,7 +148,7 @@ const taskInstanceColumns = ({
           accessorKey: "run_after",
           cell: ({ row: { original } }: TaskInstanceRow) =>
             Boolean(taskId) ? (
-              <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+              <RouterLink fontWeight="bold" to={getLink(original)}>
                 <Time datetime={original.run_after} />
               </RouterLink>
             ) : (
@@ -166,7 +173,7 @@ const taskInstanceColumns = ({
         {
           accessorKey: "task_display_name",
           cell: ({ row: { original } }: TaskInstanceRow) => (
-            <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+            <RouterLink fontWeight="bold" to={getLink(original)}>
               <TruncatedText text={original.task_display_name} />
             </RouterLink>
           ),
@@ -179,7 +186,7 @@ const taskInstanceColumns = ({
     // Map index remains visible before a mapped task instance starts.
     cell: ({ row: { original } }) =>
       original.map_index >= 0 ? (
-        <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+        <RouterLink fontWeight="bold" to={getLink(original)}>
           {original.rendered_map_index ?? original.map_index}
         </RouterLink>
       ) : (
@@ -235,7 +242,7 @@ const taskInstanceColumns = ({
     accessorKey: "start_date",
     cell: ({ row: { original } }) =>
       Boolean(taskId) && Boolean(runId) ? (
-        <RouterLink fontWeight="bold" to={getTaskInstanceLink(original)}>
+        <RouterLink fontWeight="bold" to={getLink(original)}>
           <Time datetime={original.start_date} />
         </RouterLink>
       ) : (
@@ -313,6 +320,10 @@ export const TaskInstances = () => {
   const { i18n, t: translate } = useTranslation();
   const { dagId, groupId, runId, taskId } = useParams();
   const loopsHere = useLoopGroupIds(groupId ?? taskId);
+  // The Dag, run and task headers report a missing level; the mapped and group levels have no
+  // header that does, so a 404 there is the list's to state.
+  const isScopedToDagLevel =
+    dagId !== undefined && groupId === undefined && !(runId !== undefined && taskId !== undefined);
 
   // Only the standalone list page owns the tab title; nested tabs inherit their parent page's title.
   useDocumentTitle(dagId === undefined ? translate("common:taskInstance_other") : undefined);
@@ -359,7 +370,9 @@ export const TaskInstances = () => {
   const operatorNamePattern = searchParams.get(OPERATOR_NAME_PATTERN_PARAM);
   const renderedMapIndexFilter = searchParams.get(RENDERED_MAP_INDEX_PARAM);
   const filteredDagIdPattern = searchParams.get(DAG_ID_PATTERN_PARAM);
-  const filteredRunId = searchParams.get(RUN_ID_PATTERN_PARAM);
+  // TaskInstancesFilter only offers a run id filter when no run is in the route. Applying one anyway
+  // lets a pattern carried over from the grid empty this table with no filter chip there to clear it.
+  const filteredRunId = runId === undefined ? searchParams.get(RUN_ID_PATTERN_PARAM) : null;
   const hasFilteredState = filteredState.length > 0;
   const taskDisplayNamePattern = searchParams.get(NAME_PATTERN_PARAM);
   const teams = searchParams.getAll(TEAMS_PARAM);
@@ -471,8 +484,24 @@ export const TaskInstances = () => {
 
   const pluginActions = usePluginActions("task_instance");
 
+  const persistentKeys = usePersistentSearchParamKeys();
+  // Inside a Dag the grid and the log panel stay on screen, so a row link keeps their filters
+  // the way a tab link does.
+  const getLink = (ti: TaskInstanceResponse) => {
+    const link = getTaskInstanceLink(ti);
+
+    if (dagId === undefined) {
+      return link;
+    }
+    const [pathname = "", linkSearch] = link.split("?");
+    const query = mergePersistentSearchParams(searchParams.toString(), linkSearch, persistentKeys);
+
+    return query === "" ? pathname : `${pathname}?${query}`;
+  };
+
   const columns = taskInstanceColumns({
     dagId,
+    getLink,
     hasLoopIteration: (data?.task_instances ?? []).some(
       (ti) => ti.loop_iteration !== null && ti.loop_iteration !== undefined,
     ),
@@ -493,13 +522,19 @@ export const TaskInstances = () => {
         <DataTable
           columns={columns}
           data={data?.task_instances ?? []}
-          errorMessage={<ErrorAlert error={error} />}
+          errorMessage={
+            shouldListReportError(error, isScopedToDagLevel) ? <ErrorAlert error={error} /> : undefined
+          }
           filterActions={<TaskInstancesFilter />}
           initialState={tableURLState}
           isLoading={isLoading}
           modelName="common:taskInstance"
           nextCursor={nextCursor}
           onStateChange={setTableURLState}
+          prefixSearch={
+            [dagIdPatternArg, runIdPatternArg, taskDisplayNameArg, operatorNameArg].some(isPrefixSearch) ||
+            [poolNameArg, queueNameArg, renderedMapIndexArg].some(isPrefixSearch)
+          }
           previousCursor={previousCursor}
           total={data?.total_entries ?? 0}
           totalEntriesLimit={data?.total_entries_limit ?? undefined}

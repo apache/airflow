@@ -133,6 +133,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--use-uv",
+                "--use-pinned-os-deps-images",
             ],
         },
         {

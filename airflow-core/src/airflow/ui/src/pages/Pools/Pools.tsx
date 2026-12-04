@@ -122,6 +122,7 @@ export const Pools = () => {
         modelName="admin:pools.pool"
         noRowsMessage={translate("pools.noPoolsFound")}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(poolNamePattern) && !advancedSearch.enabled}
         presentationActions={
           <Select.Root
             borderWidth={0}
