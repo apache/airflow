@@ -466,6 +466,16 @@ class AnthropicHook(BaseHook):
         )
         return self._build_client(factories)
 
+    async def _aensure_connection(self) -> None:
+        """
+        Load the connection without blocking the event loop, unless it is already cached.
+
+        Fills the cached property, so later reads of ``platform`` and ``default_model``
+        use this connection instead of a second, blocking lookup.
+        """
+        if "_connection" not in self.__dict__:
+            self._connection = await get_async_connection(self.conn_id, hook=self)
+
     async def get_async_conn(self) -> AsyncAnthropicClient:
         """
         Build and return the async Anthropic client for the configured platform.
@@ -479,10 +489,7 @@ class AnthropicHook(BaseHook):
         Each call builds a new client. Close it when done, with ``async with`` or
         ``await client.close()``, to release its HTTP connections.
         """
-        if "_connection" not in self.__dict__:
-            # Fills the cached property, so later reads of ``platform`` and ``default_model``
-            # use this connection instead of a second, blocking lookup.
-            self._connection = await get_async_connection(self.conn_id, hook=self)
+        await self._aensure_connection()
         factories: _ClientFactories[AsyncAnthropicClient] = _ClientFactories(
             anthropic=AsyncAnthropic,
             bedrock=AsyncAnthropicBedrock,
@@ -556,6 +563,18 @@ class AnthropicHook(BaseHook):
         Foundry clients don't expose ``beta.agents``/``beta.sessions``/``models``.
         """
         return cast("Anthropic", self.conn)
+
+    async def _aget_first_party_conn(self, feature: str) -> AsyncAnthropic:
+        """
+        Async twin of ``_first_party_conn``: guard on the platform, then build a new client.
+
+        The connection is loaded without blocking the event loop before the platform check,
+        and the check runs before any client is built, so a rejected platform leaks nothing.
+        The caller owns the returned client and must close it.
+        """
+        await self._aensure_connection()
+        self._require_first_party(feature)
+        return cast("AsyncAnthropic", await self.get_async_conn())
 
     def test_connection(self) -> tuple[bool, str]:
         """Test the Anthropic connection."""
@@ -652,6 +671,40 @@ class AnthropicHook(BaseHook):
         """Request cancellation of a Message Batch."""
         self._require_first_party("The Message Batches API")
         return self.conn.messages.batches.cancel(batch_id)
+
+    async def aget_batch(self, batch_id: str, *, client: AsyncAnthropicClient | None = None) -> MessageBatch:
+        """
+        Retrieve a Message Batch by ID without blocking the event loop.
+
+        :param batch_id: The batch to retrieve.
+        :param client: An async client from :meth:`get_async_conn` to reuse across calls. The
+            caller keeps ownership and closes it. When omitted, a client is built for this
+            call and closed afterwards.
+        """
+        if client is None:
+            async with await self._aget_first_party_conn("The Message Batches API") as owned_client:
+                return await owned_client.messages.batches.retrieve(batch_id)
+        await self._aensure_connection()
+        self._require_first_party("The Message Batches API")
+        return await cast("AsyncAnthropic", client).messages.batches.retrieve(batch_id)
+
+    async def acancel_batch(
+        self, batch_id: str, *, client: AsyncAnthropicClient | None = None
+    ) -> MessageBatch:
+        """
+        Request cancellation of a Message Batch without blocking the event loop.
+
+        :param batch_id: The batch to cancel.
+        :param client: An async client from :meth:`get_async_conn` to reuse. The caller keeps
+            ownership and closes it. When omitted, a client is built for this call and closed
+            afterwards.
+        """
+        if client is None:
+            async with await self._aget_first_party_conn("The Message Batches API") as owned_client:
+                return await owned_client.messages.batches.cancel(batch_id)
+        await self._aensure_connection()
+        self._require_first_party("The Message Batches API")
+        return await cast("AsyncAnthropic", client).messages.batches.cancel(batch_id)
 
     def list_batches(self, **kwargs: Any) -> Any:
         """Return a (paginated) list of Message Batches."""
