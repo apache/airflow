@@ -39,6 +39,7 @@ from airflow_breeze.utils.docker_command_utils import (
     check_docker_compose_version,
     check_docker_is_running,
     check_docker_permission_denied,
+    check_docker_resources,
     check_docker_version,
     enter_shell,
     fix_ownership_using_docker,
@@ -172,6 +173,13 @@ def test_check_docker_permission_denied_uses_bounded_info_probe(mock_run_command
         check=False,
         timeout=30,
     )
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_check_docker_resources_removes_its_container(mock_run_command):
+    check_docker_resources("airflow-image")
+
+    assert "--rm" in mock_run_command.call_args.kwargs["cmd"]
 
 
 @mock.patch("airflow_breeze.utils.docker_command_utils.check_docker_permission_denied")

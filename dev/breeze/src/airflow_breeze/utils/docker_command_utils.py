@@ -144,6 +144,7 @@ def check_docker_resources(airflow_image_name: str) -> RunCommandResult:
         cmd=[
             "docker",
             "run",
+            "--rm",
             "-t",
             "--entrypoint",
             "/bin/bash",
