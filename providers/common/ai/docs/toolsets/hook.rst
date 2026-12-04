@@ -24,16 +24,17 @@ list; there is no auto-discovery.
 
 .. code-block:: python
 
-    from airflow.providers.http.hooks.http import HttpHook
+    from airflow.providers.amazon.aws.hooks.s3 import S3Hook
     from airflow.providers.common.ai.toolsets.hook import HookToolset
 
-    http_hook = HttpHook(http_conn_id="my_api")
-
     toolset = HookToolset(
-        http_hook,
-        allowed_methods=["run"],
-        tool_prefix="http",
+        S3Hook(aws_conn_id="aws_reports_reader"),
+        allowed_methods=["list_keys", "read_key"],
+        pinned_arguments={"bucket_name": "acme-reports"},
+        tool_prefix="s3",
     )
+
+Check each method before you list it: see :ref:`hook-toolset-restricted`.
 
 For each listed method, the introspection engine:
 
@@ -156,6 +157,16 @@ The pin fixes the bucket and leaves every key in it to the model. Give
 ``aws_reports_reader`` credentials that can read only that bucket, so the connection
 holds the same limit if a method you expose later reaches another bucket some other
 way.
+
+Pinning the argument that picks the resource is not enough if another argument you
+leave open can widen the call again. ``HttpHook.run`` fails this test: pinning
+``endpoint`` still leaves ``extra_options``, which the hook merges over the connection's
+extras and which can set a proxy or turn off TLS verification for the request. The
+model could then send the request, with the connection's credentials, through a proxy it
+chose. ``headers`` and ``data`` stay open too. ``HttpHook.run`` also returns a
+``requests.Response``, which is not JSON-compatible, so the model sees only
+``<Response [200]>`` and not the body. Do not expose ``HttpHook.run`` through
+``HookToolset``.
 
 Parameters
 ----------
