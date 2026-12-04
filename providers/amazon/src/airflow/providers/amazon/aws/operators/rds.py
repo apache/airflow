@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError
 
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
@@ -1078,7 +1078,7 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
                 IntegrationIdentifier=arn,
                 WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
             )
-        except (BotoCoreError, ClientError) as error:
+        except BotoCoreError as error:
             raise AirflowFailException(
                 f"Error waiting for integration {arn} to finish resynchronizing"
             ) from error
