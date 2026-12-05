@@ -1315,6 +1315,22 @@ class TestXCOMOperations:
         assert dict(requests[0].url.params) == expected_params
         assert result == XComResponse(key="key", value=["a", "b"])
 
+    @pytest.mark.parametrize("map_index", [pytest.param(-1, id="minus-one"), pytest.param(2, id="index")])
+    def test_xcom_get_by_keys_sends_map_index_as_given(self, map_index):
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            return httpx2.Response(status_code=200, json=["a", "b"])
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.xcoms.get_by_keys(
+            dag_id="dag_id", run_id="run_id", task_id="task_id", keys=["k0", "k1"], map_index=map_index
+        )
+
+        assert dict(requests[0].url.params) == {"map_index": str(map_index)}
+        assert result == XComSequenceSliceResponse(["a", "b"])
+
     @pytest.mark.parametrize(
         ("slice_values", "expected"),
         [
@@ -1414,6 +1430,8 @@ class TestXCOMOperations:
             pytest.param({"map_index": -1}, {}, id="explicit-map-index"),
             pytest.param({"include_prior_dates": True}, {}, id="prior-dates"),
             pytest.param({}, {"Airflow-API-Version": "2027-02-28"}, id="server-resolves-map-index"),
+            pytest.param({"region_id": uuid7()}, {}, id="region-id"),
+            pytest.param({"region_index": 0}, {}, id="region-index"),
         ],
     )
     def test_xcom_get_does_not_read_the_slice(self, kwargs, headers):
@@ -1432,6 +1450,64 @@ class TestXCOMOperations:
 
         assert result == XComResponse(key="key", value=None)
         assert len(requests) == 1
+
+    @pytest.mark.parametrize("status_code", [200, 400, 404])
+    @pytest.mark.parametrize(
+        "region", [{"region_index": 1}, {"region_id": uuid6.uuid7()}], ids=["region-index", "region-id"]
+    )
+    def test_xcom_get_refuses_the_answer_of_a_server_older_than_the_region_params(self, region, status_code):
+        """Such a server ignores the region and answers from the reader's own pass, found or not."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=status_code,
+                headers={"Airflow-API-Version": "2026-12-01"},
+                json={
+                    "key": "key",
+                    "value": "the reader's own pass",
+                    "detail": "A loop producer requires an explicit scope",
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(RuntimeError, match="2026-12-01, which ignores the loop region"):
+            client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", **region)
+
+    @pytest.mark.parametrize("status_code", [401, 403, 409, 500])
+    def test_xcom_get_raises_other_errors_of_an_older_server_as_they_are(self, status_code):
+        """Not allowed, a conflict, a server error: none says the region was ignored, and none goes away with an upgrade."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=status_code,
+                headers={"Airflow-API-Version": "2026-12-01"},
+                json={"detail": "refused for another reason"},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ServerResponseError) as raised:
+            client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", region_index=1)
+
+        assert raised.value.response.status_code == status_code
+
+    @pytest.mark.parametrize(
+        ("kwargs", "headers"),
+        [
+            pytest.param({"region_index": 1}, {"Airflow-API-Version": "2027-02-28"}, id="region-new-server"),
+            pytest.param({"region_index": 1}, {}, id="region-no-version-header"),
+            pytest.param({}, {"Airflow-API-Version": "2026-12-01"}, id="no-region-old-server"),
+        ],
+    )
+    def test_xcom_get_takes_the_answer_when_no_region_was_ignored(self, kwargs, headers):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status_code=200, headers=headers, json={"key": "key", "value": "v"})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", **kwargs)
+
+        assert result == XComResponse(key="key", value="v")
 
     def test_xcom_get_500_error(self):
         with time_machine.travel("2023-01-01T00:00:00Z", tick=False):

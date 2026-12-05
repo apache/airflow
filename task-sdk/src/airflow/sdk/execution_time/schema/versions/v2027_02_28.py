@@ -34,6 +34,7 @@ from cadwyn import (
     RequestInfo,
     ResponseInfo,
     VersionChange,
+    VersionChangeWithSideEffects,
     convert_request_to_next_version_for,
     convert_response_to_previous_version_for,
     enum,
@@ -43,7 +44,7 @@ from cadwyn import (
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -123,3 +124,32 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddRegionToGetXCom(VersionChange):
+    """
+    Add ``region_id`` and ``region_index`` to ``GetXCom``, naming the producer's region and pass.
+
+    The supervisor-schema mirror of the execution API's ``AddRegionToXComFilterParams``: an iterated
+    task's result reads its items from the pass that pushed them, whoever reads it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXCom).field("region_id").didnt_exist,
+        schema(GetXCom).field("region_index").didnt_exist,
+    )
+
+
+class AddGetXComByKeys(VersionChangeWithSideEffects):
+    """
+    Add ``GetXComByKeys``, the request that fetches several XCom values by key in one round trip.
+
+    A new body needs no migration instruction: its head shape is its schema, and older runtimes
+    never send it. Recorded here so the version history names when it appeared.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
