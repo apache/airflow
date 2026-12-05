@@ -65,8 +65,13 @@ ARG AIRFLOW_VERSION="3.4.0"
 # default, but you can build a FIPS-compliant image by pointing the build at one:
 #   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.10-debian13-fips-dev"
 #
-# This Dockerfile builds the "hardened" image flavor only. The "legacy" flavor of the 3.4.x line
-# (Debian bookworm, Python compiled from sources) is built from "Dockerfile.PROD" in the Airflow sources.
+# AIRFLOW_IMAGE_FLAVOR selects the kind of BASE_IMAGE. "hardened" (the default) is a Docker Hardened
+# Image. The "legacy" flavor - Python compiled from sources on Debian bookworm - is not built since
+# Airflow 3.5.0; use the Dockerfile of Airflow 3.4 if you need it.
+#
+# AIRFLOW_PYTHON_VERSION is empty by default: Python comes from BASE_IMAGE, and the build fails if a
+# version passed here does not match it. Breeze passes the Python patchlevel of the pinned base image,
+# which the image labels record.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
 ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
@@ -117,7 +122,7 @@ if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
     if ! command -v python3 >/dev/null; then
         echo
         echo "ERROR! The hardened flavor takes Python from BASE_IMAGE, but this base image has no python3."
-        echo "Pick a BASE_IMAGE with Python, or set AIRFLOW_IMAGE_FLAVOR to 'legacy' to build on a plain Debian image."
+        echo "Pick a BASE_IMAGE with Python."
         echo
         exit 1
     fi
@@ -135,7 +140,8 @@ if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
     fi
 else
     echo
-    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'legacy', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "The 'legacy' flavor (Python compiled from sources on Debian bookworm) is not built since Airflow 3.5.0."
     echo
     exit 1
 fi
@@ -196,20 +202,6 @@ wget \
 xz-utils \
 zlib1g-dev \
 "
-        if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
-            # Needed only to compile Python from sources - without them it builds, but silently
-            # lacks modules such as sqlite3, lzma or readline.
-            local debian_version
-            # shellcheck disable=SC1091
-            debian_version=$(. /etc/os-release; printf '%s\n' "$VERSION_CODENAME")
-            if [[ "${debian_version}" == "bookworm" ]]; then
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses5-dev libreadline6-dev libsqlite3-dev libzstd-dev lzma lzma-dev tk-dev uuid-dev"
-            else
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libzstd-dev tk-dev uuid-dev"
-            fi
-        fi
         export DEV_APT_DEPS
     fi
 }
@@ -2500,8 +2492,7 @@ FROM dev-os-deps as airflow-build-image
 SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-o", "nounset", "-o", "nolog", "-c"]
 
 # In case system python is installed, setting LD_LIBRARY_PATH prevents any case the system python
-# libraries will be accidentally used before the library installed from sources (which is newer and
-# python interpreter might break if accidentally the old system libraries are used.
+# libraries will be accidentally used before the libraries of the base image's Python.
 ENV LD_LIBRARY_PATH="/usr/python/lib"
 
 COPY --from=scripts common.sh /scripts/docker/

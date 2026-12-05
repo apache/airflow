@@ -51,7 +51,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_DEV_APT_ENV RUNTIME_APT_DEPS ADDITIONAL_RUNTIME_APT_DEPS RUNTIME_APT_COMMAND \
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
-                RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
+                RUSTUP_HOME CARGO_HOME DEPENDENCIES_EPOCH_NUMBER \
                 INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
                 INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
@@ -74,20 +74,15 @@ PNPM_VERSION=${PNPM_VERSION:-10.28.1}
 # [END user-dockerfile-skip]
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
-# "hardened" images get Python from a Docker Hardened Image base, "legacy" ones compile it from
-# source on top of a plain debian-slim base.
+# "hardened" images get Python from a Docker Hardened Image base.
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
-# Empty by default: the hardened flavor takes Python from the base image, and the legacy flavor
-# needs it named (MAJOR.MINOR builds the latest release of that line).
+# Empty by default: Python comes from the base image, and a version passed here must match it.
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
-# [START user-dockerfile-skip]
-COSIGN_VERSION=${COSIGN_VERSION:-3.0.5}
-# [END user-dockerfile-skip]
 if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
     if ! command -v python3 >/dev/null; then
         echo
         echo "ERROR! The hardened flavor takes Python from BASE_IMAGE, but this base image has no python3."
-        echo "Pick a BASE_IMAGE with Python, or set AIRFLOW_IMAGE_FLAVOR to 'legacy' to build on a plain Debian image."
+        echo "Pick a BASE_IMAGE with Python."
         echo
         exit 1
     fi
@@ -103,13 +98,10 @@ if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         echo
         exit 1
     fi
-# [START user-dockerfile-skip]
-elif [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
-    PYTHON_HOME=${PYTHON_HOME:-/usr/python}
-# [END user-dockerfile-skip]
 else
     echo
-    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'legacy', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "The 'legacy' flavor (Python compiled from sources on Debian bookworm) is not built since Airflow 3.5.0."
     echo
     exit 1
 fi
@@ -174,20 +166,6 @@ wget \
 xz-utils \
 zlib1g-dev \
 "
-        if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
-            # Needed only to compile Python from sources - without them it builds, but silently
-            # lacks modules such as sqlite3, lzma or readline.
-            local debian_version
-            # shellcheck disable=SC1091
-            debian_version=$(. /etc/os-release; printf '%s\n' "$VERSION_CODENAME")
-            if [[ "${debian_version}" == "bookworm" ]]; then
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses5-dev libreadline6-dev libsqlite3-dev libzstd-dev lzma lzma-dev tk-dev uuid-dev"
-            else
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libzstd-dev tk-dev uuid-dev"
-            fi
-        fi
         export DEV_APT_DEPS
     fi
 }
@@ -605,138 +583,6 @@ function check_no_system_python() {
     fi
 }
 
-# [START user-dockerfile-skip]
-function install_cosign() {
-    local arch
-    arch="$(dpkg --print-architecture)"
-    declare -A cosign_sha256s=(
-        # https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign_checksums.txt
-        [amd64]="db15cc99e6e4837daabab023742aaddc3841ce57f193d11b7c3e06c8003642b2"
-        [arm64]="d098f3168ae4b3aa70b4ca78947329b953272b487727d1722cb3cb098a1a20ab"
-    )
-    local cosign_sha256="${cosign_sha256s[${arch}]}"
-    if [[ -z "${cosign_sha256}" ]]; then
-        echo "Unsupported architecture for cosign: ${arch}"
-        exit 1
-    fi
-    curl -fsSL --retry 3 --retry-delay 5 \
-        "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${arch}" \
-        -o /tmp/cosign
-    echo "${cosign_sha256}  /tmp/cosign" | sha256sum --check
-    chmod +x /tmp/cosign
-}
-
-function resolve_python_version() {
-    if [[ -z "${AIRFLOW_PYTHON_VERSION}" ]]; then
-        echo
-        echo "ERROR! The legacy flavor compiles Python from sources, so AIRFLOW_PYTHON_VERSION has to name it:"
-        echo "MAJOR.MINOR for the latest release of that line, or MAJOR.MINOR.PATCH."
-        echo
-        exit 1
-    fi
-    if [[ ! "${AIRFLOW_PYTHON_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
-        return
-    fi
-    # A release directory appears on python.org with its first pre-release, so take the newest one
-    # that already holds the final tarball.
-    local candidate
-    for candidate in $(wget --tries=3 --waitretry=5 -qO- https://www.python.org/ftp/python/ \
-            | grep -oE "href=\"${AIRFLOW_PYTHON_VERSION//./\\.}\.[0-9]+/\"" \
-            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V -r); do
-        if wget --tries=3 --waitretry=5 -q --spider \
-                "https://www.python.org/ftp/python/${candidate}/Python-${candidate}.tar.xz"; then
-            echo "Python ${AIRFLOW_PYTHON_VERSION} resolved to its latest release ${candidate}"
-            AIRFLOW_PYTHON_VERSION="${candidate}"
-            return
-        fi
-    done
-    echo
-    echo "ERROR! No release of Python ${AIRFLOW_PYTHON_VERSION} found on python.org."
-    echo
-    exit 1
-}
-
-function install_python() {
-    # Only the legacy image flavor compiles Python - the hardened flavor gets it from the base image.
-    resolve_python_version
-    wget --tries=3 --waitretry=5 -O python.tar.xz "https://www.python.org/ftp/python/${AIRFLOW_PYTHON_VERSION%%[a-z]*}/Python-${AIRFLOW_PYTHON_VERSION}.tar.xz"
-    local major_minor_version
-    major_minor_version="${AIRFLOW_PYTHON_VERSION%.*}"
-    echo "Verifying Python ${AIRFLOW_PYTHON_VERSION} (${major_minor_version})"
-    # Sigstore verification (PEP 761)
-    declare -A sigstore_identities=(
-        # https://peps.python.org/pep-0664/#release-manager-and-crew
-        [3.11]="pablogsal@python.org"
-        # https://peps.python.org/pep-0693/#release-manager-and-crew
-        [3.12]="thomas@python.org"
-        # https://peps.python.org/pep-0719/#release-manager-and-crew
-        [3.13]="thomas@python.org"
-        # https://peps.python.org/pep-0745/#release-manager-and-crew
-        [3.14]="hugo@python.org"
-        # https://peps.python.org/pep-0790/#release-manager-and-crew
-        [3.15]="hugo@python.org"
-    )
-    declare -A sigstore_issuers=(
-        [3.11]="https://accounts.google.com"
-        [3.12]="https://accounts.google.com"
-        [3.13]="https://accounts.google.com"
-        [3.14]="https://github.com/login/oauth"
-        [3.15]="https://github.com/login/oauth"
-    )
-    wget --tries=3 --waitretry=5 -O python.tar.xz.sigstore \
-        "https://www.python.org/ftp/python/${AIRFLOW_PYTHON_VERSION%%[a-z]*}/Python-${AIRFLOW_PYTHON_VERSION}.tar.xz.sigstore"
-    install_cosign
-    local identity="${sigstore_identities[${major_minor_version}]}"
-    local issuer="${sigstore_issuers[${major_minor_version}]}"
-    /tmp/cosign verify-blob \
-        --bundle python.tar.xz.sigstore \
-        --certificate-identity "${identity}" \
-        --certificate-oidc-issuer "${issuer}" \
-        python.tar.xz
-    rm -f python.tar.xz.sigstore /tmp/cosign
-    mkdir -p /usr/src/python
-    tar --extract --directory /usr/src/python --strip-components=1 --file python.tar.xz
-    rm python.tar.xz
-    cd /usr/src/python
-    arch="$(dpkg --print-architecture)"; arch="${arch##*-}"
-    gnuArch="$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)"
-    EXTRA_CFLAGS="$(dpkg-buildflags --get CFLAGS)"
-    EXTRA_CFLAGS="${EXTRA_CFLAGS:-} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer";
-    LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
-    LDFLAGS="${LDFLAGS:--Wl},--strip-all"
-    local build_log
-    build_log=$(mktemp)
-    echo "Building Python ${AIRFLOW_PYTHON_VERSION} from source..."
-    if ! (
-        ./configure --enable-optimizations --prefix=/usr/python/ --with-ensurepip --build="$gnuArch" \
-            --enable-loadable-sqlite-extensions --enable-option-checking=fatal \
-                --enable-shared --with-lto && \
-        make -s -j "$(nproc)" "EXTRA_CFLAGS=${EXTRA_CFLAGS:-}" \
-            "LDFLAGS=${LDFLAGS:--Wl},-rpath='\$\$ORIGIN/../lib'" python && \
-        make -s -j "$(nproc)" install
-    ) > "${build_log}" 2>&1; then
-        echo
-        echo "ERROR! Python build failed. Build output:"
-        echo
-        cat "${build_log}"
-        rm -f "${build_log}"
-        exit 1
-    fi
-    rm -f "${build_log}"
-    # CPython builds without the optional modules whose -dev packages are missing, so check them here
-    # rather than finding out from a broken image.
-    /usr/python/bin/python3 -c "import bz2, ctypes, dbm.gnu, lzma, readline, sqlite3, ssl, uuid, zlib"
-    cd /
-    rm -rf /usr/src/python
-    find /usr/python -depth \
-      \( \
-        \( -type d -a \( -name test -o -name tests -o -name idle_test \) \) \
-        -o \( -type f -a \( -name 'libpython*.a' \) \) \
-    \) -exec rm -rf '{}' +
-    link_python
-}
-# [END user-dockerfile-skip]
-
 function install_debian_runtime_dependencies() {
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         keep_image_conffiles
@@ -911,10 +757,6 @@ function install_dev_os_dependencies() {
         hold_hardened_python
         restore_thread_stack_size
         compile_python_stdlib
-# [START user-dockerfile-skip]
-    else
-        install_python
-# [END user-dockerfile-skip]
     fi
     install_additional_dev_dependencies
     install_rustup
