@@ -98,15 +98,35 @@ def _nested_keyset_predicate(
 
 
 def _coerce_value(column: ColumnElement, value: Any) -> Any:
-    """Normalize decoded values for SQL bind parameters (e.g. UUID columns)."""
-    if value is None or not isinstance(value, str):
-        return value
+    """Normalize and validate decoded values for SQL bind parameters (e.g. UUID columns)."""
     ctype = getattr(column, "type", None)
-    if isinstance(ctype, Uuid):
+
+    if ctype is None:
+        return value
+
+    if isinstance(ctype, Uuid) and isinstance(value, str):
         try:
-            return uuid_mod.UUID(value)
+            value = uuid_mod.UUID(value)
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid cursor token")
+
+    type_for_python = ctype
+    try:
+        expected_type = type_for_python.python_type
+    except (AttributeError, NotImplementedError):
+        # Some Airflow TypeDecorators (for example UtcDateTime) do not expose a python_type;
+        # their implementation type still describes the values accepted by the DB bind.
+        type_for_python = getattr(type_for_python, "impl", None)
+        if type_for_python is None:
+            return value
+        try:
+            expected_type = type_for_python.python_type
+        except (AttributeError, NotImplementedError):
+            return value
+
+    if isinstance(expected_type, type) and value is not None and not isinstance(value, expected_type):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cursor token contains a value of the wrong type")
+
     return value
 
 
