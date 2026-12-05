@@ -29,7 +29,7 @@ from airflow.configuration import conf
 from airflow.dag_processing.health import write_processor_health
 from airflow.dag_processing.timeouts import get_job_heartbeat_timeout
 from airflow.jobs.base_job_runner import BaseJobRunner
-from airflow.jobs.job import Job, JobState, execute_job, perform_heartbeat
+from airflow.jobs.job import Job, JobState, execute_job
 from airflow.listeners.listener import get_listener_manager
 from airflow.utils.log.logging_mixin import LoggingMixin
 
@@ -58,21 +58,15 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
         self,
         job: Job,
         processor: DagFileProcessorManager,
-        *args,
-        **kwargs,
     ):
         super().__init__(job)
         self.processor = processor
         self._last_api_heartbeat = 0.0
         self._next_api_heartbeat = 0.0
-        self.processor.heartbeat = lambda: perform_heartbeat(
-            job=self.job,
-            heartbeat_callback=self.heartbeat_callback,
-            only_if_necessary=True,
-        )
 
-    def run_with_api(self, client: DagProcessorAPIClient) -> int | None:
+    def run(self) -> int | None:
         """Mirror ``run_job`` metrics and listener ordering while the API owns Job persistence."""
+        client = self.processor.api_client
         self._api_heartbeat_timeout = get_job_heartbeat_timeout()
         self.job.id = self._register_api_job(client)
         self.job.state = JobState.RUNNING
@@ -207,5 +201,5 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
                 self.processor.end()
         return None
 
-    def heartbeat_callback(self, session: Session | None = None) -> None:
+    def heartbeat_callback(self, *, session: Session | None = None) -> None:
         stats.incr("dag_processor_heartbeat", 1, 1)

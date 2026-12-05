@@ -18,7 +18,7 @@
 ---
 x-airflow-common:
   &airflow-common
-  image: ${AIRFLOW_IMAGE_NAME}
+  image: &airflow-image ${AIRFLOW_IMAGE_NAME}
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
@@ -33,11 +33,11 @@ x-airflow-common:
     AIRFLOW__CORE__DAGS_FOLDER: '/opt/airflow/dags'
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
     AIRFLOW__API__BASE_URL: 'http://airflow-apiserver:8080/'
-    AIRFLOW__API_AUTH__JWT_SECRET: 'test-secret-key-for-testing'
+    AIRFLOW__API_AUTH__JWT_SECRET: &jwt-secret 'test-secret-key-for-testing'
     AIRFLOW_VAR_TEST_VARIABLE_KEY: 'test_variable_value'
     AIRFLOW_CONN_TEST_CONNECTION: 'postgresql://testuser:testpass@testhost:5432/testdb'
     HOST_OS: ${HOST_OS:-linux}
-  user: "${AIRFLOW_UID:-50000}:0"
+  user: &airflow-user "${AIRFLOW_UID:-50000}:0"
   volumes:
     - ./dags:/opt/airflow/dags
     - ./logs:/opt/airflow/logs
@@ -78,6 +78,14 @@ services:
         else:
             echo "Skipping changing ownership as platform is not linux (${HOST_OS})"
         fi
+        chown "${AIRFLOW_UID:-50000}:0" /run/dag-processor
+        chmod 700 /run/dag-processor
+        unset _AIRFLOW_DB_MIGRATE _AIRFLOW_WWW_USER_CREATE
+        exec /entrypoint airflow dag-processor-sync-bundles
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - processor-token:/run/dag-processor
     environment:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'
@@ -91,6 +99,7 @@ services:
 
   airflow-apiserver:
     <<: *airflow-common
+    networks: [default, processor-api]
     command: api-server
     ports:
       - "8080:8080"
@@ -121,10 +130,47 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  airflow-dag-processor:
-    <<: *airflow-common
-    command: dag-processor
+  airflow-dag-processor-token:
+    image: *airflow-image
+    user: *airflow-user
+    network_mode: none
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__API_AUTH__JWT_SECRET: *jwt-secret
+    command: [dag-processor-token, --token-file, /run/dag-processor/processor.jwt, --rotate]
+    volumes:
+      - processor-token:/run/dag-processor
+    healthcheck:
+      test: ["CMD", "test", "-s", "/run/dag-processor/processor.jwt"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: always
     depends_on:
-      <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+
+  airflow-dag-processor:
+    image: *airflow-image
+    user: *airflow-user
+    networks: [processor-api]
+    command: dag-processor
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+      AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE: /run/dag-processor/processor.jwt
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./logs:/opt/airflow/logs
+      - processor-token:/run/dag-processor:ro
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+      airflow-dag-processor-token:
+        condition: service_healthy
+
+networks:
+  processor-api:
+
+volumes:
+  processor-token:

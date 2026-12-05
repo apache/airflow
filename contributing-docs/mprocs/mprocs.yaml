@@ -35,8 +35,18 @@ procs:
     autorestart: true
     scrollback: 100000
 
+  # The Dag processor connects to the API server with a session token; it restarts until the token exists.
+  dag_processor_token:
+    shell: >-
+      airflow dag-processor-sync-bundles &&
+      airflow dag-processor-token --token-file "${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt" --rotate
+    autorestart: true
+    scrollback: 100000
+
   dag_processor:
-    shell: airflow dag-processor
+    shell: >-
+      AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE="${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt"
+      airflow dag-processor
     autorestart: true
     scrollback: 100000
 

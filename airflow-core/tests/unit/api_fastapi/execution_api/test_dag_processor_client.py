@@ -383,7 +383,6 @@ def test_finite_processor_command_fails_if_a_claim_cannot_be_resolved(
         **os.environ,
         "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": api_url,
         "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
-        "AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API": "True",
         "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": str(provision_token()),
         "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_FILE": str(tmp_path / "health"),
         "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
@@ -552,7 +551,6 @@ def test_replacement_processor_recovers_callback_interrupted_before_start(
         "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": api_url,
         "AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX": "glob",
         "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
-        "AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API": "True",
         "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": str(provision_token()),
         "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_FILE": str(tmp_path / "health"),
         "AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL": "3600",
@@ -669,7 +667,6 @@ def test_normal_processor_command_uses_authenticated_api(
         }
     ]
     config = {
-        ("dag_processor", "use_execution_api"): "True",
         ("dag_processor", "execution_api_token_file"): str(provision_token()),
         ("dag_processor", "health_check_file"): str(tmp_path / "processor-health.json"),
         ("core", "execution_api_server_url"): api_url,

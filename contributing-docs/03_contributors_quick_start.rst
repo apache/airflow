@@ -618,11 +618,15 @@ Using Breeze
 
     airflow api-server
 
-  5. Press Ctrl + B and %
+  5. Press Ctrl + B and %. The Dag processor connects to the API server with a session token, so record the
+     Dag bundles, write the token once, keep rotating it in the background, and start the processor:
 
   .. code-block:: bash
 
-    airflow dag-processor
+    airflow dag-processor-sync-bundles
+    airflow dag-processor-token --token-file "${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt"
+    airflow dag-processor-token --token-file "${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt" --rotate &
+    AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE="${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt" airflow dag-processor
 
   6. Press Ctrl + B and up arrow followed by Ctrl + B and %
 

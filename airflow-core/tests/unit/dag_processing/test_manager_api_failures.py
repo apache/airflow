@@ -32,6 +32,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 )
 from airflow.api_fastapi.execution_api.datamodels.token import DagProcessorClaims, DagProcessorToken
 from airflow.api_fastapi.execution_api.routes.dag_parsing import publish_parse_result
+from airflow.configuration import conf
 from airflow.dag_processing.api_client import DagProcessorAPIClient, DagProcessorRegistrationRetired
 from airflow.dag_processing.manager import (
     DagFileInfo,
@@ -109,7 +110,7 @@ def test_failed_parse_publishes_an_error_and_ages_out_prior_dags(
     client.publish_parse_result.side_effect = publish
     manager = create_manager(max_runs=1, api_client=client, processor_timeout=10)
     manager._dispatch_sequence = 2
-    time_machine.shift(manager.stale_dag_threshold + 1)
+    time_machine.shift(conf.getint("dag_processor", "stale_dag_threshold") + 1)
     file = DagFileInfo(bundle_name=bundle_name, rel_path=Path("a.py"))
     previous_stat = DagFileStat(num_dags=1, last_finish_time=previous_finish)
     manager._file_stats[file] = previous_stat
@@ -262,7 +263,7 @@ def test_startup_catalog_read_waits_out_an_unavailable_api():
     ]
     manager = create_manager(max_runs=1, api_client=client, bundle_names_to_parse=["a"])
 
-    manager.sync_bundles()
+    manager.validate_bundle_catalog()
 
     client.get_bundles.assert_called_once_with(retry=True)
 

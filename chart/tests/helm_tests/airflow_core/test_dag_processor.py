@@ -16,14 +16,292 @@
 # under the License.
 from __future__ import annotations
 
+import subprocess
+from tempfile import NamedTemporaryFile
+
 import jmespath
 import pytest
-from chart_utils.helm_template_generator import render_chart
+import yaml
+from chart_utils.helm_template_generator import CHART_DIR, HelmFailedError, render_chart
 from chart_utils.log_groomer import LogGroomerTestBase
+
+BUNDLE_CONFIG_ENV = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
+
+
+def render_notes(values: dict) -> str:
+    """Render NOTES.txt, which ``helm template`` skips, through a client-side dry-run install."""
+    with NamedTemporaryFile(mode="w", suffix=".yaml") as values_file:
+        yaml.dump(values, values_file)
+        values_file.flush()
+        result = subprocess.run(
+            [
+                "helm",
+                "install",
+                "release-name",
+                str(CHART_DIR),
+                "--dry-run=client",
+                "--values",
+                values_file.name,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=CHART_DIR,
+        )
+    return result.stdout.split("\nNOTES:\n", 1)[1]
 
 
 class TestDagProcessor:
     """Tests DAG processor."""
+
+    @pytest.mark.parametrize("mount_config_as_dir", [False, True])
+    def test_api_processor_provisions_one_rotating_session_per_pod(self, mount_config_as_dir):
+        [deployment] = render_chart(
+            values={
+                "airflowVersion": "3.5.0",
+                "mountConfigAsDir": mount_config_as_dir,
+                "dagProcessor": {"replicas": 2, "tokenProvisioner": {"validForSeconds": 90}},
+                "jwtSecretName": "api-signing-key",
+                "secret": [{"envName": "GLOBAL_DB_PASSWORD", "secretName": "database"}],
+                "extraEnv": '- name: AIRFLOW__CORE__LOAD_EXAMPLES\n  value: "True"',
+                "extraEnvFrom": "- secretRef: {name: global-creds}",
+            },
+            show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+        )
+        spec = deployment["spec"]
+        pod = spec["template"]["spec"]
+        assert "checksum/jwt-secret" not in spec["template"]["metadata"]["annotations"]
+        assert spec["replicas"] == 2
+        assert "rollingUpdate" in spec["strategy"]
+        [signer] = pod["initContainers"]
+        assert signer["name"] == "provision-dag-processor-token"
+        assert signer["restartPolicy"] == "Always"
+        assert signer["args"][-3:] == ["--valid-for", "90", "--rotate"]
+        assert signer["startupProbe"]["exec"]["command"] == ["test", "-s", signer["args"][2]]
+        signer_env = {var["name"]: var for var in signer["env"]}
+        assert (
+            signer_env["AIRFLOW__API_AUTH__JWT_SECRET"]["valueFrom"]["secretKeyRef"]["name"]
+            == "api-signing-key"
+        )
+        assert {"AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "GLOBAL_DB_PASSWORD"}.isdisjoint(signer_env)
+        assert "envFrom" not in signer
+        assert signer_env["AIRFLOW__CORE__LOAD_EXAMPLES"]["value"] == "True"
+        assert {"name": "processor-session", "emptyDir": {"medium": "Memory"}} in pod["volumes"]
+        processor = next(container for container in pod["containers"] if container["name"] == "dag-processor")
+        env = {var["name"]: var for var in processor["env"]}
+        assert env["AIRFLOW__CORE__LOAD_EXAMPLES"]["value"] == "True"
+        assert env["AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE"]["value"] == signer["args"][2]
+        assert env["CONNECTION_CHECK_MAX_COUNT"]["value"] == "0"
+        assert {
+            "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+            "AIRFLOW_CONN_AIRFLOW_DB",
+            "AIRFLOW__API_AUTH__JWT_SECRET",
+            "AIRFLOW__CORE__FERNET_KEY",
+            "AIRFLOW__API__SECRET_KEY",
+            "GLOBAL_DB_PASSWORD",
+        }.isdisjoint(env)
+        assert "envFrom" not in processor
+        assert {
+            "name": "processor-session",
+            "mountPath": "/var/run/airflow/dag-processor",
+            "readOnly": True,
+        } in processor["volumeMounts"]
+        assert processor["readinessProbe"]["exec"]["command"][-1] == "--check-ready"
+        assert "dag-processor --check-health" in processor["livenessProbe"]["exec"]["command"][-1]
+
+    def test_external_per_pod_token(self):
+        [deployment] = render_chart(
+            values={
+                "airflowVersion": "3.5.0",
+                "dagProcessor": {"tokenProvisioner": {"enabled": False}},
+                "config": {"dag_processor": {"execution_api_token_file": "/identity/processor.jwt"}},
+            },
+            show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+        )
+        pod = deployment["spec"]["template"]["spec"]
+        assert not pod.get("initContainers")
+        assert not any(volume["name"] == "processor-session" for volume in pod["volumes"])
+        assert "checksum/jwt-secret" not in deployment["spec"]["template"]["metadata"]["annotations"]
+
+    def test_rolls_provisioner_with_api_server_on_jwt_key_change(self):
+        checksums = []
+        for secret in ("first-signing-key", "next-signing-key"):
+            deployments = render_chart(
+                values={"airflowVersion": "3.5.0", "jwtSecret": secret},
+                show_only=[
+                    "templates/api-server/api-server-deployment.yaml",
+                    "templates/dag-processor/dag-processor-deployment.yaml",
+                ],
+            )
+            api_checksum, processor_checksum = (
+                deployment["spec"]["template"]["metadata"]["annotations"]["checksum/jwt-secret"]
+                for deployment in deployments
+            )
+            assert processor_checksum == api_checksum
+            checksums.append(processor_checksum)
+        assert checksums[0] != checksums[1]
+
+    @pytest.mark.parametrize("image", [None, "custom-signer:3.5.0"])
+    def test_provisioner_uses_trusted_image(self, image):
+        [deployment] = render_chart(
+            values={
+                "airflowVersion": "3.5.0",
+                "defaultAirflowTag": "3.5.0",
+                "images": {"useDefaultImageForMigration": True, "airflow": {"repository": "custom-runtime"}},
+                "dagProcessor": {"tokenProvisioner": {"image": image}},
+            },
+            show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+        )
+        pod = deployment["spec"]["template"]["spec"]
+        assert pod["initContainers"][0]["image"] == (image or "apache/airflow:3.5.0")
+        assert pod["containers"][0]["image"] == "custom-runtime:3.5.0"
+
+    def test_external_issuer_requires_token_path(self):
+        with pytest.raises(HelmFailedError, match="Set config.dag_processor.execution_api_token_file"):
+            render_chart(
+                values={"airflowVersion": "3.5.0", "dagProcessor": {"tokenProvisioner": {"enabled": False}}},
+                show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+            )
+
+    def test_processor_only_release_requires_jwt_secret_name(self):
+        values = {"airflowVersion": "3.5.0", "apiServer": {"enabled": False}}
+        with pytest.raises(HelmFailedError, match="Set jwtSecretName"):
+            render_chart(values=values, show_only=["templates/dag-processor/dag-processor-deployment.yaml"])
+
+        docs = render_chart(
+            values={**values, "jwtSecretName": "trusted-jwt"},
+            show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+        )
+        [signer] = jmespath.search("spec.template.spec.initContainers", docs[0])
+        assert {
+            "name": "AIRFLOW__API_AUTH__JWT_SECRET",
+            "valueFrom": {"secretKeyRef": {"name": "trusted-jwt", "key": "jwt-secret"}},
+        } in signer["env"]
+
+    def test_processor_only_release_uses_private_key(self):
+        private_key_mount = {"name": "signing-key", "mountPath": "/run/signing", "readOnly": True}
+        [deployment] = render_chart(
+            values={
+                "airflowVersion": "3.5.0",
+                "apiServer": {"enabled": False},
+                "enableBuiltInSecretEnvVars": {"AIRFLOW__API_AUTH__JWT_SECRET": False},
+                "config": {"api_auth": {"jwt_private_key_path": "/run/signing/key.pem"}},
+                "dagProcessor": {
+                    "extraVolumes": [{"name": "signing-key", "secret": {"secretName": "issuer-key"}}],
+                    "tokenProvisioner": {"volumeMounts": [private_key_mount]},
+                },
+            },
+            show_only=["templates/dag-processor/dag-processor-deployment.yaml"],
+        )
+        pod = deployment["spec"]["template"]["spec"]
+        [signer] = pod["initContainers"]
+        assert private_key_mount in signer["volumeMounts"]
+        assert all(private_key_mount not in container["volumeMounts"] for container in pod["containers"])
+        assert "AIRFLOW__API_AUTH__JWT_SECRET" not in {var["name"] for var in signer["env"]}
+        assert "checksum/jwt-secret" not in deployment["spec"]["template"]["metadata"]["annotations"]
+
+    @pytest.mark.parametrize(
+        "global_values",
+        [
+            {"env": [{"name": BUNDLE_CONFIG_ENV, "value": "[]"}]},
+            {"secret": [{"envName": BUNDLE_CONFIG_ENV, "secretName": "bundles"}]},
+            {"extraEnv": f"- name: {BUNDLE_CONFIG_ENV}\n  value: '[]'"},
+        ],
+        ids=["env", "secret", "extraEnv"],
+    )
+    @pytest.mark.parametrize(
+        ("processor_env", "signer_env", "signer_enabled", "fails"),
+        [
+            pytest.param(False, False, True, True, id="not_mirrored"),
+            pytest.param(True, False, True, True, id="only_processor"),
+            pytest.param(True, True, True, False, id="processor_and_signer"),
+            pytest.param(True, False, False, False, id="processor_with_external_issuer"),
+        ],
+    )
+    def test_global_bundle_config_must_reach_processor_and_provisioner(
+        self, global_values, processor_env, signer_env, signer_enabled, fails
+    ):
+        mirrored = [{"name": BUNDLE_CONFIG_ENV, "value": "[]"}]
+        values = {
+            "airflowVersion": "3.5.0",
+            "jwtSecretName": "issuer-key",
+            "config": {"dag_processor": {"execution_api_token_file": "/identity/processor.jwt"}},
+            "dagProcessor": {
+                "env": mirrored if processor_env else [],
+                "tokenProvisioner": {"enabled": signer_enabled, "env": mirrored if signer_env else []},
+            },
+            **global_values,
+        }
+        show_only = ["templates/dag-processor/dag-processor-deployment.yaml"]
+        if fails:
+            with pytest.raises(
+                HelmFailedError, match=f"{BUNDLE_CONFIG_ENV} is set in env, secret or extraEnv"
+            ):
+                render_chart(values=values, show_only=show_only)
+        else:
+            assert render_chart(values=values, show_only=show_only)
+
+    @pytest.mark.parametrize(
+        ("signer_values", "fails"),
+        [
+            pytest.param({}, True, id="not_mirrored"),
+            pytest.param(
+                {"env": [{"name": "AIRFLOW__API_AUTH__JWT_ISSUER", "value": "me"}]}, False, id="mirrored"
+            ),
+            pytest.param({"enabled": False}, False, id="external_issuer"),
+        ],
+    )
+    def test_global_signing_settings_must_reach_provisioner(self, signer_values, fails):
+        values = {
+            "airflowVersion": "3.5.0",
+            "jwtSecretName": "issuer-key",
+            "config": {"dag_processor": {"execution_api_token_file": "/identity/processor.jwt"}},
+            "extraEnv": "- name: AIRFLOW__API_AUTH__JWT_ISSUER\n  value: me",
+            "dagProcessor": {"tokenProvisioner": signer_values},
+        }
+        show_only = ["templates/dag-processor/dag-processor-deployment.yaml"]
+        if fails:
+            with pytest.raises(HelmFailedError, match="AIRFLOW__API_AUTH__JWT_ISSUER is set in env"):
+                render_chart(values=values, show_only=show_only)
+        else:
+            assert render_chart(values=values, show_only=show_only)
+
+    @pytest.mark.parametrize(
+        ("airflow_version", "warned"), [("3.5.0", True), ("3.4.0", False)], ids=["api", "database"]
+    )
+    def test_notes_list_global_settings_the_processor_does_not_receive(self, airflow_version, warned):
+        notes = render_notes(
+            {
+                "airflowVersion": airflow_version,
+                "jwtSecretName": "issuer-key",
+                "env": [
+                    {"name": "AIRFLOW__CORE__PARALLELISM", "value": "64"},
+                    {"name": "AIRFLOW__DATABASE__SQL_ALCHEMY_POOL_SIZE", "value": "5"},
+                    {"name": "AIRFLOW__LOGGING__REMOTE_LOGGING", "value": "True"},
+                    {"name": "AIRFLOW__CORE__LOAD_EXAMPLES", "value": "False"},
+                ],
+                "secret": [{"envName": "AIRFLOW__SECRETS__BACKEND_KWARGS", "secretName": "backend"}],
+                "dagProcessor": {"env": [{"name": "AIRFLOW__LOGGING__REMOTE_LOGGING", "value": "True"}]},
+            }
+        )
+        expected = (
+            "Settings it does not receive: AIRFLOW__CORE__PARALLELISM, AIRFLOW__SECRETS__BACKEND_KWARGS\n"
+        )
+        assert (expected in notes) == warned
+        assert ("the Dag processor does not receive the global env" in notes) == warned
+
+    @pytest.mark.parametrize(
+        "global_values",
+        [
+            {"extraEnvFrom": "- secretRef: {name: global-creds}"},
+            {"volumeMounts": [{"name": "x", "mountPath": "/x"}]},
+        ],
+        ids=["extraEnvFrom", "volumeMounts"],
+    )
+    def test_notes_warn_about_global_sources_without_names(self, global_values):
+        notes = render_notes({"airflowVersion": "3.5.0", "jwtSecretName": "issuer-key", **global_values})
+        assert "the Dag processor does not receive the global env" in notes
+        assert "Settings it does not receive" not in notes
 
     def test_enabled_by_airflow_version(self):
         """Tests that Dag Processor is enabled by default with Airflow 3"""

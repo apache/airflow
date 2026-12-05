@@ -80,10 +80,8 @@ images:
     # Specifying digest takes precedence over tag.
     digest: ~
     pullPolicy: IfNotPresent
-  # To avoid images with user code, you can turn this to 'true' and
-  # all the 'run-airflow-migrations' and 'wait-for-airflow-migrations' jobs/containers
-  # will use the images from 'defaultAirflowRepository:defaultAirflowTag' values
-  # to run and wait for DB migrations .
+  # Use the default Airflow image for containers that run or wait for migrations.
+  # On Airflow 3.5+, this also selects the default image for the Dag processor token provisioner.
   useDefaultImageForMigration: false
   # timeout (in seconds) for airflow-migrations to complete
   migrationsWaitTimeout: 60
@@ -548,8 +546,8 @@ apiSecretKeySecretName: ~
 #    api-secret-key: <base64_encoded_api_secret_key>
 
 # Secret key used to encode and decode JWTs: '[api_auth] jwt_secret' in airflow.cfg
-# Note: It is not advised to use in production as during helm upgrade it will be changed
-# which can cause dag failures during component rollouts
+# For offline rendering or deployment with Airflow before 3.5, supply a stable jwtSecretName
+# to keep running sessions valid during upgrades.
 jwtSecret: ~
 
 # Add custom annotations to the JWT secret
@@ -1538,14 +1536,11 @@ migrateDatabaseJob:
   # Command to use when running the migrate database job (templated).
   command: ~
 
-  # Args to use when running the migrate database job (templated).
+  # Airflow 3.5+ also synchronizes the Dag bundle catalog after the migration.
   args:
     - "bash"
     - "-c"
-    - >-
-      exec \
-
-      airflow db migrate
+    - '{{ include "migrate-database-command" . }}'
 
   # Annotations on the database migration pod (templated)
   annotations: {}
@@ -1621,6 +1616,7 @@ migrateDatabaseJob:
   # Disable this if you are using ArgoCD for example
   useHelmHooks: true
 
+  # Catalog synchronization also needs AIRFLOW__CORE__LOAD_EXAMPLES when custom env is disabled.
   applyCustomEnv: true
   env: []
 
@@ -2136,6 +2132,18 @@ triggerer:
 # Airflow Dag Processor Config
 dagProcessor:
   enabled: true
+
+  # Airflow 3.5+ gives each pod its own scoped, rotating Execution API session.
+  # The signer starts before the processor and has a private writable token mount.
+  tokenProvisioner:
+    enabled: true
+    # Uses the migration Job image unless a separate trusted signer image is specified.
+    image: ~
+    validForSeconds: 600
+    resources: {}
+    # Additional signing configuration, for example an asymmetric private key.
+    env: []
+    volumeMounts: []
 
   # Dag Bundle Configuration
   # Define Dag bundles in a structured YAML format. This will be automatically

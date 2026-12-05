@@ -44,13 +44,14 @@
 #
 # Feel free to modify this file to suit your needs.
 ---
-x-airflow-common:
-  &airflow-common
-  # In order to add custom dependencies or upgrade provider distributions you can use your extended image.
-  # Comment the image line, place your Dockerfile in the directory where you placed the docker-compose.yaml
-  # and uncomment the "build" line below, Then run `docker-compose build` to build the images.
+x-airflow-image: &airflow-image
+  # To build a custom image for all Airflow services, replace "image" with "build" below.
   image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:|version|}
   # build: .
+
+x-airflow-common:
+  &airflow-common
+  <<: *airflow-image
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
@@ -62,7 +63,7 @@ x-airflow-common:
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY}
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
-    AIRFLOW__CORE__LOAD_EXAMPLES: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-true}
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
@@ -81,7 +82,7 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
-  user: "${AIRFLOW_UID:-50000}:0"
+  user: &airflow-user "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
     redis:
@@ -122,6 +123,7 @@ services:
   airflow-apiserver:
     <<: *airflow-common
     command: api-server
+    networks: [default, processor-api]
     ports:
       - "${AIRFLOW_API_SERVER_PORT:-8080}:8080"
     healthcheck:
@@ -151,20 +153,64 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  airflow-dag-processor:
-    <<: *airflow-common
-    command: dag-processor
+  airflow-dag-processor-token:
+    <<: *airflow-image
+    user: *airflow-user
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-true}
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
+      AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
+      AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
+      AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST:
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config:ro
+      - processor-token:/run/dag-processor
+    command: [dag-processor-token, --token-file, /run/dag-processor/processor.jwt, --rotate]
     healthcheck:
-      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      test: ["CMD", "test", "-s", "/run/dag-processor/processor.jwt"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-image
+    user: *airflow-user
+    # This quick start provisions one session. Additional processors need independent token volumes.
+    container_name: ${COMPOSE_PROJECT_NAME}-airflow-dag-processor
+    command: dag-processor
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-true}
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+      AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE: /run/dag-processor/processor.jwt
+      AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST:
+      AIRFLOW__DAG_PROCESSOR__DAG_IMPORTER_CONFIGS:
+      AIRFLOW__SDK__COORDINATORS:
+      AIRFLOW__SDK__DAG_BUNDLE_TO_COORDINATOR:
+      AIRFLOW__SDK__QUEUE_TO_COORDINATOR:
+      _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags:ro
+      - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins:ro
+      - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+      - processor-token:/run/dag-processor:ro
+    networks: [processor-api]
+    healthcheck:
+      test: ["CMD", "airflow", "dag-processor", "--check-health"]
       interval: 30s
       timeout: 10s
       retries: 5
       start_period: 30s
     restart: always
     depends_on:
-      <<: *airflow-common-depends-on
-      airflow-init:
-        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+      airflow-dag-processor-token:
+        condition: service_healthy
 
   airflow-worker:
     <<: *airflow-common
@@ -211,6 +257,7 @@ services:
     command:
       - -c
       - |
+        set -e
         if [[ -z "${AIRFLOW_UID}" ]]; then
           echo
           echo -e "\033[1;33mWARNING!!!: AIRFLOW_UID not set!\e[0m"
@@ -258,6 +305,8 @@ services:
         echo "Creating missing opt dirs if missing:"
         echo
         mkdir -v -p /opt/airflow/{logs,dags,plugins,config}
+        chown "${AIRFLOW_UID:-50000}:0" /run/dag-processor
+        chmod 700 /run/dag-processor
         echo
         echo "Airflow version:"
         /entrypoint airflow version
@@ -286,7 +335,16 @@ services:
         echo
         ls -la /opt/airflow/{logs,dags,plugins,config}
 
+        unset _AIRFLOW_DB_MIGRATE _AIRFLOW_WWW_USER_CREATE
+        exec /entrypoint airflow dag-processor-sync-bundles
+
     # yamllint enable rule:line-length
+    volumes:
+      - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+      - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+      - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+      - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+      - processor-token:/run/dag-processor
     environment:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'
@@ -333,5 +391,9 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
+networks:
+  processor-api:
+
 volumes:
+  processor-token:
   postgres-db-volume:

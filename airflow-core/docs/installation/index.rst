@@ -75,8 +75,21 @@ Then start each component in its own terminal, with the same virtual environment
 
     airflow api-server --port 8080
     airflow scheduler
-    airflow dag-processor
     airflow triggerer
+
+The Dag processor reaches the API server with its own session token instead of the database. Record the
+configured Dag bundles once, keep a token provisioner running in its own terminal, and start the processor
+with that token:
+
+.. code-block:: bash
+
+    airflow dag-processor-sync-bundles
+    airflow dag-processor-token --token-file "${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt" --rotate
+    AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE="${AIRFLOW_HOME:-$HOME/airflow}/dag_processor.jwt" \
+        airflow dag-processor
+
+Run ``airflow dag-processor-sync-bundles`` again after you change the Dag bundle configuration. See
+:ref:`dag-processor-api-credentials` for how to run these steps in a production deployment.
 
 With the default ``SimpleAuthManager``, the API server prints a generated password for the ``admin`` user on
 its first start and saves it in ``simple_auth_manager_passwords.json.generated`` under ``AIRFLOW_HOME``

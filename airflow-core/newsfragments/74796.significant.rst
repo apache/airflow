@@ -1,0 +1,26 @@
+The Dag processor requires a reachable Execution API and a session credential
+
+Before upgrading processors, migrate the metadata database and deploy the matching API server and
+scheduler. The standard image no longer migrates the database or creates users when it starts the
+``dag-processor`` command, so run those steps from another container. On a trusted host, run
+``airflow dag-processor-sync-bundles`` with the deployment's bundle configuration. In multi-team
+mode, also give the API server the same ``[dag_processor] dag_bundle_config_list``: it assigns each
+registered processor's teams from its own copy of that setting. Run
+``airflow dag-processor-token --token-file PATH --rotate`` for each processor, with the same
+``--bundle-name`` arguments as that processor; a token without ``--bundle-name`` grants every
+configured bundle. Mount each credential directory read-only in its processor and set
+``[dag_processor] execution_api_token_file`` and ``[core] execution_api_server_url``.
+
+Stop processors that connect to the metadata database before starting the new ones. After that,
+replicas may overlap during later rollouts as long as each has its own token. Remove metadata
+database credentials, Fernet keys and JWT signing keys from processor deployments. The Helm chart's
+built-in token provisioner keeps the signing key in a separate container of the processor pod; use
+an external issuer to keep it out of the pod. Update liveness and readiness checks to use
+``airflow dag-processor --check-health`` and ``--check-ready``. The standalone launcher and the
+supplied Docker Compose deployment provision their own credentials.
+
+Each bundle inventory and each file's serialized parse result must fit in a 16 MiB request.
+An inventory also allows at most 100,000 discovered paths and 100,000 failed source paths.
+Split larger bundles before upgrading so their inventories can be accepted. Split files that
+generate oversized results across multiple Dag files. An oversized result produces an import
+error, and previously published Dags from that file can become stale.

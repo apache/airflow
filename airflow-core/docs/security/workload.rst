@@ -132,17 +132,19 @@ security is required by Deployment Managers to configure it in a way that can gu
 separation between teams. Task-level team isolation will be improved in future versions
 of Airflow.
 
-Dag File Processor and Triggerer potentially bypass JWT and access the database
-'''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
+Triggerer bypasses JWT and Dag author code shares component credentials
+'''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
 
 As described in :doc:`/security/jwt_token_authentication`, the default deployment runs a
-single Dag File Processor and a single Triggerer for all teams. Both potentially bypass
-JWT authentication via in-process transport. For multi-team isolation, Deployment Managers
-must run separate instances per team, but even then, each instance potentially retains
-direct database access. A Dag author whose code runs in these components can potentially
-access the database directly — including data belonging to other teams or the JWT signing
-key configuration — unless the Deployment Manager restricts the database credentials and
-configuration available to each instance.
+single Dag File Processor and a single Triggerer for all teams. The Dag File Processor reaches
+the Execution API over authenticated HTTP with credentials scoped to its bundles, and needs no
+database access. The Triggerer uses an in-process Execution API transport that bypasses JWT
+authentication, and it keeps direct database access. Code in both components runs under the same
+Unix user as its parent process and can read credentials available to that user: trigger code
+can potentially access the database directly — including data belonging to other teams or the
+JWT signing key configuration — and Dag parsing code can read its processor's credentials. For
+multi-team isolation, Deployment Managers must run separate instances per team and restrict the
+credentials and configuration available to each instance.
 
 Planned improvements
 ''''''''''''''''''''

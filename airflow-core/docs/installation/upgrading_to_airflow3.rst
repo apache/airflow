@@ -328,11 +328,18 @@ In Airflow 3, the Webserver has become a generic API server. The API server can 
 
     airflow api-server
 
-The Dag processor must now be started independently, even for local or development setups:
+The Dag processor must now be started independently, even for local or development setups.
+From Airflow 3.5, it connects to the API server with a session token instead of the database.
+Record the configured Dag bundles, keep a token provisioner running, and start the processor with
+that token:
 
 .. code-block:: bash
 
-    airflow dag-processor
+    airflow dag-processor-sync-bundles
+    airflow dag-processor-token --token-file /run/airflow/processor.jwt --rotate
+    AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/processor.jwt airflow dag-processor
+
+See :ref:`dag-processor-api-credentials` for where each step should run in a production deployment.
 
 You should now be able to start up your Airflow 3 instance.
 

@@ -312,19 +312,29 @@ def _sign_bundle_url(url: str, bundle_name: str) -> str:
 
 
 class DagBundlesManager(LoggingMixin):
-    """Manager for DAG bundles."""
+    """
+    Manager for DAG bundles.
+
+    :param allow_unimportable_bundles: Keep a configured bundle whose class cannot be imported here,
+        so ``sync_bundles_to_db`` provisions its catalog row without a view URL. The bundle still
+        cannot be built by this manager.
+    """
 
     def __init__(
         self,
         *args,
         bundle_names: Collection[str] | None = None,
         bundle_context: Callable[[str], AbstractContextManager] | None = None,
+        allow_unimportable_bundles: bool = False,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._bundle_names = bundle_names
         self._bundle_context = bundle_context or (lambda _: nullcontext())
         self._bundle_config: dict[str, _InternalBundleConfig] = {}
+        self._allow_unimportable_bundles = allow_unimportable_bundles
+        # Team of each configured bundle whose class could not be imported, by bundle name.
+        self._unimportable_bundle_teams: dict[str, str | None] = {}
         self.parse_config()
 
     def parse_config(self) -> None:
@@ -352,7 +362,19 @@ class DagBundlesManager(LoggingMixin):
                     "To enable multi-team, you need to update section `core` key `multi_team` in your config."
                 )
 
-            class_ = import_string(bundle_config.classpath)
+            try:
+                class_ = import_string(bundle_config.classpath)
+            except ImportError:
+                if not self._allow_unimportable_bundles:
+                    raise
+                self.log.warning(
+                    "Cannot import class %s of Dag bundle %s; it is synced without a view URL",
+                    bundle_config.classpath,
+                    bundle_config.name,
+                    exc_info=True,
+                )
+                self._unimportable_bundle_teams[bundle_config.name] = bundle_config.team_name
+                continue
             self._bundle_config[bundle_config.name] = _InternalBundleConfig(
                 bundle_class=class_,
                 kwargs=bundle_config.kwargs,
@@ -415,12 +437,14 @@ class DagBundlesManager(LoggingMixin):
             for bundle in stored.values()
         }
 
-        for name, config in self._bundle_config.items():
+        team_names = {name: config.team_name for name, config in self._bundle_config.items()}
+        team_names.update(self._unimportable_bundle_teams)
+        for name, team_name in team_names.items():
             team: Team | None = None
-            if config.team_name:
-                team = session.scalars(select(Team).where(Team.name == config.team_name)).one_or_none()
+            if team_name:
+                team = session.scalars(select(Team).where(Team.name == team_name)).one_or_none()
                 if not team:
-                    raise _bundle_item_exc(f"Team '{config.team_name}' does not exist")
+                    raise _bundle_item_exc(f"Team '{team_name}' does not exist")
 
             bundle = stored.pop(name, None)
             if name in templates:
@@ -428,6 +452,9 @@ class DagBundlesManager(LoggingMixin):
             elif bundle:
                 # Template failure does not mean the bundle was removed from configuration.
                 new_template, new_params = bundle.signed_url_template, bundle.template_params
+            elif name in self._unimportable_bundle_teams:
+                # The class is installed only where the bundle is parsed, and parsing needs this row.
+                new_template, new_params = None, None
             else:
                 continue
 
@@ -447,7 +474,7 @@ class DagBundlesManager(LoggingMixin):
                 session.add(bundle)
                 self.log.info("Added new DAG bundle %s to the database", name)
 
-            if team and bundle_to_team.get(name) != config.team_name:
+            if team and bundle_to_team.get(name) != team_name:
                 # Change of team. It can be associating a team to a dag bundle that did not have one or
                 # swapping a team for another
                 bundle.teams = [team]

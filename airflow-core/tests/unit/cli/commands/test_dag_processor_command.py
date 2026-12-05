@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import logging
 import os
 from unittest import mock
@@ -26,17 +27,15 @@ import pytest
 from airflow.cli import cli_parser
 from airflow.cli.commands import dag_processor_command
 from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
+from airflow.dag_processing.bundles.manager import _load_bundle_config_snapshot
 from airflow.dag_processing.manager import DagBundleLoadError, DagFileProcessorManager
 from airflow.exceptions import AirflowConfigException
 from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
-from airflow.jobs.job import Job
 from airflow.models.dagbundle import DagBundleModel
 from airflow.utils.session import create_session
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dag_bundles
-
-pytestmark = pytest.mark.db_test
 
 # The Dag processor resolves teams from the configured bundle partition, not the metadata DB, so
 # that a fresh or reassigned deployment gets the right team before ``sync_bundles()`` has run.
@@ -59,6 +58,12 @@ def dag_bundles_with_teams():
         yield
 
 
+@pytest.fixture(autouse=True)
+def processor_credential():
+    with conf_vars({("dag_processor", "execution_api_token_file"): "/run/processor.jwt"}):
+        yield
+
+
 class TestDagProcessorCommand:
     """
     Tests the CLI interface and that it correctly calls the DagProcessor
@@ -72,17 +77,13 @@ class TestDagProcessorCommand:
     @mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner")
     def test_start_job(self, mock_runner):
         """Ensure that DagProcessorJobRunner is started"""
-        mock_runner.return_value.job_type = "DagProcessorJob"
-        mock_runner.return_value.processor.api_client = None
         args = self.parser.parse_args(["dag-processor"])
         dag_processor_command.dag_processor(args)
-        mock_runner.return_value._execute.assert_called()
+        mock_runner.return_value.run.assert_called_once_with()
 
     @conf_vars({("core", "load_examples"): "False"})
     @mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner")
     def test_bundle_names_passed(self, mock_runner, configure_testing_dag_bundle):
-        mock_runner.return_value.job_type = "DagProcessorJob"
-        mock_runner.return_value.processor.api_client = None
         args = self.parser.parse_args(["dag-processor", "--bundle-name", "testing"])
         with configure_testing_dag_bundle(os.devnull):
             dag_processor_command.dag_processor(args)
@@ -118,8 +119,6 @@ class TestDagProcessorCommand:
     @mock.patch("airflow.utils.cli.validate_dag_bundle_arg")
     @pytest.mark.usefixtures("dag_bundles_with_teams")
     def test_job_records_the_teams_owning_the_parsed_bundles(self, _, mock_runner):
-        mock_runner.return_value.job_type = "DagProcessorJob"
-        mock_runner.return_value.processor.api_client = None
         args = self.parser.parse_args(
             ["dag-processor", "--bundle-name", "bundle_a", "--bundle-name", "bundle_b"]
         )
@@ -127,27 +126,6 @@ class TestDagProcessorCommand:
         dag_processor_command.dag_processor(args)
 
         assert mock_runner.call_args.kwargs["job"].team_names == ["team_a", "team_b"]
-
-    @conf_vars({("core", "load_examples"): "False"})
-    @mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner")
-    @mock.patch.object(dag_processor_command, "get_configured_bundle_names", autospec=True)
-    def test_bundle_validation_runs_with_server_context(self, configured_names, mock_runner, monkeypatch):
-        mock_runner.return_value.job_type = "DagProcessorJob"
-        mock_runner.return_value.processor.api_client = None
-        captured_ctx = {}
-
-        def capture_names():
-            captured_ctx["during_validation"] = os.environ.get("_AIRFLOW_PROCESS_CONTEXT")
-            return frozenset({"bundle1"})
-
-        configured_names.side_effect = capture_names
-
-        monkeypatch.delenv("_AIRFLOW_PROCESS_CONTEXT", raising=False)
-        args = self.parser.parse_args(["dag-processor", "--bundle-name", "bundle1"])
-        dag_processor_command.dag_processor(args)
-
-        assert captured_ctx["during_validation"] == "server"
-        assert "_AIRFLOW_PROCESS_CONTEXT" not in os.environ
 
     @mock.patch("airflow.cli.hot_reload.run_with_reloader")
     def test_dag_processor_with_dev_flag(self, mock_reloader):
@@ -167,8 +145,6 @@ class TestDagProcessorCommand:
     @mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner")
     def test_memray_traces_the_job_and_not_the_parent_process(self, mock_runner, mock_daemon_option):
         """The callback runs on the far side of the daemon fork, so the tracer has to start there."""
-        mock_runner.return_value.job_type = "DagProcessorJob"
-        mock_runner.return_value.processor.api_client = None
         memray = mock.MagicMock()
 
         with mock.patch.dict("sys.modules", {"memray": memray}):
@@ -178,16 +154,9 @@ class TestDagProcessorCommand:
             mock_daemon_option.call_args.kwargs["callback"]()
             memray.Tracker.assert_called_once()
 
-    @conf_vars(
-        {
-            ("dag_processor", "use_execution_api"): "True",
-            ("dag_processor", "execution_api_token_file"): "/run/processor.jwt",
-        }
-    )
     @mock.patch("airflow.cli.commands.dag_processor_command.run_command_with_daemon_option", autospec=True)
     @mock.patch("airflow.dag_processing.api_client.DagProcessorAPIClient", autospec=True)
-    @mock.patch.object(DagProcessorJobRunner, "run_with_api", autospec=True)
-    @mock.patch("airflow.cli.commands.dag_processor_command.run_job", autospec=True)
+    @mock.patch.object(DagProcessorJobRunner, "run", autospec=True)
     @mock.patch(
         "airflow.cli.commands.dag_processor_command.DagFileProcessorManager",
         autospec=True,
@@ -199,8 +168,7 @@ class TestDagProcessorCommand:
         self,
         reloader,
         manager_class,
-        run_job,
-        run_with_api,
+        run,
         client_class,
         daemon,
         configure_testing_dag_bundle,
@@ -217,25 +185,19 @@ class TestDagProcessorCommand:
             callback()
         assert client_class.call_args.kwargs["token_file"] == "/run/processor.jwt"
         assert client_class.call_args.kwargs["bundle_names"] == ["testing"]
-        run_with_api.assert_called_once()
-        runner, client = run_with_api.call_args.args
+        run.assert_called_once()
+        (runner,) = run.call_args.args
+        client = runner.processor.api_client
         assert client is client_class.return_value.__enter__.return_value
         manager_class.assert_called_once()
         assert manager_class.call_args.kwargs["api_client"] is client
-        source = manager_class.call_args.kwargs["work_source"]
+        source = runner.processor.work_source
         assert isinstance(source, ExecutionAPIWorkSource)
         assert source.client is client
         assert runner.processor.work_source is source
         assert runner.processor.api_client is client
         client_class.return_value.__exit__.assert_called_once()
-        run_job.assert_not_called()
 
-    @conf_vars(
-        {
-            ("dag_processor", "use_execution_api"): "True",
-            ("dag_processor", "execution_api_token_file"): "/run/processor.jwt",
-        }
-    )
     @mock.patch("airflow.utils.cli.DagBundlesManager", autospec=True)
     @mock.patch("airflow.dag_processing.api_client.DagProcessorAPIClient", autospec=True)
     @mock.patch("airflow.cli.commands.dag_processor_command.run_command_with_daemon_option", autospec=True)
@@ -256,192 +218,83 @@ class TestDagProcessorCommand:
 
     @conf_vars(
         {
-            ("dag_processor", "use_execution_api"): "True",
             ("dag_processor", "execution_api_token_file"): "/run/processor.jwt",
             ("core", "load_examples"): "False",
         }
     )
     @mock.patch("airflow.dag_processing.api_client.DagProcessorAPIClient", autospec=True)
-    @mock.patch.object(
-        DagProcessorJobRunner, "run_with_api", autospec=True, side_effect=RuntimeError("failed")
-    )
-    def test_api_client_closes_on_failure(self, run_with_api, client_class, configure_testing_dag_bundle):
+    @mock.patch.object(DagProcessorJobRunner, "run", autospec=True, side_effect=RuntimeError("failed"))
+    def test_api_client_closes_on_failure(self, run, client_class, configure_testing_dag_bundle):
         with configure_testing_dag_bundle(os.devnull), pytest.raises(RuntimeError, match="failed"):
             dag_processor_command._run_dag_processor_job(self.parser.parse_args(["dag-processor"]))
         assert client_class.call_args.kwargs["bundle_names"] == ["testing"]
         client_class.return_value.__exit__.assert_called_once()
 
 
-@pytest.mark.parametrize("entrypoint", ["command", "job"])
-@conf_vars(
-    {("dag_processor", "use_execution_api"): "True", ("dag_processor", "execution_api_token_file"): ""}
-)
-@mock.patch("airflow.cli.commands.dag_processor_command._start_dag_processor", autospec=True)
-@mock.patch("airflow.utils.cli.action_cli", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.run_job", autospec=True)
-def test_api_mode_without_credentials_fails_before_database_startup(run_job, action_log, start, entrypoint):
-    if entrypoint == "command":
-        run = dag_processor_command.dag_processor
-        argument = cli_parser.get_parser().parse_args(["dag-processor"])
-    else:
-        run = dag_processor_command._run_dag_processor_job
-        argument = cli_parser.get_parser().parse_args(["dag-processor"])
-    with pytest.raises(AirflowConfigException, match="use_execution_api requires a credential"):
-        run(argument)
-    run_job.assert_not_called()
-    action_log.assert_not_called()
-    start.assert_not_called()
-
-
-@conf_vars(
-    {
-        ("dag_processor", "use_execution_api"): "False",
-        ("dag_processor", "execution_api_token_file"): "/run/processor.jwt",
-    }
-)
-@mock.patch("airflow.dag_processing.api_client.DagProcessorAPIClient", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.run_job", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner", autospec=True)
-def test_token_file_alone_does_not_select_api_mode(runner_class, run_job, client):
-    runner = runner_class.return_value
-    runner.job = mock.create_autospec(Job, instance=True)
-    runner.processor = mock.create_autospec(DagFileProcessorManager, instance=True)
-    runner.processor.api_client = None
-    dag_processor_command._run_dag_processor_job(cli_parser.get_parser().parse_args(["dag-processor"]))
-    run_job.assert_called_once_with(job=runner.job, execute_callable=runner._execute)
-    client.assert_not_called()
-    runner.run_with_api.assert_not_called()
-
-
-@pytest.mark.parametrize("api_mode", [False, True])
-@pytest.mark.parametrize("verbose", [False, True])
-@mock.patch("airflow.cli.commands.dag_processor_command._start_dag_processor", autospec=True)
-@mock.patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True)
-@mock.patch("airflow.utils.cli.cli_action_loggers.on_post_execution", autospec=True)
-@mock.patch("airflow.utils.db.check_and_run_migrations", autospec=True)
-@mock.patch("airflow.utils.db.synchronize_log_template", autospec=True)
-def test_verbose_logging_in_both_modes(
-    sync_log_template,
-    check_migrations,
-    on_post_execution,
-    on_pre_execution,
-    start,
-    api_mode,
-    verbose,
-    monkeypatch,
-):
-    root_logger = logging.getLogger()
-    original_level = root_logger.level
-    handler = logging.NullHandler(level=logging.INFO)
-    monkeypatch.setattr(root_logger, "handlers", [handler])
-    root_logger.setLevel(logging.INFO)
-    try:
-        with conf_vars(
-            {
-                ("dag_processor", "use_execution_api"): str(api_mode),
-                ("dag_processor", "execution_api_token_file"): "/run/processor.jwt",
-            }
-        ):
-            args = cli_parser.get_parser().parse_args(["dag-processor", *(["--verbose"] if verbose else [])])
-            dag_processor_command.dag_processor(args)
-
-        expected_level = logging.DEBUG if verbose else logging.INFO
-        assert root_logger.level == expected_level
-        assert handler.level == expected_level
-        start.assert_called_once_with(args)
-        if api_mode:
-            on_pre_execution.assert_not_called()
-            on_post_execution.assert_not_called()
-            check_migrations.assert_not_called()
-            sync_log_template.assert_not_called()
-        else:
-            on_pre_execution.assert_called_once()
-            on_post_execution.assert_called_once()
-    finally:
-        root_logger.setLevel(original_level)
-
-
 @pytest.mark.parametrize(
-    ("api_mode", "flags", "deactivate_missing"),
-    [
-        (False, [], True),
-        (True, [], True),
-        (False, ["--keep-unconfigured-bundles"], False),
-    ],
+    "entrypoint", [dag_processor_command.dag_processor, dag_processor_command._run_dag_processor_job]
 )
-@mock.patch.object(
-    dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
-)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
-@mock.patch.object(DagProcessorJobRunner, "_execute", autospec=True)
-def test_catalog_command_uses_database_without_starting_a_processor(
-    execute, sync, configured_names, api_mode, flags, deactivate_missing
-):
-    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles", *flags])
-    with conf_vars({("dag_processor", "use_execution_api"): str(api_mode)}):
-        args.func(args)
-    sync.assert_called_once_with(mock.ANY, deactivate_missing=deactivate_missing)
-    assert sync.call_args.args[0].api_client is None
-    execute.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("command", "expected_event"),
-    [("dag-processor", "dag_processor"), ("dag-processor-sync-bundles", "dag_processor_sync_bundles")],
-)
-@mock.patch.object(
-    dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
-)
-@mock.patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner", autospec=True)
-def test_action_log_keeps_the_command_name(
-    mock_runner, sync, on_pre_execution, configured_names, command, expected_event
-):
-    mock_runner.return_value.job = mock.create_autospec(Job, instance=True)
-    mock_runner.return_value.processor = mock.create_autospec(DagFileProcessorManager, instance=True)
-    mock_runner.return_value.processor.api_client = None
-    args = cli_parser.get_parser().parse_args([command])
-    args.func(args)
-    assert on_pre_execution.call_args.kwargs["sub_command"] == expected_event
-
-
-@pytest.mark.parametrize("api_mode", [False, True])
-@pytest.mark.parametrize("token_file", ["", "/run/processor.jwt"])
-@pytest.mark.parametrize(("flag", "readiness"), [("--check-health", False), ("--check-ready", True)])
-@mock.patch("airflow.cli.commands.dag_processor_command._start_dag_processor", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.check_processor_health", autospec=True)
-def test_health_probes_run_only_in_api_mode(check_health, start, flag, readiness, api_mode, token_file):
-    args = cli_parser.get_parser().parse_args(["dag-processor", flag])
-    with conf_vars(
-        {
-            ("dag_processor", "use_execution_api"): str(api_mode),
-            ("dag_processor", "execution_api_token_file"): token_file,
-        }
+@mock.patch.object(dag_processor_command, "_start_dag_processor", autospec=True)
+def test_missing_credentials_fail_at_startup(start, entrypoint):
+    with (
+        conf_vars({("dag_processor", "execution_api_token_file"): ""}),
+        pytest.raises(AirflowConfigException, match="execution_api_token_file.*airflow dag-processor-token"),
     ):
-        if api_mode:
-            assert dag_processor_command.dag_processor(args) is check_health.return_value
-            check_health.assert_called_once_with(readiness=readiness)
-        else:
-            with pytest.raises(SystemExit, match="Local health probes require Dag processor API mode"):
-                dag_processor_command.dag_processor(args)
-            check_health.assert_not_called()
+        entrypoint(cli_parser.get_parser().parse_args(["dag-processor"]))
     start.assert_not_called()
 
 
-@mock.patch("airflow.cli.commands.dag_processor_command.run_job", autospec=True)
-@mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner", autospec=True)
-def test_unloadable_bundle_exits_with_a_message_instead_of_a_traceback(mock_runner, run_job):
-    runner = mock_runner.return_value
-    runner.job = mock.sentinel.job
-    runner.processor = mock.create_autospec(DagFileProcessorManager, instance=True)
-    runner.processor.api_client = None
-    run_job.side_effect = DagBundleLoadError("Could not load requested Dag bundles: broken")
+@pytest.mark.parametrize("verbose", [False, True])
+@mock.patch.object(dag_processor_command, "_start_dag_processor", autospec=True)
+@mock.patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True)
+def test_processor_logging_without_database_audit(on_pre_execution, start, verbose, monkeypatch):
+    root = logging.getLogger()
+    original_level = root.level
+    handler = logging.NullHandler(level=logging.INFO)
+    monkeypatch.setattr(root, "handlers", [handler])
+    root.setLevel(logging.INFO)
+    try:
+        args = cli_parser.get_parser().parse_args(["dag-processor", *(["--verbose"] if verbose else [])])
+        dag_processor_command.dag_processor(args)
+        assert root.level == handler.level == (logging.DEBUG if verbose else logging.INFO)
+        start.assert_called_once_with(args)
+        on_pre_execution.assert_not_called()
+    finally:
+        root.setLevel(original_level)
+
+
+@pytest.mark.parametrize(("flags", "deactivate"), [([], True), (["--keep-unconfigured-bundles"], False)])
+@mock.patch.object(
+    dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
+)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
+@mock.patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True)
+@pytest.mark.db_test
+def test_trusted_catalog_provisioning(audit, manager, configured, flags, deactivate):
+    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles", *flags])
+    args.func(args)
+    manager.assert_called_once_with(allow_unimportable_bundles=True)
+    manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=deactivate)
+    manager.return_value.reassign_dags_with_unconfigured_bundles.assert_called_once_with()
+    assert audit.call_args.kwargs["sub_command"] == "dag_processor_sync_bundles"
+
+
+@pytest.mark.parametrize(("flag", "readiness"), [("--check-health", False), ("--check-ready", True)])
+@mock.patch.object(dag_processor_command, "check_processor_health", autospec=True)
+def test_local_probes_without_credentials(check_health, flag, readiness):
+    with conf_vars({("dag_processor", "execution_api_token_file"): ""}):
+        args = cli_parser.get_parser().parse_args(["dag-processor", flag])
+        assert dag_processor_command.dag_processor(args) is check_health.return_value
+    check_health.assert_called_once_with(readiness=readiness)
+
+
+@mock.patch.object(
+    DagProcessorJobRunner, "run", autospec=True, side_effect=DagBundleLoadError("broken bundle")
+)
+def test_unloadable_bundle_reports_startup_failure(run):
     args = cli_parser.get_parser().parse_args(["dag-processor"])
-
-    with pytest.raises(SystemExit, match="^Could not load requested Dag bundles: broken$") as exit_info:
+    with pytest.raises(SystemExit, match="^broken bundle$") as exit_info:
         dag_processor_command._run_dag_processor_job(args)
-
     assert exit_info.value.__suppress_context__
 
 
@@ -453,7 +306,8 @@ def clean_bundle_catalog():
 
 
 @mock.patch.object(dag_processor_command, "get_configured_bundle_names", autospec=True)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
+@pytest.mark.db_test
 def test_catalog_provisioning_fails_when_a_configured_bundle_is_missing(
     sync, configured_names, clean_bundle_catalog
 ):
@@ -464,4 +318,25 @@ def test_catalog_provisioning_fails_when_a_configured_bundle_is_missing(
 
     with pytest.raises(SystemExit, match="^Could not provision Dag bundles: broken$"):
         args.func(args)
-    sync.assert_called_once()
+    sync.return_value.sync_bundles_to_db.assert_called_once()
+
+
+@pytest.mark.db_test
+def test_catalog_provisioning_does_not_need_bundle_classes(clean_bundle_catalog):
+    """A migration image without a processor's custom bundle class can still provision the catalog."""
+    config = [{"name": "custom", "classpath": "missing_company.bundles.CustomBundle", "kwargs": {}}]
+    with conf_vars(
+        {
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(config),
+        }
+    ):
+        _load_bundle_config_snapshot.cache_clear()
+        try:
+            args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles"])
+            args.func(args)
+        finally:
+            _load_bundle_config_snapshot.cache_clear()
+    with create_session() as session:
+        bundle = session.get(DagBundleModel, "custom")
+        assert (bundle.active, bundle.signed_url_template) == (True, None)

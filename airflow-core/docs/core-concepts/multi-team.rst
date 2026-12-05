@@ -722,6 +722,20 @@ processor to a team's bundle(s) scopes it to that team. The teams a processor se
     # Process every configured bundle (all teams and global bundles)
     airflow dag-processor
 
+Each processor connects to the API server with its own session token, and the API server only serves the
+bundles that token grants. Provision a token per processor with the same ``--bundle-name`` arguments and point
+the processor at it, as described in :ref:`dag-processor-api-credentials`:
+
+.. code-block:: bash
+
+    airflow dag-processor-token --token-file /run/airflow/team_a.jwt --bundle-name team_a_dags --rotate
+    AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/team_a.jwt \
+        airflow dag-processor --bundle-name team_a_dags
+
+A token provisioned without ``--bundle-name`` grants every configured bundle. Scope each team's token to that
+team's bundles: the token, not the processor's ``--bundle-name`` argument, is what keeps a processor away from
+other teams' bundles.
+
 Running **one Dag processor per team** (scoped to that team's bundles) is recommended, so that each
 team's Dag code is parsed in a separate process and teams stay isolated. Unlike the triggerer, however,
 this is not required for coverage: a global triggerer only picks up teamless triggers, whereas a Dag

@@ -351,8 +351,30 @@ class TestMigrateDatabaseJob:
         spec = jmespath.search("spec", docs[0])
         assert "ttlSecondsAfterFinished" not in spec
 
-    def test_default_command_and_args_airflow_version(self):
+    @pytest.mark.parametrize(
+        ("version", "processor_enabled", "api_enabled", "expected"),
+        [
+            ("3.4.0", True, True, "exec airflow db migrate"),
+            ("3.5.0", True, True, "airflow db migrate && exec airflow dag-processor-sync-bundles"),
+            (
+                "3.5.0",
+                True,
+                False,
+                "airflow db migrate && exec airflow dag-processor-sync-bundles --keep-unconfigured-bundles",
+            ),
+            ("3.5.0", False, True, "exec airflow db migrate"),
+        ],
+    )
+    def test_default_command_and_args_airflow_version(
+        self, version, processor_enabled, api_enabled, expected
+    ):
         docs = render_chart(
+            values={
+                "airflowVersion": version,
+                "dagProcessor": {"enabled": processor_enabled},
+                "apiServer": {"enabled": api_enabled},
+                "jwtSecretName": "issuer-key",
+            },
             show_only=["templates/jobs/migrate-database-job.yaml"],
         )
 
@@ -360,8 +382,25 @@ class TestMigrateDatabaseJob:
         assert jmespath.search("spec.template.spec.containers[0].args", docs[0]) == [
             "bash",
             "-c",
-            "exec \\\nairflow db migrate",
+            expected,
         ]
+
+    @pytest.mark.parametrize("apply_custom_env", [True, False])
+    def test_sync_job_receives_example_bundle_setting(self, apply_custom_env):
+        [job] = render_chart(
+            values={
+                "airflowVersion": "3.5.0",
+                "migrateDatabaseJob": {"applyCustomEnv": apply_custom_env},
+                "env": [
+                    {"name": "AIRFLOW__CORE__LOAD_EXAMPLES", "value": "True"},
+                    {"name": "CUSTOM_SETTING", "value": "custom"},
+                ],
+            },
+            show_only=["templates/jobs/migrate-database-job.yaml"],
+        )
+        env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert [var["value"] for var in env if var["name"] == "AIRFLOW__CORE__LOAD_EXAMPLES"] == ["True"]
+        assert ("CUSTOM_SETTING" in {var["name"] for var in env}) == apply_custom_env
 
     @pytest.mark.parametrize("command", [None, ["custom", "command"]])
     @pytest.mark.parametrize("args", [None, ["custom", "args"]])
