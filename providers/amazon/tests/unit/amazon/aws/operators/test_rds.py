@@ -24,7 +24,8 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from botocore.exceptions import ReadTimeoutError, WaiterError
+from botocore.config import Config
+from botocore.exceptions import ConnectionClosedError, ReadTimeoutError, WaiterError
 from moto import mock_aws
 
 from airflow.models import DAG
@@ -1226,8 +1227,12 @@ class TestRdsResyncIntegrationOperator:
     @pytest.fixture
     def hook(self):
         hook = mock.create_autospec(RdsHook, instance=True)
-        hook.conn = mock.Mock(spec=["resync_integration"])
-        hook.conn.resync_integration.return_value = {"IntegrationArn": "integration-arn", "Status": "syncing"}
+        hook.config = Config()
+        hook.get_client_type.return_value = mock.Mock(spec=["resync_integration", "close"])
+        hook.get_client_type.return_value.resync_integration.return_value = {
+            "IntegrationArn": "integration-arn",
+            "Status": "syncing",
+        }
         return hook
 
     @pytest.mark.parametrize(
@@ -1249,7 +1254,7 @@ class TestRdsResyncIntegrationOperator:
         )
         op.hook = hook
         assert op.execute({}) == "integration-arn"
-        hook.conn.resync_integration.assert_called_once_with(
+        hook.get_client_type.return_value.resync_integration.assert_called_once_with(
             IntegrationIdentifier="my-integration", **request_scope
         )
         hook.get_waiter.assert_not_called()
@@ -1262,7 +1267,7 @@ class TestRdsResyncIntegrationOperator:
         op.hook = hook
         with pytest.raises(ValueError, match="tables"):
             op.execute({})
-        hook.conn.resync_integration.assert_not_called()
+        hook.get_client_type.return_value.resync_integration.assert_not_called()
 
     @pytest.mark.parametrize(("name", "value"), [("waiter_delay", -1), ("waiter_max_attempts", 0)])
     def test_invalid_waiter_config_does_not_submit(self, hook, name, value):
@@ -1272,28 +1277,44 @@ class TestRdsResyncIntegrationOperator:
         op.hook = hook
         with pytest.raises(ValueError, match=name):
             op.execute({})
-        hook.conn.resync_integration.assert_not_called()
+        hook.get_client_type.return_value.resync_integration.assert_not_called()
 
-    def test_submission_read_timeout_prevents_retry(self, hook):
+    @pytest.mark.parametrize("error_type", [ReadTimeoutError, ConnectionClosedError])
+    def test_uncertain_submission_prevents_retry(self, hook, error_type):
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
         op.hook = hook
-        error = ReadTimeoutError(endpoint_url="https://rds.us-east-1.amazonaws.com")
-        hook.conn.resync_integration.side_effect = error
+        error = error_type(endpoint_url="https://rds.us-east-1.amazonaws.com")
+        hook.get_client_type.return_value.resync_integration.side_effect = error
         with pytest.raises(AirflowFailException, match="for id.*may have accepted") as exc:
             op.execute({})
         assert exc.value.__cause__ is error
-        hook.conn.resync_integration.assert_called_once_with(IntegrationIdentifier="id", FullResync=True)
+        hook.get_client_type.return_value.resync_integration.assert_called_once_with(
+            IntegrationIdentifier="id", FullResync=True
+        )
         hook.get_waiter.assert_not_called()
 
+    @pytest.mark.parametrize("retries", [None, {"total_max_attempts": 3}])
+    def test_submission_retry_config(self, hook, retries):
+        hook.config = Config(read_timeout=41, retries=retries)
+        op = RdsResyncIntegrationOperator(
+            task_id="resync", integration_identifier="id", full_resync=True, wait_for_completion=False
+        )
+        op.hook = hook
+        op.execute({})
+        config = hook.get_client_type.call_args.kwargs["config"]
+        assert config.retries == (retries or {"total_max_attempts": 1})
+        assert config.read_timeout == 41
+        assert hook.config.retries == retries
+
     def test_old_sdk(self, hook):
-        hook.conn = mock.Mock(spec=[])
+        hook.get_client_type.return_value = mock.Mock(spec=["close"])
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
         op.hook = hook
         with pytest.raises(RuntimeError, match="botocore >= 1.44.18"):
             op.execute({})
 
     def test_wait_requires_evidence_of_start(self, hook):
-        hook.conn.resync_integration.return_value["Status"] = "active"
+        hook.get_client_type.return_value.resync_integration.return_value["Status"] = "active"
         op = RdsResyncIntegrationOperator(task_id="resync", integration_identifier="id", full_resync=True)
         op.hook = hook
         with pytest.raises(AirflowFailException, match="Cannot confirm the reload started"):

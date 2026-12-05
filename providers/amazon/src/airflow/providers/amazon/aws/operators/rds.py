@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import BotoCoreError, ReadTimeoutError
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, HTTPClientError
 
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
@@ -1014,6 +1016,13 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
         configuration setting (False by default).
     :param waiter_delay: Seconds between status checks, at least 0. Defaults to 30.
     :param waiter_max_attempts: Maximum number of status checks, at least 1. Defaults to 120.
+    :param aws_conn_id: Airflow connection for AWS credentials. Defaults to ``aws_default``.
+        Set to None to use the boto3 credential chain.
+    :param region_name: AWS region. Defaults to None to use the connection or boto3 region.
+    :param verify: Whether to verify TLS certificates, or a CA bundle path. Defaults to None
+        to use the connection or boto3 setting.
+    :param botocore_config: Botocore client configuration dictionary. Defaults to None.
+        Unless retries are set on the operator or connection, the submission uses one SDK attempt.
     """
 
     aws_hook_class = RdsHook
@@ -1050,20 +1059,23 @@ class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
                 raise ValueError("waiter_delay must be at least 0.")
             if self.waiter_max_attempts < 1:
                 raise ValueError("waiter_max_attempts must be at least 1.")
-        client = self.hook.conn
-        resync = getattr(client, "resync_integration", None)
-        if resync is None:
-            raise RuntimeError("Resynchronizing an RDS integration requires botocore >= 1.44.18.")
-        try:
-            if self.tables is not None:
-                response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
-            else:
-                response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
-        except ReadTimeoutError as error:
-            raise AirflowFailException(
-                f"Timed out waiting for the resync response for {self.integration_identifier}. "
-                "RDS may have accepted the request. Check the integration before requesting another resync."
-            ) from error
+        config = self.hook.config
+        if config.retries is None:
+            config = config.merge(Config(retries={"total_max_attempts": 1}))
+        with closing(self.hook.get_client_type(region_name=self.hook.region_name, config=config)) as client:
+            resync = getattr(client, "resync_integration", None)
+            if resync is None:
+                raise RuntimeError("Resynchronizing an RDS integration requires botocore >= 1.44.18.")
+            try:
+                if self.tables is not None:
+                    response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
+                else:
+                    response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
+            except HTTPClientError as error:
+                raise AirflowFailException(
+                    f"Could not read the resync response for {self.integration_identifier}. "
+                    "RDS may have accepted the request. Check the integration before requesting another resync."
+                ) from error
         arn = response["IntegrationArn"]
         if not self.wait_for_completion:
             return arn
