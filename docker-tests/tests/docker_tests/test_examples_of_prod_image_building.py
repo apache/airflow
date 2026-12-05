@@ -19,6 +19,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import shutil
 from functools import cache
 from pathlib import Path
 
@@ -56,6 +57,21 @@ def test_shell_script_example(script_file):
     # The examples build on the floating base image tag unless BASE_IMAGE is set - set it to the pinned
     # image (`breeze` builds use it) to build them on the base the CI passed on.
     run_command(["bash", script_file])
+
+
+@pytest.mark.skipif(
+    os.environ.get("CI") == "true",
+    reason="Skipping the script builds on CI! They take very long time to build.",
+)
+def test_user_dockerfile_builds_in_an_empty_directory(tmp_path):
+    # The user Dockerfile must be standalone - see ADR 0023 - so it is built with nothing else in its context.
+    shutil.copy(AIRFLOW_ROOT_PATH / "Dockerfile", tmp_path / "Dockerfile")
+    build_args = {"BASE_IMAGE": os.environ["BASE_IMAGE"]} if os.environ.get("BASE_IMAGE") else {}
+    image_name = "airflow-user-dockerfile-standalone"
+    try:
+        assert docker.build(context_path=tmp_path, tags=image_name, build_args=build_args, load=True)
+    finally:
+        docker.image.remove(image_name, force=True)
 
 
 def docker_examples(directory: Path, xfails: dict[str, str] | None = None):

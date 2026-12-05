@@ -173,6 +173,18 @@ function install_all_other_distributions_from_docker_context_files() {
 }
 
 common::get_colors
+
+# The user Dockerfile's empty docker-context-files stage holds only this file; "--build-context" replaces it.
+if [[ -f /docker-context-files/.airflow-docker-context-files-placeholder ]]; then
+    if [[ ${INSTALL_DISTRIBUTIONS_FROM_CONTEXT=} == "true" ]]; then
+        echo
+        echo "${COLOR_RED}INSTALL_DISTRIBUTIONS_FROM_CONTEXT is 'true', but no docker-context-files folder was passed - pass the folder with your packages with --build-context docker-context-files=<folder>.${COLOR_RESET}"
+        echo
+        exit 1
+    fi
+    exit 0
+fi
+
 common::get_packaging_tool
 common::get_airflow_version_specification
 common::get_constraints_location
