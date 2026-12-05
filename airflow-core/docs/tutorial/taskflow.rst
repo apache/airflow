@@ -93,10 +93,13 @@ values that should be split into individual XComs. Each key in the returned dict
 makes it easy to reference specific values in downstream tasks. The full dictionary is also stored under the
 ``return_value`` key.
 
-If you omit ``multiple_outputs``, TaskFlow infers it from the function's return type annotation. A mapping annotation,
-such as ``dict[str, str]``, enables multiple outputs. Without a mapping annotation, the dictionary is stored only under
-``return_value``. Set ``@task(multiple_outputs=False)`` to disable inference and store only the full dictionary even when
-the return annotation is a mapping.
+If you omit ``multiple_outputs``, TaskFlow enables multiple outputs when it can resolve the function's return type
+annotation at runtime and the annotation is a mapping type such as ``dict[str, str]``. Otherwise, the dictionary is
+stored only under ``return_value``.
+
+If the annotation refers to a type imported only under ``TYPE_CHECKING``, set ``@task(multiple_outputs=True)`` to
+push per-key XComs alongside the full dictionary. Set ``@task(multiple_outputs=False)`` to disable inference and
+store only the full dictionary even when TaskFlow can infer multiple outputs.
 
 Step 3: Build the Flow
 ----------------------
