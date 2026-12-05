@@ -57,7 +57,6 @@ THEME = {
 
 expected_config_response = {
     "fallback_page_limit": 100,
-    "maximum_page_limit": 100,
     "auto_refresh_interval": 3,
     "hide_paused_dags_by_default": True,
     "instance_name": "Airflow",
@@ -80,7 +79,6 @@ def _theme_conf_vars(theme: dict) -> dict:
         ("api", "enable_swagger_ui"): "true",
         ("api", "hide_paused_dags_by_default"): "true",
         ("api", "fallback_page_limit"): "100",
-        ("api", "maximum_page_limit"): "100",
         ("api", "default_wrap"): "false",
         ("api", "auto_refresh_interval"): "3",
         ("api", "require_confirmation_dag_change"): "false",
@@ -197,3 +195,16 @@ class TestGetConfig:
         assert theme["globalCss"] == {"button": {"text-transform": "uppercase"}}
         assert "icon" not in theme
         assert "icon_dark_mode" not in theme
+
+    def test_fallback_page_limit_capped_at_maximum(self, test_client):
+        """A fallback_page_limit above maximum_page_limit is capped in the response."""
+        conf = {
+            **_theme_conf_vars(THEME),
+            ("api", "fallback_page_limit"): "200",
+            ("api", "maximum_page_limit"): "100",
+        }
+        with conf_vars(conf):
+            response = test_client.get("/config")
+
+        assert response.status_code == 200
+        assert response.json()["fallback_page_limit"] == 100
