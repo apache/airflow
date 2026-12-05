@@ -315,6 +315,25 @@ class TestAddDeprecatedClasses:
             assert sys.modules[full_module_name] == existing_module
             assert sys.modules[full_module_name].existing_attr == "existing_value"
 
+    def test_add_deprecated_classes_registers_virtual_module_on_parent(self):
+        """Test virtual modules are exposed as attributes on their parent package."""
+        package_name = get_unique_module_name("test_package")
+        module_name = "old_module"
+        full_module_name = f"{package_name}.{module_name}"
+        package_module = ModuleType(package_name)
+        package_module.__path__ = []
+        sys.modules[package_name] = package_module
+
+        with temporary_module(package_name), temporary_module(full_module_name):
+            add_deprecated_classes(
+                {module_name: {"OldClass": "builtins.object"}},
+                package_name,
+            )
+
+            __import__(full_module_name)
+
+            assert getattr(package_module, module_name) is sys.modules[full_module_name]
+
     @pytest.mark.parametrize(
         (
             "test_case",
