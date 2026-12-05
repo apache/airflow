@@ -399,6 +399,8 @@ def process_params(
         params.update(dag.params)
     if task.params:
         params.update(task.params)
+    # Run configuration must not change Param objects owned by the task or Dag.
+    params = copy.deepcopy(params)
     if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
         logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
         params.update(dagrun_conf)
