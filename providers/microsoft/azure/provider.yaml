@@ -836,6 +836,11 @@ connection-types:
         schema:
           type: ["string", "null"]
           format: password
+      account_key:
+        label: Blob Storage Account Key (optional)
+        schema:
+          type: ["string", "null"]
+          format: password
       tenant_id:
         label: Tenant Id (Active Directory Auth)
         schema:
@@ -1046,6 +1051,7 @@ connection-types:
         label: Certificate data
         schema:
           type: ["string", "null"]
+          format: password
       scopes:
         label: Scopes
         schema:

@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 
 from airflow.models import Connection
+from airflow.providers.discord.get_provider_info import get_provider_info
 from airflow.providers.discord.hooks.discord_webhook import (
     DiscordCommonHandler,
     DiscordWebhookAsyncHook,
@@ -283,3 +284,10 @@ class TestDiscordWebhookAsyncHook:
                 url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
             )
             await hook.execute()
+
+
+def test_webhook_endpoint_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "discord"
+    )
+    assert conn_type_info["conn-fields"]["webhook_endpoint"]["schema"]["format"] == "password"
