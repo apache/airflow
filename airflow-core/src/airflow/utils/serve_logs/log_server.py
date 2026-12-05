@@ -71,7 +71,8 @@ class _BoundedFileResponse(FileResponse):
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
 
-        async with await anyio.open_file(self.path, mode="rb") as file:
+        file = await anyio.open_file(self.path, mode="rb")
+        try:
             while remaining > 0:
                 chunk = await file.read(min(self.chunk_size, remaining))
                 if not chunk:
@@ -79,6 +80,9 @@ class _BoundedFileResponse(FileResponse):
                     break
                 remaining -= len(chunk)
                 await send({"type": "http.response.body", "body": chunk, "more_body": remaining > 0})
+        finally:
+            with anyio.CancelScope(shield=True):
+                await file.aclose()
 
 
 class JWTAuthStaticFiles(StaticFiles):

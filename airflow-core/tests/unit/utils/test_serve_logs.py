@@ -386,3 +386,57 @@ class TestServeGrowingLogs:
             assert range_resp.status_code == 206
             assert range_resp.text == LOG_DATA[:16]
             assert range_resp.headers["content-range"] == f"bytes 0-15/{len(LOG_DATA)}"
+
+    @pytest.mark.asyncio
+    async def test_client_disconnect_closes_file_immediately(self, tmp_path, jwt_generator, monkeypatch):
+        import anyio
+
+        log_file = tmp_path / "disconnect.log"
+        log_file.write_bytes(b"log line\n" * 20_000)
+
+        opened_files: list = []
+        real_open_file = anyio.open_file
+
+        async def tracking_open_file(*args, **kwargs):
+            handle = await real_open_file(*args, **kwargs)
+            opened_files.append(handle)
+            return handle
+
+        monkeypatch.setattr(anyio, "open_file", tracking_open_file)
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("api_auth", "jwt_leeyway"): "0",
+            }
+        ):
+            app = create_app()
+
+        token = jwt_generator.generate({"filename": "disconnect.log"})
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/log/disconnect.log",
+            "raw_path": b"/log/disconnect.log",
+            "query_string": b"",
+            "headers": [(b"authorization", token.encode())],
+            "server": ("testserver", 8793),
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        with anyio.CancelScope() as cancel_scope:
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    cancel_scope.cancel()
+                    await anyio.lowlevel.checkpoint()
+
+            await app(scope, receive, send)
+
+        assert len(opened_files) == 1
+        assert opened_files[0].wrapped.closed is True
