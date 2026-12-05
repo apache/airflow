@@ -22,6 +22,8 @@ from unittest.mock import patch
 
 import pytest
 import requests
+from aiohttp import BasicAuth
+from requests.auth import AuthBase
 
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import AirflowException, AirflowSensorTimeout, TaskDeferred, timezone
@@ -38,6 +40,17 @@ pytestmark = pytest.mark.db_test
 DEFAULT_DATE = timezone.datetime(2015, 1, 1)
 DEFAULT_DATE_ISO = DEFAULT_DATE.isoformat()
 TEST_DAG_ID = "unit_test_dag"
+
+
+class HeaderAuth(AuthBase):
+    """Mark the request it authenticates, built from the login and password or without them."""
+
+    def __init__(self, login=None, password=None):
+        self.login = login
+
+    def __call__(self, request):
+        request.headers["X-Test-Auth"] = "applied"
+        return request
 
 
 class TestHttpSensor:
@@ -258,6 +271,26 @@ class TestHttpSensor:
         with pytest.raises(AirflowException, match="500:Internal Server Error"):
             task.execute(context={})
 
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
+    def test_poke_authenticates_the_request_with_auth_type(self, mock_session_send, create_task_of_operator):
+        response = requests.Response()
+        response.status_code = 200
+        mock_session_send.return_value = response
+
+        task = create_task_of_operator(
+            HttpSensor,
+            dag_id="http_sensor_auth_type",
+            task_id="http_sensor_auth_type",
+            http_conn_id="http_default",
+            endpoint="",
+            auth_type=HeaderAuth,
+            poke_interval=1,
+        )
+
+        assert task.poke(context={}) is True
+        _, sent_request = mock_session_send.call_args.args[:2]
+        assert sent_request.headers["X-Test-Auth"] == "applied"
+
     def test_http_conn_id_is_templated(self):
         sensor = HttpSensor(
             task_id="test_http_sensor",
@@ -390,6 +423,19 @@ class TestHttpSensorAsync:
             task.execute({})
 
         assert isinstance(exc.value.trigger, HttpSensorTrigger), "Trigger is not a HttpTrigger"
+
+    @mock.patch(
+        "airflow.providers.http.sensors.http.HttpSensor.poke",
+        autospec=True,
+        return_value=False,
+    )
+    def test_execute_is_deferred_with_auth_type(self, mock_poke):
+        task = HttpSensor(task_id="run_now", endpoint="test-endpoint", auth_type=BasicAuth, deferrable=True)
+
+        with pytest.raises(TaskDeferred) as exc:
+            task.execute({})
+
+        assert exc.value.trigger.auth_type is BasicAuth
 
     @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer")
     @mock.patch(

@@ -23,9 +23,12 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator, conf, determine_kwargs
 from airflow.providers.http.hooks.http import HttpHook
-from airflow.providers.http.triggers.http import HttpSensorTrigger
+from airflow.providers.http.triggers.http import HttpSensorTrigger, serialize_auth_type
 
 if TYPE_CHECKING:
+    from aiohttp import BasicAuth
+    from requests.auth import AuthBase
+
     from airflow.sdk import Context, PokeReturnValue
 
 
@@ -75,6 +78,7 @@ class HttpSensor(BaseSensorOperator):
         It should return True for 'pass' and False otherwise.
     :param extra_options: Extra options for the 'requests' library, see the
         'requests' documentation (options to modify timeout, ssl, etc.)
+    :param auth_type: The auth type for the service
     :param tcp_keep_alive: Enable TCP Keep Alive for the connection.
     :param tcp_keep_alive_idle: The TCP Keep Alive Idle parameter (corresponds to ``socket.TCP_KEEPIDLE``).
     :param tcp_keep_alive_count: The TCP Keep Alive count parameter (corresponds to ``socket.TCP_KEEPCNT``)
@@ -98,6 +102,7 @@ class HttpSensor(BaseSensorOperator):
         response_error_codes_allowlist: list[str] | None = None,
         response_check: Callable[..., bool | PokeReturnValue] | None = None,
         extra_options: dict[str, Any] | None = None,
+        auth_type: type[AuthBase] | type[BasicAuth] | None = None,
         tcp_keep_alive: bool = True,
         tcp_keep_alive_idle: int = 120,
         tcp_keep_alive_count: int = 20,
@@ -116,6 +121,7 @@ class HttpSensor(BaseSensorOperator):
         self.headers = headers or {}
         self.extra_options = extra_options or {}
         self.response_check = response_check
+        self.auth_type = auth_type
         self.tcp_keep_alive = tcp_keep_alive
         self.tcp_keep_alive_idle = tcp_keep_alive_idle
         self.tcp_keep_alive_count = tcp_keep_alive_count
@@ -127,6 +133,7 @@ class HttpSensor(BaseSensorOperator):
         hook = HttpHook(
             method=self.method,
             http_conn_id=self.http_conn_id,
+            auth_type=self.auth_type,
             tcp_keep_alive=self.tcp_keep_alive,
             tcp_keep_alive_idle=self.tcp_keep_alive_idle,
             tcp_keep_alive_count=self.tcp_keep_alive_count,
@@ -164,6 +171,7 @@ class HttpSensor(BaseSensorOperator):
                 trigger=HttpSensorTrigger(
                     endpoint=self.endpoint,
                     http_conn_id=self.http_conn_id,
+                    auth_type=serialize_auth_type(self.auth_type),
                     data=self.request_params,
                     headers=self.headers,
                     method=self.method,
