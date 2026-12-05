@@ -160,9 +160,10 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.selectable import Subquery
 
     from airflow._shared.logging.types import Logger
+    from airflow._shared.state import TaskFailureKind
     from airflow.executors.base_executor import BaseExecutor
     from airflow.executors.executor_utils import ExecutorName
-    from airflow.executors.workloads.types import SchedulerWorkload
+    from airflow.executors.workloads.types import SchedulerWorkload, WorkloadKey
     from airflow.models.pool import PoolStats
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import Operator
@@ -2120,6 +2121,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         executors as well.
         """
         event_buffer, event_coordinates = executor._drain_events_with_task_ids()
+        failure_info_by_key: dict[WorkloadKey, tuple[TaskFailureKind | None, str | None] | None] = {}
+        for key in event_buffer:
+            failure_info = executor.get_task_failure_info(key)
+            if (
+                failure_info is None
+                and isinstance(key, TaskInstanceUuid)
+                and (task_coordinates := event_coordinates.get(key)) is not None
+            ):
+                failure_info = executor.get_task_failure_info(task_coordinates)
+            failure_info_by_key[key] = failure_info
         coordinates = TaskCoordinateResolver(scheduler_dag_bag, session)
         num_events = len(event_buffer)
         tis_with_right_state: list[TaskInstanceUuid] = []
@@ -2243,7 +2254,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 available_ids.append(ti_id)
             else:
                 key = TaskInstanceUuid(ti_id)
-                executor.event_buffer.setdefault(key, event_buffer.pop(key))
+                executor._requeue_task_event(
+                    key=key, event=event_buffer.pop(key), failure_info=failure_info_by_key.pop(key, None)
+                )
                 num_requeued += 1
         asset_loader, alias_loader = _eager_load_dag_run_for_validation()
         query = (
@@ -2269,6 +2282,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             buffer_key = TaskInstanceUuid(ti.id)
             try_number = ti.try_number
             state, info = event_buffer.pop(buffer_key)
+            failure_info = failure_info_by_key.pop(buffer_key, None)
+            failure_info = failure_info or (None, None)
+            failure_kind: TaskFailureKind | None = failure_info[0]
+            reason: str | None = failure_info[1]
 
             if state in (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING):
                 ti.external_executor_id = info
@@ -2310,6 +2327,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 ti.scheduled_dttm,
                 ti.queued_by_job_id,
                 ti.pid,
+                failure_kind=failure_kind.value if failure_kind is not None else None,
+                failure_reason=reason,
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
@@ -2391,6 +2410,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         ti.handle_failure(error=msg, session=session)
                         continue
                     cls.logger().exception("Marking task instance %s as %s", ti, state)
+                    if state == TaskInstanceState.FAILED:
+                        ti.record_executor_failure_reason(reason)
                     ti.set_state(state, session=session)
                     continue
                 ti.task = task
@@ -2459,7 +2480,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     executor.send_callback(email_request)
 
                 # Update task state - emails are handled by DAG processor now
-                ti.handle_failure(error=msg, session=session)
+                ti.handle_failure(
+                    error=msg,
+                    session=session,
+                    failure_kind=failure_kind,
+                    reason=reason,
+                )
 
         unprocessed_keys = [key for key in tis_with_right_state if key in event_buffer]
         if unprocessed_keys:
@@ -2473,7 +2499,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             for key in unprocessed_keys:
                 if key.id in live_ids:
-                    executor.event_buffer.setdefault(key, event_buffer.pop(key))
+                    executor._requeue_task_event(
+                        key=key, event=event_buffer.pop(key), failure_info=failure_info_by_key.pop(key, None)
+                    )
                     num_requeued += 1
                 else:
                     cls.logger().warning(

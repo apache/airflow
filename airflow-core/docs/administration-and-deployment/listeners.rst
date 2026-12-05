@@ -128,6 +128,29 @@ stays held until the listener returns. Give any call to another system its own t
     :start-after: [START howto_listen_ti_awaiting_input_task]
     :end-before: [END howto_listen_ti_awaiting_input_task]
 
+Failure cause
+"""""""""""""
+
+.. versionadded:: 3.5.0
+   These arguments are part of the `AIP-97 draft <https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=399279312>`__
+   on the 3.5 development branch. The proposal has no assigned release.
+
+``on_task_instance_failed`` can receive ``failure_kind`` and ``reason``. Listeners can compare
+the kind to the strings ``"infra"``, ``"application"``, ``"timeout"``, or ``"manual"``
+without importing an enum from Airflow core or the Task SDK. If the cause is unknown, the
+kind is ``None``. An executor can still supply a short diagnostic reason. The scheduler
+passes that diagnostic to its listener even if the ending try already has a retry policy
+reason. In that case the existing reason stays in ``state_reason``. A worker-side listener
+gets the task exception through ``error``; its ``reason`` argument does not contain the
+retry policy decision.
+
+Existing listeners can omit either argument. To receive the values across supported pluggy
+versions, declare the arguments without defaults: pluggy 1.5 and 1.6 omit defaulted
+arguments, while 1.7 passes them when supplied. An older Airflow hookspec rejects a listener
+that requires a name it does not recognize. A plugin that supports both interfaces can keep
+its old signature everywhere or register a different listener for the installed interface,
+as described in `Compatibility note`_.
+
 Asset Events
 --------------
 
@@ -154,10 +177,9 @@ listeners that accept only ``filename`` and ``stacktrace`` continue to work; new
 the bundle identity arguments without relying on the form of ``filename``.
 
 ``bundle_name`` and ``relative_fileloc`` were added in Airflow 3.5.0. Earlier versions raise
-``PluginValidationError`` while loading a listener whose hook accepts them, and then load no plugin
-listeners at all. Giving them default values does not help: pluggy never passes an argument that has
-a default, so the listener would never receive them. A listener that must also load on earlier versions
-should accept only ``filename`` and ``stacktrace``.
+``PluginValidationError`` while loading a listener whose hook requires them, and then load no plugin
+listeners at all. To support older versions, accept only ``filename`` and ``stacktrace`` or select
+a listener for the installed hookspec as described in `Compatibility note`_.
 
 
 |experimental|
