@@ -221,6 +221,14 @@ class TestGetEventLog(TestEventLogsEndpoint):
 
         assert response.json() == expected_json
 
+    @pytest.mark.backend("sqlite")
+    @pytest.mark.parametrize("event_log_id", [2**63, -(2**63) - 1])
+    def test_get_event_log_integer_overflow_returns_422(self, test_client, event_log_id):
+        response = test_client.get(f"/eventLogs/{event_log_id}")
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["reason"] == "Value rejected by database"
+
     def test_get_event_log_selects_only_display_name_columns(self, test_client, setup):
         with capture_orm_selects("log") as statements:
             response = test_client.get(f"/eventLogs/{setup[TASK_INSTANCE_EVENT].id}")

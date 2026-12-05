@@ -297,6 +297,13 @@ class TestListBackfills(TestBackfillEndpoint):
 
 
 class TestGetBackfill(TestBackfillEndpoint):
+    @pytest.mark.backend("sqlite")
+    def test_get_backfill_integer_overflow_returns_422(self, test_client):
+        response = test_client.get(f"/backfills/{2**63}")
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["reason"] == "Value rejected by database"
+
     def test_get_backfill(self, session, test_client):
         (dag,) = self._create_dag_models()
         from_date = timezone.utcnow()
