@@ -123,6 +123,50 @@ class TestExecuteInSubProcess:
         assert "My value is 1" in caplog.text
 
 
+class TestExecuteInteractive:
+    @pytest.mark.skipif(process_utils.IS_WINDOWS, reason="execute_interactive requires a POSIX terminal")
+    @mock.patch("airflow.utils.process_utils.subprocess.Popen", autospec=True)
+    def test_raises_on_nonzero_exit(self, mock_popen, monkeypatch):
+        stdin = mock.Mock(spec_set=["fileno"])
+        monkeypatch.setattr(process_utils.sys, "stdin", stdin)
+        monkeypatch.setattr(
+            process_utils.termios, "tcgetattr", mock.Mock(spec=process_utils.termios.tcgetattr)
+        )
+        monkeypatch.setattr(
+            process_utils.termios, "tcsetattr", mock.Mock(spec=process_utils.termios.tcsetattr)
+        )
+        monkeypatch.setattr(
+            process_utils.termios,
+            "tcgetwinsize",
+            mock.Mock(spec=process_utils.termios.tcgetwinsize, return_value=(24, 80)),
+        )
+        monkeypatch.setattr(
+            process_utils.termios, "tcsetwinsize", mock.Mock(spec=process_utils.termios.tcsetwinsize)
+        )
+        monkeypatch.setattr(process_utils.tty, "setcbreak", mock.Mock(spec=process_utils.tty.setcbreak))
+        monkeypatch.setattr(
+            process_utils.pty,
+            "openpty",
+            mock.Mock(spec=process_utils.pty.openpty, return_value=(123, 124)),
+        )
+        monkeypatch.setattr(
+            process_utils.select,
+            "select",
+            mock.Mock(spec=process_utils.select.select, return_value=([123], [], [])),
+        )
+        monkeypatch.setattr(process_utils.os, "read", mock.Mock(spec=process_utils.os.read, return_value=b""))
+        monkeypatch.setattr(process_utils.signal, "signal", mock.Mock(spec=process_utils.signal.signal))
+
+        process = mock_popen.return_value.__enter__.return_value
+        process.poll.side_effect = [None, 23]
+        process.wait.return_value = 23
+
+        with pytest.raises(CalledProcessError) as exc_info:
+            process_utils.execute_interactive(["example-command"])
+
+        assert exc_info.value.returncode == 23
+
+
 @pytest.mark.db_test
 class TestKillChildProcessesByPids:
     def test_should_kill_process(self):
