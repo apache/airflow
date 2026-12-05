@@ -47,7 +47,7 @@ def _build_connection_body(connection_id: str, details: dict[str, Any], filename
             port=details.get("port"),
             extra=details.get("extra"),
             description=details.get("description", ""),
-            **({"schema": details["schema"]} if "schema" in details else {}),
+            **{key: details[key] for key in ("schema", "team_name") if key in details},
         )
     except ValidationError as e:
         missing, invalid = split_validation_errors(ConnectionBody, e, str)
