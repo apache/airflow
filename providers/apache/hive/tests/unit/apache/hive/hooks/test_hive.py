@@ -1196,3 +1196,40 @@ class TestHiveCli:
             assert expected_keys in result[2]
         else:
             assert expected_keys not in result[2]
+
+    @pytest.mark.parametrize(
+        ("extra_dejson", "match"),
+        [
+            ({"ssl": "true;hive.server2.proxy.user=other"}, "The ssl value"),
+            ({"ssl": "yes"}, "The ssl value"),
+            ({"zoo_keeper_namespace": "hiveserver2;hive.server2.proxy.user=other"}, "zoo_keeper_namespace"),
+            ({"zoo_keeper_namespace": "hiveserver2?hive.execution.engine=mr"}, "zoo_keeper_namespace"),
+            ({"zoo_keeper_namespace": "a=b"}, "zoo_keeper_namespace"),
+            ({"zoo_keeper_namespace": ["hiveserver2"]}, "zoo_keeper_namespace"),
+        ],
+    )
+    def test_high_availability_rejects_invalid_extras(self, extra_dejson, match):
+        hook = MockHiveCliHook()
+        returner = mock.MagicMock()
+        returner.extra_dejson = extra_dejson
+        returner.login = "admin"
+        hook.use_beeline = True
+        hook.conn = returner
+        hook.high_availability = True
+
+        with pytest.raises(RuntimeError, match=match):
+            hook._prepare_cli_cmd()
+
+    @pytest.mark.parametrize("ssl", [True, False, "true", "False"])
+    def test_high_availability_accepts_boolean_ssl(self, ssl):
+        hook = MockHiveCliHook()
+        returner = mock.MagicMock()
+        returner.extra_dejson = {"ssl": ssl, "zoo_keeper_namespace": "hiveserver2-interactive"}
+        returner.login = "admin"
+        hook.use_beeline = True
+        hook.conn = returner
+        hook.high_availability = True
+
+        result = hook._prepare_cli_cmd()
+
+        assert f"ssl={ssl};zooKeeperNamespace=hiveserver2-interactive" in result[2]
