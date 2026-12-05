@@ -5648,7 +5648,10 @@ def build_os_deps_images(
                 ),
                 "--tag",
                 platform_image,
-                "--push",
+                # imagetools create refuses the inputs-hash annotation on a Docker manifest list, which is
+                # what it makes from Docker manifests, so the platform images are pushed as OCI manifests.
+                "--output",
+                "type=image,push=true,oci-mediatypes=true",
                 ".",
             ],
             check=False,
