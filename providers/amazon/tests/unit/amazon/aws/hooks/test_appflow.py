@@ -17,11 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime
 from unittest import mock
 from unittest.mock import ANY
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 
 from airflow.providers.amazon.aws.hooks.appflow import AppflowHook
 
@@ -71,9 +74,48 @@ def test_conn_attributes(hook):
 def test_run_flow(hook):
     with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter"):
         hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
-    hook.conn.describe_flow_execution_records.assert_called_with(flowName=FLOW_NAME)
+    hook.conn.describe_flow_execution_records.assert_called_with(flowName=FLOW_NAME, maxResults=100)
     assert hook.conn.describe_flow_execution_records.call_count == 1
     hook.conn.start_flow.assert_called_once_with(flowName=FLOW_NAME)
+
+
+@mock.patch.object(AppflowHook, "conn", new_callable=mock.PropertyMock)
+def test_run_flow_logs_execution_seen_by_waiter(mock_conn):
+    # A real client, so the run_complete waiter runs against the same stubbed responses as
+    # the execution lookup and each request must carry the shared page size.
+    client = boto3.client(
+        "appflow", region_name=REGION_NAME, aws_access_key_id="testing", aws_secret_access_key="testing"
+    )
+    mock_conn.return_value = client
+    hook = AppflowHook(aws_conn_id=None, region_name=REGION_NAME)
+    page_request = {"flowName": FLOW_NAME, "maxResults": 100}
+
+    with closing(client), Stubber(client) as stubber, mock.patch.object(hook.log, "warning") as warning:
+        stubber.add_response("start_flow", {"executionId": EXECUTION_ID}, {"flowName": FLOW_NAME})
+        for status in ("InProgress", "Successful", "Successful"):
+            stubber.add_response(
+                "describe_flow_execution_records",
+                {"flowExecutions": [{"executionId": EXECUTION_ID, "executionStatus": status}]},
+                page_request,
+            )
+        assert hook.run_flow(flow_name=FLOW_NAME, poll_interval=0) == EXECUTION_ID
+        stubber.assert_no_pending_responses()
+    warning.assert_not_called()
+
+
+def test_run_flow_execution_not_found(hook):
+    hook.conn.describe_flow_execution_records.return_value = {
+        "flowExecutions": [{"executionId": "different_id", "executionStatus": "Successful"}]
+    }
+
+    with mock.patch("airflow.providers.amazon.aws.waiters.base_waiter.BaseBotoWaiter.waiter"):
+        with mock.patch.object(hook.log, "warning") as mock_warning:
+            res = hook.run_flow(flow_name=FLOW_NAME, poll_interval=0)
+
+    assert res == EXECUTION_ID
+    mock_warning.assert_called_once_with(
+        "Execution %s for flow %s was not found in execution records.", EXECUTION_ID, FLOW_NAME
+    )
 
 
 def test_update_flow_filter(hook):
