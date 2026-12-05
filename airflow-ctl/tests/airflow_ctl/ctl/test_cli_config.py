@@ -1725,6 +1725,17 @@ class TestCliConfigMethods:
 
         mocked_update.assert_not_called()
 
+    @mock.patch.object(AirflowConsole, "print_as", autospec=True)
+    @mock.patch.object(PoolsOperations, "update", autospec=True)
+    def test_pools_update_requires_pool(self, mocked_update, mocked_print_as):
+        """Omitting ``--pool`` must not reach the server as ``PATCH /pools/None``."""
+        args = cli_parser.get_parser().parse_args(["pools", "update", "--slots", "10", "--include-deferred"])
+
+        with pytest.raises(SystemExit, match="Provide --pool"):
+            args.func(args, api_client=mock.MagicMock(spec=Client))
+
+        mocked_update.assert_not_called()
+
     @pytest.mark.parametrize(
         ("extra_argv", "expected_run_on_latest_version"),
         [
