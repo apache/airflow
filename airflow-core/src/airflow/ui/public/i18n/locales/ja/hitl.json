@@ -21,8 +21,23 @@
     "received": "以下の日時に応答を受信しました",
     "respond": "応答する",
     "responded_by_user_name": "(User Name) が応答しました",
+    "selectAtLeastOne": "少なくとも1つの選択肢を選んでください",
     "success": "{{taskId}} の応答に成功しました",
     "title": "ヒューマンタスクインスタンス - {{taskId}}"
+  },
+  "review": {
+    "detail": {
+      "selectRequiredAction": "詳細を見るには必須アクションを選択してください"
+    },
+    "list": {
+      "completedRequiredActions": "完了した必須アクション ({{count, number}})",
+      "loadError": "必須アクションを読み込めませんでした",
+      "loadingActions": "必須アクションを読み込んでいます...",
+      "pendingRequiredActions": "保留中の必須アクション ({{count, number}})"
+    },
+    "openReviewDrawer": "レビュードロワーを開く",
+    "pageLimitHint": "ここにはアクションの最初の数件のみが表示されます。すべて見るには「$t(review.viewAll)」を使ってください。",
+    "viewAll": "すべての必須アクションを表示"
   },
   "state": {
     "approvalReceived": "承認済",
