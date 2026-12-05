@@ -370,18 +370,29 @@ class ExternalTaskSensor(BaseSensorOperator):
         return self._poke_af2(dttm_filter)
 
     def _poke_af3(self, context: Context, dttm_filter: Sequence[datetime.datetime]) -> bool:
-        from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
+        from airflow.providers.standard.utils.sensor_helper import (
+            _count_runs_by_task_states,
+            _get_count_by_matched_states,
+        )
 
         self._has_checked_existence = True
         ti = context["ti"]
+        task_states_by_run: dict[str, dict[str, typing.Any]] | None = None
 
-        def _get_count(states: list[str]) -> int:
+        def _get_count(states: list[str], *, any_instance: bool = False) -> int:
+            """Return how many of the external runs match ``states``."""
+            nonlocal task_states_by_run
             if self.external_task_ids:
-                return ti.get_ti_count(
-                    dag_id=self.external_dag_id,
-                    task_ids=list(self.external_task_ids),
-                    logical_dates=list(dttm_filter),
-                    states=states,
+                # States per task instance rather than a count: a mapped task has one task instance per
+                # map index. Read once per poke for the failed, skipped and allowed checks.
+                if task_states_by_run is None:
+                    task_states_by_run = ti.get_task_states(
+                        dag_id=self.external_dag_id,
+                        task_ids=list(self.external_task_ids),
+                        logical_dates=list(dttm_filter),
+                    )
+                return _count_runs_by_task_states(
+                    task_states_by_run, self.external_task_ids, states, any_instance=any_instance
                 )
             if self.external_task_group_id:
                 run_id_task_state_map = ti.get_task_states(
@@ -397,21 +408,18 @@ class ExternalTaskSensor(BaseSensorOperator):
             )
 
         if self.failed_states:
-            count = _get_count(self.failed_states)
-            count_failed = self._calculate_count(count, dttm_filter)
+            count_failed = _get_count(self.failed_states, any_instance=True)
             if count_failed > 0:
                 self._push_external_run_ids(context, dttm_filter)
             self._handle_failed_states(count_failed)
 
         if self.skipped_states:
-            count = _get_count(self.skipped_states)
-            count_skipped = self._calculate_count(count, dttm_filter)
+            count_skipped = _get_count(self.skipped_states, any_instance=True)
             if count_skipped > 0:
                 self._push_external_run_ids(context, dttm_filter)
             self._handle_skipped_states(count_skipped)
 
-        count = _get_count(self.allowed_states)
-        count_allowed = self._calculate_count(count, dttm_filter)
+        count_allowed = _get_count(self.allowed_states)
         if count_allowed != len(dttm_filter):
             return False
         self._push_external_run_ids(context, dttm_filter)
@@ -436,12 +444,6 @@ class ExternalTaskSensor(BaseSensorOperator):
                 self.external_dag_id,
                 exc_info=True,
             )
-
-    def _calculate_count(self, count: int, dttm_filter: Sequence[datetime.datetime]) -> float | int:
-        """Calculate the normalized count based on the type of check."""
-        if self.external_task_ids:
-            return count / len(self.external_task_ids)
-        return count
 
     def _handle_failed_states(self, count_failed: float | int) -> None:
         """Handle failed states and raise appropriate exceptions."""

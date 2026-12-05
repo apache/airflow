@@ -104,25 +104,28 @@ class WorkflowTrigger(BaseTrigger):
     async def run(self) -> typing.AsyncIterator[TriggerEvent]:
         """Check periodically tasks, task group or dag status."""
         if AIRFLOW_V_3_0_PLUS:
-            get_count_func = self._get_count_af_3
             run_id_or_dates = (self.run_ids or self.logical_dates) or []
         else:
-            get_count_func = self._get_count
             run_id_or_dates = self.execution_dates or []
+
+        async def get_count(states: Collection[str] | None, *, any_instance: bool = False) -> int:
+            if AIRFLOW_V_3_0_PLUS:
+                return await self._get_count_af_3(states, any_instance=any_instance)
+            return await self._get_count(states)
 
         while True:
             if self.failed_states:
-                failed_count = await get_count_func(self.failed_states)
+                failed_count = await get_count(self.failed_states, any_instance=True)
                 if failed_count > 0:
                     yield TriggerEvent({"status": "failed"})
                     return
 
             if self.skipped_states:
-                skipped_count = await get_count_func(self.skipped_states)
+                skipped_count = await get_count(self.skipped_states, any_instance=True)
                 if skipped_count > 0:
                     yield TriggerEvent({"status": "skipped"})
                     return
-            allowed_count = await get_count_func(self.allowed_states)
+            allowed_count = await get_count(self.allowed_states)
 
             if allowed_count == len(run_id_or_dates):
                 yield TriggerEvent({"status": "success"})
@@ -130,19 +133,31 @@ class WorkflowTrigger(BaseTrigger):
             self.log.info("Sleeping for %s seconds", self.poke_interval)
             await asyncio.sleep(self.poke_interval)
 
-    async def _get_count_af_3(self, states: Collection[str] | None) -> int:
-        from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
+    async def _get_count_af_3(self, states: Collection[str] | None, *, any_instance: bool = False) -> int:
+        """
+        Return how many of the external runs match ``states``.
+
+        :param any_instance: with ``external_task_ids``, count a run if any of its task instances is in
+            ``states`` (failed and skipped states) instead of only if all of them are.
+        """
+        from airflow.providers.standard.utils.sensor_helper import (
+            _count_runs_by_task_states,
+            _get_count_by_matched_states,
+        )
         from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
         if self.external_task_ids:
-            count = await sync_to_async(RuntimeTaskInstance.get_ti_count)(
+            # States per task instance rather than a count: a mapped task has one task instance per map
+            # index, so counting task instances and dividing by the number of tasks is wrong for it.
+            run_id_task_state_map = await sync_to_async(RuntimeTaskInstance.get_task_states)(
                 dag_id=self.external_dag_id,
                 task_ids=list(self.external_task_ids),
                 logical_dates=self.logical_dates,
                 run_ids=self.run_ids,
-                states=list(states) if states else None,
             )
-            return int(count / len(self.external_task_ids))
+            return _count_runs_by_task_states(
+                run_id_task_state_map, self.external_task_ids, states, any_instance=any_instance
+            )
         if self.external_task_group_id:
             run_id_task_state_map = await sync_to_async(RuntimeTaskInstance.get_task_states)(
                 dag_id=self.external_dag_id,
