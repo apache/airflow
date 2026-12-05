@@ -277,6 +277,19 @@ class TestPythonPackages:
         assert output == "0"
 
 
+class TestOsPackages:
+    def test_no_package_has_a_stale_status_d_record(self, default_docker_image):
+        # Image scanners read both files, so a package listed in both is reported in two versions.
+        output = run_bash_in_docker(
+            'cd /var/lib/dpkg && for record in status.d/*; do [ -f "${record}" ] || continue; '
+            "sed -n 's/^Package: //p' \"${record}\"; done | sort -u "
+            "| while read -r package; do "
+            'if grep -qx "Package: ${package}" status; then echo "${package}"; fi; done',
+            image=default_docker_image,
+        )
+        assert output == ""
+
+
 class TestExecuteAsRoot:
     def test_execute_airflow_as_root(self, default_docker_image):
         run_cmd_in_docker(
