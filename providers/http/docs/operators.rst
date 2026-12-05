@@ -153,45 +153,37 @@ and returns the next request parameters, or nothing when the listing is finished
 Built-in pagination
 ~~~~~~~~~~~~~~~~~~~
 
-Four helpers in ``airflow.providers.http.operators.pagination`` build that callback for the usual
-listing shapes. Each one is stateless: the next page comes only from the last response body and the
-query string of ``response.url``. A deferred task is rebuilt between pages, so a counter stored on
-the callback would reset and repeat a page. The helpers themselves have no page cap; set ``max_pages``
+Five helpers in :mod:`airflow.providers.http.pagination` build that callback for the usual listing
+shapes. Each one is stateless: the next page comes only from the last response body and the query
+string of ``response.url``. A deferred task is rebuilt between pages, so a counter stored on the
+callback would reset and repeat a page. The helpers themselves have no page cap; set ``max_pages``
 on the operator, including when you write the callback yourself.
 
-* ``offset_pagination`` advances an ``offset`` query parameter by ``page_size``.
-* ``page_number_pagination`` advances a page number (page 1 when the URL has none).
-* ``cursor_pagination`` sends the maximum value of a record field. Set ``numeric=True`` when the
-  values are numeric strings. Text ordering ranks ``"999"`` above ``"1000"``, so the cursor stops
-  moving and later ids are never requested.
-* ``next_link_pagination`` follows a next URL in the body (``path="page.next"``). A link on another
-  host is ignored unless ``allow_other_hosts=True``. The operator still calls the connection host:
-  only the link's path and query are kept, so connection credentials are not sent elsewhere. Pass
-  ``base_path`` when the connection host already contains a path (``https://api.example.com/v2``)
-  and the next URL repeats it, otherwise the hook requests ``/v2/v2/...``.
+* ``offset_pagination`` advances an ``offset`` query parameter by the number of records received.
+* ``page_number_pagination`` advances a page number (``first_page`` when the URL has none).
+* ``cursor_pagination`` sends the next cursor the API returns in the body
+  (``cursor_path="meta.next_cursor"``).
+* ``keyset_pagination`` sends the largest value of a record field (``?after=<max id>``), or the
+  smallest with ``descending=True`` for a newest-first listing. Integer-like values are compared as
+  integers unless ``numeric=False``.
+* ``next_link_pagination`` follows a next URL in the body (``path="page.next"``). The link's query
+  parameters replace the operator's ``data`` values of the same name; operator ``data`` the link does
+  not carry is still sent on every page. A link on another host is ignored, so connection
+  credentials are not sent elsewhere. Pass ``base_path`` when the connection host already contains a
+  path (``https://api.example.com/v2``) and the next URL repeats it, otherwise the hook requests
+  ``/v2/v2/...``.
 
-Offset, page, and cursor are read from the URL query. ``HttpHook`` puts ``data`` in the query string
-for ``GET`` and in the body for other methods, so the helpers target GET listings. A cursor that
-lives only in a POST body still needs a custom callback.
+For ``offset_pagination``, ``page_number_pagination`` and ``keyset_pagination``, ``has_more_key``
+names a boolean field of the body. When it is present it decides alone whether another page is
+requested; without it, a page shorter than ``page_size`` is the last one. An empty page always ends
+the walk. When a walk ends because the response contradicts the helper (a cursor that does not
+advance, an empty page that says it has more), a warning is logged, so a partial result does not
+look like a complete one.
 
-.. code-block:: python
+``HttpHook`` puts ``data`` in the query string for ``GET`` and in the body for other methods, so the
+helpers target GET listings. A cursor that lives only in a POST body still needs a custom callback.
 
-    from airflow.providers.http.operators.http import HttpOperator
-    from airflow.providers.http.operators.pagination import offset_pagination
-
-    get_orders = HttpOperator(
-        task_id="get_orders",
-        http_conn_id="orders_api",
-        method="GET",
-        endpoint="/orders",
-        data={"offset": 0, "limit": 100, "status": "open"},
-        pagination_function=offset_pagination(
-            page_size=100,
-            records_key="orders",
-            has_more_key="has_more",
-        ),
-        max_pages=50,
-        response_filter=lambda responses: [
-            order for response in responses for order in response.json()["orders"]
-        ],
-    )
+.. exampleinclude:: /../../http/tests/system/http/example_http.py
+    :language: python
+    :start-after: [START howto_operator_http_pagination_helpers]
+    :end-before: [END howto_operator_http_pagination_helpers]

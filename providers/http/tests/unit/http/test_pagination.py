@@ -34,8 +34,9 @@ from airflow.models import Connection
 from airflow.providers.common.compat.sdk import TaskDeferred
 from airflow.providers.http.hooks.http import HttpHook
 from airflow.providers.http.operators.http import HttpOperator
-from airflow.providers.http.operators.pagination import (
+from airflow.providers.http.pagination import (
     cursor_pagination,
+    keyset_pagination,
     next_link_pagination,
     offset_pagination,
     page_number_pagination,
@@ -45,6 +46,11 @@ from airflow.providers.http.triggers.http import HttpResponseSerializer
 BASE = "https://api.example.com"
 EVENTS = ("997", "998", "999", "1000", "1001", "1002")
 ORDERS = list(range(1, 8))
+
+
+def _warning(prefix: str) -> dict[str, Any]:
+    """Match a warning whose message starts with ``prefix`` in the structured ``caplog``."""
+    return {"event": re.compile(re.escape(prefix)), "log_level": "warning"}
 
 
 def _query(request) -> dict[str, list[str]]:
@@ -67,13 +73,13 @@ def _json_body(payload_for: Callable[..., Any]) -> Callable[..., str]:
     return _respond
 
 
-def _orders_payload(request) -> dict[str, Any]:
+def _orders_payload(request, *, served_page_size: int | None = None) -> dict[str, Any]:
     offset = _query_int(request, "offset", 0)
     limit = _query_int(request, "limit", 3)
     if offset > 30:
         raise AssertionError(f"offset pagination did not advance (offset={offset})")
-    window = ORDERS[offset : offset + limit]
-    return {"orders": window, "has_more": offset + limit < len(ORDERS)}
+    window = ORDERS[offset : offset + min(limit, served_page_size or limit)]
+    return {"orders": window, "has_more": offset + len(window) < len(ORDERS)}
 
 
 def _events_payload(request) -> dict[str, Any]:
@@ -82,35 +88,26 @@ def _events_payload(request) -> dict[str, Any]:
     calls = getattr(_events_payload, "calls", 0) + 1
     _events_payload.calls = calls
     if calls > 12:
-        raise AssertionError("cursor pagination did not stop")
+        raise AssertionError("keyset pagination did not stop")
     if after is not None and after[0] == "":
-        matched = list(EVENTS)
-        unfiltered = True
-    elif after is not None:
-        cursor = int(after[0])
-        matched = [event_id for event_id in EVENTS if int(event_id) >= cursor]
-        unfiltered = False
-    else:
-        matched = list(EVENTS)
-        unfiltered = False
-    return {"events": [{"id": event_id} for event_id in matched[:limit]], "unfiltered": unfiltered}
+        raise AssertionError("an empty cursor was sent")
+    matched = [event_id for event_id in EVENTS if after is None or int(event_id) >= int(after[0])]
+    return {"events": [{"id": event_id} for event_id in matched[:limit]]}
 
 
-def _walk(first_url: str, pager, *, limit: int = 10) -> list[Response]:
-    """Follow a pagination callback the way HttpOperator merges ``data`` or ``endpoint``."""
-    url = first_url
+def _walk(endpoint: str, pager, *, data: dict[str, Any] | None = None, limit: int = 10) -> list[Response]:
+    """Follow a pagination callback the way ``HttpOperator`` merges ``endpoint`` and ``data``."""
+    initial = dict(data or {})
+    request_endpoint, request_data = endpoint, initial
     responses: list[Response] = []
     for _ in range(limit):
-        response = requests.get(url, timeout=5)
+        response = requests.get(f"{BASE}{request_endpoint}", params=request_data, timeout=5)
         responses.append(response)
         nxt = pager(response)
         if not nxt:
             return responses
-        if "endpoint" in nxt:
-            parsed = urlparse(url)
-            url = f"{parsed.scheme}://{parsed.netloc}{nxt['endpoint']}"
-        else:
-            url = requests.Request("GET", url.split("?")[0], params=nxt["data"]).prepare().url
+        request_endpoint = nxt.get("endpoint") or endpoint
+        request_data = {**initial, **(nxt.get("data") or {})}
     raise AssertionError(f"pagination did not stop after {limit} requests")
 
 
@@ -122,6 +119,11 @@ def _distinct_ids(responses: list[Response], key: str) -> list[Any]:
             if row_id not in seen:
                 seen.append(row_id)
     return seen
+
+
+def _get(requests_mock, url: str, payload: Any) -> Response:
+    requests_mock.get(url, json=payload)
+    return requests.get(url, timeout=5)
 
 
 def _serialized_page(url: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -141,26 +143,59 @@ class TestOffsetPagination:
     def test_walks_until_has_more_is_false(self, requests_mock):
         requests_mock.get(re.compile(rf"{BASE}/orders"), text=_json_body(_orders_payload))
         pager = offset_pagination(page_size=3, records_key="orders", has_more_key="has_more")
-        responses = _walk(f"{BASE}/orders?offset=0&limit=3", pager)
+        responses = _walk("/orders", pager, data={"offset": 0, "limit": 3})
         assert _distinct_ids(responses, "orders") == ORDERS
         assert len(responses) == 3
 
     def test_same_response_yields_the_same_next_page(self, requests_mock):
-        requests_mock.get(f"{BASE}/orders?offset=4&limit=2", json={"orders": [5, 6]})
-        response = requests.get(f"{BASE}/orders?offset=4&limit=2", timeout=5)
+        response = _get(requests_mock, f"{BASE}/orders?offset=4&limit=2", {"orders": [5, 6]})
         first = offset_pagination(page_size=2, records_key="orders")
         second = offset_pagination(page_size=2, records_key="orders")
         assert first(response) == {"data": {"offset": 6, "limit": 2}}
         assert second(response) == first(response)
 
-    def test_short_page_stops(self, requests_mock):
-        requests_mock.get(f"{BASE}/orders?offset=0&limit=3", json={"orders": [1]})
-        response = requests.get(f"{BASE}/orders?offset=0&limit=3", timeout=5)
+    def test_short_page_stops_without_has_more(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/orders?offset=0&limit=3", {"orders": [1]})
         assert offset_pagination(page_size=3, records_key="orders")(response) is None
 
+    def test_has_more_true_overrides_a_short_page_and_advances_by_records(self, requests_mock):
+        # The API caps the page at 2 although 100 were requested, and says there is more.
+        response = _get(
+            requests_mock, f"{BASE}/orders?offset=0&limit=100", {"orders": [1, 2], "has_more": True}
+        )
+        pager = offset_pagination(page_size=100, records_key="orders", has_more_key="has_more")
+        assert pager(response) == {"data": {"offset": 2, "limit": 100}}
+
+    def test_has_more_false_stops_a_full_page(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/orders", {"orders": [1, 2], "has_more": False})
+        assert offset_pagination(page_size=2, records_key="orders", has_more_key="has_more")(response) is None
+
+    def test_walks_an_api_that_caps_the_page_size(self, requests_mock):
+        requests_mock.get(
+            re.compile(rf"{BASE}/orders"),
+            text=_json_body(lambda request: _orders_payload(request, served_page_size=2)),
+        )
+        pager = offset_pagination(page_size=100, records_key="orders", has_more_key="has_more")
+        responses = _walk("/orders", pager, data={"offset": 0, "limit": 100})
+        assert _distinct_ids(responses, "orders") == ORDERS
+        assert [_query_int(r.request, "offset", 0) for r in responses] == [0, 2, 4, 6]
+
+    def test_empty_page_with_has_more_true_stops_and_warns(self, requests_mock, caplog):
+        response = _get(requests_mock, f"{BASE}/orders", {"orders": [], "has_more": True})
+        pager = offset_pagination(page_size=2, records_key="orders", has_more_key="has_more")
+        with caplog.at_level(logging.WARNING):
+            assert pager(response) is None
+        assert _warning("Stopping pagination: the page is empty although has_more is true") in caplog
+
+    def test_dotted_records_and_has_more_paths(self, requests_mock):
+        response = _get(
+            requests_mock, f"{BASE}/orders", {"data": {"orders": [1]}, "meta": {"has_more": True}}
+        )
+        pager = offset_pagination(page_size=5, records_key="data.orders", has_more_key="meta.has_more")
+        assert pager(response) == {"data": {"offset": 1, "limit": 5}}
+
     def test_missing_offset_starts_at_zero(self, requests_mock):
-        requests_mock.get(f"{BASE}/orders", json=[1, 2])
-        response = requests.get(f"{BASE}/orders", timeout=5)
+        response = _get(requests_mock, f"{BASE}/orders", [1, 2])
         assert offset_pagination(page_size=2)(response) == {"data": {"offset": 2, "limit": 2}}
 
     def test_page_size_must_be_positive(self):
@@ -170,15 +205,18 @@ class TestOffsetPagination:
 
 class TestPageNumberPagination:
     def test_reads_the_page_from_the_response_url(self, requests_mock):
-        requests_mock.get(f"{BASE}/customers?page=3&page_size=2", json={"customers": [1, 2]})
-        response = requests.get(f"{BASE}/customers?page=3&page_size=2", timeout=5)
+        response = _get(requests_mock, f"{BASE}/customers?page=3&page_size=2", {"customers": [1, 2]})
         nxt = page_number_pagination(page_size=2, records_key="customers")(response)
         assert nxt == {"data": {"page": 4, "page_size": 2}}
 
     def test_missing_page_param_uses_first_page(self, requests_mock):
-        requests_mock.get(f"{BASE}/customers", json=[1, 2])
-        response = requests.get(f"{BASE}/customers", timeout=5)
+        response = _get(requests_mock, f"{BASE}/customers", [1, 2])
         assert page_number_pagination(page_size=2)(response)["data"]["page"] == 2
+
+    def test_has_more_true_overrides_a_short_page(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/customers?page=1", {"customers": [1], "more": True})
+        pager = page_number_pagination(page_size=10, records_key="customers", has_more_key="more")
+        assert pager(response) == {"data": {"page": 2, "page_size": 10}}
 
     def test_walks_a_short_last_page(self, requests_mock):
         customers = list(range(1, 6))
@@ -191,109 +229,175 @@ class TestPageNumberPagination:
 
         requests_mock.get(re.compile(rf"{BASE}/customers"), text=_json_body(payload))
         pager = page_number_pagination(page_size=2, records_key="customers")
-        responses = _walk(f"{BASE}/customers?page=1&page_size=2", pager)
+        responses = _walk("/customers", pager, data={"page": 1, "page_size": 2})
         assert _distinct_ids(responses, "customers") == customers
         assert len(responses) == 3
 
 
 class TestCursorPagination:
-    @pytest.mark.parametrize(("numeric", "expected"), [(True, 1000), (False, "999")])
-    def test_numeric_comparison_does_not_stop_on_string_order(self, requests_mock, numeric, expected):
+    def test_walks_a_cursor_returned_in_the_body(self, requests_mock):
+        pages = {
+            None: {"items": [{"id": 1}, {"id": 2}], "next_cursor": "c2"},
+            "c2": {"items": [{"id": 3}], "next_cursor": "c3"},
+            "c3": {"items": [{"id": 4}], "next_cursor": None},
+        }
+
+        def payload(request):
+            cursor = _query(request).get("cursor")
+            return pages[cursor[0] if cursor else None]
+
+        requests_mock.get(re.compile(rf"{BASE}/items"), text=_json_body(payload))
+        responses = _walk("/items", cursor_pagination(param="cursor", cursor_path="next_cursor"))
+        assert _distinct_ids(responses, "items") == [1, 2, 3, 4]
+
+    def test_dotted_cursor_path(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/items", {"meta": {"next": 42}})
+        assert cursor_pagination(param="after", cursor_path="meta.next")(response) == {"data": {"after": 42}}
+
+    @pytest.mark.parametrize("cursor", [None, "", [], {}, True])
+    def test_missing_or_unusable_cursor_stops(self, requests_mock, cursor):
+        response = _get(requests_mock, f"{BASE}/items", {"next_cursor": cursor})
+        assert cursor_pagination(param="cursor", cursor_path="next_cursor")(response) is None
+
+    def test_has_more_false_stops_even_with_a_cursor(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/items", {"next_cursor": "c2", "has_more": False})
+        pager = cursor_pagination(param="cursor", cursor_path="next_cursor", has_more_key="has_more")
+        assert pager(response) is None
+
+    def test_repeated_cursor_stops_and_warns(self, requests_mock, caplog):
+        response = _get(requests_mock, f"{BASE}/items?cursor=c2", {"next_cursor": "c2"})
+        with caplog.at_level(logging.WARNING):
+            assert cursor_pagination(param="cursor", cursor_path="next_cursor")(response) is None
+        assert _warning("Stopping pagination: the response returned the cursor already requested") in caplog
+
+
+class TestKeysetPagination:
+    @pytest.mark.parametrize(("numeric", "expected"), [(None, 1000), (True, 1000), (False, "999")])
+    def test_numeric_comparison(self, requests_mock, numeric, expected):
         # "999" > "1000" as text, so a string max never moves past the page that contains both.
-        requests_mock.get(
-            f"{BASE}/events",
-            json={"events": [{"id": "999"}, {"id": "1000"}]},
-        )
-        response = requests.get(f"{BASE}/events", timeout=5)
-        pager = cursor_pagination(
+        response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": "999"}, {"id": "1000"}]})
+        pager = keyset_pagination(
             param="after", field="id", page_size=2, records_key="events", numeric=numeric
         )
         assert pager(response)["data"]["after"] == expected
 
-    def test_stops_when_the_cursor_does_not_advance(self, requests_mock):
-        requests_mock.get(
-            f"{BASE}/events?after=1000",
-            json={"events": [{"id": "999"}, {"id": "1000"}]},
-        )
-        response = requests.get(f"{BASE}/events?after=1000", timeout=5)
-        pager = cursor_pagination(param="after", field="id", page_size=2, records_key="events", numeric=True)
-        assert pager(response) is None
+    def test_default_keeps_non_integer_values_as_they_are(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": "a1"}, {"id": "b2"}]})
+        pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
+        assert pager(response)["data"]["after"] == "b2"
 
-    def test_never_sends_an_empty_cursor(self, requests_mock):
-        requests_mock.get(f"{BASE}/events", json={"events": [{"id": ""}, {"id": ""}]})
-        response = requests.get(f"{BASE}/events", timeout=5)
-        pager = cursor_pagination(param="after", field="id", page_size=2, records_key="events")
-        assert pager(response) is None
+    def test_descending_listing_sends_the_minimum(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": 10}, {"id": 9}]})
+        pager = keyset_pagination(
+            param="before", field="id", page_size=2, records_key="events", descending=True
+        )
+        assert pager(response) == {"data": {"before": 9, "limit": 2}}
+
+    def test_walks_a_newest_first_listing(self, requests_mock):
+        ids = list(range(10, 0, -1))
+
+        def payload(request):
+            before = _query_int(request, "before", 11)
+            return {"events": [{"id": i} for i in ids if i < before][: _query_int(request, "limit", 3)]}
+
+        requests_mock.get(re.compile(rf"{BASE}/events"), text=_json_body(payload))
+        pager = keyset_pagination(
+            param="before", field="id", page_size=3, records_key="events", descending=True
+        )
+        responses = _walk("/events", pager, data={"limit": 3})
+        assert _distinct_ids(responses, "events") == ids
+
+    def test_ascending_on_a_newest_first_listing_warns(self, requests_mock, caplog):
+        response = _get(requests_mock, f"{BASE}/events?after=10", {"events": [{"id": 10}, {"id": 9}]})
+        pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
+        with caplog.at_level(logging.WARNING):
+            assert pager(response) is None
+        assert _warning("Stopping pagination: the cursor did not advance (after=10)") in caplog
+
+    def test_never_sends_an_empty_cursor(self, requests_mock, caplog):
+        response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": ""}, {"id": None}]})
+        pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
+        with caplog.at_level(logging.WARNING):
+            assert pager(response) is None
+        assert _warning("Stopping pagination: no record on the page has a usable 'id' value") in caplog
+
+    def test_values_that_cannot_be_compared_stop_and_warn(self, requests_mock, caplog):
+        response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": 1}, {"id": "x"}]})
+        pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
+        with caplog.at_level(logging.WARNING):
+            assert pager(response) is None
+        assert _warning("Stopping pagination: the 'id' values on the page cannot be compared") in caplog
 
     @pytest.mark.parametrize(
         ("numeric", "expected_ids"),
         [
+            (None, list(EVENTS)),
+            (True, list(EVENTS)),
             (False, ["997", "998", "999", "1000"]),
-            (True, ["997", "998", "999", "1000", "1001", "1002"]),
         ],
     )
-    def test_walk_string_cursor_stops_before_1001(self, requests_mock, numeric, expected_ids):
+    def test_walk_string_ids(self, requests_mock, caplog, numeric, expected_ids):
         _events_payload.calls = 0
         requests_mock.get(re.compile(rf"{BASE}/events"), text=_json_body(_events_payload))
-        pager = cursor_pagination(
+        pager = keyset_pagination(
             param="after", field="id", page_size=2, records_key="events", numeric=numeric
         )
-        responses = _walk(f"{BASE}/events?limit=2", pager)
+        with caplog.at_level(logging.WARNING):
+            responses = _walk("/events", pager, data={"limit": 2})
         assert _distinct_ids(responses, "events") == expected_ids
-        if not numeric:
-            assert all("1001" not in response.url and "1002" not in response.url for response in responses)
+        stopped_early = _warning("Stopping pagination: the cursor did not advance (after=999)") in caplog
+        assert stopped_early is (numeric is False)
 
 
 class TestNextLinkPagination:
-    def test_relative_link_becomes_an_endpoint(self, requests_mock):
-        requests_mock.get(f"{BASE}/feeds", json={"page": {"next": "/feeds?cursor=2"}})
-        response = requests.get(f"{BASE}/feeds", timeout=5)
-        assert next_link_pagination(path="page.next")(response) == {"endpoint": "/feeds?cursor=2"}
+    def test_relative_link_becomes_endpoint_and_data(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "/feeds?cursor=2"}})
+        assert next_link_pagination(path="page.next")(response) == {
+            "endpoint": "/feeds",
+            "data": {"cursor": "2"},
+        }
+
+    def test_link_without_query_has_no_data(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "/feeds/page/2"}})
+        assert next_link_pagination(path="page.next")(response) == {"endpoint": "/feeds/page/2"}
+
+    def test_repeated_query_parameters_are_kept(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/feeds", {"next": "/feeds?tag=a&tag=b&tag=c&page=2"})
+        assert next_link_pagination(path="next")(response)["data"] == {"tag": ["a", "b", "c"], "page": "2"}
 
     def test_other_host_is_refused(self, requests_mock, caplog):
-        requests_mock.get(f"{BASE}/feeds", json={"page": {"next": "https://evil.invalid/steal"}})
-        response = requests.get(f"{BASE}/feeds", timeout=5)
+        response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "https://evil.invalid/steal"}})
         with caplog.at_level(logging.WARNING):
             assert next_link_pagination(path="page.next")(response) is None
-        assert "different host" in caplog.text
-        assert "evil.invalid" in caplog.text
+        assert (
+            _warning("Stopping pagination: ignoring a next-page URL on another host (evil.invalid)") in caplog
+        )
 
     def test_protocol_relative_other_host_is_refused(self, requests_mock):
-        requests_mock.get(f"{BASE}/feeds", json={"page": {"next": "//evil.invalid/steal"}})
-        response = requests.get(f"{BASE}/feeds", timeout=5)
+        response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "//evil.invalid/steal"}})
         assert next_link_pagination(path="page.next")(response) is None
 
-    def test_other_host_path_is_used_when_opted_in(self, requests_mock):
-        requests_mock.get(f"{BASE}/feeds", json={"page": {"next": "https://cdn.example.com/feeds?c=2"}})
-        response = requests.get(f"{BASE}/feeds", timeout=5)
-        pager = next_link_pagination(path="page.next", allow_other_hosts=True)
-        assert pager(response) == {"endpoint": "/feeds?c=2"}
-
     def test_base_path_is_not_doubled(self, requests_mock):
-        requests_mock.get(f"{BASE}/v2/feeds", json={"page": {"next": "/v2/feeds?cursor=2"}})
-        response = requests.get(f"{BASE}/v2/feeds", timeout=5)
+        response = _get(requests_mock, f"{BASE}/v2/feeds", {"page": {"next": "/v2/feeds?cursor=2"}})
         pager = next_link_pagination(path="page.next", base_path="/v2")
-        assert pager(response) == {"endpoint": "/feeds?cursor=2"}
+        assert pager(response) == {"endpoint": "/feeds", "data": {"cursor": "2"}}
 
     def test_base_path_does_not_strip_a_longer_segment(self, requests_mock):
-        requests_mock.get(f"{BASE}/v20/feeds", json={"page": {"next": "/v20/feeds?cursor=2"}})
-        response = requests.get(f"{BASE}/v20/feeds", timeout=5)
+        response = _get(requests_mock, f"{BASE}/v20/feeds", {"page": {"next": "/v20/feeds?cursor=2"}})
         pager = next_link_pagination(path="page.next", base_path="/v2")
-        assert pager(response) == {"endpoint": "/v20/feeds?cursor=2"}
+        assert pager(response) == {"endpoint": "/v20/feeds", "data": {"cursor": "2"}}
 
     def test_self_link_stops(self, requests_mock):
-        requests_mock.get(f"{BASE}/feeds?cursor=2", json={"page": {"next": "/feeds?cursor=2"}})
-        response = requests.get(f"{BASE}/feeds?cursor=2", timeout=5)
+        response = _get(requests_mock, f"{BASE}/feeds?cursor=2", {"page": {"next": "/feeds?cursor=2"}})
         assert next_link_pagination(path="page.next")(response) is None
 
     def test_null_next_link_stops(self, requests_mock):
-        requests_mock.get(f"{BASE}/feeds", json={"page": {"next": None}})
-        response = requests.get(f"{BASE}/feeds", timeout=5)
+        response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": None}})
         assert next_link_pagination(path="page.next")(response) is None
 
 
 @mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_EXAMPLE="http://www.example.com")
-class TestHttpOperatorMaxPages:
+class TestHttpOperatorWithHelpers:
     @pytest.fixture(autouse=True)
     def _connections(self, create_connection_without_db):
         create_connection_without_db(
@@ -330,7 +434,7 @@ class TestHttpOperatorMaxPages:
 
         assert result == [0, 1, 2, 3]
         assert len(requests_mock.request_history) == 2
-        assert "max_pages=2" in caplog.text
+        assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
 
     def test_sync_does_not_warn_when_the_listing_ends_on_the_cap(self, requests_mock, caplog):
         requests_mock.get(
@@ -349,7 +453,7 @@ class TestHttpOperatorMaxPages:
         with caplog.at_level(logging.WARNING):
             result = operator.execute({})
         assert json.loads(result[0]) == {"rows": [1], "has_more": False}
-        assert "max_pages=" not in caplog.text
+        assert not any(entry["event"].startswith("HttpOperator reached max_pages") for entry in caplog)
 
     def test_fresh_callback_each_page_keeps_advancing(self, requests_mock):
         """A new factory per page must read the offset from the response, not from a counter."""
@@ -373,14 +477,9 @@ class TestHttpOperatorMaxPages:
 
     @pytest.mark.parametrize(
         ("numeric", "expected_ids"),
-        [
-            (False, ["997", "998", "999", "1000"]),
-            (True, ["997", "998", "999", "1000", "1001", "1002"]),
-        ],
+        [(None, list(EVENTS)), (False, ["997", "998", "999", "1000"])],
     )
-    def test_string_cursor_stops_early_and_numeric_cursor_does_not(
-        self, requests_mock, numeric, expected_ids
-    ):
+    def test_keyset_string_ids(self, requests_mock, numeric, expected_ids):
         _events_payload.calls = 0
         requests_mock.get(re.compile(r"http://www\.example\.com/events"), text=_json_body(_events_payload))
         operator = HttpOperator(
@@ -389,12 +488,62 @@ class TestHttpOperatorMaxPages:
             endpoint="/events",
             data={"limit": 2},
             http_conn_id="HTTP_EXAMPLE",
-            pagination_function=cursor_pagination(
+            pagination_function=keyset_pagination(
                 param="after", field="id", page_size=2, records_key="events", numeric=numeric
             ),
             response_filter=lambda responses: _distinct_ids(responses, "events"),
         )
         assert operator.execute({}) == expected_ids
+
+    def test_next_link_replaces_operator_data_instead_of_repeating_it(self, requests_mock):
+        """The operator's ``data`` and the link's query must not both be sent (review of #76533)."""
+
+        def payload(request):
+            query = _query(request)
+            for name in ("offset", "limit", "status"):
+                if len(query.get(name, [])) != 1:
+                    raise AssertionError(f"{name} sent {query.get(name)} in {request.url}")
+            offset = int(query["offset"][0])
+            window = ORDERS[offset : offset + 3]
+            nxt = f"/orders?offset={offset + 3}&limit=3&status=open" if offset + 3 < len(ORDERS) else None
+            return {"orders": window, "next": nxt}
+
+        requests_mock.get(re.compile(r"http://www\.example\.com/orders"), text=_json_body(payload))
+        operator = HttpOperator(
+            task_id="next_link_with_data",
+            method="GET",
+            endpoint="/orders",
+            data={"offset": 0, "limit": 3, "status": "open"},
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=next_link_pagination(path="next"),
+            max_pages=10,
+            response_filter=lambda responses: _distinct_ids(responses, "orders"),
+        )
+        assert operator.execute({}) == ORDERS
+        assert [_query(request)["offset"] for request in requests_mock.request_history] == [
+            ["0"],
+            ["3"],
+            ["6"],
+        ]
+
+    def test_next_link_still_sends_operator_data_the_link_does_not_carry(self, requests_mock):
+        def payload(request):
+            if _query(request).get("cursor") == ["2"]:
+                return {"items": [{"id": "b"}], "next": None}
+            return {"items": [{"id": "a"}], "next": "/items?cursor=2"}
+
+        requests_mock.get(re.compile(r"http://www\.example\.com/items"), text=_json_body(payload))
+        operator = HttpOperator(
+            task_id="next_link_extra_data",
+            method="GET",
+            endpoint="/items",
+            data={"status": "open"},
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=next_link_pagination(path="next"),
+            response_filter=lambda responses: _distinct_ids(responses, "items"),
+        )
+        assert operator.execute({}) == ["a", "b"]
+        assert _query(requests_mock.request_history[1]) == {"status": ["open"], "cursor": ["2"]}
 
     def test_other_host_next_link_does_not_leave_the_connection(self, requests_mock, caplog):
         requests_mock.get(
@@ -414,7 +563,9 @@ class TestHttpOperatorMaxPages:
         with caplog.at_level(logging.WARNING):
             assert operator.execute({}) == ["t1"]
         assert len(requests_mock.request_history) == 1
-        assert "different host" in caplog.text
+        assert (
+            _warning("Stopping pagination: ignoring a next-page URL on another host (evil.invalid)") in caplog
+        )
 
     def test_connection_base_path_is_not_doubled(self, requests_mock):
         def payload(request):
@@ -444,7 +595,7 @@ class TestHttpOperatorMaxPages:
         with pytest.raises(ValueError, match="max_pages"):
             HttpOperator(task_id="bad_cap", max_pages=max_pages)
 
-    @mock.patch.object(HttpHook, "run_with_advanced_retry")
+    @mock.patch.object(HttpHook, "run_with_advanced_retry", autospec=True)
     def test_max_pages_bounds_the_retry_loop(self, mock_run):
         response = Response()
         response.status_code = 200
@@ -496,12 +647,13 @@ class TestHttpOperatorMaxPages:
             operator.execute_complete(**_serialized_page("http://test:8080/page", {"n": 1}))
         assert len(first.value.kwargs["paginated_responses"]) == 1
 
-        result = operator.execute_complete(
-            **_serialized_page("http://test:8080/page", {"n": 2}),
-            paginated_responses=first.value.kwargs["paginated_responses"],
-        )
+        with caplog.at_level(logging.WARNING):
+            result = operator.execute_complete(
+                **_serialized_page("http://test:8080/page", {"n": 2}),
+                paginated_responses=first.value.kwargs["paginated_responses"],
+            )
         assert result == [1, 2]
-        assert "max_pages=2" in caplog.text
+        assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
 
     def test_deferrable_fresh_callback_advances_from_the_response_url(self):
         """Each resume builds a new callback, so the next offset has to come from ``response.url``."""
@@ -519,48 +671,32 @@ class TestHttpOperatorMaxPages:
                 return deferred, None
             return None, result
 
-        first = HttpOperator(
-            task_id="defer_fresh",
-            method="GET",
-            endpoint="/orders",
-            data={"offset": 0, "limit": 2},
-            deferrable=True,
-            pagination_function=pagination_function,
-            response_filter=lambda responses: _distinct_ids(responses, "orders"),
-        )
-        deferred, result = resume(first, "http://www.example.com/orders?offset=0&limit=2", [1, 2], True)
+        def build() -> HttpOperator:
+            return HttpOperator(
+                task_id="defer_fresh",
+                method="GET",
+                endpoint="/orders",
+                data={"offset": 0, "limit": 2},
+                deferrable=True,
+                pagination_function=pagination_function,
+                response_filter=lambda responses: _distinct_ids(responses, "orders"),
+            )
+
+        deferred, result = resume(build(), "http://www.example.com/orders?offset=0&limit=2", [1, 2], True)
         assert result is None
         assert deferred.trigger.data["offset"] == 2
         previous = deferred.kwargs["paginated_responses"]
 
         # A rebuilt operator does not keep a counter from the previous attempt.
-        second = HttpOperator(
-            task_id="defer_fresh",
-            method="GET",
-            endpoint="/orders",
-            data={"offset": 0, "limit": 2},
-            deferrable=True,
-            pagination_function=pagination_function,
-            response_filter=lambda responses: _distinct_ids(responses, "orders"),
-        )
         deferred, result = resume(
-            second, "http://www.example.com/orders?offset=2&limit=2", [3, 4], True, previous
+            build(), "http://www.example.com/orders?offset=2&limit=2", [3, 4], True, previous
         )
         assert result is None
         assert deferred.trigger.data["offset"] == 4
         previous = deferred.kwargs["paginated_responses"]
 
-        third = HttpOperator(
-            task_id="defer_fresh",
-            method="GET",
-            endpoint="/orders",
-            data={"offset": 0, "limit": 2},
-            deferrable=True,
-            pagination_function=pagination_function,
-            response_filter=lambda responses: _distinct_ids(responses, "orders"),
-        )
         deferred, result = resume(
-            third, "http://www.example.com/orders?offset=4&limit=2", [5], False, previous
+            build(), "http://www.example.com/orders?offset=4&limit=2", [5], False, previous
         )
         assert deferred is None
         assert result == [1, 2, 3, 4, 5]

@@ -85,7 +85,7 @@ class HttpOperator(BaseOperator):
         that ends exactly on the cap (the callback returns a falsy value) does not warn.
         The same cap is applied in deferrable mode. Ignored when ``pagination_function``
         is not set. Built-in callbacks live in
-        ``airflow.providers.http.operators.pagination``.
+        :mod:`airflow.providers.http.pagination`.
     :param response_check: A check against the 'requests' response object.
         The callable takes the response object as the first positional argument
         and optionally any number of keyword arguments available in the context dictionary.
