@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Callable, Sequence
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from rich.box import ASCII_DOUBLE_HEAD
@@ -99,8 +101,13 @@ class AirflowConsole(Console):
             return {k: self._normalize_data(v, output) for k, v in value.items()}
         if value is None:
             return None
-        if output in ("json", "yaml") and isinstance(value, (bool, int, float, str)):
-            return value
+        if output in ("json", "yaml"):
+            if isinstance(value, Enum):
+                return self._normalize_data(value.value, output)
+            if isinstance(value, float) and not math.isfinite(value):
+                return None
+            if isinstance(value, (bool, int, float, str)):
+                return value
         return str(value)
 
     def print_as(
