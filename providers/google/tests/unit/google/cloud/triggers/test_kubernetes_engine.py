@@ -147,6 +147,22 @@ class TestGKEStartPodTrigger:
             "trigger_kwargs": {},
         }
 
+    @pytest.mark.parametrize("init_container_logs", [True, "init-a", ["init-a"]])
+    def test_serialize_includes_init_container_logs_when_set(self, init_container_logs):
+        trigger = GKEStartPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            trigger_start_time=TRIGGER_START_TIME,
+            cluster_url=CLUSTER_URL,
+            ssl_ca_cert=SSL_CA_CERT,
+            base_container_name=BASE_CONTAINER_NAME,
+            init_container_logs=init_container_logs,
+        )
+
+        _, kwargs_dict = trigger.serialize()
+
+        assert kwargs_dict["init_container_logs"] == init_container_logs
+
     def test_serialize_round_trip_preserves_on_finish_action(self):
         trigger = GKEStartPodTrigger(
             pod_name=POD_NAME,
