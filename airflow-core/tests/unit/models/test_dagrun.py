@@ -6272,6 +6272,95 @@ def test_get_running_dag_runs_to_examine_eager_loads_dag_tags(dag_maker, session
     assert dr.stats_tags == {"dag_id": "eager_tag_dag", "run_type": dr.run_type, "env": "prod"}
 
 
+@pytest.mark.backend("postgres", "mysql")
+@pytest.mark.parametrize(
+    ("per_dag", "total", "exclude", "expected"),
+    [
+        pytest.param(2, 20, [], ["new_0", "quiet_0", "busy_0", "busy_1"], id="least-recently-examined-dag"),
+        pytest.param(2, 20, ["busy_0"], ["new_0", "quiet_0", "busy_1", "busy_2"], id="excluded"),
+        pytest.param(2, 3, [], ["new_0", "quiet_0", "busy_0"], id="total-limit"),
+        pytest.param(0, 20, [], [], id="off"),
+    ],
+)
+def test_get_running_dag_runs_per_dag(dag_maker, session, monkeypatch, per_dag, total, exclude, expected):
+    monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE", per_dag)
+    monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", total)
+    run_ids = {}
+    # Hours after DEFAULT_DATE when each running DagRun of the Dag was last examined.
+    for dag_id, examined in {"busy": [0, 1, 2, 9], "quiet": [5], "new": [None]}.items():
+        with dag_maker(dag_id, session=session):
+            EmptyOperator(task_id="task")
+        for i, hours in enumerate(examined):
+            dr = dag_maker.create_dagrun(
+                run_id=f"{dag_id}_{i}", logical_date=DEFAULT_DATE + datetime.timedelta(days=i)
+            )
+            if hours is not None:
+                dr.last_scheduling_decision = DEFAULT_DATE + datetime.timedelta(hours=hours)
+            run_ids[dr.run_id] = dr.id
+    session.commit()
+
+    runs = DagRun.get_running_dag_runs_per_dag(
+        session=session, exclude_ids=[run_ids[run_id] for run_id in exclude], eagerly_load_dag_tags=False
+    )
+
+    assert [dr.run_id for dr in runs] == expected
+
+
+# MySQL locks every DagRun of the Dag that the first scheduler reads, as it does for
+# get_running_dag_runs_to_examine, so there the second scheduler gets none of them.
+@pytest.mark.backend("postgres")
+def test_get_running_dag_runs_per_dag_skips_locked_runs_before_the_limit(dag_maker, session, monkeypatch):
+    monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE", 1)
+    with dag_maker("dag", session=session):
+        EmptyOperator(task_id="task")
+    for i in range(2):
+        dr = dag_maker.create_dagrun(
+            run_id=f"run_{i}", logical_date=DEFAULT_DATE + datetime.timedelta(days=i)
+        )
+        dr.last_scheduling_decision = DEFAULT_DATE + datetime.timedelta(hours=i)
+    session.commit()
+
+    (first,) = DagRun.get_running_dag_runs_per_dag(
+        session=session, exclude_ids=[], eagerly_load_dag_tags=False
+    )
+    with create_session(scoped=False) as other_scheduler:
+        (second,) = DagRun.get_running_dag_runs_per_dag(
+            session=other_scheduler, exclude_ids=[], eagerly_load_dag_tags=False
+        )
+
+    assert [first.run_id, second.run_id] == ["run_0", "run_1"]
+    session.rollback()
+
+
+@pytest.mark.backend("postgres", "mysql")
+def test_get_running_dag_runs_per_dag_eager_loads_dag_tags(dag_maker, session, monkeypatch):
+    monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE", 1)
+    with dag_maker("eager_tag_dag", tags=["env:prod"], session=session):
+        EmptyOperator(task_id="task")
+    dag_maker.create_dagrun()
+    session.commit()
+    session.expunge_all()
+
+    (dr,) = DagRun.get_running_dag_runs_per_dag(session=session, exclude_ids=[], eagerly_load_dag_tags=True)
+
+    assert "dag_model" not in sa_inspect(dr).unloaded
+    assert "tags" not in sa_inspect(dr.dag_model).unloaded
+
+
+@pytest.mark.backend("sqlite")
+def test_get_running_dag_runs_per_dag_returns_nothing_on_sqlite(dag_maker, session, monkeypatch):
+    monkeypatch.setattr(DagRun, "DEFAULT_DAGRUNS_PER_DAG_TO_EXAMINE", 1)
+    with dag_maker("dag", session=session):
+        EmptyOperator(task_id="task")
+    dag_maker.create_dagrun()
+    session.commit()
+
+    assert (
+        DagRun.get_running_dag_runs_per_dag(session=session, exclude_ids=[], eagerly_load_dag_tags=False)
+        == []
+    )
+
+
 def test_get_running_dag_runs_to_examine_does_not_starve_backfill_runs(dag_maker, session, monkeypatch):
     """A running backfill DagRun with no scheduling decision yet must not be starved out of the
     per-loop examine batch by ordinary running DagRuns, regardless of how far back in its backfill's
