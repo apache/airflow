@@ -428,6 +428,28 @@ class TestGetDependencies:
             f"asset-watcher:{asset2_id}:{shared.id}",
         }
 
+    def test_paused_watcher_on_shared_trigger_shows_paused_in_graph(
+        self, test_client, session, asset1_id, asset2_id
+    ):
+        shared = _watch(session, asset1_id, "first_watcher")
+        _watch(session, asset2_id, "second_watcher", trigger=shared)
+        watcher1 = session.scalar(
+            select(AssetWatcherModel).where(
+                AssetWatcherModel.asset_id == asset1_id,
+                AssetWatcherModel.trigger_id == shared.id,
+            )
+        )
+        watcher1.is_paused = True
+        session.commit()
+
+        response = test_client.get("/dependencies")
+
+        assert response.status_code == 200
+        assert _watcher_graph(response.json())[0] == [
+            (f"asset-watcher:{asset1_id}:{shared.id}", "first_watcher", shared.id, "paused"),
+            (f"asset-watcher:{asset2_id}:{shared.id}", "second_watcher", shared.id, "running"),
+        ]
+
     @pytest.mark.parametrize(
         ("readable_assets", "can_read_assets", "shows_asset"),
         [
