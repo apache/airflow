@@ -32,6 +32,7 @@ from airflow.api_fastapi.core_api.datamodels.asset_state_store import (
     AssetStateStoreLastUpdatedBy,
     AssetStateStoreResponse,
 )
+from airflow.api_fastapi.core_api.datamodels.task_state_store import check_state_store_reference
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import requires_access_asset
 from airflow.models.asset import AssetModel
@@ -188,6 +189,13 @@ def set_asset_state_store(
     session: SessionDep,
 ) -> None:
     """Set an asset state store value. Creates or overwrites the key."""
+    stored = session.scalar(
+        select(AssetStateStoreModel.value).where(
+            AssetStateStoreModel.asset_id == asset_id,
+            AssetStateStoreModel.key == key,
+        )
+    )
+    check_state_store_reference(body.value, stored)
     _get_db_backend().set_asset_state_store(
         AssetScope(asset_id=asset_id),
         key,
