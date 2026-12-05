@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -32,6 +33,7 @@ import celery.contrib.testing.tasks  # noqa: F401
 import pytest
 import time_machine
 from celery import Celery
+from celery.backends.base import BaseBackend
 from celery.result import AsyncResult
 from kombu.asynchronous import set_event_loop
 
@@ -101,6 +103,8 @@ def _prepare_test_bodies():
 
 
 class FakeCeleryResult:
+    backend = mock.MagicMock(spec=BaseBackend)
+
     @property
     def state(self):
         raise Exception(FAKE_EXCEPTION_MSG)
@@ -1989,3 +1993,108 @@ def test_celery_task_and_callback_results_keep_distinct_states(identity_executor
     assert type(events[callback.key][0]) is type(callback.failure_state)
     assert not executor.running
     assert not executor.workloads
+
+
+class _StoredException(Exception):
+    """Exception class named in the stored results below; counts how often it is built."""
+
+    built = 0
+
+    def __init__(self, *args):
+        type(self).built += 1
+        super().__init__(*args)
+
+
+_STORED_EXCEPTION = {"exc_module": __name__, "exc_type": _StoredException.__name__, "exc_message": []}
+
+
+def _get_stored_meta(task_id, status):
+    return {
+        "task_id": task_id,
+        "status": status,
+        "result": _STORED_EXCEPTION,
+        "traceback": None,
+        "children": [],
+    }
+
+
+@pytest.fixture(params=["kv", "db"])
+def stored_failure_executor(request, mocker, tmp_path):
+    """CeleryExecutor whose result backend holds a FAILURE result for Celery task ``celery-a``."""
+    backend = f"file://{tmp_path}" if request.param == "kv" else f"db+sqlite:///{tmp_path}/results.db"
+    app = Celery("stored-result-test", broker="memory://", backend=backend)
+    app.backend.store_result("celery-a", _STORED_EXCEPTION, "FAILURE")
+    mocker.patch.object(celery_executor_utils, "create_celery_app", autospec=True, return_value=app)
+    _StoredException.built = 0
+    yield CeleryExecutor()
+    app.close()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "sync",
+        "end",
+        pytest.param(
+            "adopt",
+            marks=pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Adoption DTOs require Airflow 3.2+"),
+        ),
+    ],
+)
+def test_reading_task_state_does_not_load_stored_result(
+    stored_failure_executor, identity_workload, read, mocker
+):
+    executor, ti = stored_failure_executor, identity_workload.ti
+    key = TaskInstanceUuid(ti.id) if executor.supports_task_instance_uuid else ti.key
+    result = executor.celery_app.AsyncResult("celery-a")
+    if read == "adopt":
+        mocker.patch("celery.result.AsyncResult", autospec=True, return_value=result)
+        assert executor.try_adopt_task_instances([ti]) == []
+    else:
+        executor.running.add(key)
+        executor.workloads[key] = result
+        if read == "sync":
+            executor.sync()
+        else:
+            executor.end(synchronous=True)
+    assert executor.get_event_buffer() == {key: (State.FAILED, None)}
+    assert _StoredException.built == 0
+
+
+def test_fetch_celery_task_state_does_not_rebuild_stored_exception():
+    class StoredFailureBackend(BaseBackend):
+        def _get_task_meta_for(self, task_id):
+            return self.meta_from_decoded(_get_stored_meta(task_id, "FAILURE"))
+
+    app = Celery("stored-result-test", broker="memory://")
+    _StoredException.built = 0
+    async_result = AsyncResult("celery-a", backend=StoredFailureBackend(app=app))
+    assert celery_executor_utils.fetch_celery_task_state(async_result) == (
+        "celery-a",
+        "FAILURE",
+        _STORED_EXCEPTION,
+    )
+    assert _StoredException.built == 0
+    assert isinstance(async_result.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
+
+
+@conf_vars({("celery", "broker_url"): "memory://", ("celery", "result_backend"): "redis://"})
+def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(identity_workload, mocker):
+    redis = pytest.importorskip("redis")
+    app = celery_executor_utils._get_celery_app_for_workload(None)
+    client = mocker.patch.object(type(app.backend), "client", new_callable=mock.PropertyMock).return_value
+    # A failed subscribe makes Celery reconnect and read the stored results of subscribed tasks.
+    client.pubsub.return_value.subscribe.side_effect = [redis.ConnectionError, None]
+    client.mget.return_value = [json.dumps(_get_stored_meta("celery-a", "RETRY"))]
+    _StoredException.built = 0
+
+    _, _, result = celery_executor_utils.send_workload_to_executor(
+        (identity_workload.ti.key, identity_workload, "default", None)
+    )
+
+    assert result.task_id == "celery-a"
+    client.mget.assert_called_once_with({b"celery-task-meta-celery-a"})
+    assert _StoredException.built == 0
+    assert isinstance(app.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
