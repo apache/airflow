@@ -320,6 +320,26 @@ class TestS3ToAzureBlobStorageOperator:
             create_container=False,
         )
 
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    def test__execute__rejects_key_outside_blob_prefix(self, wasb_mock_hook, s3_mock_hook):
+        s3_mock_hook.return_value.list_keys.return_value = [f"{PREFIX}/../../other-container/TEST1.csv"]
+
+        operator = S3ToAzureBlobStorageOperator(
+            task_id=TASK_ID,
+            s3_bucket=S3_BUCKET,
+            s3_prefix=PREFIX,
+            container_name=CONTAINER_NAME,
+            blob_prefix=PREFIX,
+            replace=True,
+        )
+
+        with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+            operator.execute(None)
+
+        operator.s3_hook.get_conn.assert_not_called()
+        operator.wasb_hook.load_file.assert_not_called()
+
     def test__create_key(self):
         # There are three tests that will be run:
         # 1. Test will a full path
