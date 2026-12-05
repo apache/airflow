@@ -650,16 +650,19 @@ class RuntimeTaskInstance(TaskInstance):
         for t_id, m_idx in product(task_ids, map_indexes_iterable):
             if m_idx is None and not include_prior_dates and self._is_task_mapped(dag_id, run_id, t_id):
                 value = XCom.get_all(run_id=run_id, key=key, task_id=t_id, dag_id=dag_id)
+                if value is None:
+                    value = default
             else:
-                value = XCom.get_one(
+                value = XCom._get_one_with_default(
                     run_id=run_id,
                     key=key,
                     task_id=t_id,
                     dag_id=dag_id,
                     map_index=m_idx,
                     include_prior_dates=include_prior_dates,
+                    default=default,
                 )
-            xcoms.append(default if value is None else value)
+            xcoms.append(value)
 
         if single_task_requested and single_map_index_requested:
             return xcoms[0]
@@ -716,16 +719,19 @@ class RuntimeTaskInstance(TaskInstance):
         for t_id, m_idx in product(task_ids, map_indexes_iterable):
             if m_idx is None and not include_prior_dates and self._is_task_mapped(dag_id, run_id, t_id):
                 value = await XCom.aget_all(run_id=run_id, key=key, task_id=t_id, dag_id=dag_id)
+                if value is None:
+                    value = default
             else:
-                value = await XCom.aget_one(
+                value = await XCom._aget_one_with_default(
                     run_id=run_id,
                     key=key,
                     task_id=t_id,
                     dag_id=dag_id,
                     map_index=m_idx,
                     include_prior_dates=include_prior_dates,
+                    default=default,
                 )
-            xcoms.append(default if value is None else value)
+            xcoms.append(value)
 
         if single_task_requested and single_map_index_requested:
             return xcoms[0]

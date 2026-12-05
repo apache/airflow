@@ -679,7 +679,7 @@ class XComOperations:
         include_prior_dates: bool = False,
         *,
         previous_iteration: bool = False,
-    ) -> XComResponse | XComSequenceSliceResponse:
+    ) -> XComResponse | XComSequenceSliceResponse | None:
         """
         Get a XCom value from the API server.
 
@@ -687,6 +687,9 @@ class XComOperations:
         result: its value, or for a mapped task the values of all its
         instances, as a slice response. A mapped task with no values, or one
         read with *include_prior_dates*, reads as not found.
+
+        Returns ``None`` for a missing XCom. A successful response whose stored value is JSON null remains an
+        :class:`XComResponse` with ``value=None``.
         """
         params: dict[str, str | int] = {}
         if previous_iteration:
@@ -722,14 +725,15 @@ class XComOperations:
                 detail=e.detail,
                 status_code=e.response.status_code,
             )
-            # A missing XCom is not an error, as in Airflow 2; xcom_pull then returns its default.
-            return XComResponse(key=key, value=None)
+            # Keep a missing XCom distinct from a stored JSON null so xcom_pull can apply its default only
+            # when no row was found.
+            return None
         except httpx2.HTTPStatusError as e:  # require_2xx raises for the redirect too.
             if (slice_url := _find_slice_redirect(e.response)) is None:
                 raise
             mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
             # A mapped task with no values is not found not an empty slice.
-            return mapped if mapped.root else XComResponse(key=key, value=None)
+            return mapped if mapped.root else None
         return XComResponse.model_validate_json(resp.read())
 
     def _get_mapped_slice_or_none(
