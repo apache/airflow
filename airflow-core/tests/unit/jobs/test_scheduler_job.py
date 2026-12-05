@@ -19877,3 +19877,29 @@ class TestSchedulerObservabilityMetrics:
             self.job_runner._find_and_purge_task_instances_without_heartbeats()
 
         mock_stats.incr.assert_not_called()
+
+    def test_filter_by_team_parallelism(self):
+        """_filter_by_team_parallelism caps task instances per team."""
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+        self.job_runner._team_parallelism = 2
+
+        exec_a = MagicMock(team_name="team_a", slots_occupied=1)
+        exec_b = MagicMock(team_name="team_b", slots_occupied=0)
+        self.job_runner.executors = [exec_a, exec_b]
+
+        ti_a1 = MagicMock(dag_id="dag_a", state=TaskInstanceState.QUEUED)
+        ti_a2 = MagicMock(dag_id="dag_a", state=TaskInstanceState.QUEUED)
+        ti_b1 = MagicMock(dag_id="dag_b", state=TaskInstanceState.QUEUED)
+
+        with mock.patch.object(
+            self.job_runner,
+            "_get_team_names_for_dag_ids",
+            return_value={"dag_a": "team_a", "dag_b": "team_b"},
+        ):
+            allowed = self.job_runner._filter_by_team_parallelism(
+                [ti_a1, ti_a2, ti_b1], session=MagicMock()
+            )
+
+        assert allowed == [ti_a1, ti_b1]
+        assert ti_a2.state == TaskInstanceState.SCHEDULED

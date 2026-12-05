@@ -558,6 +558,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         self._scheduler_use_job_schedule = conf.getboolean("scheduler", "use_job_schedule", fallback=True)
         self._parallelism = conf.getint("core", "parallelism")
+        self._team_parallelism = conf.getint("core", "team_parallelism", fallback=0)
         self._multi_team = conf.getboolean("core", "multi_team")
         self._dag_tags_in_metrics = conf.getboolean("metrics", "dag_tags_in_metrics", fallback=False)
         self._max_partition_dag_runs_per_loop = MAX_PARTITION_DAG_RUNS_PER_LOOP
@@ -1807,7 +1808,29 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         pools, max_tis, starved_pools = self._acquire_pool_capacity(max_tis, session=session)
         if max_tis == 0:
             return []
-        return self._select_task_instances_to_queue(max_tis, pools, starved_pools, session=session)
+        queued_tis = self._select_task_instances_to_queue(max_tis, pools, starved_pools, session=session)
+        if self._multi_team and self._team_parallelism > 0 and queued_tis:
+            return self._filter_by_team_parallelism(queued_tis, session=session)
+        return queued_tis
+
+    def _filter_by_team_parallelism(self, tis: list[TI], *, session: Session) -> list[TI]:
+        """Cap task instances per team based on ``core.team_parallelism``."""
+        team_occupied: dict[str | None, int] = {}
+        for executor in self.executors:
+            team = executor.team_name
+            team_occupied[team] = team_occupied.get(team, 0) + executor.slots_occupied
+
+        team_map = self._get_team_names_for_dag_ids({ti.dag_id for ti in tis}, session)
+        allowed: list[TI] = []
+        for ti in tis:
+            team = team_map.get(ti.dag_id)
+            occupied = team_occupied.get(team, 0)
+            if occupied < self._team_parallelism:
+                allowed.append(ti)
+                team_occupied[team] = occupied + 1
+            else:
+                ti.state = TaskInstanceState.SCHEDULED
+        return allowed
 
     def _enqueue_workloads(self, queued_tis: list[TI], *, session: Session) -> int:
         """
