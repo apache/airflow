@@ -814,8 +814,6 @@ class DagRun(Base, LoggingMixin):
 
     def requeue(self, *, session: Session) -> None:
         """Requeue the run, removing pending execution-start deadlines if it finished."""
-        from airflow.models.deadline import Deadline
-
         if self.state in State.finished_dr_states:
             Deadline._remove_met_dagrun_start_date_deadlines(
                 self.id,

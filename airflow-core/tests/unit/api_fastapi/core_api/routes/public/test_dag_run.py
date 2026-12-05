@@ -1865,7 +1865,6 @@ class TestPatchDagRun:
             assert remaining_deadline_id is None
             assert remaining_callback_id is None
 
-    @pytest.mark.no_setup
     @pytest.mark.need_serialized_dag
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_patch_dag_run_to_queued_recreates_execution_started_deadline_on_restart(
