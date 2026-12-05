@@ -151,6 +151,7 @@ path = "src/airflow/sdk/__init__.py"
 "../shared/plugins_manager/src/airflow_shared/plugins_manager" = "src/airflow/sdk/_shared/plugins_manager"
 "../shared/providers_discovery/src/airflow_shared/providers_discovery" = "src/airflow/sdk/_shared/providers_discovery"
 "../shared/state/src/airflow_shared/state" = "src/airflow/sdk/_shared/state"
+"../shared/task_mapping/src/airflow_shared/task_mapping" = "src/airflow/sdk/_shared/task_mapping"
 "../shared/template_rendering/src/airflow_shared/template_rendering" = "src/airflow/sdk/_shared/template_rendering"
 
 [tool.hatch.build.targets.wheel]
@@ -327,6 +328,7 @@ shared_distributions = [
     "apache-airflow-shared-secrets-masker",
     "apache-airflow-shared-serialization",
     "apache-airflow-shared-state",
+    "apache-airflow-shared-task-mapping",
     "apache-airflow-shared-timezones",
     "apache-airflow-shared-observability",
     "apache-airflow-shared-plugins-manager",

@@ -425,3 +425,14 @@ class TestAsyncCallable:
             return 42
 
         assert not is_async_callable(sync_task_fn)
+
+
+@pytest.mark.parametrize("kwargs", [pytest.param(5, id="int"), pytest.param([1, 2], id="list-of-ints")])
+def test_expand_kwargs_rejects_a_value_that_is_not_xcomarg_or_list_of_dicts(kwargs):
+    from airflow.sdk import DAG
+
+    @task
+    def f(x): ...
+
+    with DAG("d"), pytest.raises(TypeError, match="expected XComArg or list\\[dict\\]"):
+        f.expand_kwargs(kwargs)
