@@ -176,6 +176,132 @@ There's some design constraints to be aware of when writing your own trigger:
 
     Currently triggers are only used until their first event, because they are only used for resuming deferred tasks, and tasks resume after the first event fires. However, Airflow plans to allow dags to be launched from triggers in future, which is where multi-event triggers will be more useful.
 
+Writing Polling Triggers
+''''''''''''''''''''''''
+
+For triggers that repeatedly check an external resource until a terminal condition
+is reached, Airflow provides :class:`~airflow.triggers.polling.PollingTrigger`.
+It is an optional subclass of ``BaseTrigger`` that manages the polling lifecycle,
+including polling intervals, retries, and deadlines.
+
+Instead of implementing the ``run()`` loop, subclasses implement ``poll()``,
+which returns one of the following:
+
+* ``None``: The condition has not been met, and polling should continue.
+* ``TriggerEvent``: A terminal condition has been reached. The framework emits
+  the event and stops polling.
+
+``PollingTrigger`` implements ``serialize()`` centrally, preserving the polling
+interval, deadline, and retry budget. Subclasses provide their own constructor
+arguments through ``serialized_fields``, which are included in the serialized
+state when the trigger is reconstructed on another triggerer process.
+
+The following example polls an external job until it completes:
+
+.. code-block:: python
+
+    from datetime import datetime
+
+    from airflow.triggers.base import TriggerEvent
+    from airflow.triggers.polling import PollingTrigger
+
+
+    class JobStatusTrigger(PollingTrigger):
+        def __init__(
+            self,
+            job_id: str,
+            poll_interval: float = 5.0,
+            end_time: datetime | None = None,
+            max_retries: int = 0,
+        ):
+            super().__init__(
+                poll_interval=poll_interval,
+                end_time=end_time,
+                max_retries=max_retries,
+                serialized_fields={"job_id": job_id},
+            )
+            self.job_id = job_id
+
+        async def poll(self) -> TriggerEvent | None:
+            status = await get_job_status(self.job_id)
+
+            if status == "success":
+                return TriggerEvent({"status": "success", "job_id": self.job_id})
+
+            if status == "failed":
+                return TriggerEvent({"status": "error", "job_id": self.job_id})
+
+            return None
+
+In this example, ``get_job_status()`` represents an asynchronous function
+provided by the external service's client. It must not block the triggerer's
+event loop.
+
+The base class serializes ``poll_interval``, ``end_time``, and ``max_retries``
+automatically. Subclasses only need to supply their additional constructor
+arguments through ``serialized_fields``. These arguments must be serializable
+and accepted by the subclass constructor when the trigger is reconstructed.
+
+``PollingTrigger`` automatically invokes ``poll()`` at the configured
+``poll_interval`` until a terminal event is returned or the deadline is reached.
+
+Retries and Error Handling
+""""""""""""""""""""""""""
+
+By default, polling exceptions are not retried. Subclasses can override
+``is_retryable_error()`` to identify transient errors and configure
+``max_retries`` to control how many additional attempts are permitted.
+
+.. code-block:: python
+
+    def is_retryable_error(self, error: Exception) -> bool:
+        return isinstance(error, ConnectionError)
+
+The retry budget applies to consecutive retryable failures. A successful
+``poll()`` call resets the budget, even when it returns ``None``.
+
+Subclasses can also override ``build_error_event()`` to customize the event
+emitted when an exception is not retryable or the retry budget is exhausted.
+
+Deadlines and Timeouts
+""""""""""""""""""""""
+
+The optional ``end_time`` parameter specifies an absolute deadline as a
+timezone-aware UTC ``datetime``. When the deadline is reached, the framework
+stops polling and emits the event returned by ``build_timeout_event()``.
+
+Subclasses can override this method to provide a provider-specific timeout
+payload.
+
+.. code-block:: python
+
+    async def build_timeout_event(self) -> TriggerEvent:
+        return TriggerEvent({"status": "timeout", "job_id": self.job_id})
+
+A terminal event returned by a successful ``poll()`` call is emitted even
+if the deadline is reached while that call is executing. If polling raises
+an exception after the deadline has been reached, the timeout event takes
+precedence.
+
+The ``end_time`` deadline is distinct from an operator's
+``execution_timeout`` or the ``timeout`` passed to ``self.defer()``.
+Those task-level timeouts are managed by Airflow independently of the
+``PollingTrigger`` polling lifecycle.
+
+Lifecycle and Cancellation
+""""""""""""""""""""""""""
+
+``PollingTrigger`` inherits the ``cleanup()`` and ``on_kill()`` lifecycle
+hooks from ``BaseTrigger``. Subclasses can override them when they need
+to release local resources or cancel external work.
+
+Cancellation of the polling coroutine propagates normally and is not
+converted into a trigger event.
+
+``PollingTrigger`` is intended for finite polling operations. Triggers
+requiring continuous event streams, custom asynchronous workflows, or
+specialized lifecycle behaviour can continue to inherit directly from
+``BaseTrigger``.
 
 Sensitive information in triggers
 '''''''''''''''''''''''''''''''''
