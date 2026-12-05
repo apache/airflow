@@ -1585,6 +1585,7 @@ sanitization
 sas
 Sasl
 sasl
+SBOM
 sbx
 scala
 scalability
@@ -1659,6 +1660,7 @@ slackclient
 SlackHook
 SlackResponse
 slas
+SLSA
 smtp
 SNI
 SnowflakeHook
@@ -1687,6 +1689,7 @@ sparkr
 SparkSession
 SparkSQL
 sparksql
+SPDX
 SpeechClient
 spegno
 sphinx_exts
@@ -2005,6 +2008,7 @@ Vertica
 vertica
 Vespa
 vespa
+VEX
 Vianet
 videointelligence
 viewport

@@ -160,6 +160,11 @@ jobs:
     name: "Merge: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
     runs-on: ["ubuntu-22.04"]
     needs: [build-images]
+    # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       AIRFLOW_VERSION: ${{ inputs.airflowVersion }}
       PYTHON_MAJOR_MINOR_VERSION: ${{ inputs.pythonVersion }}
@@ -225,11 +230,21 @@ jobs:
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist
+      - name: "Attest regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
       - name: "Merge slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --slim-images
+      - name: "Attest slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:slim-${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
       - name: "Docker logout"
         run: docker logout
         if: always()

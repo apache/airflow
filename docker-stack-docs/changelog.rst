@@ -41,6 +41,9 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+  * The released images carry an SBOM, a SLSA provenance attestation, OCI annotations naming their base
+    image, and Sigstore-signed provenance and SBOM attestations. See :doc:`security-supply-chain`.
+
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 
