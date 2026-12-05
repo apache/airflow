@@ -40,11 +40,18 @@ provider 22, almost every one showing one feature (`example_branch_operator`,
 not which operator solves it, and the tags don't help: every example is tagged `example`, and the rest mostly
 name features.
 
-**We already picked a story.** The
+**We already have a plan.** The
 [Examples Refurbish](https://cwiki.apache.org/confluence/display/AIRFLOW/Examples+Refurbish) plan, accepted in
-2025, tells the examples through Tailwind, a wind park company (#52478–#52483; measurement correction is
-merged in #66257). It doesn't say how examples are grouped or in what order to read them, and its bigger Dags
-combine several features, which the review checklist's "single feature or concept" rule doesn't allow.
+2025, already settles a lot. The examples tell one story, about Tailwind, a wind park company (#52478–#52483;
+measurement correction is merged in #66257). There should be 20 to 30 of them, each in a TaskFlow and a classic
+version where possible, and the plan says what happens to each existing example file. It also sets the
+"Technical Excellence" rules and the tags, moves the test Dags out of the examples (#52475), and moves
+provider-specific examples to their providers.
+
+This ADR builds on that plan and doesn't change it. It covers what the plan leaves open: how the examples are
+grouped and in what order to read them, a rule that lets the bigger Dags combine features the reader has
+already seen (the review checklist's "single feature or concept" rule doesn't allow that today), how each
+example is tested, and how the Go, TypeScript and Java SDKs follow the same list.
 
 **In the Go and TypeScript SDKs, the examples are also the e2e fixtures.** The tests assert on the examples'
 exact task IDs, XComs and logs, so the tasks are named for the tests (`north`, `south`), and an example can't
@@ -60,8 +67,10 @@ same list as far as their features allow.
 
 1. **You find an example by the problem it solves.** Each example opens with who has the problem and what
    they want, e.g. "every night, fetch yesterday's readings". Tasks are named after what they do
-   (`fetch_readings`, not `task_1`). The features it uses go in its docs and tags
-   (`["example", "<language>", "<feature>", ...]`), so you can still look one up by feature.
+   (`fetch_readings`, not `task_1`). The features it uses go in its docs and tags, so you can still look one
+   up by feature. Tags follow Examples Refurbish (`example`, the provider's name outside the standard
+   provider, feature tags from a short list we keep), plus the language:
+   `["example", "<language>", "<feature>", ...]`.
 2. **Three levels.**
    - **Basics**: one problem, exactly one new concept.
    - **Scenarios**: one team's whole job, built only from concepts the basics introduced.
@@ -71,14 +80,17 @@ same list as far as their features allow.
    such as waiting for several assets.
 3. **The list of problems comes first; the story only names things.** Each entry is a problem many users have,
    like "set bad records aside". Tailwind, as Examples Refurbish decided, gives it names and data, nothing
-   more.
+   more. The data is worked out while writing each example. When several Dags share an asset, such as the
+   readings, the first example that uses it picks the name and the others reuse it. The smoke tests check
+   that every asset an example waits for is updated by some example, so a misspelled name fails CI.
 4. **The survey sets the priorities.** ETL gets covered first and gets the most entries; MLOps, GenAI and
    infrastructure get at least one entry each.
 5. **We only teach what Airflow is for**: batch work that runs on a schedule, when data changes, or when
    someone starts it. Reacting to one event within seconds belongs in an application or a message queue; for
    that kind of work we show its batch part ([appendix B](#appendix-b-what-is-not-an-example)).
-6. **[Appendix A](#appendix-a-the-starting-list) is the starting list.** After this ADR is merged, the list
-   lives in the examples' README and changes there without a new ADR.
+6. **[Appendix A](#appendix-a-the-starting-list) is the starting list.** It has 29 entries, inside the 20 to
+   30 that Examples Refurbish set. After this ADR is merged, the list changes without a new ADR. Whether it
+   then lives in the examples' README or on the wiki is still being discussed on the dev list.
 
 ### How an example is written
 
@@ -91,8 +103,10 @@ same list as far as their features allow.
    | Go, Java | one package directory: the Dag, its tasks, its README |
    | TypeScript | one directory: the Dag module, its tasks, its README |
 
-   In Go, TypeScript and Java all examples go into one examples bundle per language, separate from the e2e
-   fixtures.
+   Where Python has both a TaskFlow and a classic version, they are two files with the same task IDs, as
+   measurement correction does (`example_<name>_decorator.py` and `example_<name>_operator.py`). In Go,
+   TypeScript and Java there is one style, and all examples go into one examples bundle per language,
+   separate from the e2e fixtures.
 8. **Every example starts with the same header**, in the language's normal doc comment: the problem, the
    level, what to read first, what that already showed, and the new concept. A `# Concept 1:` comment
    (`// Concept 1:` in Go, TypeScript and Java) marks where the concept shows up in the code. The header is
@@ -109,14 +123,20 @@ same list as far as their features allow.
 
 ### How an example is tested
 
-12. **Examples are not test fixtures.** Exact values and edge cases stay in test-only Dags. Each example has a
+12. **Examples are not test fixtures.** Examples Refurbish already moves the test Dags out of the examples
+    (#52475), so exact values and edge cases stay in test-only Dags. This ADR adds a test for each example: a
     unit test of its tasks, with a fake client where the language needs one, and an end-to-end smoke test that
     checks the outcome: the run succeeds, the expected branch ran, the Dag and its tasks have `doc_md`.
     Neither checks log text or exact values, so an example can be improved without rewriting its test. For
     Python, the smoke tests extend the existing `test_example_dags.py` and `test_example_dags_system.py`.
 
-    Examples use only public API, Python examples pass ruff's `AIR` rules, and every example runs on a fresh
-    clone with no external services: its data is generated and its "warehouse" is a SQLite file.
+    In TypeScript, the unit tests wait for the public testing API (#77618) instead of copying today's
+    workaround. `airflow dags test` can't run TypeScript Dags yet either (that is the other half of #77618), so
+    until it can, the TypeScript smoke test triggers a real run, as the e2e tests do.
+
+    Every example meets the plan's "Technical Excellence" rules. Beyond those, examples use only public API,
+    Python examples pass ruff's `AIR` rules, and every example runs on a fresh clone with no external
+    services: its data is generated and its "warehouse" is a SQLite file.
 
 ### How the language SDKs follow
 
@@ -131,7 +151,12 @@ same list as far as their features allow.
     | task IDs | how the header becomes `doc_md` |
     | header fields and their order | how the example is built and packaged |
     | what the smoke test checks | how the entry name is spelled in packages |
-    | Dag ID: `example_<name>`, or `<language>_example_<name>` outside Python | |
+    | Dag ID: `example_<name>` (Python adds `_decorator` or `_operator`), or `<language>_example_<name>` outside Python | |
+
+### How the examples stay current
+
+14. **Examples change in the same release as the feature.** When a feature changes, or an SDK gains one an
+    entry needs, the examples that use it are updated or added in the same release, not left for later.
 
 ## Example
 
@@ -262,14 +287,16 @@ Small steps, each useful on its own:
 2. Add the header format, the README generator and its prek hook, and the smoke tests, with the first three
    Python basics. Rename the measurement correction Dags to entry #1 and update the review checklist.
 3. Add the rest of the basics, then the scenarios, then the storylines, and rescope #52478–#52483 to match.
+   Each existing example file is removed, moved or kept as Examples Refurbish's table says.
 4. The language SDKs add entries as their features allow.
 
 ## Consequences
 
 - A new user starts from a problem they have and picks up the features along the way, in their language.
 - Every example brings a unit test and a smoke test; READMEs and diagrams are generated and checked.
-- Examples that an entry replaces are removed or kept as feature references, and the docs that include them
-  are updated.
+- The existing examples go where Examples Refurbish's table says, and the docs that include them are updated.
+- Provider-specific examples stay in their provider and are not on the list. Since Airflow 3.3 each
+  installed provider's `example_dags` is loaded as its own bundle when `load_examples` is on (#66161).
 - Each language SDK keeps its own copy of the examples, in line with the list, and its e2e tests move to
   test-only Dags.
 
@@ -286,17 +313,16 @@ Small steps, each useful on its own:
 
 ## Open questions
 
-1. Who decides the shared Tailwind data, such as the record shape and asset names (#52483 waits on this)? An
-   asset like `tailwind_readings` appears in several example files: do we check the names match, or allow one
-   shared module?
-2. Where do the Python examples live? We lean towards `tailwind/{basics,scenarios,storylines}/` under the
-   standard provider's `example_dags`, so `airflow-core` doesn't grow.
-3. Are the existing example Dag tests enough for scenarios and storylines, which chain Dags through assets, or
+1. Where do the Python examples live? We lean towards `tailwind/{basics,scenarios,storylines}/` under the
+   standard provider's `example_dags`, where measurement correction landed (#66257), so `airflow-core`
+   doesn't grow. But Examples Refurbish's clean-up may mean `airflow-core`'s `example_dags`.
+2. Are the existing example Dag tests enough for scenarios and storylines, which chain Dags through assets, or
    do they need their own CI job?
-4. What happens to the feature examples the list replaces, and do provider examples belong in the list?
-5. Who looks after the list, and what happens when an SDK falls behind? For example, SDK tasks can't update an
-   asset yet, which three of the five scenarios need, and Go has no public fake client for the unit tests.
-6. Is SQLite through the standard library the right "warehouse"? It avoids extra providers, but skips
+3. Who looks after the list, and what happens when an SDK can't support an entry yet? Some gaps today: SDK
+   tasks can't update an asset, which three of the five scenarios need. Go has no public fake client for the
+   unit tests. In TypeScript a mapped stub task gets no arguments (#71062), which blocks entry 6 and the
+   scenarios built on it.
+4. Is SQLite through the standard library the right "warehouse"? It avoids extra providers, but skips
    Connections and hooks, which real Dags use.
 
 ## Appendix A: the starting list
@@ -305,27 +331,32 @@ Every entry runs without external services.
 
 ### Basics
 
-| # | Problem | New concept | Tailwind example |
-|---|---|---|---|
-| 1 | clean one record and store it | tasks in order, passing results | measurement correction (merged) |
-| 2 | fetch new records every night | schedules | readings ingest |
-| 3 | try again when the source times out | retries | readings retry |
-| 4 | set bad records aside instead of failing the batch | a quarantine (dead letter queue) | reading quarantine |
-| 5 | load raw records and build a daily summary with SQL | raw and summary layers | daily production |
-| 6 | build one report per group, however many there are | fan out and fan in | city reports |
-| 7 | tell other Dags the data changed | updating an asset | readings stored |
-| 8 | start as soon as new records are stored | running when data changes | readings landed |
-| 9 | decide by severity, then by source, whether to publish, warn or hold | nested branches that join again | quality gate |
-| 10 | recompute past periods after a fix | each run owns one period | recalibration backfill |
-| 11 | pick a submitted job up again after a retry, instead of submitting it twice | state across retries (`task_state_store`) | yearly statistics job |
-| 12 | wait for a long job without holding a worker | deferring | yearly statistics wait |
-| 13 | start a cluster for a heavy query and always shut it down | setup and teardown | temporary cluster |
-| 14 | one report Dag per partner, listed in a config | Dags generated from config | shareholder reports |
-| 15 | have a manager approve a report before it's sent | waiting for a person | monthly report sign-off |
-| 16 | let whoever starts a run choose how it behaves | run conf and params | measurement notify |
-| 17 | keep a big Dag readable | task groups | turbine report sections |
-| 18 | start another team's Dag and wait for it | triggering a Dag run | maintenance job |
-| 19 | keep settings and credentials out of the code | Variables and Connections | turbine settings |
+The last column links an entry to a use case or issue from Examples Refurbish, where there is one.
+
+| # | Problem | New concept | Tailwind example | Examples Refurbish |
+|---|---|---|---|---|
+| 1 | clean one record and store it | tasks in order, passing results | measurement correction (merged) | #52482, #66257 |
+| 2 | fetch new records every night | schedules | readings ingest | |
+| 3 | try again when the source times out | retries | readings retry | |
+| 4 | set bad records aside instead of failing the batch | a quarantine (dead letter queue) | reading quarantine | |
+| 5 | load raw records and build a daily summary with SQL | raw and summary layers | daily production | |
+| 6 | build one report per group, however many there are | fan out and fan in | city reports | #52483 |
+| 7 | tell other Dags the data changed | updating an asset | readings stored | |
+| 8 | start as soon as new records are stored | running when data changes | readings landed | |
+| 9 | decide by severity, then by source, whether to publish, warn or hold | nested branches that join again | quality gate | |
+| 10 | recompute past periods after a fix | each run owns one period | recalibration backfill | |
+| 11 | pick a submitted job up again after a retry, instead of submitting it twice | state across retries (`task_state_store`) | yearly statistics job | |
+| 12 | wait for a long job without holding a worker | deferring | yearly statistics wait | |
+| 13 | open a connection to a remote site and always close it, even when a task fails | setup and teardown | turbine monitoring | #52480 |
+| 14 | one report Dag per partner, listed in a config | Dags generated from config | shareholder reports | #52478 |
+| 15 | have a manager approve a report before it's sent | waiting for a person | monthly report sign-off | |
+| 16 | let whoever starts a run choose how it behaves | run conf and params | measurement notify | |
+| 17 | keep a big Dag readable | task groups | park report sections | |
+| 18 | start another team's Dag and wait for it | triggering a Dag run | maintenance job | |
+| 19 | keep settings and credentials out of the code | Variables and Connections | turbine settings | |
+| 20 | run only in the planned maintenance windows | a custom timetable | maintenance timetable | #52479 |
+| 21 | when several reports fail and retry, rerun the important ones first | a custom weight rule | nightly reporting | the nightly use case (no issue yet) |
+| 22 | start when a new data file is dropped, without a sensor waiting for it | watching for an outside event (`AssetWatcher`) | turbine report | #52481 |
 
 ### Scenarios
 
@@ -333,7 +364,7 @@ Every entry runs without external services.
 |---|---|---|---|
 | Data | fetch hourly, quarantine bad records, load the rest, update the summary, mark the data updated | 2, 3, 4, 5, 7 | readings pipeline |
 | Operations | when the data changes, build and publish a report per group | 6, 7, 8 | city reporting |
-| Data science | retrain a forecast weekly on a cluster; deploy only if it beats the live one | 2, 9, 11, 13 | power forecast |
+| Data science | retrain a forecast weekly on a machine started just for it; deploy only if it beats the live one | 2, 9, 11, 13 | power forecast |
 | AI | index documents for a chat tool; keep the live index if the new one looks incomplete | 6, 9 | equipment manual search |
 | Quality | flag unusual readings and have a technician decide what to do with them | 7, 8, 15 | anomaly review |
 
