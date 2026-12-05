@@ -6047,7 +6047,11 @@ class TestTaskRunnerCallsListeners:
         state, _, _ = run(runtime_ti, context, log)
         finalize(runtime_ti, state, context, log)
 
-        log.exception.assert_called_once_with("error calling listener")
+        log.exception.assert_called_once_with(
+            "error calling listener",
+            hook="on_task_instance_awaiting_input",
+            task_state=TaskInstanceState.AWAITING_INPUT,
+        )
         # The rest of finalize() still ran: before_stopping is its next listener call.
         assert isinstance(listener.component, TaskRunnerMarker)
 
