@@ -4370,6 +4370,28 @@ class TestDatabricksSQLStatementsOperator:
 
 
 class TestDatabricksNotebookOperator:
+    def test_render_template_fields_preserves_databricks_refs_and_literal_path(self):
+        operator = DatabricksNotebookOperator(
+            task_id="test_task",
+            notebook_path="/notebooks/{{ literal_dir }}/etl",
+            source="WORKSPACE",
+            notebook_params={
+                "p": "{{ job.parameters.my_param }}",
+                "r": "{% raw %}{{ job.parameters.raw_param }}{% endraw %}",
+                "d": "{{ ds }}",
+                "airflow_run": "{{ run_id }}",
+            },
+        )
+        operator.render_template_fields(context={"ds": "2025-06-15", "run_id": "manual__2025-06-15"})
+
+        assert operator.notebook_path == "/notebooks/{{ literal_dir }}/etl"
+        assert operator.notebook_params == {
+            "p": "{{ job.parameters.my_param }}",
+            "r": "{{ job.parameters.raw_param }}",
+            "d": "2025-06-15",
+            "airflow_run": "manual__2025-06-15",
+        }
+
     def test_is_instance_of_databricks_task_base_operator(self):
         operator = DatabricksNotebookOperator(
             task_id="test_task",
@@ -5321,6 +5343,52 @@ class TestDatabricksTaskOperator:
         assert task_json["max_retries"] == 2
         assert task_json["min_retry_interval_millis"] == 2000
         assert task_json["retry_on_timeout"] is True
+
+    def test_render_template_fields_preserves_databricks_refs_and_renders_airflow_run_id(self):
+        operator = DatabricksTaskOperator(
+            task_id="test_task",
+            databricks_conn_id="test_conn_id",
+            task_config={
+                "spark_python_task": {
+                    "python_file": "dbfs:/script.py",
+                    "parameters": [
+                        "{{ job.parameters.my_param }}",
+                        "{{ tasks.upstream.values.out }}",
+                        "{{ task.name }}",
+                        "{{ (job.start_time - 1.day).iso_date }}",
+                        "{% raw %}{{ job.parameters.raw_param }}{% endraw %}",
+                        "{{ ds }}",
+                        "{{ task.task_id }}",
+                        "{{ run_id }}",
+                    ],
+                }
+            },
+        )
+        operator.render_template_fields(
+            context={"ds": "2025-06-15", "run_id": "manual__2025-06-15", "task": operator}
+        )
+        assert operator.task_config["spark_python_task"]["parameters"] == [
+            "{{ job.parameters.my_param }}",
+            "{{ tasks.upstream.values.out }}",
+            "{{ task.name }}",
+            "{{ (job.start_time - 1.day).iso_date }}",
+            "{{ job.parameters.raw_param }}",
+            "2025-06-15",
+            "test_task",
+            "manual__2025-06-15",
+        ]
+
+    def test_render_template_fields_respects_policy_removing_task_config(self):
+        operator = DatabricksTaskOperator(
+            task_id="test_task",
+            databricks_conn_id="test_conn_id",
+            task_config={"spark_python_task": {"parameters": ["{{ ds }}", "{{ job.parameters.x }}"]}},
+        )
+        operator.template_fields = ("databricks_conn_id", "workflow_run_metadata")
+        operator.render_template_fields(context={"ds": "2025-06-15"})
+        assert operator.task_config == {
+            "spark_python_task": {"parameters": ["{{ ds }}", "{{ job.parameters.x }}"]}
+        }
 
     def test_generate_databricks_task_key(self):
         task_config = {}
