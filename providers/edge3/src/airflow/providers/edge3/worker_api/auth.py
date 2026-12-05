@@ -260,6 +260,8 @@ async def jwt_token_authorization_rest(
 ):
     """Check if the JWT token is correct for REST API requests."""
     PREFIX = "/edge_worker/v1/"
-    path = request.url.path
+    # Use the decoded path the request is routed on. ``request.url`` re-parses that path as a URL,
+    # so with some Starlette versions a decoded "?" or "#" would cut it short.
+    path = request.scope["path"]
     method_path = path[path.find(PREFIX) + len(PREFIX) :] if PREFIX in path else path
     await jwt_token_authorization(method_path, authorization)
