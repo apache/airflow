@@ -11138,6 +11138,172 @@ class TestSchedulerJob:
         assert ti1.next_method == "__fail__"
         assert ti2.state == State.DEFERRED
 
+    @mock.patch("airflow.jobs.scheduler_job_runner._TRIGGER_TIMEOUT_UPDATE_CHUNK_SIZE", 2)
+    def test_timeout_triggers_is_bounded_per_tick(self, dag_maker):
+        """
+        One tick fails at most the chunk size, and the following ticks take the rest.
+
+        ``trigger_timeout`` is fixed when a task defers, so a backlog big enough to matter means no
+        sweep ran while those deadlines passed, or many of them landed in one interval. The sweep
+        runs in the scheduler's main loop, so a tick that took the whole backlog would hold row
+        locks on ``task_instance`` for all of it while scheduling waits.
+        """
+        task_count = 5
+        session = settings.Session()
+        with dag_maker(
+            dag_id="test_timeout_triggers_bounded",
+            start_date=DEFAULT_DATE,
+            schedule="@once",
+            session=session,
+        ):
+            for index in range(task_count):
+                EmptyOperator(task_id=f"dummy{index}")
+
+        dr = dag_maker.create_dagrun()
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.DEFERRED
+            ti.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        def count_deferred() -> int:
+            session.expire_all()
+
+            return sum(ti.state == State.DEFERRED for ti in dr.get_task_instances(session=session))
+
+        # Two per tick against five rows, so the backlog has to step down 5, 3, 1, 0.
+        assert count_deferred() == task_count
+        for expected_remaining in (3, 1, 0):
+            self.job_runner.check_trigger_timeouts(session=session)
+            assert count_deferred() == expected_remaining
+
+    def test_timeout_triggers_skips_rows_another_scheduler_holds(self, dag_maker, session):
+        """
+        A sweep leaves behind the rows another scheduler's sweep already holds.
+
+        Without ``skip_locked`` the second scheduler selects the same ids, blocks on the first's row
+        locks until it commits, and then updates nothing, which is worse than taking a different
+        batch.
+        """
+        if session.get_bind().dialect.name == "sqlite":
+            pytest.skip("SQLite does not support row-level locking (SKIP LOCKED)")
+
+        with dag_maker(
+            dag_id="test_timeout_triggers_skip_locked",
+            start_date=DEFAULT_DATE,
+            schedule="@once",
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy0")
+            EmptyOperator(task_id="dummy1")
+
+        dr = dag_maker.create_dagrun()
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.DEFERRED
+            ti.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
+        session.commit()
+
+        held_id = dr.get_task_instance("dummy0", session=session).id
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        if session.get_bind().dialect.name == "postgresql":
+            # A sweep that stops skipping locked rows blocks on the lock below rather than
+            # returning the wrong answer, so without this the test hangs instead of failing.
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+
+        # scoped=False gives an independent connection, standing in for the other scheduler; locks
+        # held by this thread's own session would not block it.
+        with create_session(scoped=False) as competing_session:
+            locked = competing_session.scalars(
+                with_row_locks(
+                    select(TaskInstance.id).where(TaskInstance.id == held_id),
+                    of=TaskInstance,
+                    session=competing_session,
+                    skip_locked=True,
+                )
+            ).all()
+            assert locked == [held_id]
+
+            self.job_runner.check_trigger_timeouts(session=session)
+            session.commit()
+
+        session.expire_all()
+        states = {ti.id: ti.state for ti in dr.get_task_instances(session=session)}
+        assert states.pop(held_id) == State.DEFERRED, "the sweep took a row another scheduler held"
+        assert set(states.values()) == {State.SCHEDULED}
+
+    @pytest.mark.parametrize(
+        ("change_mid_sweep", "expected"),
+        [
+            pytest.param(
+                {
+                    "state": State.SCHEDULED,
+                    "next_method": "execute_complete",
+                    "next_kwargs": {"event": "file-arrived"},
+                },
+                {
+                    "state": State.SCHEDULED,
+                    "next_method": "execute_complete",
+                    "next_kwargs": {"event": "file-arrived"},
+                },
+                id="the-trigger-fired-and-resumed-the-task",
+            ),
+            pytest.param(
+                {"trigger_timeout": timezone.datetime(2100, 1, 1)},
+                {"state": State.DEFERRED, "next_method": None, "next_kwargs": None},
+                id="the-deadline-was-pushed-out",
+            ),
+        ],
+    )
+    def test_timeout_triggers_leaves_a_row_that_stopped_being_eligible_after_selection(
+        self, dag_maker, change_mid_sweep, expected
+    ):
+        """
+        A task that stops being eligible between the two queries keeps whatever it moved on to.
+
+        The sweep reads the ids first and writes second, so a trigger firing in that gap would have
+        its resumed task overwritten with a trigger-timeout failure if the ``UPDATE`` matched on id
+        alone. Repeating the ``state`` and ``trigger_timeout`` predicates in the ``UPDATE`` is what
+        prevents that, and dropping either of them fails this.
+        """
+        session = settings.Session()
+        with dag_maker(
+            dag_id="test_timeout_triggers_mid_sweep_change",
+            start_date=DEFAULT_DATE,
+            schedule="@once",
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy1")
+
+        ti = dag_maker.create_dagrun().get_task_instance("dummy1", session=session)
+        ti.state = State.DEFERRED
+        ti.trigger_timeout = timezone.utcnow() - datetime.timedelta(seconds=60)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        select_ids = session.scalars
+
+        def select_ids_then_change_the_row(*args, **kwargs):
+            selected = select_ids(*args, **kwargs).all()
+            for field, value in change_mid_sweep.items():
+                setattr(ti, field, value)
+            session.flush()
+
+            return mock.Mock(all=mock.Mock(return_value=selected))
+
+        # Patching the instance is the only way in between the two queries: they sit in the same
+        # block with nothing else called between them.
+        with mock.patch.object(session, "scalars", side_effect=select_ids_then_change_the_row):
+            self.job_runner.check_trigger_timeouts(session=session)
+
+        session.refresh(ti)
+        assert {
+            "state": ti.state,
+            "next_method": ti.next_method,
+            "next_kwargs": ti.next_kwargs,
+        } == expected
+
     def test_awaiting_input_timeout_with_defaults_resumes(self, dag_maker):
         """
         A parked ``awaiting_input`` task past its deadline with defaults is resumed to SCHEDULED by
