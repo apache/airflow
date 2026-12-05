@@ -228,26 +228,29 @@ class _ResponseFrame(_FrameMixin, msgspec.Struct, array_like=True, frozen=True, 
 
 class _RequestWorker:
     """
-    The one thread that makes a decoder's ``asend()`` requests, whichever event loop they come from.
+    Single-thread per-process executor backing a decoder's worker or writer thread.
 
-    Requests queue for it in the order they were made, and it needs no loop to finish one. The
-    first request of a process starts it: threads do not survive a fork, so a forked child gets
-    a thread of its own.
+    Requests or frame writes queue for it in the order they were made, and it needs no loop to
+    finish one. The first call in a process starts it: threads do not survive a fork, so a forked
+    child gets a thread of its own.
     """
 
-    __slots__ = ("_executor", "_lock", "_pid")
+    __slots__ = ("_executor", "_lock", "_pid", "_thread_name_prefix")
 
-    def __init__(self) -> None:
+    def __init__(self, thread_name_prefix: str = "supervisor-comms") -> None:
         self._executor: ThreadPoolExecutor | None = None
         self._pid: int | None = None
         self._lock = threading.Lock()
+        self._thread_name_prefix = thread_name_prefix
 
     def get_executor(self) -> ThreadPoolExecutor:
-        """Return this process's single-thread executor, for ``loop.run_in_executor``."""
+        """Return this process's single-thread executor."""
         if self._pid != (pid := os.getpid()):
             with self._lock:
                 if self._pid != pid:
-                    self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="supervisor-comms")
+                    self._executor = ThreadPoolExecutor(
+                        max_workers=1, thread_name_prefix=self._thread_name_prefix
+                    )
                     self._pid = pid
         if TYPE_CHECKING:
             assert self._executor is not None
@@ -280,6 +283,9 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     # moment is left where the thread holds the lock but is not yet known as its holder.
     _thread_lock: threading.RLock = attrs.field(factory=threading.RLock, repr=False)
     _worker: _RequestWorker = attrs.field(factory=_RequestWorker, repr=False, init=False)
+    _writer: _RequestWorker = attrs.field(
+        factory=lambda: _RequestWorker("supervisor-comms-writer"), repr=False, init=False
+    )
     # Whether the thread holding _thread_lock is between writing a request and reading its
     # response. Only that thread can read it as True once it holds the lock itself.
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
@@ -323,6 +329,16 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
                 raise DeadlockImminentError(msg)
             return self._exchange(msg, request_frame.id, frame_bytes)
 
+    def _write_frame(self, frame_bytes: bytes | bytearray) -> None:
+        """
+        Write one serialized request frame on the per-process writer thread.
+
+        Writing on a worker thread keeps a signal handler on the main thread (such as
+        ``execution_timeout``'s ``SIGALRM``) from aborting ``sendall`` mid-frame and leaving a
+        truncated frame on the socket; later requests queue behind it on the same writer.
+        """
+        self._writer.get_executor().submit(self.socket.sendall, frame_bytes).result()
+
     def _exchange(
         self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray
     ) -> ReceiveMsgType | None:
@@ -335,7 +351,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         self._is_exchanging = True
         try:
             self._pending_request_ids.add(request_id)
-            self.socket.sendall(frame_bytes)
+            self._write_frame(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
                 if recv_fds is None:
                     return None
