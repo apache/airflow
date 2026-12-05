@@ -44,8 +44,10 @@ Airflow 3.5.0
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 
-  * ``prek`` is not installed in the image anymore. It is only used to run Airflow's static checks, and
-    its tool environment carried a second copy of ``uv``, together 44 MB of the image.
+  * ``prek`` is no longer installed in the production image. It is only used to run Airflow's static
+    checks, and its tool environment carried a second copy of ``uv``, together accounting for 44 MB
+    of the image. Users who rely on ``prek`` for validating their customizations can install it
+    explicitly using ``uv tool install prek``.
 
   * Image scanners do not report the versions of OS packages that the image build upgraded anymore. The
     hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
