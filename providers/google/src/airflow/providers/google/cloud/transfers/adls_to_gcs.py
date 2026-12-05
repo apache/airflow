@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 from airflow.providers.google.cloud.hooks.gcs import GCSHook, _parse_gcs_url
 
 try:
-    from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeHook
+    from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeStorageV2Hook
     from airflow.providers.microsoft.azure.operators.adls import ADLSListOperator
 except ModuleNotFoundError as e:
     from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
@@ -43,15 +43,16 @@ class ADLSToGCSOperator(ADLSListOperator):
     """
     Synchronizes an Azure Data Lake Storage path with a GCS bucket.
 
-    :param src_adls: The Azure Data Lake path to find the objects (templated)
+    :param src_adls: The file or folder to copy, relative to the file system. A folder is copied
+        with its subfolders, and an empty folder becomes a ``name/`` marker object in GCS. Glob
+        patterns are not supported. (templated)
     :param dest_gcs: The Google Cloud Storage bucket and prefix to
         store the objects. (templated)
     :param file_system_name: Name of the file system (container) in ADLS Gen2.
         This is passed via ``**kwargs`` to the parent ``ADLSListOperator``.
     :param replace: If true, replaces same-named files in GCS
     :param gzip: Option to compress file for upload
-    :param azure_data_lake_conn_id: The connection ID to use when
-        connecting to Azure Data Lake Storage.
+    :param azure_data_lake_conn_id: The ID of an Azure Data Lake Storage Gen2 (``adls``) connection.
     :param gcp_conn_id: (Optional) The connection ID used to connect to Google Cloud.
     :param google_impersonation_chain: Optional Google service account to impersonate using
         short-term credentials, or chained list of accounts required to get the access_token
@@ -62,45 +63,36 @@ class ADLSToGCSOperator(ADLSListOperator):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param return_gcs_uris: If True, returns a list of GCS URIs (e.g., ``gs://bucket/path/file.csv``).
-        If False, returns the legacy list of ADLS file paths. Default (None) is equivalent to False
-        but emits a ``FutureWarning`` because the default will change to True in a future release.
+        If False, returns the legacy list of copied ADLS paths, with an empty folder as ``name/``.
+        Default (None) is equivalent to False but emits a ``FutureWarning`` because the default will
+        change to True in a future release.
 
     **Examples**:
         The following Operator would copy a single file named
-        ``hello/world.avro`` from ADLS to the GCS bucket ``mybucket``. Its full
-        resulting gcs path will be ``gs://mybucket/hello/world.avro`` ::
+        ``hello/world.avro`` from the ADLS file system ``myfilesystem`` to the GCS bucket
+        ``mybucket``. Its full resulting gcs path will be ``gs://mybucket/hello/world.avro`` ::
 
-            copy_single_file = AdlsToGoogleCloudStorageOperator(
+            copy_single_file = ADLSToGCSOperator(
                 task_id="copy_single_file",
+                file_system_name="myfilesystem",
                 src_adls="hello/world.avro",
                 dest_gcs="gs://mybucket",
                 replace=False,
-                azure_data_lake_conn_id="azure_data_lake_default",
+                azure_data_lake_conn_id="adls_default",
                 gcp_conn_id="google_cloud_default",
             )
 
-        The following Operator would copy all parquet files from ADLS
-        to the GCS bucket ``mybucket``. ::
+        The following Operator would copy every file under the ADLS folder ``hello/world``,
+        subfolders included, to the GCS bucket ``mybucket``. ::
 
-            copy_all_files = AdlsToGoogleCloudStorageOperator(
-                task_id='copy_all_files',
-                src_adls='*.parquet',
-                dest_gcs='gs://mybucket',
+            copy_world_files = ADLSToGCSOperator(
+                task_id="copy_world_files",
+                file_system_name="myfilesystem",
+                src_adls="hello/world",
+                dest_gcs="gs://mybucket",
                 replace=False,
-                azure_data_lake_conn_id='azure_data_lake_default',
-                gcp_conn_id='google_cloud_default'
-            )
-
-         The following Operator would copy all parquet files from ADLS
-         path ``/hello/world``to the GCS bucket ``mybucket``. ::
-
-            copy_world_files = AdlsToGoogleCloudStorageOperator(
-                task_id='copy_world_files',
-                src_adls='hello/world/*.parquet',
-                dest_gcs='gs://mybucket',
-                replace=False,
-                azure_data_lake_conn_id='azure_data_lake_default',
-                gcp_conn_id='google_cloud_default'
+                azure_data_lake_conn_id="adls_default",
+                gcp_conn_id="google_cloud_default",
             )
     """
 
@@ -162,8 +154,24 @@ class ADLSToGCSOperator(ADLSListOperator):
         return {"file_system_name": file_system_name, **kwargs}
 
     def execute(self, context: Context) -> list[str]:
-        # use the super to list all files in an Azure Data Lake path
-        files: list[str] = super().execute(context)
+        file_system = AzureDataLakeStorageV2Hook(adls_conn_id=self.azure_data_lake_conn_id).get_file_system(
+            self.file_system_name
+        )
+        self.log.info(
+            "Getting list of ADLS files in file system %s, path: %s", self.file_system_name, self.src_adls
+        )
+        paths = list(file_system.get_paths(self.src_adls))
+        # A Gen2 listing names folders too. A folder with nothing in it becomes a "name/" marker, the only
+        # way GCS keeps an empty folder, while other folders show through the files in them.
+        parents = {posixpath.dirname(path.name) for path in paths}
+        files = [
+            f"{path.name}/" if path.is_directory else path.name
+            for path in paths
+            if not path.is_directory or path.name not in parents
+        ]
+        if not paths and self.src_adls.strip("/"):
+            # An empty listing for a path means the path itself is an empty folder.
+            files = [f"{self.src_adls.strip('/')}/"]
         g_hook = GCSHook(
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.google_impersonation_chain,
@@ -179,22 +187,26 @@ class ADLSToGCSOperator(ADLSListOperator):
 
         destination_uris = []
         if files:
-            hook = AzureDataLakeHook(azure_data_lake_conn_id=self.azure_data_lake_conn_id)
             dest_gcs_bucket, dest_gcs_prefix = _parse_gcs_url(self.dest_gcs)
 
             for obj in files:
-                with NamedTemporaryFile(mode="wb", delete=True) as f:
-                    hook.download_file(local_path=f.name, remote_path=obj)
-                    f.flush()
-                    dest_path = posixpath.join(dest_gcs_prefix, obj)
-                    self.log.info("Saving file to %s", dest_path)
+                dest_path = posixpath.join(dest_gcs_prefix, obj)
+                self.log.info("Saving file to %s", dest_path)
+                if obj.endswith("/"):
+                    g_hook.upload(bucket_name=dest_gcs_bucket, object_name=dest_path, data=b"")
+                else:
+                    with NamedTemporaryFile(mode="wb", delete=True) as f:
+                        file_system.get_file_client(obj).download_file().readinto(f)
+                        f.flush()
+                        g_hook.upload(
+                            bucket_name=dest_gcs_bucket,
+                            object_name=dest_path,
+                            filename=f.name,
+                            gzip=self.gzip,
+                        )
+                destination_uris.append(f"gs://{dest_gcs_bucket}/{dest_path}")
 
-                    g_hook.upload(
-                        bucket_name=dest_gcs_bucket, object_name=dest_path, filename=f.name, gzip=self.gzip
-                    )
-                    destination_uris.append(f"gs://{dest_gcs_bucket}/{dest_path}")
-
-            self.log.info("All done, uploaded %d files to GCS", len(files))
+            self.log.info("All done, uploaded %d objects to GCS", len(files))
         else:
             self.log.info("In sync, no files needed to be uploaded to GCS")
 
