@@ -21,12 +21,13 @@ import asyncio
 import collections
 import contextvars
 import hashlib
+import inspect
+from functools import cache
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import attrs
-import structlog
 
 from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
 from airflow.sdk.execution_time.comms import (
@@ -46,7 +47,18 @@ if TYPE_CHECKING:
 # Lightweight wrapper for XCom values
 _XComValueWrapper = collections.namedtuple("_XComValueWrapper", "value")
 
-log = structlog.get_logger(logger_name="task")
+
+@cache
+def _accepts_default(method: Any) -> bool:
+    """Return whether a custom XCom method explicitly declares the ``default`` keyword."""
+    try:
+        parameters = inspect.signature(method).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.name == "default" and parameter.kind != inspect.Parameter.POSITIONAL_ONLY
+        for parameter in parameters
+    )
 
 
 @attrs.frozen
@@ -379,6 +391,7 @@ class BaseXCom:
         *,
         ti_key: TIKeyProtocol,
         key: str,
+        default: Any = None,
     ) -> Any:
         """
         Retrieve an XCom value for a task instance.
@@ -386,18 +399,20 @@ class BaseXCom:
         This method returns "full" XCom values (i.e. uses ``deserialize_value``
         from the XCom backend).
 
-        If there are no results, *None* is returned. If multiple XCom entries
+        If there are no results, *default* is returned. If multiple XCom entries
         match the criteria, an arbitrary one is returned.
 
         :param ti_key: The TaskInstanceKey to look up the XCom for.
         :param key: A key for the XCom. Only XCom with this key will be returned.
+        :param default: Value to return when no matching XCom exists.
         """
-        return cls.get_one(
+        return cls._get_one_with_default(
             key=key,
             task_id=ti_key.task_id,
             dag_id=ti_key.dag_id,
             run_id=ti_key.run_id,
             map_index=ti_key.map_index,
+            default=default,
         )
 
     @classmethod
@@ -406,6 +421,7 @@ class BaseXCom:
         *,
         ti_key: TIKeyProtocol,
         key: str,
+        default: Any = None,
     ) -> Any:
         """
         Retrieve an XCom value for a task instance asynchronously.
@@ -413,19 +429,57 @@ class BaseXCom:
         This method returns "full" XCom values (i.e. uses ``deserialize_value``
         from the XCom backend).
 
-        If there are no results, *None* is returned. If multiple XCom entries
+        If there are no results, *default* is returned. If multiple XCom entries
         match the criteria, an arbitrary one is returned.
 
         :param ti_key: The TaskInstanceKey to look up the XCom for.
         :param key: A key for the XCom. Only XCom with this key will be returned.
+        :param default: Value to return when no matching XCom exists.
         """
-        return await cls.aget_one(
+        return await cls._aget_one_with_default(
             key=key,
             task_id=ti_key.task_id,
             dag_id=ti_key.dag_id,
             run_id=ti_key.run_id,
             map_index=ti_key.map_index,
+            default=default,
         )
+
+    @classmethod
+    def _get_one_with_default(cls, *, default: Any, **kwargs: Any) -> Any:
+        """Call ``get_one`` compatibly with backends that predate its default argument."""
+        method = cls.get_one
+        if _accepts_default(method):
+            return method(**kwargs, default=default)
+        value = method(**kwargs)
+        return default if value is None else value
+
+    @classmethod
+    async def _aget_one_with_default(cls, *, default: Any, **kwargs: Any) -> Any:
+        """Async version of :meth:`_get_one_with_default`."""
+        method = cls.aget_one
+        if _accepts_default(method):
+            return await method(**kwargs, default=default)
+        value = await method(**kwargs)
+        return default if value is None else value
+
+    @classmethod
+    def _get_value_with_default(cls, *, default: Any, **kwargs: Any) -> Any:
+        """Call a custom ``get_value`` without breaking older method signatures."""
+        method = cls.get_value
+        if _accepts_default(method):
+            return method(**kwargs, default=default)
+        value = method(**kwargs)
+        return default if value is None else value
+
+    @classmethod
+    async def _aget_value_with_default(cls, *, default: Any, **kwargs: Any) -> Any:
+        """Async version of :meth:`_get_value_with_default`."""
+        method = cls.aget_value
+        if _accepts_default(method):
+            return await method(**kwargs, default=default)
+        value = await method(**kwargs)
+        return default if value is None else value
 
     @classmethod
     def _get_xcom_db_ref(
@@ -436,7 +490,7 @@ class BaseXCom:
         task_id: str,
         run_id: str,
         map_index: int | None = None,
-    ) -> XComResult:
+    ) -> XComResult | None:
         """
         Retrieve an XCom value, optionally meeting certain criteria.
 
@@ -471,6 +525,8 @@ class BaseXCom:
         )
 
         if not isinstance(msg, XComResult):
+            if msg is None:
+                return None
             raise TypeError(f"Expected XComResult, received: {type(msg)} {msg}")
 
         return msg
@@ -486,6 +542,7 @@ class BaseXCom:
         map_index: int | None = None,
         include_prior_dates: bool = False,
         _previous_iteration: bool = False,
+        default: Any = None,
     ) -> Any | None:
         """
         Retrieve an XCom value, optionally meeting certain criteria.
@@ -493,7 +550,7 @@ class BaseXCom:
         This method returns "full" XCom values (i.e. uses ``deserialize_value``
         from the XCom backend).
 
-        If there are no results, *None* is returned. If multiple XCom entries
+        If there are no results, *default* is returned. If multiple XCom entries
         match the criteria, an arbitrary one is returned.
 
         .. seealso:: ``get_value()`` is a convenience function if you already
@@ -506,8 +563,9 @@ class BaseXCom:
             *None* (default) pulls the task's result: the XCom of a non-mapped
             task, or for a mapped task the XComs of all its instances as a
             list, the same values ``get_all`` returns. A mapped task with no
-            values, or one read with *include_prior_dates*, reads *None*.
+            values, or one read with *include_prior_dates*, returns *default*.
         :param key: A key for the XCom. Only XCom with this key will be returned.
+        :param default: Value to return when no matching XCom exists.
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
@@ -526,16 +584,10 @@ class BaseXCom:
             ),
         )
 
-        if (value := cls._load_result(msg)) is None:
-            log.debug(
-                "No XCom value found; defaulting to None.",
-                key=key,
-                dag_id=dag_id,
-                task_id=task_id,
-                run_id=run_id,
-                map_index=map_index,
-            )
-        return value
+        if msg is None:
+            return default
+
+        return cls._load_result(msg)
 
     @classmethod
     async def aget_one(
@@ -547,6 +599,7 @@ class BaseXCom:
         run_id: str,
         map_index: int | None = None,
         include_prior_dates: bool = False,
+        default: Any = None,
     ) -> Any | None:
         """
         Retrieve an XCom value asynchronously, optionally meeting certain criteria.
@@ -554,7 +607,7 @@ class BaseXCom:
         This method returns "full" XCom values (i.e. uses ``deserialize_value``
         from the XCom backend).
 
-        If there are no results, *None* is returned. If multiple XCom entries
+        If there are no results, *default* is returned. If multiple XCom entries
         match the criteria, an arbitrary one is returned.
 
         .. seealso:: ``aget_value()`` is a convenience function if you already
@@ -567,8 +620,9 @@ class BaseXCom:
             *None* (default) pulls the task's result: the XCom of a non-mapped
             task, or for a mapped task the XComs of all its instances as a
             list, the same values ``get_all`` returns. A mapped task with no
-            values, or one read with *include_prior_dates*, reads *None*.
+            values, or one read with *include_prior_dates*, returns *default*.
         :param key: A key for the XCom. Only XCom with this key will be returned.
+        :param default: Value to return when no matching XCom exists.
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
@@ -586,16 +640,10 @@ class BaseXCom:
             ),
         )
 
-        if (value := await asyncio.to_thread(cls._load_result, msg)) is None:
-            log.debug(
-                "No XCom value found; defaulting to None.",
-                key=key,
-                dag_id=dag_id,
-                task_id=task_id,
-                run_id=run_id,
-                map_index=map_index,
-            )
-        return value
+        if msg is None:
+            return default
+
+        return await asyncio.to_thread(cls._load_result, msg)
 
     @classmethod
     def get_all(
@@ -806,7 +854,8 @@ class BaseXCom:
                 map_index=map_index,
             ),
         )
-        cls.purge(xcom_result)
+        if xcom_result is not None:
+            cls.purge(xcom_result)
 
 
 def _is_preferred_over(xcom: type[BaseXCom], new_hook: str, old_hook: str) -> bool:
