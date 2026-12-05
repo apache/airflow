@@ -173,6 +173,13 @@ Configure the class via ``[state_store] backend``:
     [state_store]
     backend = mypackage.state.MyBackend
 
+.. note::
+
+   Clearing a task instance or Dag run (unless ``keep_task_state`` is set) invokes ``clear()`` on
+   the configured ``[state_store] backend``. Ensure that every component that can trigger a task
+   clear (API server, scheduler, and CLI) shares the same ``[state_store] backend`` configuration
+   and can reach the backing store.
+
 
 Custom worker-side backends
 ----------------------------
