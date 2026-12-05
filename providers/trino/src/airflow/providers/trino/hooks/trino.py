@@ -86,6 +86,25 @@ def _boolify(value):
     return value
 
 
+def _get_extra_credential(value: Any) -> list | None:
+    """
+    Return the ``extra_credential`` extra as a list of name and value pairs.
+
+    The connection form stores the field as a string holding the list as JSON, while
+    connections created otherwise may hold the list itself.
+    """
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            raise ValueError(
+                "The 'extra_credential' connection extra must be a JSON list of name and value pairs."
+            ) from None
+    return value or None
+
+
 class TrinoHook(DbApiHook):
     """
     Interact with Trino through trino package.
@@ -219,7 +238,7 @@ class TrinoHook(DbApiHook):
             session_properties=extra.get("session_properties") or None,
             client_tags=extra.get("client_tags") or None,
             timezone=extra.get("timezone") or None,
-            extra_credential=extra.get("extra_credential") or None,
+            extra_credential=_get_extra_credential(extra.get("extra_credential")),
             roles=extra.get("roles") or None,
         )
 
