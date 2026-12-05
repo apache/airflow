@@ -1994,8 +1994,24 @@ type TaskState struct {
 type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
-const TaskStateStateRemoved TaskStateState = "removed"
+
+type VersionData map[string]interface{}
+
+type TriggerKwargs map[string]interface{}
+
+type Warnings []interface{}
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
 const TaskStateStateSkipped TaskStateState = "skipped"
+const TaskStateStateRemoved TaskStateState = "removed"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
 // to worker comms.
@@ -2007,19 +2023,6 @@ type TaskStateStoreResult struct {
 	Value interface{} `msgpack:"value"`
 }
 
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type TriggerKwargs map[string]interface{}
-
-type Warnings []interface{}
-
 type TaskStates map[string]interface{}
 
 type TaskStatesResult struct {
@@ -2029,8 +2032,6 @@ type TaskStatesResult struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
-
-type VersionData map[string]interface{}
 
 type TriggerDagRun struct {
 	// Conf corresponds to the JSON schema field "conf".
