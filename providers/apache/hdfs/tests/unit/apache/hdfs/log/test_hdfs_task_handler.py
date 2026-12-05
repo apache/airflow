@@ -174,24 +174,25 @@ class TestHdfsTaskHandler:
     )
     def test_hdfs_read(self, mock_hook):
         expected_file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
-        mock_hook.return_value.check_for_path.return_value = True
+        mock_hook.return_value.get_conn.return_value.list.return_value = [("1.log", {"type": "FILE"})]
         mock_hook.return_value.read_file.return_value = b"mock_content"
         dummy_ti = "dummy_ti"
         messages, logs = self.hdfs_task_handler.io.read("1.log", dummy_ti)
-        mock_hook.return_value.check_for_path.assert_called_once_with(expected_file_path)
+        mock_hook.return_value.get_conn.return_value.list.assert_called_once_with(
+            self.hdfs_task_handler.io.remote_base, status=True
+        )
         mock_hook.return_value.read_file.assert_called_once_with(expected_file_path)
-        assert messages == []
+        assert messages == [expected_file_path]
         assert logs == ["mock_content"]
 
     @mock.patch(
         "airflow.providers.apache.hdfs.log.hdfs_task_handler.HdfsRemoteLogIO.hook", new_callable=PropertyMock
     )
     def test_hdfs_read_not_exists(self, mock_hook):
-        expected_file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
-        mock_hook.return_value.check_for_path.return_value = False
+        mock_hook.return_value.get_conn.return_value.list.return_value = [("10.log", {"type": "FILE"})]
         dummy_ti = "dummy_ti"
         messages, logs = self.hdfs_task_handler.io.read("1.log", dummy_ti)
-        mock_hook.return_value.check_for_path.assert_called_once_with(expected_file_path)
+        mock_hook.return_value.read_file.assert_not_called()
         assert messages == [f"No logs found on hdfs for ti={dummy_ti}"]
         assert logs == []
 
@@ -215,6 +216,74 @@ class TestHdfsTaskHandler:
             os.path.join(job_dir, "trigger.log"),
         ]
         assert logs == ["older", "newest"]
+
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_includes_the_trigger_logs_stored_beside_the_task_log(self, mock_hook):
+        stored = {"1.log": b"task", "1.log.trigger.4.log": b"trigger on job 4", "10.log": b"another try"}
+        mock_hook.return_value.get_conn.return_value.list.return_value = [
+            (name, {"type": "FILE"}) for name in reversed(stored)
+        ]
+        mock_hook.return_value.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        remote_base = self.hdfs_task_handler.io.remote_base
+        assert messages == [
+            os.path.join(remote_base, "1.log"),
+            os.path.join(remote_base, "1.log.trigger.4.log"),
+        ]
+        assert logs == ["task", "trigger on job 4"]
+
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_skips_a_temp_file_left_by_an_interrupted_overwrite(self, mock_hook):
+        stored = {"1.log": b"task", "1.log.temp-1796501141636844": b"partial copy of task"}
+        mock_hook.return_value.get_conn.return_value.list.return_value = [
+            (name, {"type": "FILE"}) for name in stored
+        ]
+        mock_hook.return_value.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
+        assert logs == ["task"]
+
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_when_the_directory_does_not_exist(self, mock_hook):
+        mock_hook.return_value.get_conn.return_value.list.side_effect = HdfsError(
+            "File does not exist", exception="FileNotFoundException"
+        )
+        mock_hook.return_value.check_for_path.return_value = False
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        mock_hook.return_value.read_file.assert_not_called()
+        assert messages == ["No logs found on hdfs for ti=dummy_ti"]
+        assert logs == []
+
+    @pytest.mark.parametrize(
+        ("file_exists", "expected_logs", "no_logs"),
+        [(True, ["task"], []), (False, [], ["No logs found on hdfs for ti=dummy_ti"])],
+    )
+    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
+    def test_hdfs_read_when_an_existing_directory_cannot_be_listed(
+        self, mock_hook, file_exists, expected_logs, no_logs
+    ):
+        # Such as a permission denied, or a standby namenode: the task log is still read by its exact name.
+        file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        mock_hook.return_value.get_conn.return_value.list.side_effect = HdfsError(
+            "Permission denied", exception="AccessControlException"
+        )
+        mock_hook.return_value.check_for_path.return_value = file_exists
+        mock_hook.return_value.read_file.return_value = b"task"
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        # No more requests than when listing works: only the exact name is looked for.
+        mock_hook.return_value.check_for_path.assert_called_once_with(file_path)
+        directory = os.path.dirname(file_path)
+        found = [file_path] if file_exists else []
+        assert messages == [f"Could not list HDFS directory {directory}: Permission denied", *found, *no_logs]
+        assert logs == expected_logs
 
     @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
     def test_hdfs_read_of_a_directory_that_does_not_exist_finds_no_logs(self, mock_hook):
