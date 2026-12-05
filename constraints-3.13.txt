@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-04T22:21:23.897841
+# This constraints file was automatically generated on 2026-12-05T14:03:03.462973
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -84,7 +84,7 @@ alibabacloud-credentials-api==1.0.1
 alibabacloud-credentials==1.0.12
 alibabacloud-gateway-pop==0.1.7
 alibabacloud-gateway-spi==0.0.4
-alibabacloud-oss-v2==1.4.1
+alibabacloud-oss-v2==1.4.2
 alibabacloud-tea-openapi==0.4.8
 alibabacloud-tea-util==0.3.15
 alibabacloud-tea==0.4.3
@@ -455,7 +455,7 @@ jmespath==1.1.0
 joblib==1.6.0
 joserfc==1.8.0
 jpype1==1.8.1
-jsonpath-ng==1.16.0
+jsonpath-ng==1.17.0
 jsonpickle==4.1.4
 jsonschema-specifications==2025.9.1
 jsonschema==4.26.0
@@ -495,7 +495,7 @@ microsoft-kiota-serialization-json==1.19.0
 microsoft-kiota-serialization-text==1.19.0
 mistune==3.4.0
 mmh3==5.3.1
-modal==1.6.4
+modal==1.7.0
 more-itertools==11.2.1
 msal-extensions==1.3.1
 msal==1.39.0
@@ -530,18 +530,18 @@ openlineage_sql==1.55.0
 openpyxl==3.1.5
 opensearch-protobufs==1.2.0
 opensearch-py==3.2.0
-opentelemetry-api==1.45.2
-opentelemetry-exporter-http-transport==0.66b2
-opentelemetry-exporter-otlp-common==0.66b2
-opentelemetry-exporter-otlp-proto-common==1.45.2
-opentelemetry-exporter-otlp-proto-grpc==1.45.2
-opentelemetry-exporter-otlp-proto-http==1.45.2
-opentelemetry-exporter-otlp==1.45.2
-opentelemetry-exporter-prometheus==0.66b2
-opentelemetry-proto==1.45.2
+opentelemetry-api==1.45.3
+opentelemetry-exporter-http-transport==0.66b3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-exporter-otlp==1.45.3
+opentelemetry-exporter-prometheus==0.66b3
+opentelemetry-proto==1.45.3
 opentelemetry-resourcedetector-gcp==1.14.0
-opentelemetry-sdk==1.45.2
-opentelemetry-semantic-conventions==0.66b2
+opentelemetry-sdk==1.45.3
+opentelemetry-semantic-conventions==0.66b3
 opsgenie-sdk==2.1.5
 oracledb==26.2.0
 ordered-set==4.1.0
@@ -670,7 +670,7 @@ smbprotocol==1.17.0
 smmap==5.0.3
 sniffio==1.3.1
 snowflake-connector-python==4.8.1
-snowflake-snowpark-python==1.58.0
+snowflake-snowpark-python==1.59.0
 snowflake-sqlalchemy==1.11.1
 sortedcontainers==2.4.0
 soupsieve==4.1.3
@@ -678,7 +678,7 @@ spython==0.3.14
 sqlalchemy-bigquery==1.18.0
 sqlalchemy-spanner==1.21.0
 sqlalchemy_drill==1.1.10
-sqlglot==30.35.0
+sqlglot==30.36.0
 sqlparse==0.6.1
 stack-data==0.6.3
 starlette==1.10.0
@@ -741,7 +741,7 @@ wrapt==2.5.2
 xmltodict==1.0.4
 xxhash==4.1.0
 yandex-query-client==0.1.4
-yandexcloud==0.417.0
+yandexcloud==0.418.0
 yarl==1.25.1
 ydb-dbapi==0.1.24
 ydb==3.37.0
