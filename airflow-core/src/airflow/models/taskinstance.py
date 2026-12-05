@@ -91,6 +91,7 @@ from airflow._shared.observability.traces import (
     new_dagrun_trace_carrier,
     new_task_run_carrier,
 )
+from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -127,6 +128,7 @@ from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.xcom import XCOM_RETURN_KEY, LazyXComPrimitivesSelectSequence, LazyXComSelectSequence
 from airflow.serialization.enums import stringify_encoding_keys
 from airflow.settings import task_instance_mutation_hook
+from airflow.state import get_state_backend
 from airflow.task.priority_strategy import validate_and_load_priority_weight_strategy
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS
@@ -688,25 +690,66 @@ def _discard_task_state_store(tis: Collection[TaskInstance], *, session: Session
     """
     Delete the ``task_state_store`` entries of each task instance.
 
-    Only the metadata DB rows are deleted. A custom ``[state_store] backend`` is not touched, and a
-    custom ``[workers] state_store_backend`` payload is left to its own lifecycle/TTL policy.
+    Uses a batched ``DELETE`` when ``[state_store] backend`` is ``MetastoreBackend``, and delegates
+    to ``backend.clear(scope, session=session)`` for custom ``[state_store] backend``
+    implementations. A custom ``[workers] state_store_backend`` payload is still left to its own
+    lifecycle/TTL policy.
     """
-    columns = tuple_(
-        TaskStateStoreModel.dag_id,
-        TaskStateStoreModel.run_id,
-        TaskStateStoreModel.task_id,
-        TaskStateStoreModel.region_id,
-        TaskStateStoreModel.region_index,
-    )
-    keys = list({(ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index) for ti in tis})
-    deleted = 0
-    for batch in chunks(keys, _TASK_STATE_DISCARD_BATCH_SIZE):
-        result = session.execute(
-            delete(TaskStateStoreModel).where(columns.in_(batch)).execution_options(synchronize_session=False)
+    if not tis:
+        return
+
+    from airflow.state.metastore import MetastoreBackend  # Avoid circular import
+
+    backend = get_state_backend()
+    scopes = list(
+        dict.fromkeys(
+            TaskScope(
+                dag_id=ti.dag_id,
+                run_id=ti.run_id,
+                task_id=ti.task_id,
+                region_id=ti.region_id if ti.region_id is not None else SENTINEL_REGION_ID,
+                region_index=ti.region_index,
+            )
+            for ti in tis
         )
-        deleted += getattr(result, "rowcount", 0) or 0
-    if deleted:
-        log.info("Discarded %d task state store entries for %d cleared task instances", deleted, len(tis))
+    )
+    if type(backend) is MetastoreBackend:
+        columns = tuple_(
+            TaskStateStoreModel.dag_id,
+            TaskStateStoreModel.run_id,
+            TaskStateStoreModel.task_id,
+            TaskStateStoreModel.region_id,
+            TaskStateStoreModel.region_index,
+        )
+        keys = [(s.dag_id, s.run_id, s.task_id, s.region_id, s.region_index) for s in scopes]
+        deleted = 0
+        for batch in chunks(keys, _TASK_STATE_DISCARD_BATCH_SIZE):
+            result = session.execute(
+                delete(TaskStateStoreModel)
+                .where(columns.in_(batch))
+                .execution_options(synchronize_session=False)
+            )
+            deleted += getattr(result, "rowcount", 0) or 0
+        if deleted:
+            log.info("Discarded %d task state store entries for %d cleared task instances", deleted, len(tis))
+        return
+
+    for scope in scopes:
+        try:
+            backend.clear(scope, session=session)
+        except Exception:
+            log.warning(
+                "Failed to discard task state for dag_id=%s run_id=%s task_id=%s "
+                "region_id=%s region_index=%s",
+                scope.dag_id,
+                scope.run_id,
+                scope.task_id,
+                scope.region_id,
+                scope.region_index,
+                exc_info=True,
+            )
+            raise
+    log.info("Discarded task state store entries for %d cleared task instances", len(tis))
 
 
 @attrs.define(frozen=True)

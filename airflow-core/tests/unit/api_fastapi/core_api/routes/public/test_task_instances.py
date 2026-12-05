@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.selectable import Select
 
 from airflow._shared.secrets_masker import mask_secret
-from airflow._shared.state import TaskScope
+from airflow._shared.state import BaseStoreBackend, TaskScope
 from airflow._shared.timezones.timezone import datetime
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.core_api.services.public import task_instances as task_instances_service
@@ -5408,6 +5408,34 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
 
         session.expire_all()
         assert self._task_state_rows(session, dag_id)
+        ti = session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dag_id)).one()
+        assert ti.state == State.FAILED
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
+    def test_clear_task_state_store_custom_backend_failure_rolls_back(
+        self, mock_get_backend, test_client, session
+    ):
+        """A custom backend failure during clear fails the request and rolls back the clear."""
+        mock_backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        mock_backend.clear.side_effect = RuntimeError("custom backend unavailable")
+        mock_get_backend.return_value = mock_backend
+
+        dag_id = "example_python_operator"
+        self.create_task_instances(
+            session,
+            dag_id=dag_id,
+            task_instances=[{"logical_date": DEFAULT_DATETIME_1, "state": State.FAILED}],
+            update_extras=False,
+        )
+
+        with pytest.raises(RuntimeError, match="custom backend unavailable"):
+            test_client.post(
+                f"/dags/{dag_id}/clearTaskInstances",
+                json={"dry_run": False, "reset_dag_runs": False, "only_failed": True},
+            )
+
+        session.expire_all()
         ti = session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dag_id)).one()
         assert ti.state == State.FAILED
 
