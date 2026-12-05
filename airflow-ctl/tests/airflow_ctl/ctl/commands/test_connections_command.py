@@ -183,7 +183,8 @@ class TestCliConnectionCommands:
             description="",
         )
 
-    def test_import_preserves_schema(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("team_fields", [{}, {"team_name": "analytics"}, {"team_name": None}])
+    def test_import_preserves_schema_and_team(self, tmp_path, monkeypatch, team_fields):
         monkeypatch.chdir(tmp_path)
         json_path = tmp_path / self.export_file_name
         connection_file = {
@@ -191,6 +192,7 @@ class TestCliConnectionCommands:
                 "conn_type": "postgres",
                 "host": "test_host",
                 "schema": "warehouse",
+                **team_fields,
             }
         }
 
@@ -202,6 +204,10 @@ class TestCliConnectionCommands:
             request_body = json.loads(request.content.decode())
             entity = request_body["actions"][0]["entities"][0]
             assert entity["schema"] == "warehouse"
+            if "team_name" in team_fields:
+                assert entity["team_name"] == team_fields["team_name"]
+            else:
+                assert "team_name" not in entity
             assert "schema_" not in entity
             return httpx.Response(200, json=self.bulk_response_success.model_dump())
 
