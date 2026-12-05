@@ -66,6 +66,13 @@ class FileTransferOperator(BaseOperator):
     A richer copied-keys report can be added later next to this list (for example
     as an extra XCom key) without changing what the return value is.
 
+    A single file copied to an exact key goes through
+    :func:`~airflow.providers.common.io.path_copy.copy_object`, so a failed copy
+    never leaves a partial object at ``dst``: it is either absent or still the
+    object that was there before. When ``dst`` names a directory (a string ending
+    in ``/``, a bucket root, or an existing directory) and no storage options are
+    given, the file is copied into it with ``ObjectStoragePath.copy`` as before.
+
     :param src: The source file path or ObjectStoragePath object.
     :param dst: The destination file path or ObjectStoragePath object.
     :param source_conn_id: The optional source connection id.
@@ -85,8 +92,8 @@ class FileTransferOperator(BaseOperator):
     :param keep_structure: Prefix only. Keep the relative key under ``dst``
         (default), or write every object directly under ``dst``.
     :param chunk_size: Bytes per chunk when the common.io helpers stream an object
-        between two different stores (prefix copies, and single files with storage
-        options).
+        between two different stores (prefix copies, and single files copied to an
+        exact key).
     :param source_storage_options: Per-task options for the source filesystem, passed
         to the provider's ``get_fs(conn_id, storage_options)``. Templated.
     :param destination_storage_options: Per-task options for the destination
@@ -200,12 +207,17 @@ class FileTransferOperator(BaseOperator):
                     return None
                 raise ValueError(f"Destination {dst} already exists")
 
-        if not has_options:
+        if not has_options and self._names_directory(dst, dst.fs):
+            # ``ObjectStoragePath.copy`` picks the key inside the directory per backend.
             src.copy(dst)
-        else:
-            copy_object(
-                src, dst, chunk_size=self.chunk_size, source_fs=source_fs, destination_fs=destination_fs
-            )
+            return None
+        # ``ObjectStoragePath.copy`` reported these to the hook lineage collector; keep doing so.
+        from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
+
+        collector = get_hook_lineage_collector()
+        collector.add_input_asset(context=src, uri=str(src))
+        collector.add_output_asset(context=dst, uri=str(dst))
+        copy_object(src, dst, chunk_size=self.chunk_size, source_fs=source_fs, destination_fs=destination_fs)
         return None
 
     @staticmethod

@@ -40,6 +40,13 @@ location to another. Parameters of the operator are:
 If the ``src`` and the ``dst`` are both on the same object storage, copy will be performed in the object storage.
 Otherwise the data will be streamed from the source to the destination.
 
+A file copied to an exact destination key never leaves a partial object behind when the copy
+fails: the key is either absent or still holds the object that was there before, so a retry copies it
+again. On local and other filesystems that write in place, the file is written to a hidden temporary
+sibling and renamed into place; on object stores the server-side copy replaces the key in one step and
+a streamed upload that fails is discarded. When ``dst`` names a directory (a string ending in ``/``, a
+bucket root, or an existing directory), the file is copied into it as before.
+
 The example below shows how to instantiate the FileTransferOperator task.
 
 .. exampleinclude:: /../tests/system/common/io/example_file_transfer_local_to_s3.py
