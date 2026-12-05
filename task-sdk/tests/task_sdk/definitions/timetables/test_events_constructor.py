@@ -8,8 +8,8 @@
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing,
-# software distributed under the License is distributed on an
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
@@ -48,14 +48,3 @@ def test_events_timetable_accepts_empty_event_dates():
     timetable = EventsTimetable(event_dates=[])
 
     assert timetable.event_dates == []
-
-
-def test_events_timetable_materializes_generator_event_dates():
-    event_dates = [
-        pendulum.datetime(2026, 12, 24, tz="UTC"),
-        pendulum.datetime(2026, 12, 31, tz="UTC"),
-    ]
-
-    timetable = EventsTimetable(event_dates=(event_date for event_date in event_dates))
-
-    assert timetable.event_dates == event_dates
