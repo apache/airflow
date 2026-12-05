@@ -137,6 +137,16 @@ Example content of config YAML file:
     Detailed description, together with example config files, can be found `in Python client documentation <https://openlineage.io/docs/client/python/configuration#transports>`_.
 
 
+Environment variables
+---------------------
+
+You can configure the OpenLineage Python client to include selected environment variables in the
+``environmentVariables`` run facet. For example, it can collect ``POD_NAME`` if that variable is set
+in the process emitting the event. See `Attaching environment variables
+<https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_ for
+configuration details.
+
+
 .. _configuration_custom_facets:openlineage:
 
 Custom Facets
@@ -154,6 +164,11 @@ Steps to be taken,
 2. Register the functions using the ``custom_run_facets`` Airflow configuration.
 
 Airflow OpenLineage listener will automatically execute these functions during the lineage event generation and append their return values to the run facet in the lineage event.
+
+When operator facets and custom facet functions provide ``tags`` as ``TagsRunFacet`` objects,
+the provider combines their tag lists without removing duplicates. Other run facets retain
+their existing overwrite behavior. Run tags configured in the OpenLineage Python client are
+applied afterward, using the client's tag-key precedence rules.
 
 Writing a custom facet function
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

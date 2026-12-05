@@ -21,11 +21,13 @@ import json
 import os
 import pathlib
 import uuid
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
+from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import Dataset, Job, Run, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     documentation_job,
@@ -38,7 +40,9 @@ from openlineage.client.facet_v2 import (
     processing_engine_run,
     sql_job,
     tags_job,
+    tags_run,
 )
+from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow import DAG
 from airflow.models.dagrun import DagRun, DagRunState
@@ -1816,6 +1820,77 @@ def test_configuration_precedence_when_creating_ol_client():
         ):
             client = OpenLineageAdapter().get_or_create_openlineage_client()
             assert client.transport.kind == "console"
+
+
+@pytest.mark.parametrize("event_type", [RunState.START, RunState.COMPLETE, RunState.FAIL])
+@patch.dict(os.environ, {}, clear=True)
+def test_task_events_preserve_run_tags(event_type, tmp_path):
+    events_path = tmp_path / "events.jsonl"
+    config_path = tmp_path / "openlineage.json"
+    config_path.write_text("{}")
+    os.environ["OPENLINEAGE_CONFIG"] = str(config_path)
+    client = OpenLineageClient(
+        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
+        config={"tags": {"run": {"client_tag": "configured"}}},
+    )
+    adapter = OpenLineageAdapter(client)
+    workload_tags = [
+        tags_run.TagsRunFacetFields("airflow.workload.pod.namespace", "namespace", "KubernetesPodOperator"),
+        tags_run.TagsRunFacetFields("airflow.workload.pod.name", "pod", "KubernetesPodOperator"),
+    ]
+    custom_tags = [
+        tags_run.TagsRunFacetFields("airflow.workload.pod.name", "custom-pod", "CUSTOM"),
+        tags_run.TagsRunFacetFields("custom_tag", "custom-value", "CUSTOM"),
+    ]
+    task = OperatorLineage(
+        run_facets={
+            "tags": tags_run.TagsRunFacet(tags=workload_tags),
+            "externalQuery": external_query_run.ExternalQueryRunFacet(
+                externalQueryId="operator", source="op"
+            ),
+        }
+    )
+    custom_facets = {
+        "tags": tags_run.TagsRunFacet(tags=custom_tags, producer="https://custom.example/producer"),
+        "externalQuery": external_query_run.ExternalQueryRunFacet(externalQueryId="custom", source="custom"),
+    }
+    original_task_facets = deepcopy(task.run_facets)
+    original_custom_facets = deepcopy(custom_facets)
+    for _ in range(2):
+        kwargs = dict(
+            run_id=str(uuid.uuid4()),
+            job_name="job",
+            job_description=None,
+            nominal_start_time=None,
+            nominal_end_time=None,
+            owners=None,
+            tags=None,
+            task=task,
+            run_facets=custom_facets,
+        )
+        if event_type == RunState.START:
+            adapter.start_task(event_time="2024-01-01T00:00:00+00:00", **kwargs)
+        elif event_type == RunState.COMPLETE:
+            adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
+        else:
+            adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="task failed", **kwargs)
+
+    client.close()
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert len(events) == 2
+    expected_tags = [
+        {"key": tag.key, "value": tag.value, "source": tag.source} for tag in workload_tags + custom_tags
+    ]
+    for event in events:
+        assert event["eventType"] == event_type.value
+        assert event["run"]["facets"]["tags"]["tags"][:4] == expected_tags
+        assert {"key": "client_tag", "value": "configured", "source": "USER"} in event["run"]["facets"][
+            "tags"
+        ]["tags"]
+        assert event["run"]["facets"]["tags"]["_producer"] == "https://custom.example/producer"
+        assert event["run"]["facets"]["externalQuery"]["externalQueryId"] == "custom"
+    assert task.run_facets == original_task_facets
+    assert custom_facets == original_custom_facets
 
 
 def test_adapter_build_run():

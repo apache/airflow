@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import traceback
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml
@@ -32,6 +33,7 @@ from openlineage.client.facet_v2 import (
     nominal_time_run,
     ownership_job,
     tags_job,
+    tags_run,
 )
 
 from airflow.providers.common.compat.sdk import Stats, conf as airflow_conf
@@ -51,6 +53,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_airflow_state_run_facet,
     get_dag_job_dependency_facet,
     get_processing_engine_facet,
+    merge_run_facets,
 )
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -254,7 +257,7 @@ class OpenLineageAdapter(LoggingMixin):
         """
         run_facets = run_facets or {}
         if task:
-            run_facets = {**task.run_facets, **run_facets}
+            run_facets = merge_run_facets(task.run_facets, run_facets)
         event = RunEvent(
             eventType=RunState.START,
             eventTime=event_time,
@@ -310,7 +313,7 @@ class OpenLineageAdapter(LoggingMixin):
         """
         run_facets = run_facets or {}
         if task:
-            run_facets = {**task.run_facets, **run_facets}
+            run_facets = merge_run_facets(task.run_facets, run_facets)
         event = RunEvent(
             eventType=RunState.COMPLETE,
             eventTime=end_time,
@@ -369,7 +372,7 @@ class OpenLineageAdapter(LoggingMixin):
         """
         run_facets = run_facets or {}
         if task:
-            run_facets = {**task.run_facets, **run_facets}
+            run_facets = merge_run_facets(task.run_facets, run_facets)
 
         if error:
             stack_trace = None
@@ -585,6 +588,9 @@ class OpenLineageAdapter(LoggingMixin):
         facets: dict[str, RunFacet] = {}
         if run_facets:
             facets.update(run_facets)
+        if isinstance(tags := facets.get("tags"), tags_run.TagsRunFacet):
+            # Redaction and client-configured tags mutate the event's facet and tag fields.
+            facets["tags"] = deepcopy(tags)
         if nominal_start_time:
             facets.update(
                 {
