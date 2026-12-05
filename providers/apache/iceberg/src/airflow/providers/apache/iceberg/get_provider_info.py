@@ -31,7 +31,14 @@ def get_provider_info():
                 "integration-name": "Iceberg",
                 "logo": "/docs/integration-logos/iceberg.png",
                 "external-doc-url": "https://iceberg.apache.org/",
+                "how-to-guide": ["/docs/apache-airflow-providers-apache-iceberg/operators.rst"],
                 "tags": ["software"],
+            }
+        ],
+        "operators": [
+            {
+                "integration-name": "Iceberg",
+                "python-modules": ["airflow.providers.apache.iceberg.operators.iceberg"],
             }
         ],
         "hooks": [

@@ -1,0 +1,223 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import json
+from unittest import mock
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from airflow.providers.apache.iceberg.operators.iceberg import IcebergWriteOperator
+from airflow.providers.common.compat.openlineage.facet import Dataset
+
+from unit.apache.iceberg.conftest import SQL_CONN_ID, TABLE_NAME, make_rows, read_rows
+
+DAY = "booking_date = '2026-11-30'"
+
+
+@pytest.fixture
+def context():
+    ti = mock.MagicMock(spec=["dag_id", "run_id", "task_id", "try_number"])
+    ti.configure_mock(
+        dag_id="transactions", run_id="manual__2026-11-30", task_id="iceberg_land", try_number=2
+    )
+    return {"ti": ti}
+
+
+@pytest.fixture
+def staging(tmp_path):
+    path = tmp_path / "staging"
+    path.mkdir()
+    return path
+
+
+def write_parquet(path, table: pa.Table) -> str:
+    pq.write_table(table, path)
+    return f"file://{path}"
+
+
+def make_operator(**kwargs) -> IcebergWriteOperator:
+    return IcebergWriteOperator(
+        task_id="iceberg_land", table_name=TABLE_NAME, iceberg_conn_id=SQL_CONN_ID, **kwargs
+    )
+
+
+class TestIcebergWriteOperatorInit:
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            pytest.param({"mode": "merge"}, "Unsupported mode", id="unknown-mode"),
+            pytest.param({"source_format": "avro"}, "Unsupported source_format", id="unknown-format"),
+            pytest.param({"on_empty_source": "ignore"}, "Unsupported on_empty_source", id="unknown-on-empty"),
+            pytest.param({"mode": "overwrite"}, "requires overwrite_filter", id="overwrite-without-filter"),
+            pytest.param(
+                {"overwrite_filter": DAY}, "overwrite_filter is only supported", id="filter-without-overwrite"
+            ),
+            pytest.param({"upsert_keys": ["id"]}, "upsert_keys is only supported", id="keys-without-upsert"),
+        ],
+    )
+    def test_invalid_arguments(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            make_operator(source="file:///data.parquet", **kwargs)
+
+    def test_hook_uses_connection_ids(self):
+        operator = make_operator(source="file:///data.parquet", aws_conn_id="aws_test")
+
+        assert operator.hook.conn_id == SQL_CONN_ID
+        assert operator.hook.aws_conn_id == "aws_test"
+
+
+class TestIcebergWriteOperatorExecute:
+    def test_overwrite_day_with_extra_columns(self, iceberg_table, staging, context):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [2]))
+        source = write_parquet(staging / "run.parquet", make_rows("2026-11-30", [3, 4]))
+
+        result = make_operator(
+            source=source,
+            mode="overwrite",
+            overwrite_filter=DAY,
+            extra_columns={"_batch_id": "run-1", "amount": 9.5},
+        ).execute(context)
+
+        table = iceberg_table.load_table(TABLE_NAME)
+        assert result == {
+            "rows_written": 2,
+            "snapshot_id": table.current_snapshot().snapshot_id,
+            "table": TABLE_NAME,
+        }
+        assert [
+            (r["booking_date"], r["id"], r["amount"], r["_batch_id"]) for r in read_rows(iceberg_table)
+        ] == [
+            ("2026-11-29", 1, 1.0, None),
+            ("2026-11-30", 3, 9.5, "run-1"),
+            ("2026-11-30", 4, 9.5, "run-1"),
+        ]
+        summary = table.current_snapshot().summary
+        assert {key: summary[key] for key in summary.additional_properties if key.startswith("airflow.")} == {
+            "airflow.dag_id": "transactions",
+            "airflow.run_id": "manual__2026-11-30",
+            "airflow.task_id": "iceberg_land",
+            "airflow.try_number": "2",
+        }
+
+    def test_glob_and_list_sources_are_combined(self, iceberg_table, staging, context):
+        write_parquet(staging / "part-1.parquet", make_rows("2026-11-30", [1]))
+        write_parquet(staging / "part-2.parquet", make_rows("2026-11-30", [2]))
+        single = write_parquet(staging / "other.parquet", make_rows("2026-11-30", [3]))
+
+        result = make_operator(source=[f"file://{staging}/part-*.parquet", single]).execute(context)
+
+        assert result["rows_written"] == 3
+        assert [row["id"] for row in read_rows(iceberg_table)] == [1, 2, 3]
+
+    @pytest.mark.parametrize(
+        ("source_format", "filename", "content"),
+        [
+            pytest.param("csv", "data.csv", "booking_date,id,amount\n2026-11-30,1,1.5\n", id="csv"),
+            pytest.param(
+                "json",
+                "data.json",
+                json.dumps({"booking_date": "2026-11-30", "id": 1, "amount": 1.5}) + "\n",
+                id="json",
+            ),
+        ],
+    )
+    def test_text_formats(self, iceberg_table, staging, context, source_format, filename, content):
+        (staging / filename).write_text(content)
+
+        make_operator(source=f"file://{staging / filename}", source_format=source_format).execute(context)
+
+        assert read_rows(iceberg_table) == [
+            {"booking_date": "2026-11-30", "id": 1, "amount": 1.5, "_batch_id": None}
+        ]
+
+    def test_upsert(self, iceberg_table, staging, context):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [1]))
+        source = write_parquet(
+            staging / "changes.parquet",
+            pa.table({"booking_date": ["2026-11-30"] * 2, "id": [1, 2], "amount": [10.0, 2.0]}),
+        )
+
+        result = make_operator(source=source, mode="upsert", upsert_keys=["id"]).execute(context)
+
+        assert result["rows_written"] == 2
+        assert [(row["id"], row["amount"]) for row in read_rows(iceberg_table)] == [(1, 10.0), (2, 2.0)]
+
+    def test_missing_source_file_fails(self, iceberg_table, staging, context):
+        with pytest.raises(FileNotFoundError):
+            make_operator(source=f"file://{staging}/missing.parquet").execute(context)
+
+
+class TestIcebergWriteOperatorEmptySource:
+    @pytest.fixture
+    def existing_rows(self, iceberg_table):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-29", [1]))
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [2]))
+        return iceberg_table
+
+    @pytest.fixture
+    def empty_file(self, staging):
+        return write_parquet(staging / "empty.parquet", make_rows("2026-11-30", []))
+
+    def test_delete_filtered_removes_the_day(self, existing_rows, empty_file, context):
+        result = make_operator(source=empty_file, mode="overwrite", overwrite_filter=DAY).execute(context)
+
+        table = existing_rows.load_table(TABLE_NAME)
+        assert result == {
+            "rows_written": 0,
+            "snapshot_id": table.current_snapshot().snapshot_id,
+            "table": TABLE_NAME,
+        }
+        assert table.current_snapshot().summary["airflow.task_id"] == "iceberg_land"
+        assert [row["id"] for row in read_rows(existing_rows)] == [1]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param(
+                {"mode": "overwrite", "overwrite_filter": DAY, "on_empty_source": "skip"}, id="skip"
+            ),
+            pytest.param({}, id="delete-filtered-without-filter"),
+        ],
+    )
+    def test_table_is_left_untouched(self, existing_rows, staging, context, kwargs):
+        snapshot_before = existing_rows.load_table(TABLE_NAME).current_snapshot().snapshot_id
+
+        result = make_operator(source=f"file://{staging}/nothing-*.parquet", **kwargs).execute(context)
+
+        assert result == {"rows_written": 0, "snapshot_id": None, "table": TABLE_NAME}
+        assert existing_rows.load_table(TABLE_NAME).current_snapshot().snapshot_id == snapshot_before
+
+    def test_fail(self, existing_rows, empty_file, context):
+        with pytest.raises(ValueError, match="has no rows"):
+            make_operator(source=empty_file, on_empty_source="fail").execute(context)
+
+
+class TestIcebergWriteOperatorOpenLineage:
+    def test_inputs_and_output(self, iceberg_table, staging, context):
+        source = write_parquet(staging / "run.parquet", make_rows("2026-11-30", [1]))
+        operator = make_operator(source=source)
+        operator.execute(context)
+
+        lineage = operator.get_openlineage_facets_on_complete(mock.sentinel.task_instance)
+
+        location = iceberg_table.load_table(TABLE_NAME).location()
+        assert lineage.inputs == [Dataset(namespace="file", name=str(staging / "run.parquet"))]
+        assert lineage.outputs == [Dataset(namespace="file", name=location.removeprefix("file://"))]
