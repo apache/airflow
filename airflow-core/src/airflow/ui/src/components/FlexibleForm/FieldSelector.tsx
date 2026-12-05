@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useConfig } from "src/queries/useConfig";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
 
@@ -33,6 +34,7 @@ import { FieldNumber } from "./FieldNumber";
 import { FieldObject } from "./FieldObject";
 import { FieldPassword } from "./FieldPassword";
 import { FieldString } from "./FieldString";
+import { isSensitiveFieldName, type SensitiveFieldNames } from "./isSensitiveFieldName";
 
 const inferType = (param: ParamSpec) => {
   if (Boolean(param.schema.type)) {
@@ -91,8 +93,11 @@ const isFieldNumber = (fieldType: string) => {
 
 const isFieldObject = (fieldType: string) => fieldType === "object";
 
-const isFieldPassword = (fieldType: string, fieldSchema: ParamSchema) =>
-  fieldType === "string" && fieldSchema.format === "password";
+const isFieldPassword = (fieldType: string, fieldSchema: ParamSchema, isSensitive = false) =>
+  (fieldType === "string" && fieldSchema.format === "password") ||
+  // `null` is the inferred type of a free-form key with no value yet, which is exactly where a
+  // secret is about to be typed in plain sight.
+  (isSensitive && (fieldType === "string" || fieldType === "null"));
 
 const isFieldMultiType = (fieldSchema: ParamSchema) =>
   Array.isArray(fieldSchema.type) &&
@@ -106,6 +111,15 @@ const isFieldTime = (fieldType: string, fieldSchema: ParamSchema) =>
 export const FieldSelector = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
   // FUTURE: Add support for other types as described in AIP-68 via Plugins
   const { initialParamDict, paramsDict } = useParamStore(namespace);
+  // Field *names* only — the API never ships secret values. Matching mirrors the server-side
+  // secrets masker, so Connection extra keys, Variable keys and Dag params are all covered.
+  const sensitiveFieldNames = useConfig(
+    "sensitive_field_names",
+  ) as SensitiveFieldNames["sensitiveFieldNames"];
+  const sensitiveWholeFieldNames = useConfig("sensitive_whole_field_names") as
+    | SensitiveFieldNames["sensitiveWholeFieldNames"]
+    | undefined;
+  const isSensitive = isSensitiveFieldName(name, { sensitiveFieldNames, sensitiveWholeFieldNames });
 
   // Use current paramsDict (which has actual values) for type inference, fall back to initialParamDict for schema
   const currentParam = paramsDict[name];
@@ -149,7 +163,7 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
     return <FieldDuration name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldMultilineText(fieldType, param.schema)) {
     return <FieldMultilineText name={name} namespace={namespace} onUpdate={onUpdate} />;
-  } else if (isFieldPassword(fieldType, param.schema)) {
+  } else if (isFieldPassword(fieldType, param.schema, isSensitive)) {
     return <FieldPassword name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else {
     return <FieldString name={name} namespace={namespace} onUpdate={onUpdate} />;

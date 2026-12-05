@@ -1,0 +1,3 @@
+Expose the sensitive field names (never their values) to the UI so free-form
+Connection extra fields and Dag params are masked while a value is being typed,
+matching what the server-side secrets masker already hides in logs.

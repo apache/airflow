@@ -39,6 +39,20 @@ vi.mock("src/queries/useParamStore", () => ({
   }),
 }));
 
+// The name lists come from `GET /ui/config`; mask whatever the server would mask.
+vi.mock("src/queries/useConfig", () => ({
+  useConfig: (key: string) => {
+    if (key === "sensitive_field_names") {
+      return ["password", "private_key", "token"];
+    }
+    if (key === "sensitive_whole_field_names") {
+      return ["certificate"];
+    }
+
+    return undefined;
+  },
+}));
+
 describe("FieldSelector array routing", () => {
   beforeEach(() => {
     Object.keys(mockParamsDict).forEach((key) => {
@@ -119,5 +133,59 @@ describe("FieldSelector enum routing", () => {
     render(<FieldSelector name="test_param" onUpdate={vi.fn()} />, { wrapper: Wrapper });
 
     expect(screen.queryByRole("combobox")).toBeNull();
+  });
+});
+
+const renderField = (name: string, value: unknown) => {
+  mockParamsDict[name] = { schema: {}, value };
+
+  return render(<FieldSelector name={name} onUpdate={vi.fn()} />, { wrapper: Wrapper });
+};
+
+describe("FieldSelector sensitive field routing", () => {
+  beforeEach(() => {
+    Object.keys(mockParamsDict).forEach((key) => {
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete mockParamsDict[key];
+    });
+  });
+
+  it.each([
+    ["private_key", "existing-secret"],
+    ["extra__ssh__private_key_passphrase", "existing-secret"],
+    ["spark.hadoop.fs.s3a.access.token", "existing-secret"],
+    ["certificate", "existing-secret"],
+  ])("masks %s although the provider declares no password format", (name, value) => {
+    const { container } = renderField(name, value);
+
+    expect(container.querySelector("input")?.getAttribute("type")).toBe("password");
+  });
+
+  it("masks a sensitive free-form key that has no value yet", () => {
+    const { container } = renderField("private_key", null);
+
+    expect(container.querySelector("input")?.getAttribute("type")).toBe("password");
+  });
+
+  it("keeps rendering plain text for a non-sensitive key", () => {
+    const { container } = renderField("host", "localhost");
+
+    expect(container.querySelector("input")?.getAttribute("type")).not.toBe("password");
+  });
+
+  it("keeps plain text when the name is only a prefix of a whole-name entry", () => {
+    const { container } = renderField("certificate_path", "/etc/certs");
+
+    expect(container.querySelector("input")?.getAttribute("type")).not.toBe("password");
+  });
+
+  it("leaves a provider-declared password field masked", () => {
+    mockParamsDict.some_field = { schema: { format: "password", type: "string" }, value: "existing-secret" };
+
+    const { container } = render(<FieldSelector name="some_field" onUpdate={vi.fn()} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(container.querySelector("input")?.getAttribute("type")).toBe("password");
   });
 });

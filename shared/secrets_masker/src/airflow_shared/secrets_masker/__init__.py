@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from .secrets_masker import (
+    DEFAULT_SENSITIVE_FIELD_NAMES,
     DEFAULT_SENSITIVE_FIELDS,
     Redactable,
     Redacted,
@@ -42,6 +43,7 @@ __all__ = [
     "should_hide_value_for_key",
     "_secrets_masker",
     "DEFAULT_SENSITIVE_FIELDS",
+    "DEFAULT_SENSITIVE_FIELD_NAMES",
     "Redactable",
     "Redacted",
 ]

@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from pydantic import ConfigDict, field_serializer
+from pydantic import ConfigDict, Field, field_serializer
 
 from airflow.api_fastapi.common.types import Theme, UIAlert
 from airflow.api_fastapi.core_api.base import BaseModel
@@ -40,6 +40,19 @@ class ConfigResponse(BaseModel):
     external_log_name: str | None = None
     theme: Theme | None
     multi_team: bool
+    sensitive_field_names: list[str] = Field(
+        description=(
+            "Field names whose value is a secret, substring-matched against the normalized name. "
+            "Covers Connection extra keys, Variable keys and Dag params, mirroring the server-side "
+            "secrets masker. Empty unless ``[core] hide_sensitive_var_conn_fields`` is enabled."
+        )
+    )
+    sensitive_whole_field_names: list[str] = Field(
+        description=(
+            "Field names that are secret only as a whole name (``certificate``, ``oauth``...). "
+            "Matched against the last ``__``-separated segment or either camelCase-split form."
+        )
+    )
     rerun_with_latest_version: bool | None = None
 
     @field_serializer("theme")

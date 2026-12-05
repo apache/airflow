@@ -3198,6 +3198,14 @@ export type ConfigResponse = {
     external_log_name?: string | null;
     theme: Theme | null;
     multi_team: boolean;
+    /**
+     * Field names whose value is a secret, substring-matched against the normalized name. Covers Connection extra keys, Variable keys and Dag params, mirroring the server-side secrets masker. Empty unless `[core] hide_sensitive_var_conn_fields` is enabled.
+     */
+    sensitive_field_names: Array<string>;
+    /**
+     * Field names that are secret only as a whole name (`certificate`, `oauth`...). Matched against the last `__`-separated segment or either camelCase-split form.
+     */
+    sensitive_whole_field_names: Array<string>;
     rerun_with_latest_version?: boolean | null;
 };
 

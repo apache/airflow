@@ -29,6 +29,8 @@ export const handlers: Array<HttpHandler> = [
       multi_team: false,
       page_size: 15,
       require_confirmation_dag_change: false,
+      sensitive_field_names: ["private_key", "password", "token"],
+      sensitive_whole_field_names: ["certificate", "oauth"],
       test_connection: "Disabled",
     }),
   ),
