@@ -134,13 +134,13 @@ class SerializedReferenceModels:
 
         def __eq__(self, other) -> bool:
             if not isinstance(other, SerializedReferenceModels.SerializedBaseDeadlineReference):
-                return NotImplemented("Comparison not implemented for other types.")
+                return NotImplemented
             return self.serialize_reference() == other.serialize_reference()
 
         def __hash__(self) -> int:
             return hash(frozenset(self.serialize_reference().items()))
 
-    @dataclass
+    @dataclass(eq=False)
     class FixedDatetimeDeadline(SerializedBaseDeadlineReference):
         """A deadline that always returns a fixed datetime."""
 
@@ -173,7 +173,7 @@ class SerializedReferenceModels:
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.queued_at
 
-    @dataclass
+    @dataclass(eq=False)
     class AverageRuntimeDeadline(SerializedBaseDeadlineReference):
         """A deadline that calculates the average runtime from past DAG runs."""
 
