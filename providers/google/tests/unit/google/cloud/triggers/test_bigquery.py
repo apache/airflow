@@ -1007,6 +1007,20 @@ class TestBigQueryValueCheckTrigger:
         assert TriggerEvent({"status": "error", "message": "Test exception"}) == actual
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger_fixture", ["check_trigger", "value_check_trigger"])
+@mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.get_job_status", autospec=True)
+async def test_check_triggers_forward_location_to_job_status(mock_job_status, trigger_fixture, request):
+    """The job runs in a non-default region, so the status lookup must be scoped to that region."""
+    trigger = request.getfixturevalue(trigger_fixture)
+    trigger.location = "asia-east1"
+    mock_job_status.return_value = {"status": "error", "message": "stop polling"}
+
+    await trigger.run().asend(None)
+
+    assert mock_job_status.call_args.kwargs.get("location") == "asia-east1"
+
+
 class TestBigQueryTableExistenceTrigger:
     def test_table_existence_trigger_serialization(self, table_existence_trigger):
         """
