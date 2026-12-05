@@ -16,11 +16,14 @@
 # under the License.
 from __future__ import annotations
 
+import subprocess
 from unittest import mock
 
 import pytest
 from ci.prek.check_eval_hash import (
-    compute_guidance_hash,
+    HASH_FILE_NAME,
+    compute_suite_hash,
+    list_guidance_files,
     main,
     read_recorded_hash,
     write_recorded_hash,
@@ -28,56 +31,101 @@ from ci.prek.check_eval_hash import (
 
 
 @pytest.fixture
-def guidance(tmp_path):
-    """A tmp AGENTS.md and cases dir mirroring the eval input layout."""
-    agents_file = tmp_path / "AGENTS.md"
-    agents_file.write_text("golden rule\n")
-    cases_dir = tmp_path / "cases"
-    cases_dir.mkdir()
-    (cases_dir / "newsfragment.yaml").write_text("- description: case\n")
-    return agents_file, cases_dir
+def repo(tmp_path):
+    """A git repo with AGENTS.md, a skill directory and a suite that names both as guidance."""
+    root = tmp_path / "repo"
+    skill = root / ".agents" / "skills" / "demo"
+    (skill / "locales").mkdir(parents=True)
+    (root / "AGENTS.md").write_text("golden rule\n")
+    (skill / "SKILL.md").write_text("skill body\n")
+    (skill / "locales" / "xx.md").write_text("locale rules\n")
+    suite = root / "suites" / "demo"
+    suite.mkdir(parents=True)
+    (suite / "suite.yaml").write_text("guidance:\n  - AGENTS.md\n  - .agents/skills/demo/\n")
+    (suite / "cases.yaml").write_text("- description: case\n")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    return root, suite
 
 
-def test_compute_guidance_hash_is_deterministic(guidance):
-    agents_file, cases_dir = guidance
+def test_list_guidance_files_lists_files_under_each_path(repo):
+    root, _ = repo
 
-    assert compute_guidance_hash(agents_file, cases_dir) == compute_guidance_hash(agents_file, cases_dir)
+    assert list_guidance_files(root, ["AGENTS.md", ".agents/skills/demo/"]) == [
+        ".agents/skills/demo/SKILL.md",
+        ".agents/skills/demo/locales/xx.md",
+        "AGENTS.md",
+    ]
+
+
+def test_list_guidance_files_includes_untracked_and_skips_ignored_and_symlinks(repo):
+    root, _ = repo
+    skill = root / ".agents" / "skills" / "demo"
+    (skill / "locales" / "yy.md").write_text("new locale\n")
+    (root / ".gitignore").write_text("*.tmp\n")
+    (skill / "notes.tmp").write_text("ignored\n")
+    (skill / "link.md").symlink_to("SKILL.md")
+
+    files = list_guidance_files(root, [".agents/skills/demo/"])
+
+    assert ".agents/skills/demo/locales/yy.md" in files
+    assert ".agents/skills/demo/notes.tmp" not in files
+    assert ".agents/skills/demo/link.md" not in files
+
+
+def test_list_guidance_files_rejects_path_without_files(repo):
+    root, _ = repo
+
+    with pytest.raises(ValueError, match="'docs/' matches no files"):
+        list_guidance_files(root, ["AGENTS.md", "docs/"])
+
+
+def test_compute_suite_hash_is_deterministic(repo):
+    root, suite = repo
+
+    assert compute_suite_hash(suite, root) == compute_suite_hash(suite, root)
 
 
 @pytest.mark.parametrize(
     "mutate",
     [
+        pytest.param(lambda root, suite: (root / "AGENTS.md").write_text("revised\n"), id="agents-content"),
         pytest.param(
-            lambda agents_file, cases_dir: agents_file.write_text("golden rule, revised\n"),
-            id="agents-content",
+            lambda root, suite: (root / ".agents/skills/demo/locales/xx.md").write_text("revised\n"),
+            id="skill-file-content",
         ),
         pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "newsfragment.yaml").write_text(
-                "- description: revised case\n"
-            ),
+            lambda root, suite: (root / ".agents/skills/demo/locales/yy.md").write_text("new\n"),
+            id="skill-file-added",
+        ),
+        pytest.param(
+            lambda root, suite: (suite / "cases.yaml").write_text("- description: revised\n"),
             id="case-content",
         ),
+        pytest.param(lambda root, suite: (suite / "schema.json").write_text("{}\n"), id="suite-file-added"),
         pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "routing.yaml").write_text(
-                "- description: another case\n"
-            ),
-            id="case-added",
-        ),
-        pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "newsfragment.yaml").rename(
-                cases_dir / "renamed.yaml"
-            ),
-            id="case-renamed",
+            lambda root, suite: (suite / "cases.yaml").rename(suite / "renamed.yaml"),
+            id="suite-file-renamed",
         ),
     ],
 )
-def test_compute_guidance_hash_changes_when_inputs_change(guidance, mutate):
-    agents_file, cases_dir = guidance
-    before = compute_guidance_hash(agents_file, cases_dir)
+def test_compute_suite_hash_changes_when_inputs_change(repo, mutate):
+    root, suite = repo
+    before = compute_suite_hash(suite, root)
 
-    mutate(agents_file, cases_dir)
+    mutate(root, suite)
 
-    assert compute_guidance_hash(agents_file, cases_dir) != before
+    assert compute_suite_hash(suite, root) != before
+
+
+def test_compute_suite_hash_ignores_guidance_the_suite_does_not_name(repo):
+    root, suite = repo
+    before = compute_suite_hash(suite, root)
+
+    (root / "README.md").write_text("not guidance\n")
+    write_recorded_hash("abc", suite / HASH_FILE_NAME)
+
+    assert compute_suite_hash(suite, root) == before
 
 
 def test_read_recorded_hash_returns_none_when_missing(tmp_path):
@@ -85,7 +133,7 @@ def test_read_recorded_hash_returns_none_when_missing(tmp_path):
 
 
 def test_write_then_read_roundtrip(tmp_path):
-    hash_file = tmp_path / "last-eval-hash.txt"
+    hash_file = tmp_path / HASH_FILE_NAME
 
     write_recorded_hash("abc123", hash_file)
 
@@ -94,15 +142,13 @@ def test_write_then_read_roundtrip(tmp_path):
     assert hash_file.read_text().endswith("abc123\n")
 
 
-def test_main_passes_when_hash_matches(guidance, tmp_path, capsys):
-    agents_file, cases_dir = guidance
-    hash_file = tmp_path / "last-eval-hash.txt"
-    write_recorded_hash(compute_guidance_hash(agents_file, cases_dir), hash_file)
+def test_main_passes_when_every_suite_hash_matches(repo, capsys):
+    root, suite = repo
+    write_recorded_hash(compute_suite_hash(suite, root), suite / HASH_FILE_NAME)
 
     with (
-        mock.patch("ci.prek.check_eval_hash.AGENTS_FILE", agents_file),
-        mock.patch("ci.prek.check_eval_hash.CASES_DIR", cases_dir),
-        mock.patch("ci.prek.check_eval_hash.HASH_FILE", hash_file),
+        mock.patch("ci.prek.check_eval_hash.REPO_ROOT", root),
+        mock.patch("ci.prek.check_eval_hash.SUITES_DIR", suite.parent),
     ):
         assert main() == 0
 
@@ -110,20 +156,19 @@ def test_main_passes_when_hash_matches(guidance, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("record_stale_hash", [True, False], ids=["stale-hash", "missing-file"])
-def test_main_fails_on_mismatch_or_missing_record(guidance, tmp_path, capsys, record_stale_hash):
-    agents_file, cases_dir = guidance
-    hash_file = tmp_path / "last-eval-hash.txt"
+def test_main_fails_and_names_the_stale_suite(repo, capsys, record_stale_hash):
+    root, suite = repo
     if record_stale_hash:
-        write_recorded_hash(compute_guidance_hash(agents_file, cases_dir), hash_file)
-        agents_file.write_text("changed after the recorded run\n")
+        write_recorded_hash(compute_suite_hash(suite, root), suite / HASH_FILE_NAME)
+        (root / ".agents/skills/demo/SKILL.md").write_text("changed after the recorded run\n")
 
     with (
-        mock.patch("ci.prek.check_eval_hash.AGENTS_FILE", agents_file),
-        mock.patch("ci.prek.check_eval_hash.CASES_DIR", cases_dir),
-        mock.patch("ci.prek.check_eval_hash.HASH_FILE", hash_file),
+        mock.patch("ci.prek.check_eval_hash.REPO_ROOT", root),
+        mock.patch("ci.prek.check_eval_hash.SUITES_DIR", suite.parent),
     ):
         assert main() == 1
 
     err = capsys.readouterr().err
-    assert "prek run run-skill-eval" in err
+    assert "changed without a re-run: demo" in err
+    assert "prek run run-skill-eval --hook-stage manual --all-files" in err
     assert "SKIP=check-eval-hash" in err
