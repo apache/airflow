@@ -223,6 +223,7 @@ bq
 bteq
 bugfix
 bugfixes
+BuildKit
 buildType
 burstable
 busybox
@@ -1240,6 +1241,7 @@ objectstorage
 observability
 Obtainability
 obtainability
+OCI
 od
 OData
 odbc
@@ -1888,6 +1890,7 @@ Toolsets
 toolsets
 tooltip
 tooltips
+toto
 tpt
 traceback
 tracebacks
