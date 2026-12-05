@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from airflow.providers.common.compat.sdk import Context
+
+_STATEMENT_HANDLE_PATTERN = re.compile(r"\A[A-Za-z0-9-]+\Z")
 
 
 class SnowflakeCheckOperator(SQLCheckOperator):
@@ -546,6 +549,15 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
 
     def get_job_status(self, external_id: JsonValue, context: Context) -> str:
         """Aggregate the status of every handle into a single verdict for the mixin."""
+        # Statement handles are UUIDs; refuse to act on a stored value of any other shape.
+        if not (
+            isinstance(external_id, list)
+            and all(isinstance(h, str) and _STATEMENT_HANDLE_PATTERN.fullmatch(h) for h in external_id)
+        ):
+            raise ValueError(
+                f"Value stored under {self.external_id_key!r} is not a list of Snowflake statement handles: "
+                f"{external_id!r}"
+            )
         statuses = []
         for query_id in cast("list[str]", external_id):
             try:
