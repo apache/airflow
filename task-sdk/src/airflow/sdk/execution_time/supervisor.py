@@ -68,6 +68,7 @@ from airflow.sdk._shared.logging.structlog import reconfigure_logger
 from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetResponse,
     ConnectionResponse,
     LoopDecisionPayload,
@@ -2526,8 +2527,8 @@ class ActivitySubprocess(WatchedSubprocess):
 def in_process_api_server():
     from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI
 
-    api = InProcessExecutionAPI(serve_while_debugger_paused=True)
-    return api
+    # Its only caller is this process's own client, so it never needs older API versions.
+    return InProcessExecutionAPI(only_version=API_VERSION, serve_while_debugger_paused=True)
 
 
 _IN_PROCESS_RESPONSE_SINK: ContextVar[deque[BaseModel | None] | None] = ContextVar(
