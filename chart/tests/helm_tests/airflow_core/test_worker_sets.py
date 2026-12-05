@@ -157,6 +157,40 @@ class TestWorkerSets:
             "test"
         ]
 
+    def test_overwrite_image(self):
+        docs = render_chart(
+            name="test",
+            values={
+                "images": {"airflow": {"tag": "global-tag"}},
+                "workers": {
+                    "celery": {
+                        "image": {
+                            "repository": "celery-repo",
+                            "digest": "sha256:celery",
+                            "pullPolicy": "Always",
+                        },
+                        "sets": [
+                            {"name": "set1", "image": {"repository": "set-repo"}},
+                            {"name": "set2", "image": {}},
+                        ],
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        images = {
+            doc["metadata"]["name"]: jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", doc
+            )
+            for doc in docs
+        }
+        assert images == {
+            "test-worker": ["celery-repo@sha256:celery", "Always"],
+            "test-worker-set1": ["set-repo:global-tag", "IfNotPresent"],
+            "test-worker-set2": ["apache/airflow:global-tag", "IfNotPresent"],
+        }
+
     def test_disable_livenessprobe(self):
         docs = render_chart(
             values={
