@@ -127,7 +127,7 @@ repos:
         entry: ../scripts/ci/prek/update_helm_schema_schema_type_fields_match.py
         language: python
         pass_filenames: false
-        files: ^values\.schema\.json$|^values\.schema\.schema\.json$
+        files: ^values\.schema\.json$|^values_schema\.schema\.json$
         require_serial: true
       - id: lint-json-schema
         name: Lint chart/values.schema.json
@@ -148,6 +148,14 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ../scripts/ci/prek/vendor_k8s_json_schema.py
         language: python
+        files: ^values\.schema\.json$
+      - id: check-helm-schema-defs-used
+        name: Check chart schema definitions are used
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ../scripts/ci/prek/check_helm_schema_defs_used.py
+        language: python
+        pass_filenames: false
         files: ^values\.schema\.json$
       - id: lint-json-schema
         name: Lint chart/values.yaml
