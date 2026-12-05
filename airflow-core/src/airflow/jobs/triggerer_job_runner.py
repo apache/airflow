@@ -1017,6 +1017,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.clean_unused()
         self.heartbeat()
         self.watcher_logs.maybe_handle_orphaned_trigger_logs(self.job.id if self.job is not None else None)
+        self.watcher_logs.rotate_watcher_logs_due_for_upload()
 
         self.emit_metrics()
 
