@@ -40,7 +40,7 @@ license-files = ["LICENSE", "NOTICE"]
 # We proactively exclude the next major version to avoid dependency conflicts, then test it and
 # bump the upper binding once ready. Providers that don't support it yet are marked with
 # != constraint - until they support it - which also excludes resolving uv workspace dependencies.
-requires-python = ">=3.11,!=3.15"
+requires-python = ">=3.11,!=3.15.*"
 authors = [
     { name = "Apache Software Foundation", email = "dev@airflow.apache.org" },
 ]
@@ -81,7 +81,7 @@ dependencies = [
     "asgiref>=2.3.0; python_version < '3.14'",
     "asgiref>=3.11.1; python_version >= '3.14'",
     "attrs>=22.1.0, !=25.2.0",
-    "cadwyn>=8.1.0",
+    "cadwyn>=9.0.0",
     "colorlog>=6.8.2",
     "cron-descriptor>=1.2.24",
     "croniter>=6.2.2",

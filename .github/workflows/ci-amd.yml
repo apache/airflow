@@ -86,7 +86,15 @@ jobs:
     # This job runs for every event, with no steps for the others: every other job depends on it
     # through `build-info`, and GitHub skips the whole dependency chain below a skipped job unless
     # each job in it has a status function such as `always()` in its `if:`.
-    runs-on: ["ubuntu-slim"]
+    # In apache/airflow the smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool
+    # queues for tens of minutes at busy times, and every other job of the run waits for this one.
+    # Forks have no RunsOn; the repository variable `USE_PUBLIC_RUNNERS=true` and the pull request
+    # label `use public runners` keep it public, as they do for the jobs selective checks place.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -199,7 +207,12 @@ jobs:
     # runs when it skips build-info (such as ci-passed), or the name of any job is closed by the
     # fork CI monitor ("Gate protection" in that document).
     name: "Fork CI gate"
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -298,9 +311,15 @@ jobs:
     if: >-
       needs.gate.outputs.project-ci == 'true' &&
       needs.check-run-needed.outputs.run-needed == 'true'
-    # At build-info stage we do not yet have outputs so the runs-on is hard-coded. ubuntu-slim is enough:
-    # it only installs breeze and runs selective checks, which need neither docker nor freeing disk space.
-    runs-on: ["ubuntu-slim"]
+    # At build-info stage we do not yet have outputs, so selective checks cannot pick the runner. The
+    # same small runner as `check-run-needed` is enough: it only installs breeze and runs selective
+    # checks, which need neither docker nor freeing disk space.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 15
     outputs:
       all-python-versions-list-as-string: >-
         ${{ steps.selective-checks.outputs.all-python-versions-list-as-string }}
@@ -420,6 +439,8 @@ jobs:
       sqlite-exclude: ${{ steps.selective-checks.outputs.sqlite-exclude }}
       testable-core-integrations: ${{ steps.selective-checks.outputs.testable-core-integrations }}
       testable-providers-integrations: ${{ steps.selective-checks.outputs.testable-providers-integrations }}
+      testable-providers-integrations-matrix: >
+        ${{ steps.selective-checks.outputs.testable-providers-integrations-matrix }}
       use-uv: ${{ steps.selective-checks.outputs.force-pip == 'true' && 'false' || 'true' }}
       upgrade-to-newer-dependencies: ${{ steps.selective-checks.outputs.upgrade-to-newer-dependencies }}
       is-uv-lock-update: ${{ steps.selective-checks.outputs.is-uv-lock-update }}
@@ -1189,6 +1210,8 @@ jobs:
       platform: ${{ needs.build-info.outputs.platform }}
       testable-core-integrations: ${{ needs.build-info.outputs.testable-core-integrations }}
       testable-providers-integrations: ${{ needs.build-info.outputs.testable-providers-integrations }}
+      testable-providers-integrations-matrix: >
+        ${{ needs.build-info.outputs.testable-providers-integrations-matrix }}
       run-system-tests: ${{ needs.build-info.outputs.run-system-tests }}
       default-python-version: "${{ needs.build-info.outputs.default-python-version }}"
       default-postgres-version: ${{ needs.build-info.outputs.default-postgres-version }}
@@ -1197,7 +1220,9 @@ jobs:
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
-    if: needs.build-info.outputs.run-unit-tests == 'true'
+    if: >
+      needs.build-info.outputs.run-unit-tests == 'true' ||
+      needs.build-info.outputs.testable-providers-integrations != '[]'
 
   tests-with-lowest-direct-resolution-core:
     name: "Low dep tests:core"
@@ -1462,6 +1487,29 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
           govulncheck ./...
+      # The Go SDK source release ships go-sdk alone, and its tests must pass there. Running them
+      # from a copy outside the repository fails on any test that reads a file outside go-sdk.
+      - name: Run Go tests outside the Airflow repository
+        run: |
+          cp -a go-sdk "${RUNNER_TEMP}/go-sdk"
+          cd "${RUNNER_TEMP}/go-sdk"
+          gotestsum --format github-actions ./...
+      # The steps above use the pinned Go, but users build with newer ones. A new Go can change
+      # standard library behaviour that a test depends on, such as the text of an encoding/json
+      # error in Go 1.27. These steps come last because setup-go puts the new Go first on PATH.
+      # They do not fail the job, so that a new Go release does not break CI on its own.
+      - name: Setup the latest stable Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: stable
+          # The pinned Go's setup already restores and saves the module cache.
+          cache: false
+      - name: Run Go tests on the latest stable Go
+        continue-on-error: true
+        working-directory: ./go-sdk
+        run: |
+          go version
+          gotestsum --format github-actions ./...
 
   tests-ts-sdk:
     name: "TypeScript SDK tests"
@@ -1531,7 +1579,7 @@ jobs:
       - name: "RunsOn cost summary"
         uses: ./.github/actions/runs-on-cost-summary
       - name: Setup Java
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v6.2.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
@@ -1578,7 +1626,7 @@ jobs:
           cache-dependency-path: go-sdk/go.sum
       - name: Setup Java
         if: matrix.sdk == 'java'
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78  # v6.2.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
@@ -1835,7 +1883,13 @@ jobs:
       - tests-ts-sdk
       - tests-with-lowest-direct-resolution-core
       - tests-with-lowest-direct-resolution-providers
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 5
     steps:
       - name: "Fail because a CI job was cancelled without the run being cancelled"
         run: |
@@ -1904,7 +1958,13 @@ jobs:
       - tests-ts-sdk
       - tests-with-lowest-direct-resolution-core
       - tests-with-lowest-direct-resolution-providers
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 5
     steps:
       - name: "Fail if any CI job failed"
         if: contains(needs.*.result, 'failure')
@@ -1938,7 +1998,13 @@ jobs:
       github.repository == 'apache/airflow' &&
       github.event_name == 'schedule' &&
       needs.check-run-needed.outputs.run-needed != 'false'
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 15
     permissions:
       # The run's jobs, the previous notification state, and the annotations RunsOn puts on jobs
       # stopped by an EC2 Spot interruption.
