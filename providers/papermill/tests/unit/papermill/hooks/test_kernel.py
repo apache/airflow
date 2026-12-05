@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from airflow.models import Connection
+from airflow.providers.papermill.get_provider_info import get_provider_info
 
 
 class TestKernelHook:
@@ -40,3 +41,21 @@ class TestKernelHook:
         assert hook.get_conn().ip == "test_host"
         assert hook.get_conn().shell_port == 60000
         assert hook.get_conn().session_key == "key"
+
+    def test_kernel_connection_null_session_key(self):
+        """A session key saved as null from the connection form is treated as empty."""
+        from airflow.providers.papermill.hooks.kernel import KernelHook
+
+        conn = Connection(conn_type="jupyter_kernel", host="test_host", extra='{"session_key": null}')
+        with patch.object(KernelHook, "get_connection", return_value=conn):
+            hook = KernelHook()
+        assert hook.get_conn().session_key == ""
+
+
+def test_session_key_conn_field_is_password():
+    (conn_type_info,) = (
+        info
+        for info in get_provider_info()["connection-types"]
+        if info["connection-type"] == "jupyter_kernel"
+    )
+    assert conn_type_info["conn-fields"]["session_key"]["schema"]["format"] == "password"

@@ -101,6 +101,9 @@ class WasbHook(BaseHook):
             "shared_access_key": PasswordField(
                 lazy_gettext("Blob Storage Shared Access Key (optional)"), widget=BS3PasswordFieldWidget()
             ),
+            "account_key": PasswordField(
+                lazy_gettext("Blob Storage Account Key (optional)"), widget=BS3PasswordFieldWidget()
+            ),
             "tenant_id": StringField(
                 lazy_gettext("Tenant Id (Active Directory Auth)"), widget=BS3TextFieldWidget()
             ),

@@ -294,9 +294,13 @@ class KiotaRequestAdapterHook(BaseHook):
     @classmethod
     def get_connection_form_widgets(cls) -> dict[str, Any]:
         """Return connection widgets to add to connection form."""
-        from flask_appbuilder.fieldwidgets import BS3TextAreaFieldWidget, BS3TextFieldWidget
+        from flask_appbuilder.fieldwidgets import (
+            BS3PasswordFieldWidget,
+            BS3TextAreaFieldWidget,
+            BS3TextFieldWidget,
+        )
         from flask_babel import lazy_gettext
-        from wtforms.fields import BooleanField, StringField
+        from wtforms.fields import BooleanField, PasswordField, StringField
 
         return {
             "tenant_id": StringField(lazy_gettext("Tenant ID"), widget=BS3TextFieldWidget()),
@@ -306,7 +310,9 @@ class KiotaRequestAdapterHook(BaseHook):
             ),
             "authority": StringField(lazy_gettext("Authority"), widget=BS3TextFieldWidget()),
             "certificate_path": StringField(lazy_gettext("Certificate path"), widget=BS3TextFieldWidget()),
-            "certificate_data": StringField(lazy_gettext("Certificate data"), widget=BS3TextFieldWidget()),
+            "certificate_data": PasswordField(
+                lazy_gettext("Certificate data"), widget=BS3PasswordFieldWidget()
+            ),
             "scopes": StringField(
                 lazy_gettext("Scopes"),
                 widget=BS3TextFieldWidget(),

@@ -43,6 +43,7 @@ from opentelemetry.trace import Span
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException
 from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.get_provider_info import get_provider_info
 from airflow.providers.microsoft.azure.hooks.msgraph import (
     CachedAsyncTokenCredential,
     DefaultResponseHandler,
@@ -1585,3 +1586,10 @@ class TestSendEmail:
                 dryrun=True,
                 from_email="airflow@example.com",
             )
+
+
+def test_certificate_data_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "msgraph"
+    )
+    assert conn_type_info["conn-fields"]["certificate_data"]["schema"]["format"] == "password"

@@ -31,6 +31,7 @@ from azure.storage.blob._models import BlobProperties
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.microsoft.azure.get_provider_info import get_provider_info
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
 
 pytestmark = pytest.mark.db_test
@@ -902,3 +903,10 @@ class TestWasbHook:
         assert account_name == expected_account_name, (
             f"Expected account name {expected_account_name} but got {account_name}"
         )
+
+
+def test_account_key_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "wasb"
+    )
+    assert conn_type_info["conn-fields"]["account_key"]["schema"]["format"] == "password"
