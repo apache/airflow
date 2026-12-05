@@ -117,6 +117,7 @@ from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
+from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
@@ -3967,6 +3968,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         def _update_state(dag: SerializedDAG, dag_run: DagRun):
             dag_run.state = DagRunState.RUNNING
             dag_run.start_date = timezone.utcnow()
+            if dag.deadline:
+                dag._process_dagrun_deadline_alerts(
+                    dag_run,
+                    session,
+                    evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                )
             if (
                 dag.timetable.periodic
                 and dag_run.run_type != DagRunType.MANUAL
