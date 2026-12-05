@@ -21,9 +21,10 @@ from __future__ import annotations
 import logging
 import os
 from functools import cache
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from jwt.exceptions import (
     ExpiredSignatureError,
@@ -32,6 +33,8 @@ from jwt.exceptions import (
     InvalidIssuedAtError,
     InvalidSignatureError,
 )
+from starlette.datastructures import Headers
+from starlette.staticfiles import NotModifiedResponse
 
 from airflow._shared.module_loading import import_string
 from airflow.api_fastapi.auth.tokens import JWTValidator, get_signing_key
@@ -39,7 +42,42 @@ from airflow.api_fastapi.common.telemetry import NATIVE_TELEMETRY_DISABLED
 from airflow.configuration import conf
 from airflow.utils.docs import get_docs_url
 
+if TYPE_CHECKING:
+    from starlette.responses import Response
+    from starlette.types import Scope, Send
+
 logger = logging.getLogger(__name__)
+
+
+class _BoundedFileResponse(FileResponse):
+    """
+    FileResponse that reads at most the byte count declared in Content-Length.
+
+    Running tasks and triggers append to their log files while the log server streams
+    them. Starlette's FileResponse sets Content-Length from os.stat() and then reads
+    until EOF, causing the ASGI server to abort with "Response content longer than
+    Content-Length" if the file grows mid-transfer.
+    """
+
+    async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        if send_header_only:
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            return
+
+        remaining = int(self.headers["content-length"])
+        if remaining == 0:
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            return
+
+        async with self._open_file() as file:
+            while remaining > 0:
+                chunk = await file.read(min(self.chunk_size, remaining))
+                if not chunk:
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    break
+                remaining -= len(chunk)
+                await send({"type": "http.response.body", "body": chunk, "more_body": remaining > 0})
 
 
 class JWTAuthStaticFiles(StaticFiles):
@@ -49,6 +87,19 @@ class JWTAuthStaticFiles(StaticFiles):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        request_headers = Headers(scope=scope)
+        response = _BoundedFileResponse(full_path, status_code=status_code, stat_result=stat_result)
+        if self.is_not_modified(response.headers, request_headers):
+            return NotModifiedResponse(response.headers)
+        return response
 
     async def __call__(self, scope, receive, send) -> None:
         request = Request(scope, receive)
