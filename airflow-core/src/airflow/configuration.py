@@ -502,7 +502,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         # We need those globals before we run "get_all_expansion_variables" because this is where
         # the variables are expanded from in the configuration - set to random values for tests
         _SecretKeys.fernet_key = Fernet.generate_key().decode()
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = b64encode(os.urandom(64)).decode("utf-8")
         self.expand_all_configuration_values()
         log.info("Unit test configuration loaded from 'config_unit_tests.cfg'")
 
@@ -643,7 +643,7 @@ def write_default_airflow_configuration_if_needed() -> AirflowConfigParser:
             )
             conf._default_values.set("core", "fernet_key", _SecretKeys.fernet_key)
 
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = b64encode(os.urandom(64)).decode("utf-8")
         conf._configuration_description["api_auth"]["options"]["jwt_secret"]["default"] = (
             _SecretKeys.jwt_secret_key
         )
