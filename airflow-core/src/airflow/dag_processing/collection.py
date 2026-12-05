@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm.exc import StaleDataError
 
 from airflow._shared.timezones.timezone import utcnow
 from airflow.assets.manager import asset_manager
@@ -383,7 +384,7 @@ def _serialize_dag_capturing_errors(
                 sync_dag_perms(dag, session=session)
 
         return []
-    except OperationalError:
+    except (DBAPIError, StaleDataError):
         raise
     except Exception:
         if atomic:
@@ -853,7 +854,7 @@ def update_dag_parsing_results_in_db(
                             atomic=atomic,
                         )
                     )
-            except OperationalError:
+            except (DBAPIError, StaleDataError):
                 if not atomic:
                     session.rollback()
                 raise

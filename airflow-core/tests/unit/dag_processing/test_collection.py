@@ -31,7 +31,8 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
-from sqlalchemy.exc import OperationalError, SAWarning
+from sqlalchemy.exc import IntegrityError, OperationalError, SAWarning
+from sqlalchemy.orm.exc import StaleDataError
 
 import airflow.dag_processing.collection
 from airflow import plugins_manager
@@ -92,6 +93,7 @@ from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, Parti
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.definitions.assets import SerializedAsset
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import encode_trigger, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
@@ -966,6 +968,165 @@ class TestUpdateDagParsingResults:
 
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert serialized_dags_count == 0
+
+    @pytest.mark.parametrize(
+        "exc_factory",
+        [
+            pytest.param(
+                lambda: IntegrityError("INSERT INTO dag_tag", {}, Exception("duplicate key")),
+                id="integrity_error",
+            ),
+            pytest.param(lambda: StaleDataError("stale row"), id="stale_data_error"),
+        ],
+    )
+    @patch.object(SerializedDagModel, "write_dag")
+    @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db")
+    def test_sync_to_db_rolls_back_and_retries_on_db_errors(
+        self, mock_bulk_write_to_db, mock_s10n_write_dag, exc_factory
+    ):
+        """Non-OperationalError DBAPIError and StaleDataError trigger rollback before retry."""
+        mock_dag = mock.MagicMock()
+        mock_session = mock.MagicMock()
+        mock_bulk_write_to_db.side_effect = [exc_factory(), None]
+
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[mock_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=mock_session,
+        )
+
+        assert mock_bulk_write_to_db.call_count == 2
+        mock_session.rollback.assert_called_once()
+        mock_s10n_write_dag.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "exc_factory",
+        [
+            pytest.param(
+                lambda: IntegrityError("INSERT INTO serialized_dag", {}, Exception("duplicate key")),
+                id="integrity_error",
+            ),
+            pytest.param(lambda: StaleDataError("stale row"), id="stale_data_error"),
+        ],
+    )
+    @patch.object(SerializedDagModel, "write_dag")
+    @patch("airflow.serialization.definitions.dag.SerializedDAG.bulk_write_to_db")
+    def test_serialize_dag_reraises_db_errors_for_retry_and_rollback(
+        self, mock_bulk_write_to_db, mock_s10n_write_dag, exc_factory
+    ):
+        """DBAPIError and StaleDataError during write_dag are retried with rollback, not captured as import errors."""
+        mock_dag = mock.MagicMock()
+        mock_session = mock.MagicMock()
+        mock_s10n_write_dag.side_effect = [exc_factory(), True]
+        import_errors: dict[tuple[str, str], str] = {}
+
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[mock_dag],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=mock_session,
+        )
+
+        assert mock_bulk_write_to_db.call_count == 2
+        assert mock_s10n_write_dag.call_count == 2
+        mock_session.rollback.assert_called_once()
+        assert import_errors == {}
+
+    @pytest.mark.usefixtures("clean_db")
+    def test_sync_to_db_recovers_from_real_flush_integrity_error_without_pending_rollback(
+        self, testing_dag_bundle, session
+    ):
+        """A real IntegrityError during flush rolls back the session so the retry succeeds instead of raising PendingRollbackError."""
+        dag = DAG(dag_id="test_integrity_retry", tags={"tag_a"})
+        dag.fileloc = "test_integrity_retry.py"
+        dag.relative_fileloc = "test_integrity_retry.py"
+        serialized_dag = LazyDeserializedDAG.from_dag(dag)
+
+        # Seed DagModel and DagTag so an unguarded duplicate DagTag flush triggers a real SQLAlchemy IntegrityError
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[serialized_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+        session.commit()
+
+        real_bulk_write = SerializedDAG.bulk_write_to_db
+        attempts = 0
+
+        def fail_once_with_real_integrity_error(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                # Trigger a real flush-time IntegrityError on the active session
+                kwargs["session"].add(DagTag(name="tag_a", dag_id="test_integrity_retry"))
+                kwargs["session"].flush()
+            return real_bulk_write(*args, **kwargs)
+
+        with patch.object(SerializedDAG, "bulk_write_to_db", side_effect=fail_once_with_real_integrity_error):
+            update_dag_parsing_results_in_db(
+                "testing",
+                None,
+                dags=[serialized_dag],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
+
+        assert attempts == 2
+        assert session.get(DagModel, "test_integrity_retry") is not None
+
+    @pytest.mark.usefixtures("clean_db")
+    def test_sync_to_db_persistent_integrity_error_not_masked_by_pending_rollback(
+        self, testing_dag_bundle, session
+    ):
+        """A persistent flush IntegrityError propagates as IntegrityError rather than PendingRollbackError."""
+        dag = DAG(dag_id="test_persistent_integrity", tags={"tag_a"})
+        dag.fileloc = "test_persistent_integrity.py"
+        dag.relative_fileloc = "test_persistent_integrity.py"
+        serialized_dag = LazyDeserializedDAG.from_dag(dag)
+
+        update_dag_parsing_results_in_db(
+            "testing",
+            None,
+            dags=[serialized_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+        session.commit()
+
+        def always_fail_with_real_integrity_error(*args, **kwargs):
+            kwargs["session"].add(DagTag(name="tag_a", dag_id="test_persistent_integrity"))
+            kwargs["session"].flush()
+
+        with (
+            patch.object(
+                SerializedDAG, "bulk_write_to_db", side_effect=always_fail_with_real_integrity_error
+            ),
+            pytest.raises(IntegrityError),
+        ):
+            update_dag_parsing_results_in_db(
+                "testing",
+                None,
+                dags=[serialized_dag],
+                import_errors={},
+                parse_duration=None,
+                warnings=set(),
+                session=session,
+            )
 
     def test_serialized_dags_are_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test DAGs are Serialized and written to DB when parsing result is updated"""
