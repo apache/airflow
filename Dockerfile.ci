@@ -2558,11 +2558,16 @@ EOF
 # The content below is automatically copied from scripts/docker/entrypoint_exec.sh
 COPY <<"EOF" /entrypoint_exec.sh
 #!/usr/bin/env bash
-. /opt/airflow/scripts/in_container/_in_container_script_init.sh
+{
+    # shellcheck source=scripts/in_container/_in_container_script_init.sh
+    . /opt/airflow/scripts/in_container/_in_container_script_init.sh
 
-. /opt/airflow/scripts/in_container/configure_environment.sh
+    # shellcheck source=scripts/in_container/configure_environment.sh
+    . /opt/airflow/scripts/in_container/configure_environment.sh
 
-. /opt/airflow/scripts/in_container/run_init_script.sh
+    # shellcheck source=scripts/in_container/run_init_script.sh
+    . /opt/airflow/scripts/in_container/run_init_script.sh
+} >&2
 
 if [[ -S /root/.breeze-ssh/agent.sock ]]; then
     export SSH_AUTH_SOCK="/root/.breeze-ssh/agent.sock"
