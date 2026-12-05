@@ -41,6 +41,17 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+  * The ``Dockerfile`` is now generated from ``Dockerfile.PROD``, from which Airflow's CI and release
+    process build the published images. It builds the same default image, but leaves out what only
+    Airflow's CI and development use: installing Airflow from its sources (``AIRFLOW_SOURCES_FROM``,
+    ``AIRFLOW_SOURCES_TO`` and ``AIRFLOW_INSTALLATION_METHOD="."``), the pinned OS-dependencies images
+    (``DEV_OS_DEPS_IMAGE``, ``RUNTIME_OS_DEPS_IMAGE``), ``UPGRADE_RANDOM_INDICATOR_STRING`` and the
+    ``legacy`` image flavor. Use ``Dockerfile.PROD`` from the Airflow sources if you need them.
+
+  * The ``docker-context-files`` folder is passed with ``--build-context docker-context-files=<folder>``
+    instead of ``--build-arg DOCKER_CONTEXT_FILES=<folder>``, so that the default build of the
+    ``Dockerfile`` reads no file from the build context. See :ref:`using-docker-context-files`.
+
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 
