@@ -83,7 +83,7 @@ class KernelHook(BaseHook):
             "control_port", JUPYTER_KERNEL_CONTROL_PORT
         )
         kernel_connection.hb_port = self.kernel_conn.extra_dejson.get("hb_port", JUPYTER_KERNEL_HB_PORT)
-        kernel_connection.session_key = self.kernel_conn.extra_dejson.get("session_key", "")
+        kernel_connection.session_key = self.kernel_conn.extra_dejson.get("session_key") or ""
         return kernel_connection
 
 
