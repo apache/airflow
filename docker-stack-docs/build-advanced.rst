@@ -245,12 +245,13 @@ previous images that can matter when you extend or run the image are:
   it. A package upgrade therefore does not replace a configuration file that differs from the
   package's version.
 * **The tags are rebuilt in place, so the default is pinned to a digest.** Docker republishes the same tags
-  as CVEs are fixed, and Airflow refreshes its mirror twice a week, so building from a tag alone can pick
-  up a newer base at any time. The default ``BASE_IMAGE`` therefore names the digest as well, and Airflow's
-  regular dependency upgrade moves it - in a pull request that has to pass the full CI before the new base
-  is used. Pass a tag without a digest to build on the newest mirrored base instead. The mirror also copies
-  the newest Python patch release Docker publishes, and the same upgrade moves the pinned patch level to it,
-  so the images follow Docker's releases rather than python.org's.
+  as CVEs are fixed, and Airflow refreshes its mirror with each scheduled dependency upgrade, a few times a
+  week, so building from a tag alone can pick up a newer base at any time. The default ``BASE_IMAGE``
+  therefore names the digest as well, and Airflow's regular dependency upgrade moves it - in a pull request
+  that has to pass the full CI before the new base is used. Pass a tag without a digest to build on the
+  newest mirrored base instead. The mirror also copies the newest Python patch release Docker publishes, and
+  the same upgrade moves the pinned patch level to it, so the images follow Docker's releases rather than
+  python.org's.
 * **The OS dependencies come from pinned images too.** A digest pins the base image, but not ``dhi.io``'s apt
   repository: it moves on - and drops the package versions it replaced - whenever Docker rebuilds its
   images, so installing the OS dependencies from it can fail for a commit that built fine before. Airflow's
