@@ -24,28 +24,32 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 import types
+import warnings
 from collections import Counter
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
-from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.exceptions import UnexpectedModelBehavior
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.toolsets import DynamicToolset
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.skills import GitSkills, _SkillsLocation
-from airflow.providers.common.ai.toolsets.skills import (
-    AgentSkillsToolset,
-    _count_skill_calls,
-    _describe_skill_source,
-)
+from airflow.providers.common.ai.toolsets.skills import AgentSkillsToolset
 from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
 
 pytest.importorskip("pydantic_ai_skills")
+
+# AgentSkillsToolset is deprecated; these tests cover its behavior until it is removed.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:AgentSkillsToolset is deprecated:airflow.exceptions.AirflowProviderDeprecationWarning"
+)
 
 
 class _FakeInner:
@@ -75,6 +79,22 @@ def _write_skill(directory, name="demo-skill"):
 
 
 class TestConstruction:
+    def test_construction_warns_with_the_reason_and_points_to_airflow_skills(self):
+        with pytest.warns(AirflowProviderDeprecationWarning, match=r"skills\.AirflowSkills") as record:
+            AgentSkillsToolset(sources=["./skills"])
+
+        assert len(record) == 1
+        assert record[0].filename == __file__
+        assert re.search(
+            r"wraps SkillsToolset, which pydantic-ai-skills 2\.0 removed", str(record[0].message)
+        )
+
+    def test_per_run_copy_does_not_warn_again(self):
+        toolset = AgentSkillsToolset(sources=["./skills"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AirflowProviderDeprecationWarning)
+            asyncio.run(toolset.for_run(create_autospec(RunContext, instance=True)))
+
     def test_is_abstract_toolset_and_lazy(self):
         from pydantic_ai.toolsets.abstract import AbstractToolset
 
@@ -86,7 +106,7 @@ class TestConstruction:
     def test_get_tools_before_enter_raises(self):
         toolset = AgentSkillsToolset(sources=["./skills"])
         with pytest.raises(RuntimeError, match="must be entered"):
-            asyncio.run(toolset.get_tools(MagicMock()))
+            asyncio.run(toolset.get_tools(create_autospec(RunContext, instance=True, messages=[])))
 
 
 class TestLifecycle:
@@ -135,7 +155,7 @@ class TestLifecycle:
             autospec=True,
             return_value=([_SkillsLocation("/x")], lambda: None),
         ):
-            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):  # noqa: spec
+            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):
                 asyncio.run(_enter_exit(toolset))
 
         assert captured["exclude_resources"] == ["*.env", "secrets/*"]
@@ -155,7 +175,7 @@ class TestLifecycle:
             autospec=True,
             return_value=([_SkillsLocation("/x")], lambda: None),
         ):
-            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):  # noqa: spec
+            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):
                 asyncio.run(_enter_exit(toolset))
 
         assert "exclude_tools" not in captured
@@ -172,7 +192,7 @@ class TestLifecycle:
         toolset = AgentSkillsToolset(
             sources=["/x"], exclude_tools={"run_skill_script"}, exclude_resources=["*.env"], max_retries=3
         )
-        per_run = asyncio.run(toolset.for_run(MagicMock()))  # noqa: spec  (for_run ignores ctx)
+        per_run = asyncio.run(toolset.for_run(create_autospec(RunContext, instance=True)))
         assert per_run is not toolset
         assert per_run._exclude_tools == {"run_skill_script"}
         assert per_run._exclude_resources == ["*.env"]
@@ -274,7 +294,7 @@ def _calling(*tool_calls):
     return FunctionModel(model)
 
 
-_GET_CONTEXT = "airflow.providers.common.ai.toolsets.skills.get_current_context"
+_GET_CONTEXT = "airflow.providers.common.ai.utils.skills_xcom.get_current_context"
 
 
 class _FakeTaskInstance:
@@ -525,65 +545,3 @@ class TestSkillsXCom:
         assert result.output == "done"
         mock_push.assert_called_once()
         cleanup.assert_called_once()
-
-
-class TestCountSkillCalls:
-    @pytest.mark.parametrize(
-        ("outcome", "expected"),
-        [
-            pytest.param("success", {"alpha": {"run_skill_script": 1}}, id="success"),
-            pytest.param("denied", {}, id="denied"),
-            pytest.param("failed", {}, id="failed"),
-            pytest.param("interrupted", {}, id="interrupted"),
-            # A missing resource or script: pydantic-ai records the ModelRetry as a "retried" return.
-            pytest.param("retried", {}, id="retried"),
-        ],
-    )
-    def test_counts_only_calls_that_succeeded(self, outcome, expected):
-        args = {"skill_name": "alpha", "script_name": "run.py"}
-        messages = [
-            ModelResponse(
-                parts=[ToolCallPart("run_skill_script", args, tool_call_id="call-1")], run_id="run"
-            ),
-            ModelRequest(
-                parts=[ToolReturnPart("run_skill_script", "output", tool_call_id="call-1", outcome=outcome)],
-                run_id="run",
-            ),
-        ]
-
-        assert _count_skill_calls(messages, "run") == expected
-
-
-class TestDescribeSkillSource:
-    @pytest.mark.parametrize(
-        ("repo_path", "expected_path"),
-        [
-            pytest.param("skills", "skills/alpha", id="sub_path"),
-            pytest.param("", "alpha", id="repo_root"),
-        ],
-    )
-    def test_git_skill_names_repository_path_and_commit(self, tmp_path, repo_path, expected_path):
-        skills_dir = tmp_path / "clone" / repo_path
-        skill_dir = _write_skill(skills_dir, "alpha")
-        source = GitSkills(repo_url="https://github.com/org/repo", path=repo_path, branch="main")
-        locations = [_SkillsLocation(str(skills_dir), git=source, commit="0123abc")]
-
-        assert _describe_skill_source(str(skill_dir), locations) == {
-            "repo_url": "https://github.com/org/repo",
-            "path": expected_path,
-            "branch": "main",
-            "commit": "0123abc",
-        }
-
-    @pytest.mark.parametrize("nested_first", [False, True], ids=["containing_first", "nested_first"])
-    def test_nested_source_wins_over_the_one_containing_it(self, tmp_path, nested_first):
-        skill_dir = _write_skill(tmp_path / "clone", "alpha")
-        source = GitSkills(repo_url="https://github.com/org/repo")
-        locations = [
-            _SkillsLocation(str(tmp_path)),
-            _SkillsLocation(str(tmp_path / "clone"), git=source, commit="0123abc"),
-        ]
-        if nested_first:
-            locations.reverse()
-
-        assert _describe_skill_source(str(skill_dir), locations)["repo_url"] == "https://github.com/org/repo"
