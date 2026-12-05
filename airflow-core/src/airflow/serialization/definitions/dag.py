@@ -815,16 +815,16 @@ class SerializedDAG:
         )
         metrics_tags = prune_dict({"dag_id": self.dag_id, "team_name": team_name})
 
-        # Read ORM values before processing alerts. A failing alert can leave
-        # the session rolled back and its instances detached.
+        # Read every value off the ORM up front. A failing alert can leave the session rolled back
+        # and its instances detached, so nothing after this point may touch ORM state -- otherwise
+        # the skip path raises DetachedInstanceError and takes the DagRun down anyway.
         run_id = orm_dagrun.run_id
         dagrun_id = orm_dagrun.id
         dagrun_dag_id = orm_dagrun.dag_id
         bundle_name = orm_dagrun.dag_model.bundle_name
 
         for alert_id, alert_name, alert_reference, alert_interval, alert_callback_def in stored_alerts:
-            # Catch failures per alert so one bad alert cannot prevent the others
-            # from being processed or abort DagRun creation.
+            # Deadline creation is best-effort. Catch per alert so one bad alert cannot starve the rest or abort the DagRun.
             try:
                 deserialized_deadline_alert = decode_deadline_alert(
                     {

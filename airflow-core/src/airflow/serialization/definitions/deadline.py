@@ -49,8 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-EVALUATION_TIMING_FIELD = "evaluation_timing"
-
 
 class DeadlineAlertFields:
     """
