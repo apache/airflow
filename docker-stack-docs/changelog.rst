@@ -48,9 +48,43 @@ Airflow 3.5.0
     (``DEV_OS_DEPS_IMAGE``, ``RUNTIME_OS_DEPS_IMAGE``), ``UPGRADE_RANDOM_INDICATOR_STRING`` and the
     ``legacy`` image flavor. Use ``Dockerfile.PROD`` from the Airflow sources if you need them.
 
-  * The ``docker-context-files`` folder is passed with ``--build-context docker-context-files=<folder>``
-    instead of ``--build-arg DOCKER_CONTEXT_FILES=<folder>``, so that the default build of the
-    ``Dockerfile`` reads no file from the build context. See :ref:`using-docker-context-files`.
+  * BREAKING CHANGE for users of ``docker-context-files``: the folder with your packages,
+    ``requirements.txt``, ``pip.conf`` or constraint files is now passed to the ``Dockerfile`` with
+    ``--build-context docker-context-files=<folder>`` instead of
+    ``--build-arg DOCKER_CONTEXT_FILES=<folder>``.
+
+    Why: the ``Dockerfile`` is standalone - you can download just that file to an empty directory
+    and run ``docker build .``. Its default build must therefore read no file from the build context.
+    The old build argument needed a ``COPY`` from the build context that defaulted to the
+    ``Dockerfile`` itself; now the files come from an empty ``docker-context-files`` stage of the
+    ``Dockerfile``, which ``--build-context`` replaces with your folder. Everything else - the
+    ``/docker-context-files`` path in the build stage, ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` and
+    ``AIRFLOW_CONSTRAINTS_LOCATION`` pointing to a file there - works as before. Building with
+    ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"`` without passing the folder fails with a message that
+    names ``--build-context``.
+
+    Before:
+
+    .. code-block:: bash
+
+        docker build . \
+          --build-arg DOCKER_CONTEXT_FILES=./docker-context-files \
+          --build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true" \
+          --tag my-image:0.0.1
+
+    After:
+
+    .. code-block:: bash
+
+        docker build . \
+          --build-context docker-context-files=./docker-context-files \
+          --build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true" \
+          --tag my-image:0.0.1
+
+    The ``DOCKER_CONTEXT_FILES`` build argument passed to the ``Dockerfile`` is now ignored (Docker
+    warns about an unused build argument), so a build that still uses it silently installs nothing from
+    your folder. ``Dockerfile.PROD`` in the Airflow sources keeps the build argument for Airflow's CI.
+    See :ref:`using-docker-context-files`.
 
 Airflow 3.4.1
 ~~~~~~~~~~~~~
