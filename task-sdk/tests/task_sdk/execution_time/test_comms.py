@@ -32,7 +32,7 @@ import pytest
 import structlog
 
 from airflow.sdk import timezone
-from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+from airflow.sdk.exceptions import AirflowRuntimeError, AirflowTaskTimeout, ErrorType
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
     CommsDecoder,
@@ -46,6 +46,8 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
     _ResponseFrame,
 )
+from airflow.sdk.execution_time.supervisor import length_prefixed_frame_reader
+from airflow.sdk.execution_time.timeout import timeout
 
 
 def _is_taken(lock) -> bool:
@@ -878,3 +880,117 @@ class TestCommsDecoder:
         assert isinstance(result, VariableResult)
         assert result.key == "k"
         assert result.value == "v"
+
+    @pytest.mark.execution_timeout(10)
+    @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs SIGALRM timers")
+    def test_interrupted_write_finishes_whole_frame_so_later_requests_are_not_corrupted(self, socket_pair):
+        """
+        A SIGALRM arriving while sendall() is blocked on a large frame must not leave partial bytes
+        on the socket for length_prefixed_frame_reader to merge with the next request.
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        received: list[tuple[int, int]] = []
+        done = threading.Event()
+
+        def serve():
+            def gen():
+                while True:
+                    req = yield
+                    assert req.body is not None
+                    received.append((req.id, len(req.body["key"])))
+                    _respond(w, req)
+                    if len(received) == 2:
+                        done.set()
+                        return
+
+            cb, _ = length_prefixed_frame_reader(gen(), on_close=lambda s: None)
+            try:
+                while not done.is_set() and cb(w):
+                    pass
+            except OSError:
+                pass
+
+        with pytest.raises(AirflowTaskTimeout):
+            with timeout(0.05):
+                decoder.send(GetVariable(key="x" * 4_000_000))
+
+        supervisor = threading.Thread(target=serve, daemon=True)
+        supervisor.start()
+        try:
+            outcome: list[object] = []
+            # Send from a thread with a join timeout so a broken write fails fast rather than hanging.
+            sender = threading.Thread(
+                target=lambda: outcome.append(decoder.send(GetVariable(key="after"))),
+                daemon=True,
+            )
+            sender.start()
+            sender.join(timeout=3)
+            assert not sender.is_alive(), "follow-up send() blocked because partial frame corrupted framing"
+            assert isinstance(outcome[0], VariableResult)
+            if decoder.has_pending_requests:
+                decoder._get_response()
+            assert not decoder.has_pending_requests
+            assert done.wait(timeout=3)
+            assert received == [(0, 4_000_000), (1, 5)]
+        finally:
+            w.close()
+            supervisor.join(timeout=2)
+
+    @pytest.mark.execution_timeout(10)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_write_in_a_forked_child_is_served(self, socket_pair):
+        """A child forked after parent send() starts its own writer thread instead of hanging."""
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        supervisor = threading.Thread(target=self._serve, args=(w, 2, 0), daemon=True)
+        supervisor.start()
+        try:
+            assert decoder.send(GetVariable(key="parent")).key == "parent"
+
+            pid = os.fork()
+            if pid == 0:
+                status = 1
+                try:
+                    signal.alarm(5)
+                    if decoder.send(GetVariable(key="child")).key == "child":
+                        status = 0
+                finally:
+                    os._exit(status)
+
+            assert os.waitpid(pid, 0)[1] == 0
+        finally:
+            w.close()
+            supervisor.join(timeout=2)
+
+    @pytest.mark.execution_timeout(10)
+    @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs SIGALRM timers")
+    def test_signal_handler_calling_send_during_write_raises_deadlock_error(self, socket_pair):
+        """A synchronous signal handler calling send() while sendall() is blocked raises DeadlockImminentError."""
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        raised: list[BaseException] = []
+        supervisor: threading.Thread | None = None
+
+        def on_alarm(signum, frame):
+            nonlocal supervisor
+            try:
+                decoder.send(GetVariable(key="from signal"))
+            except DeadlockImminentError as exc:
+                raised.append(exc)
+            # Start draining so the outer send() finishes cleanly without leaking a blocked thread.
+            supervisor = threading.Thread(target=self._serve, args=(w, 1, 0), daemon=True)
+            supervisor.start()
+
+        previous = signal.signal(signal.SIGALRM, on_alarm)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
+            result = decoder.send(GetVariable(key="x" * 4_000_000))
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+            if supervisor is not None:
+                supervisor.join(timeout=3)
+
+        assert isinstance(result, VariableResult)
+        assert len(raised) == 1
