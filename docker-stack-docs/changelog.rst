@@ -34,6 +34,25 @@ the Airflow team.
        any Airflow version from the ``Airflow 2`` line. There is no guarantee that it will work, but if it does,
        then you can use latest features from that image to build images for previous Airflow versions.
 
+Airflow 3.4.1
+~~~~~~~~~~~~~
+
+  * ``prek`` is no longer installed in the production image. It is only used to run Airflow's static
+    checks, and its tool environment carried a second copy of ``uv``, together accounting for 44 MB
+    of the image. Users who rely on ``prek`` for validating their customizations can install it
+    explicitly using ``uv tool install prek``, for example in an image extending the released one (see
+    :doc:`build-extending`):
+
+    .. code-block:: Dockerfile
+
+       FROM apache/airflow:3.4.1
+       RUN uv tool install prek
+
+  * Image scanners do not report the versions of OS packages that the image build upgraded anymore. The
+    hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
+    so scanners listed the replaced version next to the installed one. The image now removes those
+    records once dpkg tracks the package, also when images extending it install packages with apt.
+
 Airflow 3.4.0
 ~~~~~~~~~~~~~
 
