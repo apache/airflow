@@ -38,10 +38,12 @@ Those are the most common arguments that you use when you want to build a custom
 +==========================================+===========================================+================================================+
 | ``AIRFLOW_VERSION``                      | :subst-code:`|airflow-version|`           | Version of Airflow.                            |
 +------------------------------------------+-------------------------------------------+------------------------------------------------+
-| ``AIRFLOW_IMAGE_FLAVOR``                 | ``hardened``                              | Only ``hardened``: Python comes from           |
-|                                          |                                           | ``BASE_IMAGE``. The ``legacy`` flavor is not   |
-|                                          |                                           | built since Airflow 3.5.0, see                 |
-|                                          |                                           | :doc:`legacy-images`.                          |
+| ``AIRFLOW_IMAGE_FLAVOR``                 | ``hardened``                              | ``hardened`` - ``BASE_IMAGE`` is a Docker      |
+|                                          |                                           | Hardened Image - or ``official`` - a Docker    |
+|                                          |                                           | Official Image ``python``, see                 |
+|                                          |                                           | :ref:`image-build-official-python`. The        |
+|                                          |                                           | ``legacy`` flavor is not built since Airflow   |
+|                                          |                                           | 3.5.0, see :doc:`legacy-images`.               |
 +------------------------------------------+-------------------------------------------+------------------------------------------------+
 | ``AIRFLOW_PYTHON_VERSION``               |                                           | Python version recorded, as passed, in the     |
 |                                          |                                           | image labels (the published images record the  |

@@ -113,6 +113,12 @@ USER_DOCKERFILE_BUILDS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
         {"BASE_IMAGE": get_floating_base_image((AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text())},
         {},
     ),
+    # The alternative to the hardened base: the Docker Official Image "python" (build-advanced.rst),
+    # whose OS steps differ from the hardened ones - so the default build does not cover it.
+    "official-base-image": (
+        {"AIRFLOW_IMAGE_FLAVOR": "official", "BASE_IMAGE": "python:3.14-slim-trixie"},
+        {},
+    ),
 }
 
 

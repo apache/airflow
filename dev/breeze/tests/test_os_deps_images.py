@@ -696,6 +696,74 @@ def test_hardened_flavor_explains_a_base_image_without_python(tmp_path):
     assert "this base image has no python3" in result.stdout
 
 
+def _run_install_os_dependencies(tmp_path, base_image, flavor, python_home="/usr/local"):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool in ("cat", "cut", "dirname", "grep"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    sha256sum = tools / "sha256sum"
+    sha256sum.write_text('#!/bin/sh\ncat "$@" >/dev/null\n')
+    sha256sum.chmod(0o755)
+    python3 = tools / "python3"
+    python3.write_text(f'#!/bin/sh\ncase "$2" in *base_prefix*) echo {python_home} ;; *) echo 3.14 ;; esac\n')
+    python3.chmod(0o755)
+    root = tmp_path / "root"
+    (root / "etc" / "apt" / "sources.list.d").mkdir(parents=True)
+    if base_image == "hardened":
+        (root / "etc" / "os-release").write_text('PRETTY_NAME="Docker Hardened Images (Debian)"\n')
+        (root / "etc" / "apt" / "sources.list.d" / "dhi.sources").write_text("")
+    else:
+        (root / "etc" / "os-release").write_text('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
+    return subprocess.run(
+        [
+            shutil.which("bash"),
+            AIRFLOW_ROOT_PATH / "scripts" / "docker" / "install_os_dependencies.sh",
+            "dev",
+        ],
+        env={"PATH": str(tools), "BASE_IMAGE_ROOT": str(root), "AIRFLOW_IMAGE_FLAVOR": flavor},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("base_image", "flavor", "expected_error"),
+    [
+        pytest.param(
+            "official",
+            "hardened",
+            "AIRFLOW_IMAGE_FLAVOR is 'hardened', but BASE_IMAGE is not a Docker Hardened Image",
+            id="hardened-flavor-on-official-image",
+        ),
+        pytest.param(
+            "hardened",
+            "official",
+            "AIRFLOW_IMAGE_FLAVOR is 'official', but BASE_IMAGE is a Docker Hardened Image",
+            id="official-flavor-on-hardened-image",
+        ),
+        pytest.param(
+            "official",
+            "legacy",
+            "AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'official', not 'legacy'",
+            id="removed-legacy-flavor",
+        ),
+    ],
+)
+def test_image_flavor_must_match_the_base_image(tmp_path, base_image, flavor, expected_error):
+    result = _run_install_os_dependencies(tmp_path, base_image, flavor)
+
+    assert result.returncode == 1
+    assert expected_error in result.stdout
+
+
+def test_official_flavor_expects_python_in_usr_local(tmp_path):
+    result = _run_install_os_dependencies(tmp_path, "official", "official", python_home="/opt/python")
+
+    assert result.returncode == 1
+    assert "but the Python of BASE_IMAGE lives in /opt/python" in result.stdout
+
+
 def test_marker_files_match_the_image_tag_inputs_and_the_ci_file_group():
     docker_scripts = AIRFLOW_ROOT_PATH / "scripts" / "docker"
     script = (docker_scripts / "install_os_dependencies.sh").read_text()
