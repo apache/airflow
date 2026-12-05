@@ -2593,6 +2593,51 @@ def test_airflow_fail_exception_does_not_retry(
     )
 
 
+@pytest.mark.parametrize(
+    ("callback_kind", "should_retry"),
+    [
+        pytest.param("on_retry_callback", True, id="retry-callback"),
+        pytest.param("on_failure_callback", False, id="failure-callback"),
+    ],
+)
+def test_airflow_fail_exception_in_state_change_callback_forces_failure(
+    time_machine, create_runtime_ti, mock_supervisor_comms, callback_kind, should_retry
+):
+    """An AirflowFailException raised in a state-change callback must fail the task.
+
+    Regression test for https://github.com/apache/airflow/issues/60172. A callback
+    asking for a terminal failure must override an already-taken retry decision.
+    """
+
+    def fail_callback(context):
+        raise AirflowFailException("do not retry")
+
+    class FailingOperator(BaseOperator):
+        def execute(self, context):
+            raise ValueError("task failed")
+
+    task = FailingOperator(
+        task_id="fail_with_callback",
+        retries=1,
+        **{callback_kind: fail_callback},
+    )
+    ti = create_runtime_ti(task=task, should_retry=should_retry)
+    instant = timezone.datetime(2024, 12, 3, 10, 0, tzinfo=UTC)
+    time_machine.move_to(instant, tick=False)
+    log = mock.MagicMock()
+    context = ti.get_template_context()
+
+    state, _, error = run(ti, context, log)
+    assert state == (TaskInstanceState.UP_FOR_RETRY if should_retry else TaskInstanceState.FAILED)
+
+    finalize(ti, state, context, log, error)
+
+    assert ti.state == TaskInstanceState.FAILED
+    mock_supervisor_comms.send.assert_any_call(
+        msg=TaskState(state=TaskInstanceState.FAILED, end_date=instant)
+    )
+
+
 def test_dag_parsing_context(make_ti_context, mock_supervisor_comms, monkeypatch, test_dags_dir):
     """
     Test that the Dag parsing context is correctly set during the startup process.
