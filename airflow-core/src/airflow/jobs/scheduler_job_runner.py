@@ -191,6 +191,14 @@ MAX_PARTITION_DAG_RUNS_PER_LOOP = 500
 # Max number of ADRQ rows deleted per statement, to keep the bind parameter count bounded.
 _ADRQ_DELETE_CHUNK_SIZE = 500
 
+# Max number of task instances stuck in queued that one check handles. Each row costs a revoke call
+# to its executor, two queries against log to count its earlier requeues, a log row and a commit of
+# its own, which is more work per row than check_awaiting_input_timeouts does for its own bound of
+# 100. Rows left for a later check keep waiting in queued, which they have already been doing for
+# longer than task_queued_timeout, so their outcome is delayed rather than changed. No row locks:
+# the queued_by_job_id filter already narrows this to the rows this scheduler queued itself.
+_STUCK_IN_QUEUED_CHUNK_SIZE = 100
+
 # Max number of adopted task instances updated per statement: the same batches as the bulk reset of the
 # others (TaskInstance._reset_orphaned_attempts), each task instance binding one parameter in the IN list.
 _ADOPTED_TI_UPDATE_CHUNK_SIZE = 250
@@ -4278,11 +4286,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     def _get_tis_stuck_in_queued(self, session) -> Iterable[TaskInstance]:
         """Query db for TIs that are stuck in queued."""
         return session.scalars(
-            select(TI).where(
+            select(TI)
+            .where(
                 TI.state == TaskInstanceState.QUEUED,
                 TI.queued_dttm < (timezone.utcnow() - timedelta(seconds=self._task_queued_timeout)),
                 TI.queued_by_job_id == self.job.id,
             )
+            .limit(_STUCK_IN_QUEUED_CHUNK_SIZE)
         )
 
     def _maybe_requeue_stuck_ti(self, *, ti, session, executor):
