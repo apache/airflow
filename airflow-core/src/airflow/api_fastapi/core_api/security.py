@@ -1614,7 +1614,7 @@ async def _collect_teams_to_check(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="'team_name' must be a string",
                 )
-            if raw and not await session.scalar(select(exists().where(Team.name == raw))):
+            if raw is not None and not await session.scalar(select(exists().where(Team.name == raw))):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Team {raw!r} does not exist",

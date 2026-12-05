@@ -62,7 +62,7 @@ class VariableBody(StrictBaseModel):
     key: Annotated[str, StringConstraints(pattern=r"\S", max_length=ID_LEN)]
     value: JsonValue = Field(serialization_alias="val")
     description: str | None = Field(default=None)
-    team_name: str | None = Field(max_length=50, default=None)
+    team_name: str | None = Field(min_length=1, max_length=50, default=None)
 
     @field_validator("value", mode="after")
     @classmethod

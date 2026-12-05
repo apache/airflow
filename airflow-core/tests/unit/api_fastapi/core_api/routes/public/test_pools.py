@@ -1652,3 +1652,30 @@ class TestBulkPools(TestPoolsEndpoint):
         after = session.scalar(select(Pool).where(Pool.pool == POOL1_NAME))
         assert after.team_name == "other"
         assert after.slots == 7
+
+
+class TestEmptyPoolTeamName(TestPoolsEndpoint):
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_post_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.post("/pools", json={"name": "empty_team_pool", "slots": 1, "team_name": ""})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Pool).where(Pool.pool == "empty_team_pool")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [{"name": "empty_team_pool", "slots": 1, "team_name": ""}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 422
+        assert session.scalar(select(Pool).where(Pool.pool == "empty_team_pool")) is None
