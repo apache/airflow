@@ -43,6 +43,13 @@ Features
 * ``Support global and multi-region endpoints in Gemini batch operators (#75969)``
 * ``Add 'GCSObjectStorageProvider' to the google provider, with a 'datafusion' extra, so common-sql can load it for GCS (#77621)``
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Stop GCS remote logging from adding a blank line on append (#77063)``
+* ``Reuse one Secret Manager client per process in CloudSecretManagerBackend (#78113)``
+* ``Render BigQueryToMySqlOperator dataset and table ids once (#77972)``
+
 Misc
 ~~~~
 
@@ -58,6 +65,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
    * ``Fix bigquery_to_mssql system test failing to pull MSSQL image (#77531)``
    * ``Show some more details about durable execution benefits on the task logs page (#76833)``
    * ``Fix Cloud Composer system test external task sensors (#74786)``

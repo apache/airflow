@@ -54,6 +54,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Reject Keycloak refresh tokens whose subject is not the signed-in Airflow user, and log rejected session tokens (#78140)``
 * ``Request only an access decision in Keycloak authorization checks in 'KeycloakAuthManager' (#77746)``
 
 Doc-only

@@ -54,6 +54,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Fix deferrable 'AthenaSparkOperator' failing to resume when the task is resumed with only the trigger event, as in 'dag.test()' (#77991)``
 * ``Fix deferrable S3KeySensor passing context to check_fn without kwargs (#77989)``
 * ``Avoid mutating input token in AwsAuthManager.deserialize_user() (#77366)``
 * ``Render AwsToAwsBaseOperator dest_aws_conn_id only once (#77911)``
