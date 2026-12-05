@@ -11161,7 +11161,10 @@ paths:
         means they can''t be read that
 
         way any more, as when the trigger moved to another triggerer: ask again without
-        one.
+        one. ``has_more`` says the
+
+        read stopped at the most one request reads: ask again with the token at once
+        for the rest.
 
 
         An API server reads a few trigger logs at once; past that it answers 429 at
@@ -11219,7 +11222,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskInstancesLogResponse'
+                $ref: '#/components/schemas/TriggerLogsResponse'
             application/x-ndjson:
               schema:
                 type: string
@@ -20444,6 +20447,33 @@ components:
       title: TriggerKind
       description: What a trigger runs for, worked out from what it is used by rather
         than stored.
+    TriggerLogsResponse:
+      properties:
+        content:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/StructuredLogMessage'
+            type: array
+          - items:
+              type: string
+            type: array
+          title: Content
+        continuation_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Continuation Token
+        has_more:
+          type: boolean
+          title: Has More
+          default: false
+      type: object
+      required:
+      - content
+      - continuation_token
+      title: TriggerLogsResponse
+      description: A trigger's log lines, and whether its continuation token has more
+        to read at once.
     TriggerResponse:
       properties:
         id:
