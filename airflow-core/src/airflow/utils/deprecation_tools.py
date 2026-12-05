@@ -207,4 +207,7 @@ def add_deprecated_classes(
                 extra_message or "",
                 message_override=message or "",
             )
-            sys.modules.setdefault(full_module_name, module_type)
+            module_type = sys.modules.setdefault(full_module_name, module_type)
+            parent_module_name, _, child_module_name = full_module_name.rpartition(".")
+            if parent_module := sys.modules.get(parent_module_name):
+                setattr(parent_module, child_module_name, module_type)
