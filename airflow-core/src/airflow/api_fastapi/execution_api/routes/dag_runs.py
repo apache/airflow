@@ -17,16 +17,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from typing import Annotated
+import re
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
 
 from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Query, status
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
-from sqlalchemy.exc import NoResultFound
+from sqlalchemy.exc import IntegrityError, NoResultFound
+from sqlalchemy.orm import Session
 
+from airflow._shared.timezones import timezone
 from airflow.api.common.trigger_dag import trigger_dag
-from airflow.api_fastapi.common.dagbag import DagBagDep, get_dag_for_run, resolve_run_on_latest_version
+from airflow.api_fastapi.common.dagbag import DagBagDep, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
@@ -41,6 +49,8 @@ from airflow.api_fastapi.execution_api.security import (
 )
 from airflow.exceptions import DagNotPartitionedError, DagRunAlreadyExists, InvalidPartitionKeyError
 from airflow.models.dag import DagModel
+from airflow.models.dag_run_operation import DAG_RUN_OPERATION_RETENTION, DagRunOperation
+from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun as DagRunModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.utils.state import DagRunState
@@ -49,6 +59,23 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 router = VersionedAPIRouter(route_class=ExecutionAPIRoute)
 
 log = logging.getLogger(__name__)
+
+
+class _DagRunClearError(Exception):
+    def __init__(
+        self, reason: Literal["not_found", "import_errors", "serialized_not_found"], message: str
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _build_clear_http_exception(error: _DagRunClearError) -> HTTPException:
+    if error.reason == "serialized_not_found":
+        return HTTPException(status.HTTP_404_NOT_FOUND, detail=str(error))
+    return HTTPException(
+        status.HTTP_400_BAD_REQUEST if error.reason == "import_errors" else status.HTTP_404_NOT_FOUND,
+        detail={"reason": error.reason, "message": str(error)},
+    )
 
 
 @router.only_exists_in_older_versions
@@ -90,10 +117,12 @@ def get_dag_run(dag_id: str, run_id: str, session: SessionDep) -> DagRun:
 @router.post(
     "/{dag_id}/{run_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
     responses={
         status.HTTP_400_BAD_REQUEST: {"description": "Dag has import errors or the run type is not allowed"},
         status.HTTP_404_NOT_FOUND: {"description": "Dag not found for the given dag_id"},
         status.HTTP_409_CONFLICT: {"description": "Dag run already exists for the given dag_id"},
+        status.HTTP_410_GONE: {"description": "The operation ID has expired"},
         HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid payload"},
     },
 )
@@ -102,9 +131,85 @@ def trigger_dag_run(
     run_id: str,
     payload: TriggerDAGRunPayload,
     session: SessionDep,
+    dag_bag: DagBagDep,
     token: TIToken = CurrentTIToken,
-) -> None:
+) -> Response:
     """Trigger a Dag run."""
+    operation = None
+    if payload.operation_id is not None:
+        now = timezone.utcnow()
+        if payload.operation_id.version != 7:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Operation ID must be a UUIDv7")
+        issued_at = datetime.fromtimestamp((payload.operation_id.int >> 80) / 1000, tz=UTC)
+        if issued_at > now + timedelta(minutes=5):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Operation ID timestamp is in the future")
+        if issued_at + DAG_RUN_OPERATION_RETENTION <= now:
+            raise HTTPException(status.HTTP_410_GONE, detail="Operation ID has expired")
+        request_hash = hashlib.sha256(
+            json.dumps(
+                [str(token.id), dag_id, run_id, payload.model_dump(mode="json", exclude={"operation_id"})],
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        connection = session.connection()
+        # SQLite otherwise releases an outermost SAVEPOINT as a commit before the Dag run is changed.
+        if connection.dialect.name == "sqlite" and not getattr(
+            connection.connection.driver_connection, "in_transaction", False
+        ):
+            connection.exec_driver_sql("BEGIN")
+        try:
+            with session.begin_nested():
+                operation = DagRunOperation(
+                    id=payload.operation_id,
+                    request_hash=request_hash,
+                    status_code=204,
+                    created_at=max(now, issued_at),
+                )
+                session.add(operation)
+                session.flush()
+        except IntegrityError:
+            operation = session.get(DagRunOperation, payload.operation_id)
+            if operation is None:
+                raise
+            if operation.request_hash != request_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, detail="Operation ID was reused with a different request"
+                )
+            if operation.status_code != 204:
+                return JSONResponse(
+                    status_code=operation.status_code,
+                    content={"detail": operation.response_detail},
+                )
+            return Response(status_code=204)
+        if issued_at + DAG_RUN_OPERATION_RETENTION <= timezone.utcnow():
+            raise HTTPException(status.HTTP_410_GONE, detail="Operation ID has expired")
+
+    try:
+        if operation is None:
+            _execute_trigger(dag_id, run_id, payload, dag_bag, token, False, session=session)
+        else:
+            with session.begin_nested():
+                _execute_trigger(dag_id, run_id, payload, dag_bag, token, True, session=session)
+    except HTTPException as e:
+        if operation is None or e.status_code >= 500:
+            raise
+        operation.status_code = e.status_code
+        operation.response_detail = e.detail
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail}, headers=e.headers)
+    return Response(status_code=204)
+
+
+def _execute_trigger(
+    dag_id: str,
+    run_id: str,
+    payload: TriggerDAGRunPayload,
+    dag_bag: DBDagBag,
+    token: TIToken,
+    idempotent: bool,
+    *,
+    session: Session,
+) -> None:
     dm = session.scalar(select(DagModel).where(~DagModel.is_stale, DagModel.dag_id == dag_id).limit(1))
     if not dm:
         raise HTTPException(
@@ -136,21 +241,34 @@ def trigger_dag_run(
     triggering_user_name = parent_ti.dag_run.triggering_user_name if parent_ti else None
 
     try:
-        trigger_dag(
-            dag_id=dag_id,
-            run_id=run_id,
-            run_type=DagRunType.OPERATOR_TRIGGERED,
-            conf=payload.conf,
-            logical_date=payload.logical_date,
-            run_after=payload.run_after,
-            triggered_by=DagRunTriggeredByType.OPERATOR,
-            triggering_user_name=triggering_user_name,
-            replace_microseconds=False,
-            partition_key=payload.partition_key,
-            note=payload.note,
-            session=session,
-        )
-    except DagRunAlreadyExists:
+        with session.begin_nested():
+            trigger_dag(
+                dag_id=dag_id,
+                run_id=run_id,
+                run_type=DagRunType.OPERATOR_TRIGGERED,
+                conf=payload.conf,
+                logical_date=payload.logical_date,
+                run_after=payload.run_after,
+                triggered_by=DagRunTriggeredByType.OPERATOR,
+                triggering_user_name=triggering_user_name,
+                replace_microseconds=False,
+                partition_key=payload.partition_key,
+                note=payload.note,
+                session=session,
+            )
+    except (DagRunAlreadyExists, IntegrityError) as e:
+        if isinstance(e, IntegrityError) and not _is_dag_run_id_conflict(e):
+            raise
+        if idempotent and payload.reset_dag_run:
+            try:
+                _clear_dag_run(dag_id, run_id, dag_bag, session=session)
+            except (_DagRunClearError, HTTPException) as e:
+                error = _build_clear_http_exception(e) if isinstance(e, _DagRunClearError) else e
+                raise HTTPException(
+                    status_code=error.status_code,
+                    detail={"reason": "dag_run_clear_failed", "server_detail": error.detail},
+                ) from e
+            return
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail={
@@ -178,6 +296,21 @@ def trigger_dag_run(
         ) from e
 
 
+def _is_dag_run_id_conflict(error: IntegrityError) -> bool:
+    original = error.orig
+    if original is None:
+        return False
+    if getattr(getattr(original, "diag", None), "constraint_name", None) == "dag_run_dag_id_run_id_key":
+        return True
+    if getattr(original, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+        return str(original) == "UNIQUE constraint failed: dag_run.dag_id, dag_run.run_id"
+    return bool(
+        original.args
+        and original.args[0] == 1062
+        and re.search(r"(?:^|[.'])dag_run_dag_id_run_id_key'", str(original))
+    )
+
+
 @router.post(
     "/{dag_id}/{run_id}/clear",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -194,34 +327,33 @@ def clear_dag_run(
     dag_bag: DagBagDep,
 ) -> None:
     """Clear a Dag run."""
+    try:
+        _clear_dag_run(dag_id, run_id, dag_bag, session=session)
+    except _DagRunClearError as e:
+        raise _build_clear_http_exception(e) from e
+
+
+def _clear_dag_run(dag_id: str, run_id: str, dag_bag: DBDagBag, *, session: Session) -> None:
     dm = session.scalar(select(DagModel).where(~DagModel.is_stale, DagModel.dag_id == dag_id).limit(1))
     if not dm:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={"reason": "not_found", "message": f"Dag with dag_id: '{dag_id}' not found"},
-        )
+        raise _DagRunClearError("not_found", f"Dag with dag_id: '{dag_id}' not found")
 
     if dm.has_import_errors:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail={
-                "reason": "import_errors",
-                "message": f"Dag with dag_id '{dag_id}' has import errors and cannot be triggered",
-            },
+        raise _DagRunClearError(
+            "import_errors", f"Dag with dag_id '{dag_id}' has import errors and cannot be triggered"
         )
 
     dag_run = session.scalar(
         select(DagRunModel).where(DagRunModel.dag_id == dag_id, DagRunModel.run_id == run_id)
     )
     if dag_run is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={"reason": "not_found", "message": f"Dag run with run_id: '{run_id}' not found"},
-        )
-    dag = get_dag_for_run(dag_bag, dag_run=dag_run, session=session)
+        raise _DagRunClearError("not_found", f"Dag run with run_id: '{run_id}' not found")
+    dag = dag_bag.get_dag_for_run(dag_run, session=session)
+    if not dag:
+        raise _DagRunClearError("serialized_not_found", f"The Dag with ID: `{dag_id}` was not found")
 
     resolved_run_on_latest = resolve_run_on_latest_version(None, dag_id, session)
-    dag.clear(run_id=run_id, run_on_latest_version=resolved_run_on_latest)
+    dag.clear(run_id=run_id, run_on_latest_version=resolved_run_on_latest, session=session)
 
 
 @router.get(

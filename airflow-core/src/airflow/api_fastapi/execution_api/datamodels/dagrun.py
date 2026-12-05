@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from pydantic import Field, field_validator
 
 from airflow.api_fastapi.common.types import UtcDateTime
@@ -34,6 +36,13 @@ class TriggerDAGRunPayload(StrictBaseModel):
     reset_dag_run: bool = False
     partition_key: str | None = None
     note: str | None = None
+    operation_id: UUID | None = Field(
+        default=None,
+        description=(
+            "UUIDv7 identifying a trigger operation. Retries must reuse the same ID. "
+            "The ID expires seven days after its timestamp and may be at most five minutes in the future."
+        ),
+    )
 
     @field_validator("conf")
     @classmethod
