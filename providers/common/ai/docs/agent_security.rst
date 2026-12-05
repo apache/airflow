@@ -116,7 +116,10 @@ No single layer is sufficient on its own. They work together.
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()``: SELECT-family and read-only metadata
        (``DESCRIBE``/``SHOW``) statements pass; INSERT, UPDATE, DELETE, DROP,
-       and writes hidden behind ``EXPLAIN`` are rejected.
+       writes hidden behind ``EXPLAIN``, SQL comments (``/*+ ... */`` hints included)
+       and Unicode-escaped identifiers or strings (``U&"..."``, ``U&'...'``) are
+       rejected. With ``allow_writes=True`` comments are rejected only when
+       ``allowed_tables`` is set; without it the SQL is sent as written.
      - Does not prevent the agent from reading sensitive data that the
        database user has SELECT access to. Without ``allowed_tables`` the check is
        statement-level only: a side-effecting function inside a SELECT
@@ -132,7 +135,8 @@ No single layer is sufficient on its own. They work together.
    * - **DataFusionToolset: read-only by default**
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()`` and rejects CREATE TABLE, CREATE VIEW, INSERT
-       INTO, and other non-SELECT statements.
+       INTO, other non-SELECT statements, and any query with a SQL comment or a
+       Unicode-escaped identifier or string.
      - Does not prevent the agent from reading any registered data source.
    * - **SQLToolset: allowed_tables**
      - Restricts the agent to listed tables across ``list_tables``,
