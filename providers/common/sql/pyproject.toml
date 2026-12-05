@@ -104,7 +104,7 @@ dependencies = [
     "apache-airflow-providers-amazon>=9.42.0"
 ]
 "google" = [
-    "apache-airflow-providers-google>=23.1.0"
+    "apache-airflow-providers-google>=23.1.0; python_version != \"3.15\""
 ]
 
 [dependency-groups]

@@ -254,6 +254,9 @@ def test_filtered_install_exports_only_the_kept_members(
     bin_dir.mkdir()
     log = tmp_path / "commands"
     _write_logging_stubs(bin_dir)
+    wheel_dir = tmp_path / "docker-context-files"
+    wheel_dir.mkdir()
+    (wheel_dir / "stale-1.0-py3-none-any.whl").touch()
 
     result = subprocess.run(
         [
@@ -308,6 +311,7 @@ def test_filtered_install_exports_only_the_kept_members(
         str(tmp_path / "kept with space"),
     ]
     assert "--require-hashes" in pins_install
+    assert "--find-links" not in pins_install
     assert "--exact" in pins_install
     for flag in ("--no-deps", "--no-binary", "lxml", "xmlsec"):
         assert flag in pins_install and flag in editable_install

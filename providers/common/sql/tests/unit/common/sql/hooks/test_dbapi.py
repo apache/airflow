@@ -31,11 +31,7 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 
 class Cursor:
-    """Stands in for ``pyodbc.Cursor`` as a mock spec.
-
-    DbApiHook is the base of every SQL hook, so these tests have to run wherever common.sql does.
-    pyodbc has no 3.15 wheels, and only the DB-API surface below is exercised through the spec.
-    """
+    """Provide a cursor mock spec without requiring the ODBC driver package."""
 
     description: list[tuple] = []
     rowcount: int = -1
