@@ -41,9 +41,6 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
-  * The released images carry an SBOM, a build provenance attestation, OCI annotations naming their base
-    image, and a Sigstore-signed SLSA provenance that covers them. See :doc:`security-supply-chain`.
-
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 
@@ -62,6 +59,9 @@ Airflow 3.4.1
     hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
     so scanners listed the replaced version next to the installed one. The image now removes those
     records once dpkg tracks the package, also when images extending it install packages with apt.
+
+  * The released images carry an SBOM, a build provenance attestation, OCI annotations naming their base
+    image, and a Sigstore-signed SLSA provenance that covers them. See :doc:`security-supply-chain`.
 
 Airflow 3.4.0
 ~~~~~~~~~~~~~
