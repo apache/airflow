@@ -993,6 +993,164 @@ class TestCliDags:
         dag_command.dag_delete(self.parser.parse_args(["dags", "delete", key, "--yes"]))
         assert session.scalar(select(func.count()).select_from(DM).where(DM.dag_id == key)) == 0
 
+    def test_delete_dag_runs_time_range_and_null_logical_date(self):
+        key = "my_delete_runs_dag"
+        session = settings.Session()
+        session.add(DagModel(dag_id=key, bundle_name="dags-folder"))
+        run_before = DagRun(
+            dag_id=key,
+            run_id="run_before",
+            logical_date=DEFAULT_DATE - timedelta(days=2),
+            state=DagRunState.SUCCESS,
+            run_type="manual",
+        )
+        run_in_1 = DagRun(
+            dag_id=key,
+            run_id="run_in_1",
+            logical_date=DEFAULT_DATE,
+            state=DagRunState.SUCCESS,
+            run_type="manual",
+        )
+        run_in_2 = DagRun(
+            dag_id=key,
+            run_id="run_in_2",
+            logical_date=DEFAULT_DATE + timedelta(days=1),
+            state=DagRunState.FAILED,
+            run_type="manual",
+        )
+        run_after = DagRun(
+            dag_id=key,
+            run_id="run_after",
+            logical_date=DEFAULT_DATE + timedelta(days=3),
+            state=DagRunState.SUCCESS,
+            run_type="manual",
+        )
+        run_null_ld = DagRun(
+            dag_id=key,
+            run_id="run_null_logical_date",
+            logical_date=None,
+            state=DagRunState.SUCCESS,
+            run_type="manual",
+        )
+        session.add_all([run_before, run_in_1, run_in_2, run_after, run_null_ld])
+        session.commit()
+
+        dag_command.dag_delete_runs(
+            self.parser.parse_args(
+                [
+                    "dags",
+                    "delete-runs",
+                    key,
+                    "--start-date",
+                    DEFAULT_DATE.isoformat(),
+                    "--end-date",
+                    (DEFAULT_DATE + timedelta(days=1)).isoformat(),
+                    "--yes",
+                ]
+            )
+        )
+        remaining_ids = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == key)).all())
+        assert remaining_ids == {"run_before", "run_after", "run_null_logical_date"}
+
+    def test_delete_dag_runs_edge_cases_and_prompt(self, capsys):
+        key = "my_delete_runs_edge_dag"
+        session = settings.Session()
+        session.add(DagModel(dag_id=key, bundle_name="dags-folder"))
+        session.add(
+            DagRun(
+                dag_id=key,
+                run_id="run_keep",
+                logical_date=DEFAULT_DATE,
+                state=DagRunState.SUCCESS,
+                run_type="manual",
+            )
+        )
+        session.commit()
+
+        # Missing both bounds -> SystemExit
+        with pytest.raises(SystemExit, match="At least one of --start-date or --end-date"):
+            dag_command.dag_delete_runs(self.parser.parse_args(["dags", "delete-runs", key, "--yes"]))
+
+        # Invalid bounds (start_date > end_date) -> SystemExit
+        with pytest.raises(SystemExit, match="--start-date must be on or before --end-date"):
+            dag_command.dag_delete_runs(
+                self.parser.parse_args(
+                    [
+                        "dags",
+                        "delete-runs",
+                        key,
+                        "--start-date",
+                        (DEFAULT_DATE + timedelta(days=2)).isoformat(),
+                        "--end-date",
+                        DEFAULT_DATE.isoformat(),
+                        "--yes",
+                    ]
+                )
+            )
+
+        # Zero matching runs -> graceful message, no prompt
+        with mock.patch("builtins.input") as mock_input:
+            dag_command.dag_delete_runs(
+                self.parser.parse_args(
+                    [
+                        "dags",
+                        "delete-runs",
+                        key,
+                        "--start-date",
+                        (DEFAULT_DATE + timedelta(days=5)).isoformat(),
+                    ]
+                )
+            )
+        mock_input.assert_not_called()
+        assert "No DAG runs found" in capsys.readouterr().out
+
+        # Confirmation 'n' cancels deletion
+        with mock.patch("builtins.input", return_value="n"):
+            dag_command.dag_delete_runs(
+                self.parser.parse_args(["dags", "delete-runs", key, "--start-date", DEFAULT_DATE.isoformat()])
+            )
+        assert "Cancelled" in capsys.readouterr().out
+        assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.dag_id == key)) == 1
+
+    def test_delete_dag_runs_rejects_non_deletable_state(self):
+        key = "my_delete_runs_running_dag"
+        session = settings.Session()
+        session.add(DagModel(dag_id=key, bundle_name="dags-folder"))
+        session.add_all(
+            [
+                DagRun(
+                    dag_id=key,
+                    run_id="run_success",
+                    logical_date=DEFAULT_DATE,
+                    state=DagRunState.SUCCESS,
+                    run_type="manual",
+                ),
+                DagRun(
+                    dag_id=key,
+                    run_id="run_running",
+                    logical_date=DEFAULT_DATE + timedelta(hours=1),
+                    state=DagRunState.RUNNING,
+                    run_type="manual",
+                ),
+            ]
+        )
+        session.commit()
+
+        with pytest.raises(SystemExit, match="non-deletable state"):
+            dag_command.dag_delete_runs(
+                self.parser.parse_args(
+                    [
+                        "dags",
+                        "delete-runs",
+                        key,
+                        "--start-date",
+                        DEFAULT_DATE.isoformat(),
+                        "--yes",
+                    ]
+                )
+            )
+        assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.dag_id == key)) == 2
+
     def test_cli_list_jobs(self):
         args = self.parser.parse_args(["dags", "list-jobs"])
         dag_command.dag_list_jobs(args)
