@@ -174,6 +174,20 @@ for the 3.4.x line, alongside the hardened default images.
    canary job builds the user `Dockerfile` on it. Unlike the hardened base, the official image is not
    mirrored and pinned by digest through the ADR 0021 mechanism; doing that is a follow-up.
 
+9. **On `main` (3.5) the build-time install logic and the entrypoint move from bash to Python** - as
+   part of this scope, not as future work. `scripts/docker/install_airflow.py` replaces
+   `install_airflow_when_building_images.sh`, `install_from_docker_context_files.sh`,
+   `install_additional_dependencies.sh` and the install half of `common.sh` for the PROD and the CI image;
+   the entrypoint becomes a Python file as well. Both are standard-library only, run with the base image's
+   Python in isolated mode (`/usr/python/bin/python -I`), are inlined like the bash scripts (so both
+   Dockerfiles stay standalone; the markers work in them as `#` comments, and the hook compiles every
+   inlined `.py` file) and are unit-tested instead of being exercised only by image builds. The OS-level
+   apt orchestration (`install_os_dependencies.sh`, the database client scripts, `common.sh`) and the
+   small helpers (`install_packaging_tools.sh`, `create_prod_venv.sh`, `clean-logs.sh`, the `pip`
+   wrapper) stay bash. It is gated on dropping the legacy flavor: only then is Python present in every
+   image from its first build step - the legacy flavor compiled Python inside the build - so a Python
+   script can be the single implementation for every flavor.
+
 ### Alternatives considered
 
 * **Keep one `Dockerfile` and remove the CI cases from it.** Every removed case has to be handled
