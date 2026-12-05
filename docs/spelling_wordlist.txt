@@ -213,6 +213,7 @@ bq
 bteq
 bugfix
 bugfixes
+BuildKit
 buildType
 burstable
 bytestring
@@ -1208,6 +1209,7 @@ oauth
 objectORfile
 objectstorage
 observability
+OCI
 od
 odbc
 odps
@@ -1540,6 +1542,7 @@ sanitization
 sas
 Sasl
 sasl
+SBOM
 sbx
 scala
 scalability
@@ -1612,6 +1615,7 @@ slackclient
 SlackHook
 SlackResponse
 slas
+SLSA
 smtp
 SNI
 SnowflakeHook
@@ -1639,6 +1643,7 @@ sparkr
 SparkSession
 SparkSQL
 sparksql
+SPDX
 SpeechClient
 spegno
 sphinx_exts
@@ -1831,6 +1836,7 @@ Toolsets
 toolsets
 tooltip
 tooltips
+toto
 tpt
 traceback
 tracebacks
@@ -1948,6 +1954,7 @@ Vertica
 vertica
 Vespa
 vespa
+VEX
 Vianet
 videointelligence
 views
