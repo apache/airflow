@@ -28,7 +28,6 @@ class ConfigResponse(BaseModel):
     model_config = ConfigDict(json_schema_mode_override="validation")
 
     fallback_page_limit: int
-    maximum_page_limit: int
     auto_refresh_interval: int
     hide_paused_dags_by_default: bool
     instance_name: str
