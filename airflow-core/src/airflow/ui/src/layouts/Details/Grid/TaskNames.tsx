@@ -80,7 +80,7 @@ export const TaskNames = ({ nodes, onRowClick, tiSummaries, virtualItems }: Prop
   // A task inside a loop has one row per iteration, so its link needs a coordinate or the API
   // cannot say which one is meant. The grid shows the task once, so point at the newest.
   const searchFor = (nodeId: string) => {
-    const summary = tiSummaries?.task_instances.find((ti) => ti.task_id === nodeId);
+    const summary = tiSummaries?.task_instances.find((taskInstance) => taskInstance.task_id === nodeId);
 
     return setExecutionCoordinates(
       new URLSearchParams(baseSearchParams),

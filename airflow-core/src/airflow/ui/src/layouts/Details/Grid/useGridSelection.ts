@@ -83,13 +83,17 @@ type GridData = {
 };
 
 const findTaskInstance = (data: GridData, runId: string, taskId: string) =>
-  data.summariesByRunId.get(runId)?.task_instances.find((ti) => ti.task_id === taskId);
+  data.summariesByRunId.get(runId)?.task_instances.find((taskInstance) => taskInstance.task_id === taskId);
 
-export const buildRangeSelection = (data: GridData, from: GridCell, to: GridCell): Map<string, GridCell> => {
-  const rows = [from.taskId, to.taskId].map((taskId) =>
+export const buildRangeSelection = (
+  data: GridData,
+  from: GridCell,
+  position: GridCell,
+): Map<string, GridCell> => {
+  const rows = [from.taskId, position.taskId].map((taskId) =>
     data.flatNodes.findIndex((node) => node.id === taskId),
   );
-  const columns = [from.runId, to.runId].map((runId) => data.runIds.indexOf(runId));
+  const columns = [from.runId, position.runId].map((runId) => data.runIds.indexOf(runId));
   const selection = new Map<string, GridCell>();
 
   if ([...rows, ...columns].includes(-1)) {

@@ -43,7 +43,6 @@ vi.mock("src/queries/useConfig", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: Record<string, unknown>) =>
       key === "health.instances.title"
         ? `${options?.title as string} — ${options?.status as string} (${options?.count as number})`

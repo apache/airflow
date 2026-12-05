@@ -140,7 +140,7 @@ export const Graph = () => {
 
   // Add task instances to the node data but without having to recalculate how the graph is laid out
   const nodesWithTI = data?.nodes.map((node) => {
-    const taskInstance = gridTISummaries?.task_instances.find((ti) => ti.task_id === node.id);
+    const taskInstance = gridTISummaries?.task_instances.find((instance) => instance.task_id === node.id);
 
     return {
       ...node,

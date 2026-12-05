@@ -35,7 +35,8 @@ import { useDocumentTitle, useStickyError } from "src/utils";
 import { getGroupTask } from "src/utils/groupTask";
 
 import { GroupTaskHeader } from "./GroupTaskHeader";
-import { Header, HeaderError, TASK_STAT_SKELETON } from "./Header";
+import { Header, HeaderError } from "./Header";
+import { TASK_STAT_SKELETON } from "./headerSkeleton";
 
 export const Task = () => {
   const { t: translate } = useTranslation(["dag", "hitl"]);
@@ -71,7 +72,7 @@ export const Task = () => {
     {
       dagId,
       dagRunId: runId,
-      taskId: Boolean(groupId) ? undefined : taskId,
+      taskId: groupId ? undefined : taskId,
       taskIdPattern: groupId,
     },
     tabs,
@@ -91,7 +92,7 @@ export const Task = () => {
       {groupId === undefined && task === undefined && Boolean(shownError) ? (
         <HeaderError error={shownError} taskId={taskId ?? ""} />
       ) : undefined}
-      {groupId === undefined && task === undefined && !Boolean(shownError) && isLoading ? (
+      {groupId === undefined && task === undefined && !shownError && isLoading ? (
         <HeaderCardSkeleton stats={TASK_STAT_SKELETON} type="task" />
       ) : undefined}
       {task === undefined ? undefined : <Header error={shownError} task={task} />}

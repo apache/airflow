@@ -228,7 +228,7 @@ export const DataTable = <TData extends RowData>({
 
   // Card mode is only reachable with a cardDef; without one the table renders and needs table skeletons
   const display = displayMode === "card" && Boolean(cardDef) ? "card" : "table";
-  const rest = Boolean(isLoading) ? createSkeletonMock(display, skeletonCount, columns) : {};
+  const rest = isLoading ? createSkeletonMock(display, skeletonCount, columns) : {};
 
   const table = useTable({
     // Refetches replace `data`, which would otherwise close every expanded row.
@@ -296,10 +296,10 @@ export const DataTable = <TData extends RowData>({
     display === "table" &&
     (showColumnsMenu ?? columns.length > 5) &&
     table.getAllLeafColumns().some((column) => column.getCanHide());
-  const hasRowCount = total !== undefined && !Boolean(isLoading);
+  const hasRowCount = total !== undefined && !isLoading;
   // `filterActions` sits directly below this heading, so unmounting it while the count is unknown
   // drags the filter controls up and drops them back once results arrive.
-  const headingNode = Boolean(hideRowCountHeading) ? undefined : (
+  const headingNode = hideRowCountHeading ? undefined : (
     <Heading py={1} size="md">
       {hasRowCount
         ? `${formatNumber(total, i18n.language)}${isCapped ? "+" : ""} ${translateModelName(total)}`

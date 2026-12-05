@@ -138,12 +138,12 @@ export const Grid = ({
     hasNewerRuns || latestNotVisible ? PINNED_RUN_BUTTONS_WIDTH_PX : SCROLLBAR_SPACER_WIDTH_PX;
   const scrollbarSpacerWidth = `${reservedEndWidth}px`;
 
-  const runIds = gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [];
+  const runIds = gridRuns?.map((dagRun: GridRunsResponse) => dagRun.run_id) ?? [];
 
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
     runIds,
-    states: gridRuns?.map((dr: GridRunsResponse) => dr.state),
+    states: gridRuns?.map((dagRun: GridRunsResponse) => dagRun.state),
   });
 
   const { data: dagStructure } = useGridStructure({
@@ -164,7 +164,7 @@ export const Grid = ({
     gridRuns === undefined
       ? []
       : gridRuns
-          .map((dr: GridRunsResponse) => dr.duration)
+          .map((dagRun: GridRunsResponse) => dagRun.duration)
           .filter((duration: number | null): duration is number => duration !== null),
   );
 
@@ -207,7 +207,7 @@ export const Grid = ({
 
   const { clearSelection, deselectCells, handleSelectionClick, selection } = useGridSelection({
     flatNodes,
-    runIds: gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [],
+    runIds: gridRuns?.map((dagRun: GridRunsResponse) => dagRun.run_id) ?? [],
     summariesByRunId,
   });
 
@@ -307,12 +307,12 @@ export const Grid = ({
             />
             <Flex flexDirection="row-reverse" style={{ isolation: "isolate" }}>
               {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
-              {runsWithVersionFlags?.map((dr) => (
+              {runsWithVersionFlags?.map((dagRun) => (
                 <Bar
-                  key={dr.run_id}
+                  key={dagRun.run_id}
                   max={max}
                   onClick={handleColumnClick}
-                  run={dr}
+                  run={dagRun}
                   showVersionIndicatorMode={showVersionIndicatorMode}
                 />
               ))}
@@ -356,15 +356,15 @@ export const Grid = ({
         </Box>
         <Flex flexDirection="row-reverse" flexShrink={0} style={{ isolation: "isolate" }}>
           {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
-          {gridRuns?.map((dr: GridRunsResponse) => (
+          {gridRuns?.map((dagRun: GridRunsResponse) => (
             <TaskInstancesColumn
-              key={dr.run_id}
+              key={dagRun.run_id}
               nodes={flatNodes}
               onCellClick={handleCellClick}
-              run={dr}
+              run={dagRun}
               selectedCellKeys={selectedCellKeys}
               showVersionIndicatorMode={showVersionIndicatorMode}
-              tiSummaries={summariesByRunId.get(dr.run_id)}
+              tiSummaries={summariesByRunId.get(dagRun.run_id)}
               virtualItems={virtualItems}
             />
           ))}

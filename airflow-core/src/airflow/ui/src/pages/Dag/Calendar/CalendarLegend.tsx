@@ -149,7 +149,7 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
         </HStack>
       </Box>
 
-      {Boolean(hasDeadlines) && (
+      {hasDeadlines ? (
         <Box mt={4}>
           <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
             {translate("overview.deadlines.title")}
@@ -173,7 +173,7 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
             </HStack>
           </HStack>
         </Box>
-      )}
+      ) : undefined}
     </Box>
   );
 };

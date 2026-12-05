@@ -44,8 +44,8 @@ export const noReactNamespaceTypes = {
       }
     },
   }),
-  defaultOptions: [],
   meta: {
+    defaultOptions: [],
     docs: {
       description: "Disallow qualifying React types with the `React` namespace",
     },

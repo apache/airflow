@@ -16,9 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { type MutableRefObject, useEffect, useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 
-export const useContainerWidth = (ref: MutableRefObject<HTMLDivElement | null | undefined>) => {
+export const useContainerWidth = (ref: RefObject<HTMLDivElement | null | undefined>) => {
   const [width, setWidth] = useState(0);
 
   useEffect(() => {

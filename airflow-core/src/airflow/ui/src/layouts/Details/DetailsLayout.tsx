@@ -159,7 +159,7 @@ export const DetailsLayout = ({ error }: Props) => {
 
   // Reset to grid when there is no runId. Remove this when we do gantt averages.
   useEffect(() => {
-    if (!Boolean(runId) && dagView === "gantt") {
+    if (!runId && dagView === "gantt") {
       setDagView("grid");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

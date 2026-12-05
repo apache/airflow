@@ -136,7 +136,9 @@ export const Gantt = ({
     {
       enabled: Boolean(dagId) && Boolean(runId) && Boolean(selectedRun),
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
+        query.state.data?.task_instances.some((taskInstance) => isStatePending(taskInstance.state))
+          ? refetchInterval
+          : false,
     },
   );
 

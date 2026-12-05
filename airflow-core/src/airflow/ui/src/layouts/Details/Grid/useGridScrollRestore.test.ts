@@ -53,10 +53,10 @@ const makeScrollEl = ({
 } = {}) => {
   const handlers: Array<() => void> = [];
   const scrollEl = {
-    addEventListener: vi.fn((_type: string, cb: () => void) => handlers.push(cb)),
+    addEventListener: vi.fn((_type: string, callback: () => void) => handlers.push(callback)),
     clientHeight,
     clientWidth: VIEWPORT_WIDTH,
-    dispatchScroll: () => handlers.forEach((cb) => cb()),
+    dispatchScroll: () => handlers.forEach((callback) => callback()),
     getBoundingClientRect: () => ({ left: 0, right: VIEWPORT_WIDTH }) as DOMRect,
     querySelector: vi.fn((selector: string) => {
       if (runColumnLeft === undefined || !selector.includes("data-run-id")) {
@@ -71,8 +71,8 @@ const makeScrollEl = ({
         },
       };
     }),
-    removeEventListener: vi.fn((_type: string, cb: () => void) => {
-      const index = handlers.indexOf(cb);
+    removeEventListener: vi.fn((_type: string, callback: () => void) => {
+      const index = handlers.indexOf(callback);
 
       if (index >= 0) {
         handlers.splice(index, 1);

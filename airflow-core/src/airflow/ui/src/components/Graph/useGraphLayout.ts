@@ -63,13 +63,7 @@ type LayoutProps = {
   versionNumber?: number;
 } & StructureDataResponse;
 
-export const useGraphLayout = ({
-  direction = "RIGHT",
-  edges,
-  nodes,
-  openGroupIds = [],
-  versionNumber,
-}: LayoutProps) =>
+export const useGraphLayout = ({ direction, edges, nodes, openGroupIds, versionNumber }: LayoutProps) =>
   useQuery({
     queryFn: async () => {
       const font = `bold 18px ${globalThis.getComputedStyle(document.body).fontFamily}`;

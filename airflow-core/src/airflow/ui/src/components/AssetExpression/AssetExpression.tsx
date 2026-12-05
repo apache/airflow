@@ -44,7 +44,7 @@ export const AssetExpression = ({
 
   // A bare asset or alias at the top level (no all/any wrapper) — render it directly.
   if ("asset" in expression) {
-    return <AssetNode asset={expression} event={events?.find((ev) => ev.id === expression.asset.id)} />;
+    return <AssetNode asset={expression} event={events?.find((event) => event.id === expression.asset.id)} />;
   }
   if ("alias" in expression) {
     return <AssetNode asset={expression} />;
@@ -60,7 +60,7 @@ export const AssetExpression = ({
               {"asset" in item || "alias" in item ? (
                 <AssetNode
                   asset={item}
-                  event={events?.find((ev) => "asset" in item && ev.id === item.asset.id)}
+                  event={events?.find((event) => "asset" in item && event.id === item.asset.id)}
                 />
               ) : (
                 <AssetExpression events={events} expression={item} />
@@ -83,7 +83,7 @@ export const AssetExpression = ({
               {"asset" in item || "alias" in item ? (
                 <AssetNode
                   asset={item}
-                  event={events?.find((ev) => "asset" in item && ev.id === item.asset.id)}
+                  event={events?.find((event) => "asset" in item && event.id === item.asset.id)}
                 />
               ) : (
                 <AssetExpression events={events} expression={item} />

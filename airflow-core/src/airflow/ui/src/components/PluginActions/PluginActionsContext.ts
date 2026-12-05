@@ -16,3 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { createContext, useContext } from "react";
+
+import type { PluginActionsForDestination } from "src/hooks/usePluginActions";
+
+// Frozen at module level so a table rendered outside a provider keeps a stable identity.
+const NO_ACTIONS: PluginActionsForDestination = { actions: [], routeContext: { isLoading: false } };
+
+export const PluginActionsContext = createContext<PluginActionsForDestination>(NO_ACTIONS);
+
+export const usePluginActionsContext = (): PluginActionsForDestination => useContext(PluginActionsContext);

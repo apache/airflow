@@ -75,7 +75,7 @@ export const HITLReviewList = ({
           ? null
           : details.map((detail, index) => {
               const isSelected = selectedDetail?.task_instance.id === detail.task_instance.id;
-              const ti = detail.task_instance;
+              const taskInstance = detail.task_instance;
 
               return (
                 <Table.Row
@@ -95,15 +95,16 @@ export const HITLReviewList = ({
                   tabIndex={0}
                 >
                   <Table.Cell borderLeftColor={getHitlGroupColor(details, index)} borderLeftWidth={3}>
-                    {ti.dag_id}
+                    {taskInstance.dag_id}
                   </Table.Cell>
                   <Table.Cell>
-                    <Time datetime={ti.run_after} />
+                    <Time datetime={taskInstance.run_after} />
                   </Table.Cell>
                   <Table.Cell>
-                    {ti.rendered_map_index ?? (ti.map_index === -1 ? undefined : String(ti.map_index))}
+                    {taskInstance.rendered_map_index ??
+                      (taskInstance.map_index === -1 ? undefined : String(taskInstance.map_index))}
                   </Table.Cell>
-                  <Table.Cell>{ti.task_id}</Table.Cell>
+                  <Table.Cell>{taskInstance.task_id}</Table.Cell>
                   <Table.Cell>
                     <Time datetime={detail.created_at} />
                   </Table.Cell>
