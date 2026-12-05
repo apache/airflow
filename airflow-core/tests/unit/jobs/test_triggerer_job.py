@@ -91,7 +91,7 @@ from airflow.logging.remote import RemoteLogIO
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag_version import DagVersion
-from airflow.models.dagbag import DBDagBag
+from airflow.models.dagbag import BatchSerializedDagResolver, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
@@ -134,7 +134,8 @@ from airflow.sdk.execution_time.context import AssetStateStoreAccessors
 from airflow.sdk.log import init_log_file as create_log_file
 from airflow.sdk.serde import serialize
 from airflow.sdk.types import RuntimeTaskInstanceProtocol
-from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -1044,17 +1045,18 @@ def test_create_workload_uses_supervisor_id_without_job(jobless_supervisor, mock
         return_value=mocker.Mock(spec=TaskInstanceDTO),
     )
 
-    dag_bag = mocker.Mock()
-    serialized_dag_model = mocker.Mock()
+    serialized_dag = mocker.Mock(spec=SerializedDAG)
     task = mocker.Mock(start_from_trigger=False)
-    serialized_dag_model.dag.get_task.return_value = task
-    dag_bag.get_serialized_dag_model_for_run.return_value = serialized_dag_model
+    serialized_dag.get_task.return_value = task
+    serdag_resolver = mocker.Mock(spec=BatchSerializedDagResolver)
+    serdag_resolver.resolve.return_value = (mocker.Mock(spec=SerializedDagModel), serialized_dag)
 
     render_log_fname = mocker.Mock(return_value="/logs/ti")
 
     jobless_supervisor._create_workload(
         trigger=trigger,
-        dag_bag=dag_bag,
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        serdag_resolver=serdag_resolver,
         render_log_fname=render_log_fname,
         session=mocker.Mock(),
     )
@@ -1118,6 +1120,53 @@ def test_create_workload_resolves_serialized_dag_from_run(jobless_supervisor, mo
 
     expected_version = run_created_version if pinned else latest_version
     dag_bag.get_serialized_dag_model.assert_called_once_with(version_id=expected_version, session=session)
+
+
+def test_build_trigger_workloads_batches_serdag_resolution(session, supervisor_builder, dag_maker, mocker):
+    """Each batch loads the current serialized Dag once for all triggers of the run."""
+    with dag_maker(serialized=True):
+        for i in range(6):
+            EmptyOperator(task_id=f"task_{i}")
+    run = dag_maker.create_dagrun()
+    assert run.bundle_version is None  # unpinned: every trigger resolves through the latest version
+
+    trigger_ids = []
+    for ti in run.task_instances:
+        trigger_orm = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+        session.add(trigger_orm)
+        session.flush()
+        ti.trigger_id = trigger_orm.id
+        trigger_ids.append(trigger_orm.id)
+    session.commit()
+
+    get_latest_version = mocker.spy(DagVersion, "get_latest_version")
+    get_serialized_dag_model = mocker.spy(DBDagBag, "get_serialized_dag_model")
+    supervisor = supervisor_builder()
+    first_batch_ids = set(trigger_ids[:3])
+    second_batch_ids = set(trigger_ids[3:])
+
+    first_batch = supervisor.build_trigger_workloads(first_batch_ids)
+
+    assert {workload.id for workload in first_batch} == first_batch_ids
+    assert all(workload.dag_data is None for workload in first_batch)
+    assert get_latest_version.call_count == 1
+    assert get_serialized_dag_model.call_count == 1
+
+    for task in dag_maker.dag.tasks:
+        task.start_from_trigger = True
+    updated_dag = LazyDeserializedDAG.from_dag(dag_maker.dag)
+    assert SerializedDagModel.write_dag(updated_dag, bundle_name=dag_maker.bundle_name, session=session)
+    session.commit()
+
+    second_batch = supervisor.build_trigger_workloads(second_batch_ids)
+
+    assert {workload.id for workload in second_batch} == second_batch_ids
+    assert get_latest_version.call_count == 2
+    assert get_serialized_dag_model.call_count == 2
+    for workload in second_batch:
+        assert workload.dag_data is not None
+        task = DagSerialization.from_dict(workload.dag_data).get_task(workload.ti.task_id)
+        assert task.start_from_trigger is True
 
 
 def test_load_triggers_survives_task_missing_from_resolved_dag_version(supervisor_builder, session, caplog):
