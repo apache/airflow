@@ -104,8 +104,6 @@ for the 3.4.x line, alongside the hardened default images.
 
    * the pinned OS-dependencies images (`DEV_OS_DEPS_IMAGE`, `RUNTIME_OS_DEPS_IMAGE`, the marker
      `install_os_dependencies.sh` writes for them) - user builds install on `BASE_IMAGE`;
-   * the `legacy` flavor - the `python-dist` stage, the Python download, signature check and
-     compilation - the user `Dockerfile` builds only the default `hardened` flavor;
    * installing from the sources (`AIRFLOW_INSTALLATION_METHOD="."`, `AIRFLOW_SOURCES_FROM`,
      `AIRFLOW_SOURCES_TO`, the `uv sync` installation path);
    * the CI-only build arguments `UPGRADE_RANDOM_INDICATOR_STRING`, `INCLUDE_PRE_RELEASE`,
@@ -151,11 +149,15 @@ for the 3.4.x line, alongside the hardened default images.
    [the images documentation](../ci/02_images.md#dockerfileprod-and-the-user-dockerfile), linked from
    the user docs. The anchors of the user pages stay; no page is removed.
 
-7. **No `-legacy` images are published** (option "B" of the dev@ discussion). `Dockerfile.PROD` keeps
-   the `legacy` flavor buildable for the 3.4.x line, and the user docs describe how to build it from
-   `Dockerfile.PROD`. Nobody has asked for such images so far; if users report breakage that building
-   them themselves does not solve, the community can start publishing them - also retroactively for
-   already released 3.4.x versions - with no change to the Dockerfiles.
+7. **No `-legacy` images are published** (option "B" of the dev@ discussion), and **on `main` (3.5)
+   the `legacy` flavor is removed altogether**, as announced when 3.4.0 made the hardened images the
+   default. The `Dockerfile.PROD` of the v3-4 branches keeps it buildable for the 3.4.x line - which is
+   where users who need it build it - and the community can still start publishing those images, also
+   retroactively for already released 3.4.x versions, if users report breakage that building them
+   themselves does not solve. On `main` the `python-dist` stage, the Python download, signature check and
+   compilation, the python.org patchlevel pins and the weekly legacy canary workflow are gone;
+   `AIRFLOW_IMAGE_FLAVOR` only accepts `hardened` and fails with a clear error for `legacy`. ADR 0021
+   still mentions the legacy flavor (point 4); on `main` that no longer applies.
 
 ### Alternatives considered
 
