@@ -23,10 +23,11 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1795014796
+source-date-epoch: 1796153389
 build-system: hatchling
 # note that those versions are maintained by release manager - do not update them manually
 versions:
+  - 1.3.0
   - 1.2.0
   - 1.1.0
   - 1.0.0
@@ -60,6 +61,8 @@ integrations:
     tags: [ai]
   - integration-name: MCP Server
     external-doc-url: https://modelcontextprotocol.io/
+    how-to-guide:
+      - /docs/apache-airflow-providers-common-ai/operators/mcp.rst
     tags: [ai]
   - integration-name: LangChain
     external-doc-url: https://python.langchain.com/
@@ -606,6 +609,9 @@ operators:
       - airflow.providers.common.ai.operators.document_loader
       - airflow.providers.common.ai.operators.llamaindex_embedding
       - airflow.providers.common.ai.operators.llamaindex_retrieval
+  - integration-name: MCP Server
+    python-modules:
+      - airflow.providers.common.ai.operators.mcp
 
 triggers:
   - integration-name: Common AI
