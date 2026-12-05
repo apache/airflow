@@ -34,7 +34,6 @@ import pytest
 import time_machine
 from celery import Celery
 from celery.backends.base import BaseBackend
-from celery.backends.database import Task as TaskDb, session_cleanup
 from celery.result import AsyncResult
 from kombu.asynchronous import set_event_loop
 
@@ -2039,18 +2038,9 @@ def _get_stored_meta(task_id, status):
 @pytest.fixture(params=["kv", "db"])
 def stored_failure_executor(request, mocker, tmp_path):
     """CeleryExecutor whose result backend holds a FAILURE result for Celery task ``celery-a``."""
-    if request.param == "kv":
-        app = Celery("stored-result-test", broker="memory://", backend=f"file://{tmp_path}")
-        app.backend.store_result("celery-a", _STORED_EXCEPTION, "FAILURE")
-    else:
-        app = Celery("stored-result-test", broker="memory://", backend=f"db+sqlite:///{tmp_path}/results.db")
-        session = app.backend.ResultSession()
-        with session_cleanup(session):
-            task = TaskDb("celery-a")
-            task.status = "FAILURE"
-            task.result = _StoredException()
-            session.add(task)
-            session.commit()
+    backend = f"file://{tmp_path}" if request.param == "kv" else f"db+sqlite:///{tmp_path}/results.db"
+    app = Celery("stored-result-test", broker="memory://", backend=backend)
+    app.backend.store_result("celery-a", _STORED_EXCEPTION, "FAILURE")
     mocker.patch.object(celery_executor_utils, "create_celery_app", autospec=True, return_value=app)
     _StoredException.built = 0
     yield CeleryExecutor()
