@@ -5071,16 +5071,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     @provide_session
     def _remove_unreferenced_triggers(self, *, session: Session = NEW_SESSION) -> None:
         """Remove triggers that are no longer used by anything."""
+        # Uncorrelated NOT IN over only the non-NULL trigger_ids: MySQL materializes a correlated NOT EXISTS by
+        # scanning every row of ti_trigger_id, NULLs included. The IS NOT NULL filters are also required for
+        # correctness: a single NULL makes NOT IN match nothing. Archived attempts still count as references
+        # (the FK would cascade-delete them with the trigger), so this opts out of the ``working_set`` filter.
         session.execute(
             delete(Trigger)
             .where(
-                ~exists(
-                    select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)
+                Trigger.id.not_in(select(AssetWatcherModel.trigger_id)),
+                Trigger.id.not_in(select(Callback.trigger_id).where(Callback.trigger_id.is_not(None))),
+                Trigger.id.not_in(
+                    select(TaskInstance.trigger_id).where(TaskInstance.trigger_id.is_not(None))
                 ),
-                ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
-                ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
             )
-            .execution_options(synchronize_session="fetch")
+            .execution_options(synchronize_session="fetch", include_all_attempts=True)
         )
 
     def _report_partition_cap_backlog(self) -> None:
