@@ -67,12 +67,13 @@ class JWTAuthStaticFiles(StaticFiles):
                 )
             payload = await signer.avalidated_claims(auth)
             token_filename = payload.get("filename")
-            # Extract filename from url path
-            request_filename = request.url.path.removeprefix("/log/")
+            # Compare against the path StaticFiles is going to serve. ``request.url`` re-parses the
+            # already decoded path as a URL, so a decoded "?" or "#" would cut the path short.
+            request_filename = self.get_path(request.scope)
             if token_filename is None:
                 logger.warning("The payload does not contain 'filename' key: %s.", payload)
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-            if token_filename != request_filename:
+            if os.path.normpath(token_filename) != request_filename:  # noqa: ASYNC240 - no I/O
                 logger.warning(
                     "The payload log_relative_path key is different than the one in token:"
                     "Request path: %s. Token path: %s.",
