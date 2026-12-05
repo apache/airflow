@@ -1,0 +1,27 @@
+Tasks failed for being stuck in queued now go through the normal failure handling
+
+When a task stayed in queued after ``[scheduler] num_stuck_in_queued_retries`` requeues (2 by
+default), the scheduler set it to ``failed`` directly. Its ``retries`` were ignored and
+``on_failure_callback`` ran even when retries were left. These tasks are now failed the same way as
+any other task failure:
+
+* A task with retries left goes to ``up_for_retry`` and runs again after ``retry_delay``, and
+  ``on_retry_callback`` runs instead of ``on_failure_callback``.
+* ``email_on_failure`` and ``email_on_retry`` emails are sent. Nothing was sent before.
+* ``on_task_instance_failed`` listeners fire, so integrations such as OpenLineage now see a failed
+  event for these tasks.
+* The usual ``failed`` Log row is written and the task failure metrics are incremented.
+* In a Dag with ``fail_fast=True``, a stuck task that fails for good stops the rest of the run.
+
+If you relied on stuck-in-queued tasks failing straight away, set ``retries=0`` on those tasks.
+
+* Types of change
+
+  * [ ] Dag changes
+  * [ ] Config changes
+  * [ ] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes
