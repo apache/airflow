@@ -29,6 +29,11 @@ from airflow_breeze.global_constants import (
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     HARDENED_OS_DEPS_IMAGE_DIGESTS,
     HARDENED_PYTHON_IMAGE_DIGESTS,
+    OS_DEPS_IMAGE_TYPES,
+)
+from airflow_breeze.utils.os_deps_images import (
+    compute_os_deps_image_inputs_hash,
+    get_os_deps_image_build_args,
 )
 from airflow_breeze.utils.shared_options import set_dry_run
 
@@ -38,6 +43,13 @@ PYTHON_DIGEST = "sha256:" + "12" * 32
 RUNTIME_DIGEST = "sha256:" + "e1" * 32
 MIRROR = "ghcr.io/apache/airflow/base/python"
 OS_DEPS = "ghcr.io/apache/airflow/base/os-deps"
+RUNTIME_IMAGE_TYPE = next(image_type for image_type in OS_DEPS_IMAGE_TYPES if image_type.name == "runtime")
+RUNTIME_PIN = {
+    "digest": RUNTIME_DIGEST,
+    "inputs_hash": compute_os_deps_image_inputs_hash(
+        RUNTIME_IMAGE_TYPE, get_os_deps_image_build_args(RUNTIME_IMAGE_TYPE, PYTHON_TAG, "")
+    ),
+}
 
 
 def _flag_values(command: list[str], flag: str) -> list[str]:
@@ -48,7 +60,7 @@ def _flag_values(command: list[str], flag: str) -> list[str]:
     ("os_deps_pins", "base_name", "base_digest"),
     [
         pytest.param(
-            {f"runtime-{PYTHON_TAG}": RUNTIME_DIGEST},
+            {f"runtime-{PYTHON_TAG}": RUNTIME_PIN},
             f"{OS_DEPS}:runtime-{PYTHON_TAG}",
             RUNTIME_DIGEST,
             id="pinned-os-deps-image",
