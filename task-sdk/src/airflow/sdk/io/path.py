@@ -108,7 +108,7 @@ class ObjectStoragePath(ProxyUPath):
                 parsed_url = urlsplit(stringify_path(arg0))
                 userinfo, have_info, hostinfo = parsed_url.netloc.rpartition("@")
                 if have_info:
-                    conn_id = storage_options["conn_id"] = userinfo or None
+                    storage_options["conn_id"] = userinfo or None
                     parsed_url = parsed_url._replace(netloc=hostinfo)
                 args = (parsed_url.geturl(),) + args[1:]
                 protocol = protocol or parsed_url.scheme
