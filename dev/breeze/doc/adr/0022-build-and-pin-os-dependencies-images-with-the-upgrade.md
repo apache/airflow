@@ -109,9 +109,10 @@ the upgrade they triggered ran far more often than anyone reviewed it.
   apt repositories until the next pins PR merges - a few extra minutes per build for up to about
   half a week, or less when the pins PR is run on demand. No build installs them on top of an older
   image any more.
-* The OS-dependencies images and the base image mirror move at most twice a week, and only right
-  before an upgrade. The upgrade check for `main` takes longer when the images have to be rebuilt,
-  as it waits for the build.
+* The OS-dependencies images move at most twice a week, with `main`'s upgrade check, and the base
+  image mirror with every scheduled upgrade check - `main`'s and the release branches', so a few times
+  a week - and both only right before an upgrade. The upgrade check for `main` takes longer when the
+  images have to be rebuilt, as it waits for the build.
 * A pins file written before this change cannot be used: its pins carry no hash. It is emptied, and
   the first upgrade after the change pins annotated images. Images published before it lack the
   annotation, and as their content tags would not change, a format version in the inputs hash makes
