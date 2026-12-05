@@ -67,6 +67,15 @@ To do so, you need to set the following setting in your ``airflow.cfg``::
   `Uvicorn's docs <https://uvicorn.dev/deployment/#proxies-and-forwarded-headers>`_. For the full options you can pass here.
   (Please note the ``--forwarded-allow-ips`` CLI option does not exist in Airflow.)
 
+- Set ``FORWARDED_ALLOW_IPS`` to the addresses of your proxies only, not to ``*``. Any client can send its own
+  ``X-Forwarded-For`` header. With trusted proxies listed, the application server reads the header from the
+  right and takes the first address that is not a trusted proxy, which a client cannot choose. With ``*``, it
+  takes the first address in the header, which is the client's own value unless every proxy replaces the
+  header rather than adds to it. A client that can choose its address can avoid limits that count by
+  address, such as the FAB auth manager's login rate limit. With ``[api] server_type`` set to ``gunicorn``,
+  leaving ``FORWARDED_ALLOW_IPS`` unset also trusts every client; the API server only logs a deprecation
+  warning.
+
 - Please make sure your proxy does not enforce http-only status on the Set-Cookie headers.
   Airflow frontend needs to access the cookies through javascript, and a http-only flag would disturb this functionality.
 
@@ -112,13 +121,23 @@ Configure the API server arguments to include the ``--proxy-headers`` flag::
     apiServer:
       args: ["bash", "-c", "exec airflow api-server --proxy-headers"]
 
-If your proxy server is not on the same host as Airflow, set the ``FORWARDED_ALLOW_IPS`` environment variable::
+If your proxy server is not on the same host as Airflow, set the ``FORWARDED_ALLOW_IPS`` environment variable
+to the addresses of your proxies. In Kubernetes the addresses of the ingress controller pods change, so use
+the range they get their addresses from. Keep the range as narrow as you can: every address in it is trusted,
+so with the pod CIDR of the whole cluster, any pod in the cluster can choose the address the API server
+sees::
 
     apiServer:
       args: ["bash", "-c", "exec airflow api-server --proxy-headers"]
       env:
         - name: FORWARDED_ALLOW_IPS
-          value: "*"  # Use "*" for trusted environments, or specify proxy IP ranges for production
+          value: "10.0.0.0/8"  # Replace with the range of your ingress controller pods
+
+Do not use ``"*"`` with the ingress annotations below: ``$proxy_add_x_forwarded_for`` adds the client's
+address to the ``X-Forwarded-For`` header that the client sent, and with ``"*"`` the API server takes the
+first address in it, which the client chose. When ``[api] server_type`` is ``gunicorn``, ranges in
+``FORWARDED_ALLOW_IPS`` need Gunicorn 24.1.1 or later. Earlier versions accept only single addresses, and
+Gunicorn 24.1.0 fails to start with any value other than ``"*"``.
 
 Additionally, configure your ingress annotations to pass the necessary headers. For nginx ingress, add these annotations::
 
