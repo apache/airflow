@@ -2695,6 +2695,13 @@ class TestClearDagRun:
         )
         assert response.status_code == 422
 
+    def test_clear_dag_run_non_object_body(self, test_client):
+        response = test_client.post(
+            f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/clear",
+            json=[{"dry_run": True}],
+        )
+        assert response.status_code == 422
+
 
 class TestBulkClearDagRuns:
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")

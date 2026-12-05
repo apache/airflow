@@ -4206,6 +4206,30 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
             pytest.param(
                 "example_python_operator",
                 [
+                    {"logical_date": DEFAULT_DATETIME_1, "state": State.FAILED},
+                    {
+                        "logical_date": DEFAULT_DATETIME_1 + dt.timedelta(days=1),
+                        "state": State.FAILED,
+                    },
+                    {
+                        "logical_date": DEFAULT_DATETIME_1 + dt.timedelta(days=2),
+                        "state": State.FAILED,
+                    },
+                ],
+                "example_python_operator",
+                {
+                    "dry_run": True,
+                    # 05:30+05:30 is 00:00 UTC, before end_date, though the raw string sorts after it.
+                    "start_date": "2020-01-02T05:30:00+05:30",
+                    "end_date": "2020-01-02T01:00:00Z",
+                    "only_failed": True,
+                },
+                1,
+                id="clear date range with utc offsets",
+            ),
+            pytest.param(
+                "example_python_operator",
+                [
                     {"logical_date": DEFAULT_DATETIME_1, "state": State.RUNNING},
                     {
                         "logical_date": DEFAULT_DATETIME_1 + dt.timedelta(days=1),
@@ -4599,6 +4623,12 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
                 id="dag_run_id_with_end_date",
             ),
             pytest.param({"task_ids": []}, id="empty_task_ids"),
+            pytest.param(
+                # 05:00+05:30 is 23:30 UTC on the previous day, before start_date.
+                {"start_date": "2024-01-01T01:00:00Z", "end_date": "2024-01-01T05:00:00+05:30"},
+                id="start_date_after_end_date_with_utc_offsets",
+            ),
+            pytest.param([{"only_failed": True}], id="non_object_body"),
         ],
     )
     def test_should_respond_422_on_invalid_body(self, test_client, payload):
@@ -7072,6 +7102,12 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                     "new_state": "queued",
                 },
                 f"'queued' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
+            ),
+            (
+                {
+                    "new_state": 1,
+                },
+                f"'1' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
             ),
         ],
     )
