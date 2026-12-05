@@ -32,6 +32,7 @@ from airflow._shared.state import (
     BaseStoreBackend,
     StoreScope,
     TaskScope,
+    WatcherScope,
 )
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -39,6 +40,7 @@ from airflow.exceptions import DagRunNotFound
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.dagrun import DagRun
 from airflow.models.task_state_store import TaskStateStoreModel
+from airflow.models.watcher_state_store import WatcherStateStoreModel
 from airflow.typing_compat import assert_never
 from airflow.utils.session import NEW_SESSION, create_session, create_session_async, provide_session
 from airflow.utils.sqlalchemy import get_dialect_name
@@ -423,6 +425,120 @@ class MetastoreBackend(BaseStoreBackend):
                 AssetStateStoreModel.asset_id == scope.asset_id,
             )
         )
+
+    @provide_session
+    def get_watcher_state(
+        self, scope: WatcherScope, key: str, *, session: Session = NEW_SESSION
+    ) -> str | None:
+        """Read a watcher-owned state entry."""
+        return session.scalar(
+            select(WatcherStateStoreModel.value).where(
+                WatcherStateStoreModel.fingerprint == scope.fingerprint,
+                WatcherStateStoreModel.key == key,
+            )
+        )
+
+    @provide_session
+    def set_watcher_state(
+        self,
+        scope: WatcherScope,
+        key: str,
+        value: str,
+        *,
+        session: Session = NEW_SESSION,
+    ) -> None:
+        """Create or update a watcher-owned state entry."""
+        now = timezone.utcnow()
+        stmt = _build_upsert_stmt(
+            get_dialect_name(session),
+            WatcherStateStoreModel,
+            ["fingerprint", "key"],
+            dict(
+                fingerprint=scope.fingerprint,
+                key=key,
+                value=value,
+                updated_at=now,
+            ),
+            dict(value=value, updated_at=now),
+        )
+        session.execute(stmt)
+
+    @provide_session
+    def delete_watcher_state(self, scope: WatcherScope, key: str, *, session: Session = NEW_SESSION) -> None:
+        """Delete one watcher-owned state entry."""
+        session.execute(
+            delete(WatcherStateStoreModel).where(
+                WatcherStateStoreModel.fingerprint == scope.fingerprint,
+                WatcherStateStoreModel.key == key,
+            )
+        )
+
+    @provide_session
+    def clear_watcher_state(self, scope: WatcherScope, *, session: Session = NEW_SESSION) -> None:
+        """Delete all state owned by one watcher."""
+        session.execute(
+            delete(WatcherStateStoreModel).where(
+                WatcherStateStoreModel.fingerprint == scope.fingerprint,
+            )
+        )
+
+    async def aget_watcher_state(
+        self, scope: WatcherScope, key: str, *, session: AsyncSession | None = None
+    ) -> str | None:
+        """Read a watcher-owned state entry asynchronously."""
+        async with _async_session(session) as s:
+            return await s.scalar(
+                select(WatcherStateStoreModel.value).where(
+                    WatcherStateStoreModel.fingerprint == scope.fingerprint,
+                    WatcherStateStoreModel.key == key,
+                )
+            )
+
+    async def aset_watcher_state(
+        self,
+        scope: WatcherScope,
+        key: str,
+        value: str,
+        *,
+        session: AsyncSession | None = None,
+    ) -> None:
+        """Create or update watcher state asynchronously."""
+        async with _async_session(session) as s:
+            now = timezone.utcnow()
+            stmt = _build_upsert_stmt(
+                get_dialect_name(s.sync_session),
+                WatcherStateStoreModel,
+                ["fingerprint", "key"],
+                dict(
+                    fingerprint=scope.fingerprint,
+                    key=key,
+                    value=value,
+                    updated_at=now,
+                ),
+                dict(value=value, updated_at=now),
+            )
+            await s.execute(stmt)
+
+    async def adelete_watcher_state(
+        self, scope: WatcherScope, key: str, *, session: AsyncSession | None = None
+    ) -> None:
+        """Delete one watcher-owned state entry asynchronously."""
+        async with _async_session(session) as s:
+            await s.execute(
+                delete(WatcherStateStoreModel).where(
+                    WatcherStateStoreModel.fingerprint == scope.fingerprint,
+                    WatcherStateStoreModel.key == key,
+                )
+            )
+
+    async def aclear_watcher_state(self, scope: WatcherScope, *, session: AsyncSession | None = None) -> None:
+        """Delete all state owned by one watcher asynchronously."""
+        async with _async_session(session) as s:
+            await s.execute(
+                delete(WatcherStateStoreModel).where(
+                    WatcherStateStoreModel.fingerprint == scope.fingerprint,
+                )
+            )
 
     def cleanup(self) -> None:
         """
