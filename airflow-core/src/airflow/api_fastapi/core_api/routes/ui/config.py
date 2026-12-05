@@ -37,7 +37,6 @@ API_CONFIG_KEYS = [
     "enable_swagger_ui",
     "hide_paused_dags_by_default",
     "fallback_page_limit",
-    "maximum_page_limit",
     "default_wrap",
     "auto_refresh_interval",
     "require_confirmation_dag_change",
@@ -52,6 +51,10 @@ API_CONFIG_KEYS = [
 def get_configs() -> ConfigResponse:
     """Get configs for UI."""
     config = {key: conf.get("api", key) for key in API_CONFIG_KEYS}
+    # The API never returns more than maximum_page_limit rows, so the UI must not page with more.
+    config["fallback_page_limit"] = min(
+        conf.getint("api", "fallback_page_limit"), conf.getint("api", "maximum_page_limit")
+    )
 
     task_log_reader = TaskLogReader()
     additional_config: dict[str, Any] = {
