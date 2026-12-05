@@ -44,6 +44,7 @@ from airflow.providers.microsoft.azure.utils import (
     get_field,
     get_sync_default_azure_credential,
     parse_blob_account_url,
+    validate_blob_name,
 )
 
 MODULE = "airflow.providers.microsoft.azure.utils"
@@ -177,6 +178,42 @@ class TestAzureIdentityCredentialAdapter:
 )
 def test_parse_blob_account_url(host, login, expected_url):
     assert parse_blob_account_url(host, login) == expected_url
+
+
+@pytest.mark.parametrize(
+    ("blob_name", "blob_prefix"),
+    [
+        ("dest/prefix/data/a.txt", "dest/prefix"),
+        ("dest/prefix/data/a.txt", "dest/prefix/"),
+        ("dest/prefix//data/a.txt", "dest/prefix/"),
+        ("dest/prefix/data/..a/b..txt", "dest/prefix"),
+        ("data/a.txt", ""),
+        ("data/a.txt", None),
+        ("/dest/prefix/data/a.txt", "/dest/prefix"),
+    ],
+)
+def test_validate_blob_name(blob_name, blob_prefix):
+    validate_blob_name(blob_name, blob_prefix)
+
+
+@pytest.mark.parametrize(
+    ("blob_name", "blob_prefix"),
+    [
+        ("dest/prefix/data/../../../../other-container/a.txt", "dest/prefix"),
+        ("dest/prefix/../a.txt", "dest/prefix"),
+        ("dest/prefix/data/./a.txt", "dest/prefix"),
+        ("dest/prefix/..", "dest/prefix"),
+        ("dest/prefix-other/a.txt", "dest/prefix"),
+        ("/data/a.txt", "dest/prefix"),
+        ("../other-container/a.txt", ""),
+        ("../other-container/a.txt", None),
+        ("/data/a.txt", ""),
+        ("/data/a.txt", None),
+    ],
+)
+def test_validate_blob_name_outside_blob_prefix(blob_name, blob_prefix):
+    with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+        validate_blob_name(blob_name, blob_prefix)
 
 
 def get_airflow_connection(

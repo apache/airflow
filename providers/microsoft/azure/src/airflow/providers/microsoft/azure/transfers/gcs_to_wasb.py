@@ -27,6 +27,7 @@ from packaging.version import Version
 
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
+from airflow.providers.microsoft.azure.utils import validate_blob_name
 
 try:
     from airflow.providers.google.cloud.hooks.gcs import GCSHook
@@ -50,7 +51,9 @@ class GCSToAzureBlobStorageOperator(BaseOperator):
         ``file.txt`` regardless of the ``keep_directory_structure`` setting.
 
         Objects whose names end with ``/`` (GCS console folder markers) and keys that become an
-        empty destination path after ``flatten_structure`` are skipped.
+        empty destination path after ``flatten_structure`` are skipped. An object whose name would
+        place the blob outside ``blob_prefix`` (a ``.`` or ``..`` path segment, a leading ``/``)
+        fails the task with a ``ValueError`` before anything is copied.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -208,6 +211,7 @@ class GCSToAzureBlobStorageOperator(BaseOperator):
         seen_transformed: set[str] = set()
         for file in gcs_files:
             transformed = self._transform_file_path(file)
+            validate_blob_name(posixpath.join(blob_prefix, transformed), self.blob_prefix)
             if transformed in existing_blobs_set:
                 continue
             if transformed in seen_transformed:

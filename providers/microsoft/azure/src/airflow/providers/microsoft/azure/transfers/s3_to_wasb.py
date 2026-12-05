@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
+from airflow.providers.microsoft.azure.utils import validate_blob_name
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -278,16 +279,19 @@ class S3ToAzureBlobStorageOperator(BaseOperator):
             # standard implementation across the operator
             source_s3_key: str = self._create_key(self.s3_key, self.s3_prefix, file_name)
 
-            # Create retrieve the S3 client itself, rather than directly using the hook. Download the file to
-            # the temp_file.name
-            s3_client = self.s3_hook.get_conn()
-            s3_client.download_file(self.s3_bucket, source_s3_key, temp_file.name)
-
             # Load the file to Azure Blob using either the key that has been passed in, or the key
             # from the list of files present in the s3_prefix, plus the blob_prefix. There may be
             # desire to only pass in an S3 key, in which case, the blob_name should be derived from
             # the S3 key
             destination_azure_blob_name: str = self._create_key(self.blob_name, self.blob_prefix, file_name)
+            if not self.blob_name:
+                validate_blob_name(destination_azure_blob_name, self.blob_prefix)
+
+            # Create retrieve the S3 client itself, rather than directly using the hook. Download the file to
+            # the temp_file.name
+            s3_client = self.s3_hook.get_conn()
+            s3_client.download_file(self.s3_bucket, source_s3_key, temp_file.name)
+
             self.wasb_hook.load_file(
                 file_path=temp_file.name,
                 container_name=self.container_name,
