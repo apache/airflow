@@ -2238,7 +2238,7 @@ class TriggerRunner:
         )
 
         name = self.triggers[trigger_id]["name"]
-        self.log.info("trigger %s starting", name, trigger_id=trigger_id)
+        self.log.info("trigger %s starting", name)
 
         # Triggers that opt into a shared underlying I/O stream
         # (BaseEventTrigger.shared_stream_key returns non-None) consume a
@@ -2313,30 +2313,19 @@ class TriggerRunner:
                 if timeout := timeout_after:
                     timeout = timeout.replace(tzinfo=timezone.utc) if not timeout.tzinfo else timeout
                     if timeout < timezone.utcnow():
-                        await self.log.aerror("Trigger cancelled due to timeout", trigger_id=trigger_id)
+                        await self.log.aerror("Trigger cancelled due to timeout")
                         span.set_status(Status(StatusCode.ERROR), description=str(e))
                         raise
                 if e.args and e.args[0] == _REASSIGNED_CANCEL_MSG:
                     await self.log.ainfo(
-                        "Trigger reassigned to another triggerer, dropping it without on_kill",
-                        name=name,
-                        trigger_id=trigger_id,
+                        "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
                     )
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
-                    await self.log.ainfo(
-                        "Trigger cancelled by user action, invoking on_kill",
-                        name=name,
-                        trigger_id=trigger_id,
-                    )
+                    await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
                         await asyncio.wait_for(trigger.on_kill(), timeout=_ON_CANCEL_TIMEOUT)
                     except TimeoutError:
-                        await self.log.awarning(
-                            "on_kill() timed out",
-                            timeout=_ON_CANCEL_TIMEOUT,
-                            name=name,
-                            trigger_id=trigger_id,
-                        )
+                        await self.log.awarning("on_kill() timed out", timeout=_ON_CANCEL_TIMEOUT, name=name)
                     except asyncio.CancelledError:
                         # on_kill() was itself cancelled (e.g. triggerer shutting down
                         # while on_kill() was running). Swallow it so the outer
@@ -2371,7 +2360,7 @@ class TriggerRunner:
                 except Exception as e:
                     await self.log.awarning("cleanup() raised an exception", name=name, exc_info=e)
 
-                await self.log.ainfo("trigger completed", name=name, trigger_id=trigger_id)
+                await self.log.ainfo("trigger completed", name=name)
 
     def get_trigger_by_classpath(self, classpath: str) -> type[BaseTrigger]:
         """
