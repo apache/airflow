@@ -41,6 +41,9 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+  * ``prek`` is not installed in the image anymore. It is only used to run Airflow's static checks, and
+    its tool environment carried a second copy of ``uv``, together 44 MB of the image.
+
 Airflow 3.4.0
 ~~~~~~~~~~~~~
 
