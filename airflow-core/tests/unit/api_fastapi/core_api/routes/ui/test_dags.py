@@ -1300,6 +1300,41 @@ class TestDagFolders(TestPublicDagEndpoint):
         # The live folders are still returned.
         assert {"bundle_name": OTHER_BUNDLE, "folder": "team_a/etl"} in folders
 
+    def test_get_dag_folders_includes_root_only_bundles(self, session, test_client):
+        session.merge(DagBundleModel(name="root_only_bundle"))
+        session.merge(DagBundleModel(name="stale_root_bundle"))
+        session.flush()
+        session.add_all(
+            [
+                DagModel(
+                    dag_id="folder_dag_root_only",
+                    bundle_name="root_only_bundle",
+                    relative_fileloc="root_only.py",
+                    fileloc="/tmp/root_only.py",
+                    is_stale=False,
+                    is_paused=False,
+                ),
+                DagModel(
+                    dag_id="folder_dag_stale_root",
+                    bundle_name="stale_root_bundle",
+                    relative_fileloc="stale_root.py",
+                    fileloc="/tmp/stale_root.py",
+                    is_stale=True,
+                    is_paused=False,
+                ),
+            ]
+        )
+        session.commit()
+
+        response = test_client.get("/dags/folders")
+        assert response.status_code == 200
+        folders = response.json()["folders"]
+        assert {"bundle_name": "root_only_bundle", "folder": ""} in folders
+        # Bundles that already have subfolders do not get a redundant "" entry,
+        # and bundles with only stale root Dags remain hidden.
+        assert {"bundle_name": "dag_maker", "folder": ""} not in folders
+        assert {"bundle_name": "stale_root_bundle", "folder": ""} not in folders
+
     def test_get_dag_folders_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/dags/folders")
         assert response.status_code == 401
