@@ -17,17 +17,17 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import and_, select
-from sqlalchemy.orm import joinedload, selectinload
 
-from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.common.parameters import (
     BaseParam,
     QueryAssetEventPartitionKeyFilter,
-    QueryAssetEventPartitionKeyRegex,
+    QueryAssetEventPartitionKeyRegexNoTimeout,
 )
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -35,9 +35,11 @@ from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
 from airflow.api_fastapi.execution_api.datamodels.asset_event import (
     AssetEventResponse,
     AssetEventsResponse,
+    DagRunAssetReference,
 )
-from airflow.models.asset import AssetAliasModel, AssetEvent, AssetModel
-from airflow.utils.sqlalchemy import JsonContains
+from airflow.models.asset import AssetAliasModel, AssetEvent, AssetModel, association_table
+from airflow.models.dagrun import DagRun
+from airflow.utils.sqlalchemy import JsonContains, apply_regex_query_timeout_async
 
 router = APIRouter(
     responses={
@@ -47,30 +49,110 @@ router = APIRouter(
 )
 
 
-def _get_asset_events_through_sql_clauses(
+# Keeps a long result from turning into one huge ``IN`` list.
+_ID_BATCH_SIZE = 500
+
+
+async def _get_created_dag_runs(
+    event_ids: list[int], *, session: AsyncSessionDep
+) -> dict[int, list[DagRunAssetReference]]:
+    """Fetch the Dag runs created by the given events, as response models and not ORM objects."""
+    dag_runs: dict[int, list[DagRunAssetReference]] = {}
+    for start in range(0, len(event_ids), _ID_BATCH_SIZE):
+        rows = await session.execute(
+            select(
+                association_table.c.event_id,
+                DagRun.run_id,
+                DagRun.dag_id,
+                DagRun.logical_date,
+                DagRun.start_date,
+                DagRun.end_date,
+                DagRun.state,
+                DagRun.data_interval_start,
+                DagRun.data_interval_end,
+                DagRun.partition_key,
+            )
+            .select_from(association_table)
+            .join(DagRun, DagRun.id == association_table.c.dag_run_id)
+            .where(association_table.c.event_id.in_(event_ids[start : start + _ID_BATCH_SIZE]))
+        )
+        for row in rows:
+            dag_runs.setdefault(row.event_id, []).append(
+                DagRunAssetReference(
+                    run_id=row.run_id,
+                    dag_id=row.dag_id,
+                    logical_date=row.logical_date,
+                    start_date=row.start_date,
+                    end_date=row.end_date,
+                    state=row.state,
+                    data_interval_start=row.data_interval_start,
+                    data_interval_end=row.data_interval_end,
+                    partition_key=row.partition_key,
+                )
+            )
+    return dag_runs
+
+
+async def _get_asset_events_through_sql_clauses(
     *,
-    join_clause,
+    join_clause=None,
     where_clause,
-    session: SessionDep,
+    session: AsyncSessionDep,
     ascending: bool = True,
     limit: int | None = None,
     filters: list[BaseParam] | None = None,
+    regex_filter: BaseParam | None = None,
 ) -> AssetEventsResponse:
+    # Only the columns the response reads are selected. Loading ORM objects here would hydrate every
+    # column (e.g. ``DagRun.conf``) and do it on the event loop, which stalls it on large results.
     order_by_clause = AssetEvent.timestamp.asc() if ascending else AssetEvent.timestamp.desc()
+    asset_events_query = select(
+        AssetEvent.id,
+        AssetEvent.timestamp,
+        AssetEvent.extra,
+        AssetEvent.source_task_id,
+        AssetEvent.source_dag_id,
+        AssetEvent.source_run_id,
+        AssetEvent.source_map_index,
+        AssetEvent.partition_key,
+        AssetEvent.asset_id,
+        AssetModel.name.label("asset_name"),
+        AssetModel.uri.label("asset_uri"),
+        AssetModel.group.label("asset_group"),
+        AssetModel.extra.label("asset_extra"),
+    ).select_from(AssetEvent)
+    if join_clause is not None:
+        asset_events_query = asset_events_query.join(join_clause)
+    # ``asset_id`` has no foreign key, so an event can outlive its asset; the inner join skips those.
     asset_events_query = (
-        select(AssetEvent)
-        .join(join_clause)
+        asset_events_query.join(AssetModel, AssetModel.id == AssetEvent.asset_id)
         .where(where_clause)
-        .options(joinedload(AssetEvent.asset), selectinload(AssetEvent.created_dagruns))
         .order_by(order_by_clause)
     )
-    for filter_ in filters or []:
+    for filter_ in [*(filters or []), *([regex_filter] if regex_filter is not None else [])]:
         asset_events_query = filter_.to_orm(asset_events_query)
     if limit:
         asset_events_query = asset_events_query.limit(limit)
-    # A regexp partition-key filter bounds the query runtime automatically (its dependency applies
-    # apply_regex_query_timeout to this request's session), so no explicit wrapping is needed here.
-    asset_events = session.scalars(asset_events_query).all()
+
+    # The regexp filter is the one thing that can make this query slow, so it, and only it, runs with
+    # the database-side timeout. It has to be this session: any other one would bound a different
+    # connection.
+    bounded = (
+        apply_regex_query_timeout_async(session=session)
+        if regex_filter is not None and regex_filter.value is not None
+        else contextlib.nullcontext()
+    )
+    async with bounded:
+        asset_events = (await session.execute(asset_events_query)).all()
+
+    # One response model per asset: the events of a result usually belong to a handful of them.
+    assets: dict[int, AssetResponse] = {}
+    for event in asset_events:
+        if event.asset_id not in assets:
+            assets[event.asset_id] = AssetResponse(
+                name=event.asset_name, uri=event.asset_uri, group=event.asset_group, extra=event.asset_extra
+            )
+    created_dag_runs = await _get_created_dag_runs([event.id for event in asset_events], session=session)
     return AssetEventsResponse.model_validate(
         {
             "asset_events": [
@@ -78,13 +160,8 @@ def _get_asset_events_through_sql_clauses(
                     id=event.id,
                     timestamp=event.timestamp,
                     extra=event.extra,
-                    asset=AssetResponse(
-                        name=event.asset.name,
-                        uri=event.asset.uri,
-                        group=event.asset.group,
-                        extra=event.asset.extra,
-                    ),
-                    created_dagruns=event.created_dagruns,
+                    asset=assets[event.asset_id],
+                    created_dagruns=created_dag_runs.get(event.id, []),
                     source_task_id=event.source_task_id,
                     source_dag_id=event.source_dag_id,
                     source_run_id=event.source_run_id,
@@ -120,12 +197,12 @@ def _parse_extra_params(extra: list[str] | None) -> dict[str, str]:
         [(status.HTTP_400_BAD_REQUEST, "Neither name nor uri was supplied")]
     ),
 )
-def get_asset_event_by_asset_name_uri(
+async def get_asset_event_by_asset_name_uri(
     name: Annotated[str | None, Query(description="The name of the Asset")],
     uri: Annotated[str | None, Query(description="The URI of the Asset")],
-    session: SessionDep,
+    session: AsyncSessionDep,
     partition_key: QueryAssetEventPartitionKeyFilter,
-    partition_key_regexp_pattern: QueryAssetEventPartitionKeyRegex,
+    partition_key_regexp_pattern: QueryAssetEventPartitionKeyRegexNoTimeout,
     after: Annotated[UtcDateTime | None, Query(description="The start of the time range")] = None,
     before: Annotated[UtcDateTime | None, Query(description="The end of the time range")] = None,
     ascending: Annotated[bool, Query(description="Whether to sort results in ascending order")] = True,
@@ -160,22 +237,22 @@ def get_asset_event_by_asset_name_uri(
     if extra_dict:
         where_clause = and_(where_clause, JsonContains(AssetEvent.extra, extra_dict))
 
-    return _get_asset_events_through_sql_clauses(
-        join_clause=AssetEvent.asset,
+    return await _get_asset_events_through_sql_clauses(
         where_clause=where_clause,
         session=session,
         ascending=ascending,
         limit=limit,
-        filters=[partition_key, partition_key_regexp_pattern],
+        filters=[partition_key],
+        regex_filter=partition_key_regexp_pattern,
     )
 
 
 @router.get("/by-asset-alias")
-def get_asset_event_by_asset_alias(
+async def get_asset_event_by_asset_alias(
     name: Annotated[str, Query(description="The name of the Asset Alias")],
-    session: SessionDep,
+    session: AsyncSessionDep,
     partition_key: QueryAssetEventPartitionKeyFilter,
-    partition_key_regexp_pattern: QueryAssetEventPartitionKeyRegex,
+    partition_key_regexp_pattern: QueryAssetEventPartitionKeyRegexNoTimeout,
     after: Annotated[UtcDateTime | None, Query(description="The start of the time range")] = None,
     before: Annotated[UtcDateTime | None, Query(description="The end of the time range")] = None,
     ascending: Annotated[bool, Query(description="Whether to sort results in ascending order")] = True,
@@ -196,11 +273,12 @@ def get_asset_event_by_asset_alias(
     if extra_dict:
         where_clause = and_(where_clause, JsonContains(AssetEvent.extra, extra_dict))
 
-    return _get_asset_events_through_sql_clauses(
+    return await _get_asset_events_through_sql_clauses(
         join_clause=AssetEvent.source_aliases,
         where_clause=where_clause,
         session=session,
         ascending=ascending,
         limit=limit,
-        filters=[partition_key, partition_key_regexp_pattern],
+        filters=[partition_key],
+        regex_filter=partition_key_regexp_pattern,
     )
