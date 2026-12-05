@@ -458,6 +458,23 @@ A backend set in a way the chart cannot see counts as unset, which only leaves t
   {{- end }}
 {{- end }}
 
+{{/* Per-component image override. Any repository, tag or digest set on a component's image block wins over images.airflow; unset fields fall back to images.airflow and then to the global defaults. A digest is not inherited once any of the three is set, because a digest pins one specific image. Sidecar and init containers keep using images.airflow. */}}
+{{- define "airflow_component_image" -}}
+  {{- $root := .root -}}
+  {{- $image := .image | default dict -}}
+  {{- if or $image.repository $image.tag $image.digest -}}
+    {{- $repository := $image.repository | default $root.Values.images.airflow.repository | default $root.Values.defaultAirflowRepository -}}
+    {{- $tag := $image.tag | default $root.Values.images.airflow.tag | default $root.Values.defaultAirflowTag -}}
+    {{- if $image.digest -}}
+      {{- printf "%s@%s" $repository $image.digest -}}
+    {{- else -}}
+      {{- printf "%s:%s" $repository $tag -}}
+    {{- end -}}
+  {{- else -}}
+    {{- template "airflow_image" $root -}}
+  {{- end -}}
+{{- end -}}
+
 {{ define "airflow_image_for_migrations" -}}
   {{- if .Values.images.useDefaultImageForMigration }}
     {{- template "default_airflow_image" . }}
