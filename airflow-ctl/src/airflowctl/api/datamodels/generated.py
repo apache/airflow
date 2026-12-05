@@ -160,4 +160,3680 @@ class BulkActionResponse(BaseModel):
     errors: Annotated[
         list[dict[str, Any]] | None,
         Field(
-            description="A list of errors encountered during the operation, 
+            description="A list of errors encountered during the operation, each containing details about the issue.",
+            title="Errors",
+        ),
+    ] = []
+
+
+class Note(RootModel[str]):
+    root: Annotated[str, Field(max_length=1000, title="Note")]
+
+
+class BulkResponse(BaseModel):
+    """
+    Serializer for responses to bulk entity operations.
+
+    This represents the results of create, update, and delete actions performed on entity in bulk.
+    Each action (if requested) is represented as a field containing details about successful keys and any encountered errors.
+    Fields are populated in the response only if the respective action was part of the request, else are set None.
+    """
+
+    create: Annotated[
+        BulkActionResponse | None,
+        Field(description="Details of the bulk create operation, including successful keys and errors."),
+    ] = None
+    update: Annotated[
+        BulkActionResponse | None,
+        Field(description="Details of the bulk update operation, including successful keys and errors."),
+    ] = None
+    delete: Annotated[
+        BulkActionResponse | None,
+        Field(description="Details of the bulk delete operation, including successful keys and errors."),
+    ] = None
+
+
+class CallbackState(str, Enum):
+    """
+    All possible states of callbacks.
+    """
+
+    SCHEDULED = "scheduled"
+    PENDING = "pending"
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+class ClearPartitionsBody(BaseModel):
+    """
+    Request body for the clearPartitions endpoint (column-reset: set partition fields to None).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    partition_key: Annotated[
+        str | None,
+        Field(
+            description="Select runs by exact partition key match. Mutually exclusive with the other partition selectors.",
+            title="Partition Key",
+        ),
+    ] = None
+    partition_date_start: Annotated[
+        datetime | None,
+        Field(
+            description="Inclusive start of the partition date window. The value is interpreted in the Dag's timetable timezone. Mutually exclusive with the other partition selectors.",
+            title="Partition Date Start",
+        ),
+    ] = None
+    partition_date_end: Annotated[
+        datetime | None,
+        Field(
+            description="Inclusive end of the partition date window. The value is interpreted in the Dag's timetable timezone. Mutually exclusive with the other partition selectors.",
+            title="Partition Date End",
+        ),
+    ] = None
+    run_id: Annotated[
+        str | None,
+        Field(
+            description="Select runs by exact run_id. Mutually exclusive with ``partition_key`` and partition date window.",
+            title="Run Id",
+        ),
+    ] = None
+    clear_task_instances: Annotated[
+        bool | None,
+        Field(description="Also clear task instances on the matched runs.", title="Clear Task Instances"),
+    ] = False
+    dry_run: Annotated[
+        bool | None,
+        Field(description="If True, compute counts without writing any changes.", title="Dry Run"),
+    ] = True
+
+
+class ClearPartitionsResponse(BaseModel):
+    """
+    Response for the clearPartitions endpoint.
+    """
+
+    dag_runs_cleared: Annotated[int, Field(title="Dag Runs Cleared")]
+    task_instances_cleared: Annotated[int, Field(title="Task Instances Cleared")]
+    dry_run: Annotated[bool, Field(title="Dry Run")]
+
+
+class TaskIds(RootModel[tuple[str, int]]):
+    root: Annotated[tuple[str, int], Field(max_length=2, min_length=2)]
+
+
+class TaskInstanceIds(RootModel[list[UUID]]):
+    root: Annotated[
+        list[UUID],
+        Field(
+            description="Exact current executions in one DAG run. Mutually exclusive with task_ids and task_group_id.",
+            min_length=1,
+            title="Task Instance Ids",
+        ),
+    ]
+
+
+class ClearTaskInstancesBody(BaseModel):
+    """
+    Request body for Clear Task Instances endpoint.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dry_run: Annotated[bool | None, Field(title="Dry Run")] = True
+    start_date: Annotated[datetime | None, Field(title="Start Date")] = None
+    end_date: Annotated[datetime | None, Field(title="End Date")] = None
+    only_failed: Annotated[bool | None, Field(title="Only Failed")] = True
+    only_running: Annotated[bool | None, Field(title="Only Running")] = False
+    reset_dag_runs: Annotated[bool | None, Field(title="Reset Dag Runs")] = True
+    task_ids: Annotated[
+        list[str | TaskIds] | None,
+        Field(
+            description="A list of `task_id` or [`task_id`, `map_index`]. If only the `task_id` is provided for a mapped task, all of its map indices will be targeted.",
+            title="Task Ids",
+        ),
+    ] = None
+    task_group_id: Annotated[
+        str | None,
+        Field(
+            description="Clear every task in this task group. Mutually exclusive with `task_ids`. The group's tasks are resolved on the server from the dag structure, so all of them are targeted regardless of how many there are.",
+            title="Task Group Id",
+        ),
+    ] = None
+    task_instance_ids: Annotated[
+        TaskInstanceIds | None,
+        Field(
+            description="Exact current executions in one DAG run. Mutually exclusive with task_ids and task_group_id.",
+            title="Task Instance Ids",
+        ),
+    ] = None
+    whole_expansion_ids: Annotated[
+        list[UUID] | None,
+        Field(
+            description="Selected execution IDs whose entire mapped expansion should be cleared.",
+            title="Whole Expansion Ids",
+        ),
+    ] = None
+    include_later_loop_iterations: Annotated[
+        bool | None,
+        Field(
+            description="Clear later iterations when the selection includes a loop gate.",
+            title="Include Later Loop Iterations",
+        ),
+    ] = True
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")] = None
+    include_upstream: Annotated[bool | None, Field(title="Include Upstream")] = False
+    include_downstream: Annotated[bool | None, Field(title="Include Downstream")] = False
+    include_dependent_dags: Annotated[
+        bool | None,
+        Field(
+            description="Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks. If not specified, follows ``include_downstream``.",
+            title="Include Dependent Dags",
+        ),
+    ] = None
+    include_future: Annotated[bool | None, Field(title="Include Future")] = False
+    include_past: Annotated[bool | None, Field(title="Include Past")] = False
+    run_on_latest_version: Annotated[
+        bool | None,
+        Field(
+            description="(Experimental) Run on the latest bundle version of the dag after clearing the task instances. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False`` (the historical default for clear/rerun).",
+            title="Run On Latest Version",
+        ),
+    ] = None
+    prevent_running_task: Annotated[bool | None, Field(title="Prevent Running Task")] = False
+    keep_task_state: Annotated[
+        bool | None,
+        Field(
+            description="Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.",
+            title="Keep Task State",
+        ),
+    ] = False
+    note: Annotated[Note | None, Field(title="Note")] = None
+
+
+class CliLoginMetadataResponse(BaseModel):
+    """
+    Login methods the auth manager offers to command-line clients, named as in RFC 8414.
+    """
+
+    grant_types_supported: Annotated[list[str], Field(title="Grant Types Supported")]
+    code_challenge_methods_supported: Annotated[list[str], Field(title="Code Challenge Methods Supported")]
+    authorization_endpoint: Annotated[str | None, Field(title="Authorization Endpoint")]
+    device_authorization_endpoint: Annotated[str | None, Field(title="Device Authorization Endpoint")]
+    token_endpoint: Annotated[str | None, Field(title="Token Endpoint")]
+
+
+class Value(RootModel[tuple[str, str]]):
+    root: Annotated[tuple[str, str], Field(max_length=2, min_length=2, title="Value")]
+
+
+class ConfigOption(BaseModel):
+    """
+    Config option.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    value: Annotated[str | Value, Field(title="Value")]
+
+
+class ConfigSection(BaseModel):
+    """
+    Config Section Schema.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    options: Annotated[list[ConfigOption], Field(title="Options")]
+
+
+class TeamName(RootModel[str]):
+    root: Annotated[str, Field(max_length=50, min_length=1, title="Team Name")]
+
+
+class ConnectionBody(BaseModel):
+    """
+    Connection Serializer for requests body.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    connection_id: Annotated[str, Field(max_length=200, pattern="^[\\w.-]+$", title="Connection Id")]
+    conn_type: Annotated[str, Field(title="Conn Type")]
+    description: Annotated[str | None, Field(title="Description")] = None
+    host: Annotated[str | None, Field(title="Host")] = None
+    login: Annotated[str | None, Field(title="Login")] = None
+    schema_: Annotated[str | None, Field(alias="schema", title="Schema")] = None
+    port: Annotated[int | None, Field(title="Port")] = None
+    password: Annotated[str | None, Field(title="Password")] = None
+    extra: Annotated[str | None, Field(title="Extra")] = None
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+
+
+class ConnectionResponse(BaseModel):
+    """
+    Connection serializer for responses.
+    """
+
+    connection_id: Annotated[str, Field(title="Connection Id")]
+    conn_type: Annotated[str, Field(title="Conn Type")]
+    description: Annotated[str | None, Field(title="Description")]
+    host: Annotated[str | None, Field(title="Host")]
+    login: Annotated[str | None, Field(title="Login")]
+    schema_: Annotated[str | None, Field(alias="schema", title="Schema")]
+    port: Annotated[int | None, Field(title="Port")]
+    password: Annotated[str | None, Field(title="Password")]
+    extra: Annotated[str | None, Field(title="Extra")]
+    team_name: Annotated[str | None, Field(title="Team Name")]
+
+
+class ConnectionTestBody(BaseModel):
+    """
+    Connection to test.
+
+    Either only ``connection_id``, to test the stored connection as it is, or a complete
+    connection, tested exactly as given. A stored connection's secrets are never
+    combined with a connection supplied in the request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    connection_id: Annotated[str, Field(max_length=200, pattern="^[\\w.-]+$", title="Connection Id")]
+    conn_type: Annotated[str | None, Field(title="Conn Type")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
+    host: Annotated[str | None, Field(title="Host")] = None
+    login: Annotated[str | None, Field(title="Login")] = None
+    schema_: Annotated[str | None, Field(alias="schema", title="Schema")] = None
+    port: Annotated[int | None, Field(title="Port")] = None
+    password: Annotated[str | None, Field(title="Password")] = None
+    extra: Annotated[str | None, Field(title="Extra")] = None
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+
+
+class ConnectionTestQueuedResponse(BaseModel):
+    """
+    Response returned when a connection test has been enqueued for worker execution.
+    """
+
+    token: Annotated[str, Field(title="Token")]
+    connection_id: Annotated[str, Field(title="Connection Id")]
+    state: Annotated[str, Field(title="State")]
+
+
+class ConnectionTestRequestBody(BaseModel):
+    """
+    Request body for enqueueing a connection test on a worker.
+
+    Inherits ``connection_id`` pattern, ``extra`` JSON validation, and
+    ``team_name`` handling from ``ConnectionBody`` so tested connections share
+    the same input contract as persisted ones.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    connection_id: Annotated[str, Field(max_length=200, pattern="^[\\w.-]+$", title="Connection Id")]
+    conn_type: Annotated[str, Field(title="Conn Type")]
+    description: Annotated[str | None, Field(title="Description")] = None
+    host: Annotated[str | None, Field(title="Host")] = None
+    login: Annotated[str | None, Field(title="Login")] = None
+    schema_: Annotated[str | None, Field(alias="schema", title="Schema")] = None
+    port: Annotated[int | None, Field(title="Port")] = None
+    password: Annotated[str | None, Field(title="Password")] = None
+    extra: Annotated[str | None, Field(title="Extra")] = None
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+    commit_on_success: Annotated[
+        bool | None,
+        Field(
+            description="If True, save or update the connection in the connection table when the test succeeds.",
+            title="Commit On Success",
+        ),
+    ] = False
+    executor: Annotated[
+        str | None, Field(description="Executor name to dispatch the connection test to.", title="Executor")
+    ] = None
+    queue: Annotated[
+        str | None,
+        Field(
+            description="Worker queue to route the connection test to (executor-dependent).", title="Queue"
+        ),
+    ] = None
+
+
+class ConnectionTestResponse(BaseModel):
+    """
+    Connection Test serializer for synchronous test responses.
+    """
+
+    status: Annotated[bool, Field(title="Status")]
+    message: Annotated[str, Field(title="Message")]
+
+
+class PartitionKey(RootModel[str]):
+    root: Annotated[str, Field(max_length=250, pattern="\\S", title="Partition Key")]
+
+
+class CreateAssetEventsBody(BaseModel):
+    """
+    Create asset events request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    asset_id: Annotated[int, Field(title="Asset Id")]
+    partition_key: Annotated[PartitionKey | None, Field(title="Partition Key")] = None
+    extra: Annotated[dict[str, Any] | None, Field(title="Extra")] = None
+    access_control: AssetEventAccessControl | None = None
+
+
+class DAGRunClearBody(BaseModel):
+    """
+    Dag Run serializer for clear endpoint body.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dry_run: Annotated[bool | None, Field(title="Dry Run")] = True
+    only_failed: Annotated[bool | None, Field(title="Only Failed")] = False
+    only_new: Annotated[
+        bool | None,
+        Field(
+            description="Only queue newly added tasks in the latest Dag version without clearing existing tasks.",
+            title="Only New",
+        ),
+    ] = False
+    run_on_latest_version: Annotated[
+        bool | None,
+        Field(
+            description="(Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.",
+            title="Run On Latest Version",
+        ),
+    ] = None
+    keep_task_state: Annotated[
+        bool | None,
+        Field(
+            description="Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.",
+            title="Keep Task State",
+        ),
+    ] = False
+    note: Annotated[Note | None, Field(title="Note")] = None
+
+
+class DAGSourceResponse(BaseModel):
+    """
+    Dag Source serializer for responses.
+    """
+
+    content: Annotated[str | None, Field(title="Content")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    version_number: Annotated[int | None, Field(title="Version Number")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    language: Annotated[str | None, Field(title="Language")] = None
+
+
+class DAGTagCollectionResponse(BaseModel):
+    """
+    Dag Tags Collection serializer for responses.
+    """
+
+    tags: Annotated[list[str], Field(title="Tags")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class WarningType(RootModel[str]):
+    root: Annotated[
+        str, Field(max_length=50, pattern="^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$", title="Warning Type")
+    ]
+
+
+class DagBundleDetailResponse(BaseModel):
+    """
+    Dag bundle serializer for the single-bundle response.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    active: Annotated[
+        bool | None,
+        Field(
+            description="Whether the bundle is still present in this deployment's configuration.",
+            title="Active",
+        ),
+    ]
+    version: Annotated[
+        str | None,
+        Field(
+            description="The latest version Airflow has seen for the bundle. Null when the bundle does not support versioning, or when no Dag processor has refreshed it successfully yet.",
+            title="Version",
+        ),
+    ]
+    last_refreshed: Annotated[
+        datetime | None,
+        Field(
+            description="When a Dag processor last successfully refreshed the bundle. It advances even when the version did not change, and a failed refresh leaves it untouched.",
+            title="Last Refreshed",
+        ),
+    ]
+    bundle_url: Annotated[
+        str | None,
+        Field(
+            description="A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.",
+            title="Bundle Url",
+        ),
+    ]
+    team_name: Annotated[
+        str | None,
+        Field(description="The team owning the bundle, in a multi-team deployment.", title="Team Name"),
+    ]
+    import_error_count: Annotated[
+        int,
+        Field(
+            description="Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.",
+            title="Import Error Count",
+        ),
+    ]
+    dag_count: Annotated[
+        int,
+        Field(
+            description="Number of live Dags recorded against the bundle, including Dags the caller may not read.",
+            title="Dag Count",
+        ),
+    ]
+
+
+class DagBundleFileResponse(BaseModel):
+    """
+    A file in a Dag bundle, as the Dag processor last saw it.
+    """
+
+    relative_fileloc: Annotated[str, Field(title="Relative Fileloc")]
+    dag_count: Annotated[
+        int,
+        Field(
+            description="Number of live Dags the file defines, including Dags the caller may not read.",
+            title="Dag Count",
+        ),
+    ]
+    last_parsed_time: Annotated[
+        datetime | None,
+        Field(
+            description="When the file was last parsed, or null if it has never parsed successfully.",
+            title="Last Parsed Time",
+        ),
+    ]
+    last_parse_duration: Annotated[
+        float | None,
+        Field(
+            description="How long the last successful parse of the file took, in seconds.",
+            title="Last Parse Duration",
+        ),
+    ]
+    import_error_count: Annotated[
+        int,
+        Field(
+            description="Number of import errors recorded against the file, which is at most one. Reading the error itself is authorized separately, through ``GET /importErrors``.",
+            title="Import Error Count",
+        ),
+    ]
+    can_read_import_error: Annotated[
+        bool,
+        Field(
+            description="Whether the caller may read the file's import error through ``GET /importErrors``, possibly with its stack trace redacted. Always false when the file has no error.",
+            title="Can Read Import Error",
+        ),
+    ]
+
+
+class DagBundleResponse(BaseModel):
+    """
+    Dag bundle serializer for responses.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    active: Annotated[
+        bool | None,
+        Field(
+            description="Whether the bundle is still present in this deployment's configuration.",
+            title="Active",
+        ),
+    ]
+    version: Annotated[
+        str | None,
+        Field(
+            description="The latest version Airflow has seen for the bundle. Null when the bundle does not support versioning, or when no Dag processor has refreshed it successfully yet.",
+            title="Version",
+        ),
+    ]
+    last_refreshed: Annotated[
+        datetime | None,
+        Field(
+            description="When a Dag processor last successfully refreshed the bundle. It advances even when the version did not change, and a failed refresh leaves it untouched.",
+            title="Last Refreshed",
+        ),
+    ]
+    bundle_url: Annotated[
+        str | None,
+        Field(
+            description="A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.",
+            title="Bundle Url",
+        ),
+    ]
+    team_name: Annotated[
+        str | None,
+        Field(description="The team owning the bundle, in a multi-team deployment.", title="Team Name"),
+    ]
+    import_error_count: Annotated[
+        int,
+        Field(
+            description="Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.",
+            title="Import Error Count",
+        ),
+    ]
+
+
+class DagProcessorInstanceInfoResponse(BaseModel):
+    """
+    Dag processor instance info serializer for responses.
+    """
+
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    latest_dag_processor_heartbeat: Annotated[str | None, Field(title="Latest Dag Processor Heartbeat")]
+    bundle_names: Annotated[list[str] | None, Field(title="Bundle Names")]
+
+
+class DagRunAssetReference(BaseModel):
+    """
+    DagRun serializer for asset responses.
+    """
+
+    run_id: Annotated[str, Field(title="Run Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    state: Annotated[str, Field(title="State")]
+    data_interval_start: Annotated[datetime | None, Field(title="Data Interval Start")]
+    data_interval_end: Annotated[datetime | None, Field(title="Data Interval End")]
+    partition_key: Annotated[str | None, Field(title="Partition Key")]
+    triggering: Annotated[
+        bool,
+        Field(
+            description="Whether this asset event triggered the referenced dag run. Only a run's most recent consumed asset event triggers it; earlier consumed events are included in the run but did not trigger it.",
+            title="Triggering",
+        ),
+    ]
+
+
+class DagRunMutableStates(str, Enum):
+    """
+    Dag Run states from which the run may be mutated (patched, deleted).
+    """
+
+    QUEUED = "queued"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+class DagRunState(str, Enum):
+    """
+    All possible states that a DagRun can be in.
+
+    These are "shared" with TaskInstanceState in some parts of the code,
+    so please ensure that their values always match the ones with the
+    same name in TaskInstanceState.
+    """
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+class DagRunTriggeredByType(str, Enum):
+    """
+    Class with TriggeredBy types for DagRun.
+    """
+
+    CLI = "cli"
+    OPERATOR = "operator"
+    REST_API = "rest_api"
+    UI = "ui"
+    TEST = "test"
+    TIMETABLE = "timetable"
+    ASSET = "asset"
+    BACKFILL = "backfill"
+
+
+class DagRunType(str, Enum):
+    """
+    Class with DagRun types.
+    """
+
+    BACKFILL = "backfill"
+    SCHEDULED = "scheduled"
+    MANUAL = "manual"
+    OPERATOR_TRIGGERED = "operator_triggered"
+    ASSET_TRIGGERED = "asset_triggered"
+    ASSET_MATERIALIZATION = "asset_materialization"
+
+
+class DagScheduleAssetReference(BaseModel):
+    """
+    Dag schedule reference serializer for assets.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class DagSchedulingState(str, Enum):
+    """
+    States controlling whether a Dag can create and schedule work.
+    """
+
+    ACTIVE = "active"
+    DRAINING = "draining"
+    PAUSED = "paused"
+
+
+class DagStatsStateResponse(BaseModel):
+    """
+    DagStatsState serializer for responses.
+    """
+
+    state: DagRunState
+    count: Annotated[int, Field(title="Count")]
+
+
+class DagTagResponse(BaseModel):
+    """
+    Dag Tag serializer for responses.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+
+
+class DagVersionDiffCategory(str, Enum):
+    """
+    What part of a Dag a difference belongs to. Mirrors ``DiffCategory``.
+    """
+
+    ASSET = "asset"
+    AUTHORIZATION = "authorization"
+    CALLBACK = "callback"
+    DEADLINE = "deadline"
+    DEPENDENCY = "dependency"
+    METADATA = "metadata"
+    PARAM = "param"
+    PROVENANCE = "provenance"
+    SCHEDULE = "schedule"
+    TASK = "task"
+    UNKNOWN = "unknown"
+
+
+class DagVersionDiffImpact(str, Enum):
+    """
+    What a difference affects. Mirrors ``DiffImpact``.
+    """
+
+    AUTHORIZATION = "authorization"
+    EXECUTION = "execution"
+    METADATA = "metadata"
+    PROVENANCE = "provenance"
+    UNKNOWN = "unknown"
+
+
+class DagVersionDiffMode(str, Enum):
+    """
+    Whether a comparison could be made at all.
+    """
+
+    OBSERVED_STATE = "observed_state"
+    UNAVAILABLE = "unavailable"
+
+
+class DagVersionDiffOperation(str, Enum):
+    """
+    How a difference presents at its path.
+    """
+
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+
+
+class DagVersionDiffSerializerVersions(BaseModel):
+    """
+    Which Dag serializer format each compared version was stored under.
+
+    Unrelated to ``diff_schema_version``, which versions this payload rather than the
+    serialized Dags it describes.
+    """
+
+    base: Annotated[int | None, Field(title="Base")]
+    target: Annotated[int | None, Field(title="Target")]
+
+
+class DagVersionDiffValuesStatus(str, Enum):
+    """
+    Whether values were disclosed. Mirrors ``ValuesStatus``.
+    """
+
+    AVAILABLE = "available"
+    UNAVAILABLE = "unavailable"
+
+
+class DagVersionResponse(BaseModel):
+    """
+    Dag Version serializer for responses.
+    """
+
+    id: Annotated[UUID, Field(title="Id")]
+    version_number: Annotated[int, Field(title="Version Number")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    bundle_name: Annotated[str | None, Field(title="Bundle Name")]
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    bundle_url: Annotated[str | None, Field(title="Bundle Url")]
+
+
+class DagWarningType(str, Enum):
+    """
+    Enum for DAG warning types.
+
+    This is the set of allowable values for the ``warning_type`` field
+    in the DagWarning model.
+    """
+
+    ASSET_CONFLICT = "asset conflict"
+    ASSET_PARTITION_PENDING = "asset partition pending"
+    DUPLICATE_DAG_ID = "duplicate dag id"
+    NON_EXISTENT_POOL = "non-existent pool"
+    RUNTIME_VARYING_VALUE = "runtime varying value"
+    TASK_GROUP_CYCLE = "task group cycle"
+
+
+class DetailedHealthStatus(str, Enum):
+    """
+    How much of a component's work has a live instance covering it.
+    """
+
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    DOWN = "down"
+
+
+class DryRunBackfillResponse(BaseModel):
+    """
+    Backfill serializer for responses in dry-run mode.
+    """
+
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    partition_key: Annotated[str | None, Field(title="Partition Key")]
+    partition_date: Annotated[datetime | None, Field(title="Partition Date")]
+
+
+class EventLogResponse(BaseModel):
+    """
+    Event Log Response.
+    """
+
+    event_log_id: Annotated[int, Field(title="Event Log Id")]
+    when: Annotated[datetime, Field(title="When")]
+    task_instance_id: Annotated[UUID | None, Field(title="Task Instance Id")] = None
+    dag_id: Annotated[str | None, Field(title="Dag Id")]
+    task_id: Annotated[str | None, Field(title="Task Id")]
+    run_id: Annotated[str | None, Field(title="Run Id")]
+    map_index: Annotated[int | None, Field(title="Map Index")]
+    try_number: Annotated[int | None, Field(title="Try Number")]
+    event: Annotated[str, Field(title="Event")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    owner: Annotated[str | None, Field(title="Owner")]
+    owner_display_name: Annotated[str | None, Field(title="Owner Display Name")]
+    extra: Annotated[str | None, Field(title="Extra")]
+    dag_display_name: Annotated[str | None, Field(title="Dag Display Name")] = None
+    task_display_name: Annotated[str | None, Field(title="Task Display Name")] = None
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class ExternalLogUrlResponse(BaseModel):
+    """
+    Response for the external log URL endpoint.
+    """
+
+    url: Annotated[str, Field(title="Url")]
+
+
+class Destination(str, Enum):
+    NAV = "nav"
+    DAG = "dag"
+    DAG_RUN = "dag_run"
+    TASK = "task"
+    TASK_INSTANCE = "task_instance"
+    ASSET = "asset"
+    BASE = "base"
+
+
+class ExtraLinkCollectionResponse(BaseModel):
+    """
+    Extra Links Response.
+    """
+
+    extra_links: Annotated[dict[str, str | None], Field(title="Extra Links")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class FastAPIAppResponse(BaseModel):
+    """
+    Serializer for Plugin FastAPI App responses.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    app: Annotated[str, Field(title="App")]
+    url_prefix: Annotated[str, Field(title="Url Prefix")]
+    name: Annotated[str, Field(title="Name")]
+
+
+class FastAPIRootMiddlewareResponse(BaseModel):
+    """
+    Serializer for Plugin FastAPI root middleware responses.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    middleware: Annotated[str, Field(title="Middleware")]
+    name: Annotated[str, Field(title="Name")]
+
+
+class HITLUser(BaseModel):
+    """
+    Schema for a Human-in-the-loop users.
+    """
+
+    id: Annotated[str, Field(title="Id")]
+    name: Annotated[str, Field(title="Name")]
+
+
+class HTTPExceptionResponse(BaseModel):
+    """
+    HTTPException Model used for error response.
+    """
+
+    detail: Annotated[str | dict[str, Any], Field(title="Detail")]
+
+
+class HealthCheckResult(str, Enum):
+    """
+    Explicit outcome of a component's own last health check.
+
+    Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+    this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+    Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+    from "never checked" or "check is hanging", which is why this is a value of its own rather than
+    being inferred from heartbeat recency.
+    """
+
+    HEALTHY = "healthy"
+    UNHEALTHY = "unhealthy"
+    UNKNOWN = "unknown"
+
+
+class HealthStatus(str, Enum):
+    """
+    Aggregate health of a component: whether it has at least one live instance.
+    """
+
+    HEALTHY = "healthy"
+    UNHEALTHY = "unhealthy"
+
+
+class ImportErrorResponse(BaseModel):
+    """
+    Import Error Response.
+    """
+
+    import_error_id: Annotated[int, Field(title="Import Error Id")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    filename: Annotated[str, Field(title="Filename")]
+    source_reference: Annotated[str | None, Field(title="Source Reference")]
+    bundle_name: Annotated[str | None, Field(title="Bundle Name")]
+    stack_trace: Annotated[str, Field(title="Stack Trace")]
+    file_token: Annotated[
+        str,
+        Field(
+            description="Return a signed token identifying the file, used to request its reparse.",
+            title="File Token",
+        ),
+    ]
+
+
+class JobResponse(BaseModel):
+    """
+    Job serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    dag_id: Annotated[str | None, Field(title="Dag Id")]
+    state: Annotated[str | None, Field(title="State")]
+    job_type: Annotated[str | None, Field(title="Job Type")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    latest_heartbeat: Annotated[datetime | None, Field(title="Latest Heartbeat")]
+    executor_class: Annotated[str | None, Field(title="Executor Class")]
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    unixname: Annotated[str | None, Field(title="Unixname")]
+    team_names: Annotated[list[str] | None, Field(title="Team Names")] = None
+    bundle_names: Annotated[list[str] | None, Field(title="Bundle Names")] = None
+    dag_display_name: Annotated[str | None, Field(title="Dag Display Name")] = None
+
+
+class JsonValue(RootModel[Any]):
+    root: Any
+
+
+class Id(RootModel[int]):
+    root: Annotated[int, Field(ge=0, title="Id")]
+
+
+class LastAssetEventResponse(BaseModel):
+    """
+    Last asset event response serializer.
+    """
+
+    id: Annotated[Id | None, Field(title="Id")] = None
+    timestamp: Annotated[datetime | None, Field(title="Timestamp")] = None
+
+
+class LoopIterationResponse(BaseModel):
+    """
+    A task execution's position in an enclosing loop.
+    """
+
+    loop_id: Annotated[str, Field(title="Loop Id")]
+    iteration: Annotated[
+        int, Field(description="Position in the enclosing loop, counting from one.", ge=1, title="Iteration")
+    ]
+
+
+class MaterializeAssetBody(BaseModel):
+    """
+    Materialize asset request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")] = None
+    data_interval_start: Annotated[datetime | None, Field(title="Data Interval Start")] = None
+    data_interval_end: Annotated[datetime | None, Field(title="Data Interval End")] = None
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")] = None
+    run_after: Annotated[datetime | None, Field(title="Run After")] = None
+    conf: Annotated[dict[str, Any] | None, Field(title="Conf")] = None
+    note: Annotated[str | None, Field(title="Note")] = None
+    partition_key: Annotated[str | None, Field(title="Partition Key")] = None
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")] = None
+    drain_dag: Annotated[
+        bool | None,
+        Field(
+            description="Drain the Dag together with this run. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag.",
+            title="Drain Dag",
+        ),
+    ] = False
+
+
+class NewTaskResponse(BaseModel):
+    """
+    Lightweight response for new tasks that don't have TaskInstances yet.
+    """
+
+    task_id: Annotated[str, Field(title="Task Id")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+
+
+class PluginAppliesToResponse(RootModel[dict[str, list[str]]]):
+    """
+    Serializer for the optional scoping criteria of a UI plugin.
+
+    An open map of dotted field path to the values that path may take -- not a closed set of
+    criteria. ``{"state": ["failed"], "dag.tags.name": ["ml"]}`` scopes to failed entities of
+    ml-tagged Dags. An unqualified path is rooted at the entity the ``destination`` is about;
+    a path may instead name a related record (``dag``, ``dag_run``, ``task``, ``task_instance``)
+    as its first segment. Matching is equality against the listed values, OR within a path and
+    AND across paths, and is evaluated client-side.
+    """
+
+    root: dict[str, list[str]]
+
+
+class PluginImportErrorResponse(BaseModel):
+    """
+    Plugin Import Error serializer for responses.
+    """
+
+    source: Annotated[str, Field(title="Source")]
+    error: Annotated[str, Field(title="Error")]
+
+
+class Destination1(str, Enum):
+    DAG = "dag"
+    DAG_RUN = "dag_run"
+    TASK_INSTANCE = "task_instance"
+
+
+class PluginLinkActionResponse(BaseModel):
+    """
+    Serializer for a UI action that opens a URL.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    name: Annotated[str, Field(title="Name")]
+    destination: Annotated[Destination1, Field(title="Destination")]
+    icon: Annotated[str | None, Field(title="Icon")] = None
+    icon_dark_mode: Annotated[str | None, Field(title="Icon Dark Mode")] = None
+    applies_to: PluginAppliesToResponse | None = None
+    action_type: Annotated[Literal["link"], Field(title="Action Type")]
+    href: Annotated[str, Field(title="Href")]
+
+
+class PluginReactActionResponse(BaseModel):
+    """
+    Serializer for a UI action that mounts a React component behind a button.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    name: Annotated[str, Field(title="Name")]
+    destination: Annotated[Destination1, Field(title="Destination")]
+    icon: Annotated[str | None, Field(title="Icon")] = None
+    icon_dark_mode: Annotated[str | None, Field(title="Icon Dark Mode")] = None
+    applies_to: PluginAppliesToResponse | None = None
+    action_type: Annotated[Literal["react"], Field(title="Action Type")]
+    bundle_url: Annotated[str, Field(title="Bundle Url")]
+
+
+class UiActions(RootModel[PluginLinkActionResponse | PluginReactActionResponse]):
+    root: Annotated[PluginLinkActionResponse | PluginReactActionResponse, Field(discriminator="action_type")]
+
+
+class PoolBody(BaseModel):
+    """
+    Pool serializer for post bodies.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(max_length=256, pattern="\\S", title="Name")]
+    slots: Annotated[int, Field(description="Number of slots. Use -1 for unlimited.", ge=-1, title="Slots")]
+    description: Annotated[str | None, Field(title="Description")] = None
+    include_deferred: Annotated[bool | None, Field(title="Include Deferred")] = False
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+
+
+class Slots(RootModel[int]):
+    root: Annotated[int, Field(description="Number of slots. Use -1 for unlimited.", ge=-1, title="Slots")]
+
+
+class PoolPatchBody(BaseModel):
+    """
+    Pool serializer for patch bodies.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    pool: Annotated[str | None, Field(title="Pool")] = None
+    slots: Annotated[Slots | None, Field(title="Slots")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
+    include_deferred: Annotated[bool | None, Field(title="Include Deferred")] = None
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+
+
+class PoolResponse(BaseModel):
+    """
+    Pool serializer for responses.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    slots: Annotated[int, Field(description="Number of slots. Use -1 for unlimited.", ge=-1, title="Slots")]
+    description: Annotated[str | None, Field(title="Description")] = None
+    include_deferred: Annotated[bool, Field(title="Include Deferred")]
+    occupied_slots: Annotated[int, Field(title="Occupied Slots")]
+    running_slots: Annotated[int, Field(title="Running Slots")]
+    queued_slots: Annotated[int, Field(title="Queued Slots")]
+    scheduled_slots: Annotated[int, Field(title="Scheduled Slots")]
+    open_slots: Annotated[int, Field(title="Open Slots")]
+    deferred_slots: Annotated[int, Field(title="Deferred Slots")]
+    team_name: Annotated[str | None, Field(title="Team Name")]
+
+
+class ProviderAssetUriInfo(BaseModel):
+    """
+    Asset URI scheme handling provided by a provider.
+    """
+
+    schemes: Annotated[list[str], Field(title="Schemes")]
+    handler: Annotated[str | None, Field(title="Handler")] = None
+    factory: Annotated[str | None, Field(title="Factory")] = None
+    to_openlineage_converter: Annotated[str | None, Field(title="To Openlineage Converter")] = None
+
+
+class ProviderConfigOptionInfo(BaseModel):
+    """
+    Configuration option contributed by a provider.
+    """
+
+    description: Annotated[str | None, Field(title="Description")] = None
+    version_added: Annotated[str | None, Field(title="Version Added")] = None
+    type: Annotated[str | None, Field(title="Type")] = None
+    example: Annotated[str | int | float | None, Field(title="Example")] = None
+    default: Annotated[str | int | float | None, Field(title="Default")] = None
+    sensitive: Annotated[bool | None, Field(title="Sensitive")] = None
+    is_template: Annotated[bool | None, Field(title="Is Template")] = None
+    see_also: Annotated[str | None, Field(title="See Also")] = None
+
+
+class ProviderConfigSectionInfo(BaseModel):
+    """
+    Configuration section contributed by a provider.
+    """
+
+    description: Annotated[str | None, Field(title="Description")] = None
+    options: Annotated[dict[str, ProviderConfigOptionInfo] | None, Field(title="Options")] = None
+
+
+class ProviderConnectionFieldInfo(BaseModel):
+    """
+    Custom connection field a connection type stores in ``Connection.extra``.
+    """
+
+    label: Annotated[str, Field(title="Label")]
+    description: Annotated[str | None, Field(title="Description")] = None
+    schema_: Annotated[dict[str, Any], Field(alias="schema", title="Schema")]
+
+
+class ProviderConnectionUiFieldBehaviourInfo(BaseModel):
+    """
+    Customizations a connection type applies to the standard connection form fields.
+    """
+
+    hidden_fields: Annotated[list[str] | None, Field(title="Hidden Fields")] = None
+    relabeling: Annotated[dict[str, str] | None, Field(title="Relabeling")] = None
+    placeholders: Annotated[dict[str, str] | None, Field(title="Placeholders")] = None
+
+
+class ProviderDialectInfo(BaseModel):
+    """
+    SQL dialect provided by a provider.
+    """
+
+    dialect_type: Annotated[str | None, Field(title="Dialect Type")] = None
+    dialect_class_name: Annotated[str | None, Field(title="Dialect Class Name")] = None
+
+
+class ProviderIntegrationInfo(BaseModel):
+    """
+    Integration provided by a provider.
+    """
+
+    integration_name: Annotated[str, Field(title="Integration Name")]
+    external_doc_url: Annotated[str | None, Field(title="External Doc Url")] = None
+    how_to_guide: Annotated[list[str] | None, Field(title="How To Guide")] = None
+    logo: Annotated[str | None, Field(title="Logo")] = None
+    tags: Annotated[list[str] | None, Field(title="Tags")] = None
+
+
+class ProviderIntegrationModulesInfo(BaseModel):
+    """
+    Python modules an integration contributes for one kind of functionality.
+    """
+
+    integration_name: Annotated[str, Field(title="Integration Name")]
+    python_modules: Annotated[list[str], Field(title="Python Modules")]
+
+
+class ProviderObjectStorageProviderInfo(BaseModel):
+    """
+    DataFusion object storage provider provided by a provider.
+    """
+
+    storage_type: Annotated[str | None, Field(title="Storage Type")] = None
+    provider_class_name: Annotated[str | None, Field(title="Provider Class Name")] = None
+
+
+class ProviderPluginInfo(BaseModel):
+    """
+    Plugin provided by a provider.
+    """
+
+    name: Annotated[str | None, Field(title="Name")] = None
+    plugin_class: Annotated[str | None, Field(title="Plugin Class")] = None
+
+
+class ProviderRemoteLoggingInfo(BaseModel):
+    """
+    Remote logging IO handler provided by a provider.
+    """
+
+    classpath: Annotated[str, Field(title="Classpath")]
+    scheme: Annotated[str, Field(title="Scheme")]
+
+
+class ProviderResponse(BaseModel):
+    """
+    Provider serializer for responses.
+    """
+
+    package_name: Annotated[str, Field(title="Package Name")]
+    description: Annotated[str, Field(title="Description")]
+    version: Annotated[str, Field(title="Version")]
+    documentation_url: Annotated[str | None, Field(title="Documentation Url")]
+
+
+class ProviderTaskDecoratorInfo(BaseModel):
+    """
+    TaskFlow decorator provided by a provider.
+    """
+
+    name: Annotated[str | None, Field(title="Name")] = None
+    class_name: Annotated[str | None, Field(title="Class Name")] = None
+
+
+class ProviderTransferInfo(BaseModel):
+    """
+    Transfer operator provided by a provider.
+    """
+
+    source_integration_name: Annotated[str, Field(title="Source Integration Name")]
+    target_integration_name: Annotated[str, Field(title="Target Integration Name")]
+    python_module: Annotated[str, Field(title="Python Module")]
+    how_to_guide: Annotated[str | None, Field(title="How To Guide")] = None
+
+
+class QueuedEventResponse(BaseModel):
+    """
+    Queued Event serializer for responses..
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    asset_id: Annotated[int, Field(title="Asset Id")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+
+
+class Destination3(str, Enum):
+    NAV = "nav"
+    DAG = "dag"
+    DAG_RUN = "dag_run"
+    TASK = "task"
+    TASK_INSTANCE = "task_instance"
+    ASSET = "asset"
+    BASE = "base"
+    DASHBOARD = "dashboard"
+    DAG_OVERVIEW = "dag_overview"
+    TASK_OVERVIEW = "task_overview"
+
+
+class ReactAppResponse(BaseModel):
+    """
+    Serializer for React App Plugin responses.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    name: Annotated[str, Field(title="Name")]
+    icon: Annotated[str | None, Field(title="Icon")] = None
+    icon_dark_mode: Annotated[str | None, Field(title="Icon Dark Mode")] = None
+    url_route: Annotated[str | None, Field(title="Url Route")] = None
+    category: Annotated[str | None, Field(title="Category")] = None
+    nav_top_level: Annotated[bool | None, Field(title="Nav Top Level")] = False
+    applies_to: PluginAppliesToResponse | None = None
+    show_icon_with_label: Annotated[bool | None, Field(title="Show Icon With Label")] = False
+    bundle_url: Annotated[str, Field(title="Bundle Url")]
+    destination: Annotated[Destination3 | None, Field(title="Destination")] = "nav"
+
+
+class ReprocessBehavior(str, Enum):
+    """
+    Internal enum for setting reprocess behavior in a backfill.
+
+    :meta private:
+    """
+
+    FAILED = "failed"
+    COMPLETED = "completed"
+    NONE = "none"
+
+
+class SchedulerInstanceInfoResponse(BaseModel):
+    """
+    Scheduler instance info serializer for responses.
+    """
+
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    latest_scheduler_heartbeat: Annotated[str | None, Field(title="Latest Scheduler Heartbeat")]
+
+
+class StructuredLogMessage(BaseModel):
+    """
+    An individual log message.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    timestamp: Annotated[datetime | None, Field(title="Timestamp")] = None
+    event: Annotated[str, Field(title="Event")]
+
+
+class TaskDependencyResponse(BaseModel):
+    """
+    Task Dependency serializer for responses.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    reason: Annotated[str, Field(title="Reason")]
+
+
+class TaskInletAssetReference(BaseModel):
+    """
+    Task inlet reference serializer for assets.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+
+
+class TaskInstanceState(str, Enum):
+    """
+    All possible states that a Task Instance can be in.
+
+    Note that None is also allowed, so always use this in a type hint with Optional.
+    """
+
+    REMOVED = "removed"
+    SCHEDULED = "scheduled"
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCESS = "success"
+    RESTARTING = "restarting"
+    FAILED = "failed"
+    UP_FOR_RETRY = "up_for_retry"
+    UP_FOR_RESCHEDULE = "up_for_reschedule"
+    UPSTREAM_FAILED = "upstream_failed"
+    SKIPPED = "skipped"
+    DEFERRED = "deferred"
+    AWAITING_INPUT = "awaiting_input"
+
+
+class TaskInstancesBatchBody(BaseModel):
+    """
+    Task Instance body for get batch.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dag_ids: Annotated[list[str] | None, Field(title="Dag Ids")] = None
+    dag_run_ids: Annotated[list[str] | None, Field(title="Dag Run Ids")] = None
+    task_ids: Annotated[list[str] | None, Field(title="Task Ids")] = None
+    state: Annotated[list[TaskInstanceState | None] | None, Field(title="State")] = None
+    run_after_gte: Annotated[datetime | None, Field(title="Run After Gte")] = None
+    run_after_gt: Annotated[datetime | None, Field(title="Run After Gt")] = None
+    run_after_lte: Annotated[datetime | None, Field(title="Run After Lte")] = None
+    run_after_lt: Annotated[datetime | None, Field(title="Run After Lt")] = None
+    logical_date_gte: Annotated[datetime | None, Field(title="Logical Date Gte")] = None
+    logical_date_gt: Annotated[datetime | None, Field(title="Logical Date Gt")] = None
+    logical_date_lte: Annotated[datetime | None, Field(title="Logical Date Lte")] = None
+    logical_date_lt: Annotated[datetime | None, Field(title="Logical Date Lt")] = None
+    start_date_gte: Annotated[datetime | None, Field(title="Start Date Gte")] = None
+    start_date_gt: Annotated[datetime | None, Field(title="Start Date Gt")] = None
+    start_date_lte: Annotated[datetime | None, Field(title="Start Date Lte")] = None
+    start_date_lt: Annotated[datetime | None, Field(title="Start Date Lt")] = None
+    end_date_gte: Annotated[datetime | None, Field(title="End Date Gte")] = None
+    end_date_gt: Annotated[datetime | None, Field(title="End Date Gt")] = None
+    end_date_lte: Annotated[datetime | None, Field(title="End Date Lte")] = None
+    end_date_lt: Annotated[datetime | None, Field(title="End Date Lt")] = None
+    duration_gte: Annotated[float | None, Field(title="Duration Gte")] = None
+    duration_gt: Annotated[float | None, Field(title="Duration Gt")] = None
+    duration_lte: Annotated[float | None, Field(title="Duration Lte")] = None
+    duration_lt: Annotated[float | None, Field(title="Duration Lt")] = None
+    pool: Annotated[list[str] | None, Field(title="Pool")] = None
+    queue: Annotated[list[str] | None, Field(title="Queue")] = None
+    executor: Annotated[list[str] | None, Field(title="Executor")] = None
+    page_offset: Annotated[int | None, Field(ge=0, title="Page Offset")] = 0
+    page_limit: Annotated[int | None, Field(ge=0, title="Page Limit")] = 100
+    order_by: Annotated[str | None, Field(title="Order By")] = None
+
+
+class TaskInstancesLogResponse(BaseModel):
+    """
+    Log serializer for responses.
+    """
+
+    content: Annotated[list[StructuredLogMessage] | list[str], Field(title="Content")]
+    continuation_token: Annotated[str | None, Field(title="Continuation Token")]
+
+
+class TaskOutletAssetReference(BaseModel):
+    """
+    Task outlet reference serializer for assets.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class TaskStateStoreBody(BaseModel):
+    """
+    Request body for setting a task state store value.
+
+    ``expires_at`` controls expiry:
+
+    - ``"default"``: apply the configured ``[state_store] default_retention_days``.
+    - ``null``: never expire.
+    - aware datetime: expire at that time.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    value: JsonValue
+    expires_at: Annotated[datetime | Literal["default"] | None, Field(title="Expires At")] = "default"
+
+
+class TaskStateStorePatchBody(BaseModel):
+    """
+    Request body for patching only the value of an existing task state store key.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    value: JsonValue
+
+
+class TaskStateStoreResponse(BaseModel):
+    """
+    A single task state store key/value pair with metadata.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    value: JsonValue
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    expires_at: Annotated[datetime | None, Field(title="Expires At")]
+
+
+class TimeDelta(BaseModel):
+    """
+    TimeDelta can be used to interact with datetime.timedelta objects.
+    """
+
+    field__type: Annotated[str | None, Field(alias="__type", title="Type")] = "TimeDelta"
+    days: Annotated[int, Field(title="Days")]
+    seconds: Annotated[int, Field(title="Seconds")]
+    microseconds: Annotated[int, Field(title="Microseconds")]
+
+
+class TriggerAssetWatcherReferenceResponse(BaseModel):
+    """
+    An asset watcher a trigger serves.
+    """
+
+    asset_id: Annotated[int, Field(title="Asset Id")]
+    asset_name: Annotated[str, Field(title="Asset Name")]
+    asset_uri: Annotated[str, Field(title="Asset Uri")]
+    watcher_name: Annotated[str, Field(title="Watcher Name")]
+    scheduled_dag_ids: Annotated[
+        list[str],
+        Field(
+            description="The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read.",
+            title="Scheduled Dag Ids",
+        ),
+    ]
+
+
+class TriggerCallbackReferenceResponse(BaseModel):
+    """
+    The callback a trigger runs.
+    """
+
+    id: Annotated[str, Field(title="Id")]
+    dag_id: Annotated[str | None, Field(title="Dag Id")]
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")]
+    state: CallbackState | None
+
+
+class TriggerDAGRunPostBody(BaseModel):
+    """
+    Trigger Dag Run Serializer for POST body.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")] = None
+    data_interval_start: Annotated[datetime | None, Field(title="Data Interval Start")] = None
+    data_interval_end: Annotated[datetime | None, Field(title="Data Interval End")] = None
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    run_after: Annotated[datetime | None, Field(title="Run After")] = None
+    conf: Annotated[dict[str, Any] | None, Field(title="Conf")] = None
+    note: Annotated[str | None, Field(title="Note")] = None
+    partition_key: Annotated[str | None, Field(title="Partition Key")] = None
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")] = None
+    drain_dag: Annotated[
+        bool | None,
+        Field(
+            description="Drain the Dag together with this run. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag.",
+            title="Drain Dag",
+        ),
+    ] = False
+
+
+class TriggerKind(str, Enum):
+    """
+    What a trigger runs for, worked out from what it is used by rather than stored.
+    """
+
+    TASK = "task"
+    CALLBACK = "callback"
+    ASSET_WATCHER = "asset_watcher"
+
+
+class TriggerResponse(BaseModel):
+    """
+    Trigger serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    classpath: Annotated[str, Field(title="Classpath")]
+    kwargs: Annotated[str, Field(deprecated=True, title="Kwargs")]
+    created_date: Annotated[datetime, Field(title="Created Date")]
+    queue: Annotated[str | None, Field(title="Queue")]
+    triggerer_id: Annotated[int | None, Field(title="Triggerer Id")]
+
+
+class TriggerStatus(str, Enum):
+    """
+    How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
+    """
+
+    PENDING = "pending"
+    RUNNING = "running"
+    FAILING = "failing"
+    ORPHANED = "orphaned"
+
+
+class TriggerTaskInstanceReferenceResponse(BaseModel):
+    """
+    The task instance a trigger runs for.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    try_number: Annotated[int, Field(title="Try Number")]
+    state: TaskInstanceState | None
+
+
+class TriggererInstanceInfoResponse(BaseModel):
+    """
+    Triggerer instance info serializer for responses.
+    """
+
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    latest_triggerer_heartbeat: Annotated[str | None, Field(title="Latest Triggerer Heartbeat")]
+    team_names: Annotated[list[str], Field(title="Team Names")]
+
+
+class UpdateHITLDetailPayload(BaseModel):
+    """
+    Schema for updating the content of a Human-in-the-loop detail.
+    """
+
+    chosen_options: Annotated[list[str], Field(min_length=1, title="Chosen Options")]
+    params_input: Annotated[dict[str, Any] | None, Field(title="Params Input")] = None
+    request_created_at: Annotated[
+        datetime | None,
+        Field(
+            description="The ``created_at`` of the request this response answers, exactly as the GET endpoint returned it. When the task has since replaced its request (it asked again after a resume, retry or clear), the response is refused with 409 instead of answering a request the user did not see. Leave it out to answer whatever request is waiting.",
+            title="Request Created At",
+        ),
+    ] = None
+
+
+class ValidationError(BaseModel):
+    loc: Annotated[list[str | int], Field(title="Location")]
+    msg: Annotated[str, Field(title="Message")]
+    type: Annotated[str, Field(title="Error Type")]
+    input: Annotated[Any | None, Field(title="Input")] = None
+    ctx: Annotated[dict[str, Any] | None, Field(title="Context")] = None
+
+
+class VariableBody(BaseModel):
+    """
+    Variable serializer for bodies.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: Annotated[str, Field(max_length=250, pattern="\\S", title="Key")]
+    value: JsonValue
+    description: Annotated[str | None, Field(title="Description")] = None
+    team_name: Annotated[TeamName | None, Field(title="Team Name")] = None
+
+
+class VariableResponse(BaseModel):
+    """
+    Variable serializer for responses.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    value: Annotated[str | None, Field(title="Value")] = None
+    description: Annotated[str | None, Field(title="Description")]
+    is_encrypted: Annotated[bool, Field(title="Is Encrypted")]
+    team_name: Annotated[str | None, Field(title="Team Name")]
+
+
+class VersionInfo(BaseModel):
+    """
+    Version information serializer for responses.
+    """
+
+    version: Annotated[str, Field(title="Version")]
+    git_version: Annotated[str | None, Field(title="Git Version")]
+
+
+class RegionIndex(RootModel[int]):
+    root: Annotated[int, Field(ge=-1, title="Region Index")]
+
+
+class XComCreateBody(BaseModel):
+    """
+    Payload serializer for creating an XCom entry.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: Annotated[str, Field(title="Key")]
+    value: Annotated[Any, Field(title="Value")]
+    map_index: Annotated[int | None, Field(title="Map Index")] = -1
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[RegionIndex | None, Field(title="Region Index")] = None
+
+
+class XComResponse(BaseModel):
+    """
+    Serializer for a xcom item.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    task_id: Annotated[str, Field(title="Task Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    run_id: Annotated[str, Field(title="Run Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class XComResponseNative(BaseModel):
+    """
+    XCom response serializer with native return type.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    task_id: Annotated[str, Field(title="Task Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    run_id: Annotated[str, Field(title="Run Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+    value: Annotated[Any, Field(title="Value")]
+
+
+class XComResponseString(BaseModel):
+    """
+    XCom response serializer with string return type.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    task_id: Annotated[str, Field(title="Task Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    run_id: Annotated[str, Field(title="Run Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+    value: Annotated[str | None, Field(title="Value")]
+
+
+class XComUpdateBody(BaseModel):
+    """
+    Payload serializer for updating an XCom entry.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    value: Annotated[Any, Field(title="Value")]
+    map_index: Annotated[int | None, Field(title="Map Index")] = -1
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[RegionIndex | None, Field(title="Region Index")] = None
+
+
+class AssetAliasCollectionResponse(BaseModel):
+    """
+    Asset alias collection response.
+    """
+
+    asset_aliases: Annotated[list[AssetAliasResponse], Field(title="Asset Aliases")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class AssetEventResponse(BaseModel):
+    """
+    Asset event serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    asset_id: Annotated[int, Field(title="Asset Id")]
+    uri: Annotated[str | None, Field(title="Uri")] = None
+    name: Annotated[str | None, Field(title="Name")] = None
+    group: Annotated[str | None, Field(title="Group")] = None
+    extra: Annotated[dict[str, JsonValue] | None, Field(title="Extra")] = None
+    source_task_id: Annotated[str | None, Field(title="Source Task Id")] = None
+    source_dag_id: Annotated[str | None, Field(title="Source Dag Id")] = None
+    source_run_id: Annotated[str | None, Field(title="Source Run Id")] = None
+    source_map_index: Annotated[int, Field(title="Source Map Index")]
+    source_task_instance_id: Annotated[UUID | None, Field(title="Source Task Instance Id")] = None
+    source_region_id: Annotated[UUID | None, Field(title="Source Region Id")] = None
+    source_region_index: Annotated[int | None, Field(title="Source Region Index")] = None
+    created_dagruns: Annotated[list[DagRunAssetReference], Field(title="Created Dagruns")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    partition_key: Annotated[str | None, Field(title="Partition Key")] = None
+
+
+class AssetExpressionAlias(BaseModel):
+    """
+    An asset alias leaf: ``{"alias": {"name": ..., "group": ...}}``.
+    """
+
+    alias: AssetExpressionAliasInfo
+
+
+class AssetExpressionAsset(BaseModel):
+    """
+    An asset leaf: ``{"asset": {"uri": ..., "name": ..., "group": ...}}``.
+    """
+
+    asset: AssetExpressionAssetInfo
+
+
+class AssetStateStoreBody(BaseModel):
+    """
+    Request body for setting an asset state store value.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    value: JsonValue
+
+
+class AssetStateStoreLastUpdatedBy(BaseModel):
+    """
+    Writer info for the last write to an asset state store entry.
+    """
+
+    kind: AssetStateStoreWriterKind
+    dag_id: Annotated[str | None, Field(title="Dag Id")] = None
+    run_id: Annotated[str | None, Field(title="Run Id")] = None
+    task_id: Annotated[str | None, Field(title="Task Id")] = None
+    map_index: Annotated[int | None, Field(title="Map Index")] = None
+    task_instance_id: Annotated[UUID | None, Field(title="Task Instance Id")] = None
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    try_number: Annotated[int | None, Field(title="Try Number")] = None
+
+
+class AssetStateStoreResponse(BaseModel):
+    """
+    A single asset state store key/value pair with metadata.
+    """
+
+    key: Annotated[str, Field(title="Key")]
+    value: JsonValue
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    last_updated_by: AssetStateStoreLastUpdatedBy | None = None
+
+
+class AssetWatcherResponse(BaseModel):
+    """
+    Asset watcher serializer for responses.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    trigger_id: Annotated[
+        int,
+        Field(
+            description="The watcher's trigger; `GET /triggers/{trigger_id}` has its state.",
+            title="Trigger Id",
+        ),
+    ]
+    created_date: Annotated[datetime, Field(title="Created Date")]
+    status: Annotated[
+        TriggerStatus, Field(description="Status of the watcher's trigger, as in `GET /triggers`.")
+    ]
+
+
+class BackfillDagRunResponse(BaseModel):
+    """
+    Serializer for a single BackfillDagRun entry with joined DagRun state.
+    """
+
+    id: Annotated[int, Field(ge=0, title="Id")]
+    backfill_id: Annotated[int, Field(ge=0, title="Backfill Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")] = None
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    partition_key: Annotated[str | None, Field(title="Partition Key")]
+    sort_ordinal: Annotated[int, Field(title="Sort Ordinal")]
+    exception_reason: Annotated[str | None, Field(title="Exception Reason")]
+    dag_run_state: DagRunState | None = None
+
+
+class BackfillPostBody(BaseModel):
+    """
+    Object used for create backfill request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    from_date: Annotated[datetime, Field(title="From Date")]
+    to_date: Annotated[datetime, Field(title="To Date")]
+    run_backwards: Annotated[bool | None, Field(title="Run Backwards")] = False
+    dag_run_conf: Annotated[dict[str, Any] | None, Field(title="Dag Run Conf")] = None
+    reprocess_behavior: ReprocessBehavior | None = "none"
+    max_active_runs: Annotated[int | None, Field(ge=1, title="Max Active Runs")] = 10
+    run_on_latest_version: Annotated[
+        bool | None,
+        Field(
+            description="Run on the latest bundle version of the Dag for each backfilled run. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``True`` (the historical default for backfills).",
+            title="Run On Latest Version",
+        ),
+    ] = None
+    drain_dag: Annotated[
+        bool | None,
+        Field(
+            description="Drain the Dag together with the backfill. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag. Ignored by the dry-run endpoint.",
+            title="Drain Dag",
+        ),
+    ] = False
+
+
+class BackfillResponse(BaseModel):
+    """
+    Base serializer for Backfill.
+    """
+
+    id: Annotated[int, Field(ge=0, title="Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    from_date: Annotated[datetime, Field(title="From Date")]
+    to_date: Annotated[datetime, Field(title="To Date")]
+    dag_run_conf: Annotated[dict[str, Any] | None, Field(title="Dag Run Conf")]
+    is_paused: Annotated[bool, Field(title="Is Paused")]
+    reprocess_behavior: ReprocessBehavior
+    max_active_runs: Annotated[int, Field(title="Max Active Runs")]
+    created_at: Annotated[datetime, Field(title="Created At")]
+    completed_at: Annotated[datetime | None, Field(title="Completed At")]
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+
+
+class BaseInfoResponse(BaseModel):
+    """
+    Base info serializer for responses.
+    """
+
+    status: HealthStatus | None
+
+
+class BulkCreateActionConnectionBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[ConnectionBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkCreateActionPoolBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[PoolBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkCreateActionVariableBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[VariableBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkDAGBody(BaseModel):
+    """
+    Request body for bulk update of Dags.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    is_paused: Annotated[bool | None, Field(title="Is Paused")] = None
+    scheduling_state: DagSchedulingState | None = None
+    dag_id: Annotated[str, Field(title="Dag Id")]
+
+
+class BulkDAGRunBody(BaseModel):
+    """
+    Request body for bulk operations on Dag Runs.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    dag_id: Annotated[str | None, Field(title="Dag Id")] = None
+    state: DagRunMutableStates | None = None
+    note: Annotated[Note | None, Field(title="Note")] = None
+
+
+class BulkDAGRunClearBody(BaseModel):
+    """
+    Request body for the bulk clear Dag Runs endpoint.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    partition_key: Annotated[
+        str | None,
+        Field(
+            description="Select runs by exact partition key match. Mutually exclusive with the other partition selectors.",
+            title="Partition Key",
+        ),
+    ] = None
+    partition_date_start: Annotated[
+        datetime | None,
+        Field(
+            description="Inclusive start of the partition date window. The value is interpreted in the Dag's timetable timezone. Mutually exclusive with the other partition selectors.",
+            title="Partition Date Start",
+        ),
+    ] = None
+    partition_date_end: Annotated[
+        datetime | None,
+        Field(
+            description="Inclusive end of the partition date window. The value is interpreted in the Dag's timetable timezone. Mutually exclusive with the other partition selectors.",
+            title="Partition Date End",
+        ),
+    ] = None
+    dry_run: Annotated[bool | None, Field(title="Dry Run")] = True
+    only_failed: Annotated[bool | None, Field(title="Only Failed")] = False
+    only_new: Annotated[
+        bool | None,
+        Field(
+            description="Only queue newly added tasks in the latest Dag version without clearing existing tasks.",
+            title="Only New",
+        ),
+    ] = False
+    run_on_latest_version: Annotated[
+        bool | None,
+        Field(
+            description="(Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.",
+            title="Run On Latest Version",
+        ),
+    ] = None
+    keep_task_state: Annotated[
+        bool | None,
+        Field(
+            description="Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.",
+            title="Keep Task State",
+        ),
+    ] = False
+    note: Annotated[Note | None, Field(title="Note")] = None
+    dag_runs: Annotated[list[BulkDAGRunBody] | None, Field(title="Dag Runs")] = None
+
+
+class BulkDeleteActionBulkDAGBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | BulkDAGBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkDeleteActionBulkDAGRunBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | BulkDAGRunBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkDeleteActionConnectionBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | ConnectionBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkDeleteActionPoolBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | PoolBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkDeleteActionVariableBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | VariableBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkTaskInstanceBody(BaseModel):
+    """
+    Request body for bulk update, and delete task instances.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    new_state: TaskInstanceState | None = None
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    note: Annotated[Note | None, Field(title="Note")] = None
+    include_upstream: Annotated[bool | None, Field(title="Include Upstream")] = False
+    include_downstream: Annotated[bool | None, Field(title="Include Downstream")] = False
+    include_future: Annotated[bool | None, Field(title="Include Future")] = False
+    include_past: Annotated[bool | None, Field(title="Include Past")] = False
+    task_id: Annotated[str, Field(title="Task Id")]
+    map_index: Annotated[int | None, Field(title="Map Index")] = None
+    dag_id: Annotated[str | None, Field(title="Dag Id")] = None
+    dag_run_id: Annotated[str | None, Field(title="Dag Run Id")] = None
+
+
+class BulkUpdateActionBulkDAGBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkDAGBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkUpdateActionBulkDAGRunBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkDAGRunBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkUpdateActionBulkTaskInstanceBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkTaskInstanceBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkUpdateActionConnectionBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[ConnectionBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkUpdateActionPoolBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[PoolBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class BulkUpdateActionVariableBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["update"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[VariableBody], Field(description="A list of entities to be updated.", title="Entities")
+    ]
+    update_mask: Annotated[
+        list[str] | None,
+        Field(
+            description="A list of field names to update for each entity.Only these fields will be applied from the request body to the database model.Any extra fields provided will be ignored.",
+            title="Update Mask",
+        ),
+    ] = None
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class Config(BaseModel):
+    """
+    List of config sections with their options.
+    """
+
+    sections: Annotated[list[ConfigSection], Field(title="Sections")]
+
+
+class ConnectionCollectionResponse(BaseModel):
+    """
+    Connection Collection serializer for responses.
+    """
+
+    connections: Annotated[list[ConnectionResponse], Field(title="Connections")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DAGPatchBody(BaseModel):
+    """
+    Dag Serializer for updatable bodies.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    is_paused: Annotated[bool | None, Field(title="Is Paused")] = None
+    scheduling_state: DagSchedulingState | None = None
+
+
+class DAGResponse(BaseModel):
+    """
+    Dag serializer for responses.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    is_paused: Annotated[bool, Field(title="Is Paused")]
+    scheduling_state: DagSchedulingState | None = "active"
+    is_stale: Annotated[bool, Field(title="Is Stale")]
+    last_parsed_time: Annotated[datetime | None, Field(title="Last Parsed Time")]
+    last_parse_duration: Annotated[float | None, Field(title="Last Parse Duration")]
+    last_expired: Annotated[datetime | None, Field(title="Last Expired")]
+    bundle_name: Annotated[str | None, Field(title="Bundle Name")]
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")]
+    relative_fileloc: Annotated[str | None, Field(title="Relative Fileloc")]
+    fileloc: Annotated[str | None, Field(title="Fileloc")]
+    description: Annotated[str | None, Field(title="Description")]
+    timetable_summary: Annotated[str | None, Field(title="Timetable Summary")]
+    timetable_description: Annotated[str | None, Field(title="Timetable Description")]
+    timetable_partitioned: Annotated[bool, Field(title="Timetable Partitioned")]
+    timetable_periodic: Annotated[bool, Field(title="Timetable Periodic")]
+    tags: Annotated[list[DagTagResponse], Field(title="Tags")]
+    max_active_tasks: Annotated[int, Field(title="Max Active Tasks")]
+    max_active_runs: Annotated[int | None, Field(title="Max Active Runs")]
+    max_consecutive_failed_dag_runs: Annotated[int, Field(title="Max Consecutive Failed Dag Runs")]
+    has_task_concurrency_limits: Annotated[bool, Field(title="Has Task Concurrency Limits")]
+    has_import_errors: Annotated[bool, Field(title="Has Import Errors")]
+    next_dagrun_logical_date: Annotated[datetime | None, Field(title="Next Dagrun Logical Date")]
+    next_dagrun_data_interval_start: Annotated[
+        datetime | None, Field(title="Next Dagrun Data Interval Start")
+    ]
+    next_dagrun_data_interval_end: Annotated[datetime | None, Field(title="Next Dagrun Data Interval End")]
+    next_dagrun_run_after: Annotated[datetime | None, Field(title="Next Dagrun Run After")]
+    allowed_run_types: Annotated[list[DagRunType] | None, Field(title="Allowed Run Types")]
+    owners: Annotated[list[str], Field(title="Owners")]
+    is_backfillable: Annotated[
+        bool, Field(description="Whether this Dag's schedule supports backfilling.", title="Is Backfillable")
+    ]
+    file_token: Annotated[str, Field(description="Return file token.", title="File Token")]
+
+
+class DAGRunPatchBody(BaseModel):
+    """
+    Dag Run Serializer for PATCH requests.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    state: DagRunMutableStates | None = None
+    note: Annotated[Note | None, Field(title="Note")] = None
+
+
+class DAGRunResponse(BaseModel):
+    """
+    Dag Run serializer for responses.
+    """
+
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    queued_at: Annotated[datetime | None, Field(title="Queued At")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    duration: Annotated[float | None, Field(title="Duration")]
+    data_interval_start: Annotated[datetime | None, Field(title="Data Interval Start")]
+    data_interval_end: Annotated[datetime | None, Field(title="Data Interval End")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    last_scheduling_decision: Annotated[datetime | None, Field(title="Last Scheduling Decision")]
+    run_type: DagRunType
+    state: DagRunState
+    triggered_by: DagRunTriggeredByType | None
+    triggering_user_name: Annotated[str | None, Field(title="Triggering User Name")]
+    conf: Annotated[dict[str, Any] | None, Field(title="Conf")]
+    note: Annotated[str | None, Field(title="Note")]
+    dag_versions: Annotated[list[DagVersionResponse], Field(title="Dag Versions")]
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    partition_key: Annotated[str | None, Field(title="Partition Key")]
+    partition_date: Annotated[datetime | None, Field(title="Partition Date")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class DAGRunsBatchBody(BaseModel):
+    """
+    List Dag Runs body for batch endpoint.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    order_by: Annotated[str | None, Field(title="Order By")] = None
+    page_offset: Annotated[int | None, Field(ge=0, title="Page Offset")] = 0
+    page_limit: Annotated[int | None, Field(ge=0, title="Page Limit")] = 100
+    dag_ids: Annotated[list[str] | None, Field(title="Dag Ids")] = None
+    states: Annotated[list[DagRunState | None] | None, Field(title="States")] = None
+    run_after_gte: Annotated[datetime | None, Field(title="Run After Gte")] = None
+    run_after_gt: Annotated[datetime | None, Field(title="Run After Gt")] = None
+    run_after_lte: Annotated[datetime | None, Field(title="Run After Lte")] = None
+    run_after_lt: Annotated[datetime | None, Field(title="Run After Lt")] = None
+    logical_date_gte: Annotated[datetime | None, Field(title="Logical Date Gte")] = None
+    logical_date_gt: Annotated[datetime | None, Field(title="Logical Date Gt")] = None
+    logical_date_lte: Annotated[datetime | None, Field(title="Logical Date Lte")] = None
+    logical_date_lt: Annotated[datetime | None, Field(title="Logical Date Lt")] = None
+    start_date_gte: Annotated[datetime | None, Field(title="Start Date Gte")] = None
+    start_date_gt: Annotated[datetime | None, Field(title="Start Date Gt")] = None
+    start_date_lte: Annotated[datetime | None, Field(title="Start Date Lte")] = None
+    start_date_lt: Annotated[datetime | None, Field(title="Start Date Lt")] = None
+    end_date_gte: Annotated[datetime | None, Field(title="End Date Gte")] = None
+    end_date_gt: Annotated[datetime | None, Field(title="End Date Gt")] = None
+    end_date_lte: Annotated[datetime | None, Field(title="End Date Lte")] = None
+    end_date_lt: Annotated[datetime | None, Field(title="End Date Lt")] = None
+    duration_gte: Annotated[float | None, Field(title="Duration Gte")] = None
+    duration_gt: Annotated[float | None, Field(title="Duration Gt")] = None
+    duration_lte: Annotated[float | None, Field(title="Duration Lte")] = None
+    duration_lt: Annotated[float | None, Field(title="Duration Lt")] = None
+    conf_contains: Annotated[str | None, Field(title="Conf Contains")] = None
+
+
+class DAGVersionCollectionResponse(BaseModel):
+    """
+    Dag Version Collection serializer for responses.
+    """
+
+    dag_versions: Annotated[list[DagVersionResponse], Field(title="Dag Versions")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DAGWarningResponse(BaseModel):
+    """
+    Dag Warning serializer for responses.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    warning_type: Annotated[DagWarningType | WarningType, Field(title="Warning Type")]
+    message: Annotated[str, Field(title="Message")]
+    timestamp: Annotated[datetime, Field(title="Timestamp")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+
+
+class DagBundleCollectionResponse(BaseModel):
+    """
+    Dag bundle collection response.
+    """
+
+    dag_bundles: Annotated[list[DagBundleResponse], Field(title="Dag Bundles")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DagBundleFileCollectionResponse(BaseModel):
+    """
+    Dag bundle file collection response.
+    """
+
+    dag_bundle_files: Annotated[list[DagBundleFileResponse], Field(title="Dag Bundle Files")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DagProcessorInfoResponse(BaseModel):
+    """
+    DagProcessor info serializer for responses.
+    """
+
+    status: HealthStatus | None
+    latest_dag_processor_heartbeat: Annotated[str | None, Field(title="Latest Dag Processor Heartbeat")]
+    detailed_status: DetailedHealthStatus | None
+    instances: Annotated[list[DagProcessorInstanceInfoResponse] | None, Field(title="Instances")] = None
+
+
+class DagStatsResponse(BaseModel):
+    """
+    Dag Stats serializer for responses.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    stats: Annotated[list[DagStatsStateResponse], Field(title="Stats")]
+
+
+class DagVersionDiffChangeResponse(BaseModel):
+    """
+    One structural difference between two stored Dag versions.
+    """
+
+    path: Annotated[str, Field(title="Path")]
+    operation: DagVersionDiffOperation
+    category: DagVersionDiffCategory
+    impact: DagVersionDiffImpact
+    occurrence_count: Annotated[
+        int,
+        Field(
+            description="How many underlying changes this record stands for. Always 1 when values are disclosed, since each change is then its own record; a redacted record merges every change sharing its path and operation.",
+            title="Occurrence Count",
+        ),
+    ]
+    before_digest: Annotated[
+        str | None,
+        Field(
+            description="SHA-256 over the canonical JSON of `before_value`. Present only when values are disclosed, and null when the change has no before side.",
+            title="Before Digest",
+        ),
+    ] = None
+    after_digest: Annotated[
+        str | None,
+        Field(
+            description="SHA-256 over the canonical JSON of `after_value`. Present only when values are disclosed, and null when the change has no after side.",
+            title="After Digest",
+        ),
+    ] = None
+    before_value: Annotated[
+        Any | None,
+        Field(
+            description="The value this path held in the base version. Present only when values are disclosed, and omitted entirely when the change has no before side — which is how an absent side is told apart from a stored null.",
+            title="Before Value",
+        ),
+    ] = None
+    after_value: Annotated[
+        Any | None,
+        Field(
+            description="The value this path holds in the target version. Present only when values are disclosed, and omitted entirely when the change has no after side — which is how an absent side is told apart from a stored null.",
+            title="After Value",
+        ),
+    ] = None
+
+
+class DagVersionDiffResponse(BaseModel):
+    """
+    Observed-state difference between two stored Dag versions.
+    """
+
+    diff_schema_version: Annotated[
+        int,
+        Field(
+            description="Wire format of this payload. Incremented when its shape changes.",
+            title="Diff Schema Version",
+        ),
+    ]
+    base_version_number: Annotated[int, Field(title="Base Version Number")]
+    target_version_number: Annotated[int, Field(title="Target Version Number")]
+    serializer_versions: DagVersionDiffSerializerVersions
+    mode: DagVersionDiffMode
+    unavailable_reason: Annotated[
+        str | None,
+        Field(
+            description="Why no comparison could be made. Populated only when `mode` is `unavailable`.",
+            title="Unavailable Reason",
+        ),
+    ] = None
+    values_status: DagVersionDiffValuesStatus
+    truncated: Annotated[
+        bool,
+        Field(
+            description="Whether a change at a path not already in `changes` was dropped to stay within `max_changes`. Paths that are absent are absent, not unchanged.",
+            title="Truncated",
+        ),
+    ]
+    total_changes: Annotated[
+        int,
+        Field(
+            description="Underlying changes across every disclosed path, not the number of records. Exact when `truncated` is false; a lower bound when it is true, because the changes at dropped paths are not counted.",
+            title="Total Changes",
+        ),
+    ]
+    changes: Annotated[list[DagVersionDiffChangeResponse], Field(title="Changes")]
+
+
+class DryRunBackfillCollectionResponse(BaseModel):
+    """
+    Backfill collection serializer for responses in dry-run mode.
+    """
+
+    backfills: Annotated[list[DryRunBackfillResponse], Field(title="Backfills")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class EventLogCollectionResponse(BaseModel):
+    """
+    Event Log collection response supporting both offset and cursor pagination.
+    """
+
+    event_logs: Annotated[list[EventLogResponse], Field(title="Event Logs")]
+    total_entries: Annotated[
+        int,
+        Field(
+            description="Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.",
+            title="Total Entries",
+        ),
+    ]
+    total_entries_limit: Annotated[
+        int | None,
+        Field(
+            description="Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.",
+            title="Total Entries Limit",
+        ),
+    ] = None
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.",
+            title="Next Cursor",
+        ),
+    ] = None
+    previous_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.",
+            title="Previous Cursor",
+        ),
+    ] = None
+
+
+class ExecutorInstanceInfoResponse(BaseModel):
+    """
+    Executor instance info serializer for responses.
+    """
+
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    executor: Annotated[str | None, Field(title="Executor")]
+    latest_executor_heartbeat: Annotated[str | None, Field(title="Latest Executor Heartbeat")]
+    team_names: Annotated[list[str], Field(title="Team Names")]
+    health_check_result: HealthCheckResult | None
+
+
+class ExternalViewResponse(BaseModel):
+    """
+    Serializer for External View Plugin responses.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    name: Annotated[str, Field(title="Name")]
+    icon: Annotated[str | None, Field(title="Icon")] = None
+    icon_dark_mode: Annotated[str | None, Field(title="Icon Dark Mode")] = None
+    url_route: Annotated[str | None, Field(title="Url Route")] = None
+    category: Annotated[str | None, Field(title="Category")] = None
+    nav_top_level: Annotated[bool | None, Field(title="Nav Top Level")] = False
+    applies_to: PluginAppliesToResponse | None = None
+    show_icon_with_label: Annotated[bool | None, Field(title="Show Icon With Label")] = False
+    href: Annotated[str, Field(title="Href")]
+    destination: Annotated[Destination | None, Field(title="Destination")] = "nav"
+
+
+class HITLDetailResponse(BaseModel):
+    """
+    Response of updating a Human-in-the-loop detail.
+    """
+
+    responded_by: HITLUser
+    responded_at: Annotated[datetime, Field(title="Responded At")]
+    chosen_options: Annotated[list[str], Field(min_length=1, title="Chosen Options")]
+    params_input: Annotated[dict[str, Any] | None, Field(title="Params Input")] = None
+
+
+class HTTPValidationError(BaseModel):
+    detail: Annotated[list[ValidationError] | None, Field(title="Detail")] = None
+
+
+class ImportErrorCollectionResponse(BaseModel):
+    """
+    Import Error Collection Response.
+    """
+
+    import_errors: Annotated[list[ImportErrorResponse], Field(title="Import Errors")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class JobCollectionResponse(BaseModel):
+    """
+    Job Collection Response.
+    """
+
+    jobs: Annotated[list[JobResponse], Field(title="Jobs")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class PatchTaskInstanceBody(BaseModel):
+    """
+    Request body for patching task instance state.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    new_state: TaskInstanceState | None = None
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    note: Annotated[Note | None, Field(title="Note")] = None
+    include_upstream: Annotated[bool | None, Field(title="Include Upstream")] = False
+    include_downstream: Annotated[bool | None, Field(title="Include Downstream")] = False
+    include_future: Annotated[bool | None, Field(title="Include Future")] = False
+    include_past: Annotated[bool | None, Field(title="Include Past")] = False
+
+
+class PluginImportErrorCollectionResponse(BaseModel):
+    """
+    Plugin Import Error Collection serializer.
+    """
+
+    import_errors: Annotated[list[PluginImportErrorResponse], Field(title="Import Errors")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class PluginResponse(BaseModel):
+    """
+    Plugin serializer.
+    """
+
+    name: Annotated[str, Field(title="Name")]
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+    macros: Annotated[list[str], Field(title="Macros")]
+    flask_blueprints: Annotated[list[str], Field(title="Flask Blueprints")]
+    fastapi_apps: Annotated[list[FastAPIAppResponse], Field(title="Fastapi Apps")]
+    fastapi_root_middlewares: Annotated[
+        list[FastAPIRootMiddlewareResponse], Field(title="Fastapi Root Middlewares")
+    ]
+    external_views: Annotated[
+        list[ExternalViewResponse],
+        Field(
+            description="Aggregate all external views. Both 'external_views' and 'appbuilder_menu_items' are included here.",
+            title="External Views",
+        ),
+    ]
+    react_apps: Annotated[list[ReactAppResponse], Field(title="React Apps")]
+    ui_actions: Annotated[
+        list[UiActions] | None,
+        Field(
+            description="User-defined actions rendered on Dag, Dag Run, and Task Instance table rows and header cards.",
+            title="Ui Actions",
+        ),
+    ] = None
+    appbuilder_views: Annotated[list[AppBuilderViewResponse], Field(title="Appbuilder Views")]
+    appbuilder_menu_items: Annotated[
+        list[AppBuilderMenuItemResponse], Field(deprecated=True, title="Appbuilder Menu Items")
+    ]
+    global_operator_extra_links: Annotated[list[str], Field(title="Global Operator Extra Links")]
+    operator_extra_links: Annotated[list[str], Field(title="Operator Extra Links")]
+    source: Annotated[str, Field(title="Source")]
+    listeners: Annotated[list[str], Field(title="Listeners")]
+    timetables: Annotated[list[str], Field(title="Timetables")]
+
+
+class PoolCollectionResponse(BaseModel):
+    """
+    Pool Collection serializer for responses.
+    """
+
+    pools: Annotated[list[PoolResponse], Field(title="Pools")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class ProviderCollectionResponse(BaseModel):
+    """
+    Provider Collection serializer for responses.
+    """
+
+    providers: Annotated[list[ProviderResponse], Field(title="Providers")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class ProviderConnectionTypeInfo(BaseModel):
+    """
+    Connection type provided by a provider.
+    """
+
+    connection_type: Annotated[str, Field(title="Connection Type")]
+    hook_class_name: Annotated[str, Field(title="Hook Class Name")]
+    hook_name: Annotated[str | None, Field(title="Hook Name")] = None
+    ui_field_behaviour: ProviderConnectionUiFieldBehaviourInfo | None = None
+    conn_fields: Annotated[dict[str, ProviderConnectionFieldInfo] | None, Field(title="Conn Fields")] = None
+    external_services: Annotated[list[str] | None, Field(title="External Services")] = None
+
+
+class ProviderInfoResponse(BaseModel):
+    """
+    Typed provider metadata (from ``provider.yaml``) exposed by the API.
+    """
+
+    package_name: Annotated[str | None, Field(title="Package Name")] = None
+    name: Annotated[str | None, Field(title="Name")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
+    documentation_url: Annotated[str | None, Field(title="Documentation Url")] = None
+    filesystems: Annotated[list[str] | None, Field(title="Filesystems")] = None
+    integrations: Annotated[list[ProviderIntegrationInfo] | None, Field(title="Integrations")] = None
+    operators: Annotated[list[ProviderIntegrationModulesInfo] | None, Field(title="Operators")] = None
+    sensors: Annotated[list[ProviderIntegrationModulesInfo] | None, Field(title="Sensors")] = None
+    hooks: Annotated[list[ProviderIntegrationModulesInfo] | None, Field(title="Hooks")] = None
+    triggers: Annotated[list[ProviderIntegrationModulesInfo] | None, Field(title="Triggers")] = None
+    bundles: Annotated[list[ProviderIntegrationModulesInfo] | None, Field(title="Bundles")] = None
+    asset_uris: Annotated[list[ProviderAssetUriInfo] | None, Field(title="Asset Uris")] = None
+    dialects: Annotated[list[ProviderDialectInfo] | None, Field(title="Dialects")] = None
+    object_storage_providers: Annotated[
+        list[ProviderObjectStorageProviderInfo] | None, Field(title="Object Storage Providers")
+    ] = None
+    transfers: Annotated[list[ProviderTransferInfo] | None, Field(title="Transfers")] = None
+    connection_types: Annotated[list[ProviderConnectionTypeInfo] | None, Field(title="Connection Types")] = (
+        None
+    )
+    extra_links: Annotated[list[str] | None, Field(title="Extra Links")] = None
+    secrets_backends: Annotated[list[str] | None, Field(title="Secrets Backends")] = None
+    email_backends: Annotated[list[str] | None, Field(title="Email Backends")] = None
+    logging: Annotated[list[str] | None, Field(title="Logging")] = None
+    remote_logging: Annotated[list[ProviderRemoteLoggingInfo] | None, Field(title="Remote Logging")] = None
+    auth_backends: Annotated[list[str] | None, Field(title="Auth Backends")] = None
+    auth_managers: Annotated[list[str] | None, Field(title="Auth Managers")] = None
+    notifications: Annotated[list[str] | None, Field(title="Notifications")] = None
+    executors: Annotated[list[str] | None, Field(title="Executors")] = None
+    db_managers: Annotated[list[str] | None, Field(title="Db Managers")] = None
+    cli: Annotated[list[str] | None, Field(title="Cli")] = None
+    config: Annotated[dict[str, ProviderConfigSectionInfo] | None, Field(title="Config")] = None
+    task_decorators: Annotated[list[ProviderTaskDecoratorInfo] | None, Field(title="Task Decorators")] = None
+    plugins: Annotated[list[ProviderPluginInfo] | None, Field(title="Plugins")] = None
+    queues: Annotated[list[str] | None, Field(title="Queues")] = None
+
+
+class QueuedEventCollectionResponse(BaseModel):
+    """
+    Queued Event Collection serializer for responses.
+    """
+
+    queued_events: Annotated[list[QueuedEventResponse], Field(title="Queued Events")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class SchedulerInfoResponse(BaseModel):
+    """
+    Scheduler info serializer for responses.
+    """
+
+    status: HealthStatus | None
+    latest_scheduler_heartbeat: Annotated[str | None, Field(title="Latest Scheduler Heartbeat")]
+    detailed_status: DetailedHealthStatus | None
+    instances: Annotated[list[SchedulerInstanceInfoResponse] | None, Field(title="Instances")] = None
+
+
+class TaskDependencyCollectionResponse(BaseModel):
+    """
+    Task scheduling dependencies collection serializer for responses.
+    """
+
+    dependencies: Annotated[list[TaskDependencyResponse], Field(title="Dependencies")]
+
+
+class TaskInstanceHistoryResponse(BaseModel):
+    """
+    TaskInstanceHistory serializer for responses.
+    """
+
+    id: Annotated[UUID, Field(title="Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    loop_iteration: LoopIterationResponse | None = None
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    duration: Annotated[float | None, Field(title="Duration")]
+    state: TaskInstanceState | None
+    try_number: Annotated[int, Field(title="Try Number")]
+    max_tries: Annotated[int, Field(title="Max Tries")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    unixname: Annotated[str | None, Field(title="Unixname")]
+    pool: Annotated[str, Field(title="Pool")]
+    pool_slots: Annotated[int, Field(title="Pool Slots")]
+    queue: Annotated[str | None, Field(title="Queue")]
+    priority_weight: Annotated[int | None, Field(title="Priority Weight")]
+    operator: Annotated[str | None, Field(title="Operator")]
+    operator_name: Annotated[str | None, Field(title="Operator Name")]
+    queued_when: Annotated[datetime | None, Field(title="Queued When")]
+    scheduled_when: Annotated[datetime | None, Field(title="Scheduled When")]
+    pid: Annotated[int | None, Field(title="Pid")]
+    executor: Annotated[str | None, Field(title="Executor")]
+    executor_config: Annotated[str, Field(title="Executor Config")]
+    dag_version: DagVersionResponse | None
+    note: Annotated[str | None, Field(title="Note")] = None
+    state_reason: Annotated[
+        str | None,
+        Field(description="The reason this try ended, as recorded by a retry policy.", title="State Reason"),
+    ] = None
+    retry_at: Annotated[
+        datetime | None,
+        Field(
+            description="When a task instance waiting to be retried becomes due. Only set in the up_for_retry state.",
+            title="Retry At",
+        ),
+    ] = None
+
+
+class TaskInstanceResponse(BaseModel):
+    """
+    TaskInstance serializer for responses.
+    """
+
+    id: Annotated[UUID, Field(title="Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    in_loop: Annotated[bool, Field(title="In Loop")]
+    loop_iteration: LoopIterationResponse | None = None
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    duration: Annotated[float | None, Field(title="Duration")]
+    state: TaskInstanceState | None
+    try_number: Annotated[int, Field(title="Try Number")]
+    max_tries: Annotated[int, Field(title="Max Tries")]
+    task_display_name: Annotated[str, Field(title="Task Display Name")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    hostname: Annotated[str | None, Field(title="Hostname")]
+    unixname: Annotated[str | None, Field(title="Unixname")]
+    pool: Annotated[str, Field(title="Pool")]
+    pool_slots: Annotated[int, Field(title="Pool Slots")]
+    queue: Annotated[str | None, Field(title="Queue")]
+    priority_weight: Annotated[int | None, Field(title="Priority Weight")]
+    operator: Annotated[str | None, Field(title="Operator")]
+    operator_name: Annotated[str | None, Field(title="Operator Name")]
+    queued_when: Annotated[datetime | None, Field(title="Queued When")]
+    scheduled_when: Annotated[datetime | None, Field(title="Scheduled When")]
+    pid: Annotated[int | None, Field(title="Pid")]
+    executor: Annotated[str | None, Field(title="Executor")]
+    executor_config: Annotated[str, Field(title="Executor Config")]
+    note: Annotated[str | None, Field(title="Note")]
+    rendered_map_index: Annotated[str | None, Field(title="Rendered Map Index")]
+    rendered_fields: Annotated[dict[str, Any] | None, Field(title="Rendered Fields")] = None
+    trigger: TriggerResponse | None
+    triggerer_job: JobResponse | None
+    dag_version: DagVersionResponse | None
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+    state_reason: Annotated[
+        str | None,
+        Field(
+            description="The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: a task waiting to be retried still carries the reason its last attempt ended. It is cleared when the task is cleared and when the next attempt is scheduled or deferred.",
+            title="State Reason",
+        ),
+    ] = None
+    retry_at: Annotated[
+        datetime | None,
+        Field(
+            description="When a task instance waiting to be retried becomes due. Only set in the up_for_retry state.",
+            title="Retry At",
+        ),
+    ] = None
+
+
+class TaskResponse(BaseModel):
+    """
+    Task serializer for responses.
+    """
+
+    task_id: Annotated[str | None, Field(title="Task Id")]
+    task_display_name: Annotated[str | None, Field(title="Task Display Name")]
+    owner: Annotated[str | None, Field(title="Owner")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    trigger_rule: Annotated[str | None, Field(title="Trigger Rule")]
+    depends_on_past: Annotated[bool, Field(title="Depends On Past")]
+    wait_for_downstream: Annotated[bool, Field(title="Wait For Downstream")]
+    retries: Annotated[float | None, Field(title="Retries")]
+    queue: Annotated[str | None, Field(title="Queue")]
+    pool: Annotated[str | None, Field(title="Pool")]
+    pool_slots: Annotated[float | None, Field(title="Pool Slots")]
+    execution_timeout: TimeDelta | None
+    retry_delay: TimeDelta | None
+    retry_exponential_backoff: Annotated[float, Field(title="Retry Exponential Backoff")]
+    priority_weight: Annotated[float | None, Field(title="Priority Weight")]
+    weight_rule: Annotated[str | None, Field(title="Weight Rule")]
+    ui_color: Annotated[str | None, Field(title="Ui Color")]
+    ui_fgcolor: Annotated[str | None, Field(title="Ui Fgcolor")]
+    template_fields: Annotated[list[str] | None, Field(title="Template Fields")]
+    downstream_task_ids: Annotated[list[str] | None, Field(title="Downstream Task Ids")]
+    doc_md: Annotated[str | None, Field(title="Doc Md")]
+    operator_name: Annotated[str | None, Field(title="Operator Name")]
+    params: Annotated[dict[str, Any] | None, Field(title="Params")]
+    class_ref: Annotated[dict[str, Any] | None, Field(title="Class Ref")]
+    is_mapped: Annotated[bool | None, Field(title="Is Mapped")]
+    extra_links: Annotated[
+        list[str], Field(description="Extract and return extra_links.", title="Extra Links")
+    ]
+
+
+class TaskStateStoreCollectionResponse(BaseModel):
+    """
+    All task state store entries for a task instance.
+    """
+
+    task_state_store: Annotated[list[TaskStateStoreResponse], Field(title="Task State Store")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class TriggerDetailResponse(BaseModel):
+    """
+    A trigger, who it runs for, and how it is doing; never its kwargs.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    kind: Annotated[
+        TriggerKind,
+        Field(
+            description="What the trigger runs for: a deferred `task`, a `callback` or an `asset_watcher`."
+        ),
+    ]
+    classpath: Annotated[str, Field(title="Classpath")]
+    created_date: Annotated[datetime, Field(title="Created Date")]
+    queue: Annotated[str | None, Field(title="Queue")]
+    team_name: Annotated[str | None, Field(title="Team Name")]
+    status: Annotated[
+        TriggerStatus,
+        Field(
+            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
+        ),
+    ]
+    triggerer_hostname: Annotated[
+        str | None,
+        Field(
+            description="Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` status.",
+            title="Triggerer Hostname",
+        ),
+    ]
+    consecutive_failures: Annotated[
+        int, Field(description="Failures since the trigger last recovered.", title="Consecutive Failures")
+    ]
+    first_failed_at: Annotated[
+        datetime | None,
+        Field(description="When the current run of failures started.", title="First Failed At"),
+    ]
+    last_failed_at: Annotated[datetime | None, Field(title="Last Failed At")]
+    last_error: Annotated[
+        str | None,
+        Field(
+            description="Exception type and message of the last failure, with secrets masked. It is kept after a recovery; the traceback is in the trigger's logs.",
+            title="Last Error",
+        ),
+    ]
+    last_event_at: Annotated[
+        datetime | None, Field(description="When the trigger last fired an event.", title="Last Event At")
+    ]
+    dag_id: Annotated[
+        str | None,
+        Field(description="The Dag of the task instance or callback the trigger runs for.", title="Dag Id"),
+    ]
+    task_instance: TriggerTaskInstanceReferenceResponse | None
+    callback: TriggerCallbackReferenceResponse | None
+    asset_watchers: Annotated[
+        list[TriggerAssetWatcherReferenceResponse],
+        Field(
+            description="The watchers the trigger serves, on the assets the caller can read.",
+            title="Asset Watchers",
+        ),
+    ]
+
+
+class TriggererInfoResponse(BaseModel):
+    """
+    Triggerer info serializer for responses.
+    """
+
+    status: HealthStatus | None
+    latest_triggerer_heartbeat: Annotated[str | None, Field(title="Latest Triggerer Heartbeat")]
+    detailed_status: DetailedHealthStatus | None
+    instances: Annotated[list[TriggererInstanceInfoResponse] | None, Field(title="Instances")] = None
+
+
+class VariableCollectionResponse(BaseModel):
+    """
+    Variable Collection serializer for responses.
+    """
+
+    variables: Annotated[list[VariableResponse], Field(title="Variables")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class XComCollectionResponse(BaseModel):
+    """
+    XCom Collection serializer for responses.
+    """
+
+    xcom_entries: Annotated[list[XComResponse], Field(title="Xcom Entries")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class AssetEventCollectionResponse(BaseModel):
+    """
+    Asset event collection response.
+    """
+
+    asset_events: Annotated[list[AssetEventResponse], Field(title="Asset Events")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class AssetResponse(BaseModel):
+    """
+    Asset serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    name: Annotated[str, Field(title="Name")]
+    uri: Annotated[str, Field(title="Uri")]
+    group: Annotated[str, Field(title="Group")]
+    extra: Annotated[dict[str, JsonValue] | None, Field(title="Extra")] = None
+    created_at: Annotated[datetime, Field(title="Created At")]
+    updated_at: Annotated[datetime, Field(title="Updated At")]
+    scheduled_dags: Annotated[list[DagScheduleAssetReference], Field(title="Scheduled Dags")]
+    producing_tasks: Annotated[list[TaskOutletAssetReference], Field(title="Producing Tasks")]
+    consuming_tasks: Annotated[list[TaskInletAssetReference], Field(title="Consuming Tasks")]
+    aliases: Annotated[list[AssetAliasResponse], Field(title="Aliases")]
+    watchers: Annotated[list[AssetWatcherResponse], Field(title="Watchers")]
+    last_asset_event: LastAssetEventResponse | None = None
+
+
+class AssetStateStoreCollectionResponse(BaseModel):
+    """
+    All asset state store entries for an asset.
+    """
+
+    asset_state_store: Annotated[list[AssetStateStoreResponse], Field(title="Asset State Store")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class BackfillCollectionResponse(BaseModel):
+    """
+    Backfill Collection serializer for responses.
+    """
+
+    backfills: Annotated[list[BackfillResponse], Field(title="Backfills")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class BackfillDagRunCollectionResponse(BaseModel):
+    """
+    BackfillDagRun Collection serializer for responses.
+    """
+
+    backfill_dag_runs: Annotated[list[BackfillDagRunResponse], Field(title="Backfill Dag Runs")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class BulkBodyConnectionBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[
+            BulkCreateActionConnectionBody | BulkUpdateActionConnectionBody | BulkDeleteActionConnectionBody
+        ],
+        Field(title="Actions"),
+    ]
+
+
+class BulkBodyPoolBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[BulkCreateActionPoolBody | BulkUpdateActionPoolBody | BulkDeleteActionPoolBody],
+        Field(title="Actions"),
+    ]
+
+
+class BulkBodyVariableBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[BulkCreateActionVariableBody | BulkUpdateActionVariableBody | BulkDeleteActionVariableBody],
+        Field(title="Actions"),
+    ]
+
+
+class BulkCreateActionBulkDAGBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkDAGBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkCreateActionBulkDAGRunBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkDAGRunBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkCreateActionBulkTaskInstanceBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["create"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[BulkTaskInstanceBody], Field(description="A list of entities to be created.", title="Entities")
+    ]
+    action_on_existence: BulkActionOnExistence | None = "fail"
+
+
+class BulkDeleteActionBulkTaskInstanceBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Annotated[
+        Literal["delete"], Field(description="The action to be performed on the entities.", title="Action")
+    ]
+    entities: Annotated[
+        list[str | BulkTaskInstanceBody],
+        Field(description="A list of entity id/key or entity objects to be deleted.", title="Entities"),
+    ]
+    action_on_non_existence: BulkActionNotOnExistence | None = "fail"
+
+
+class ClearTaskInstanceCollectionResponse(BaseModel):
+    """
+    Response for clear dag run dry run, which may contain new tasks without full TaskInstance data.
+    """
+
+    task_instances: Annotated[list[TaskInstanceResponse | NewTaskResponse], Field(title="Task Instances")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DAGCollectionResponse(BaseModel):
+    """
+    Dag Collection serializer for responses.
+    """
+
+    dags: Annotated[list[DAGResponse], Field(title="Dags")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DAGRunCollectionResponse(BaseModel):
+    """
+    Dag Run collection response supporting both offset and cursor pagination.
+
+    A single flat model is used instead of a discriminated union
+    (``Annotated[Offset | Cursor, Field(discriminator=...)]``) because
+    the OpenAPI ``oneOf`` + ``discriminator`` construct is not handled
+    correctly by ``@hey-api/openapi-ts`` / ``@7nohe/openapi-react-query-codegen``:
+    return types degrade to ``unknown`` in JSDoc and can produce
+    incorrect TypeScript types (see hey-api/openapi-ts#1613, #3270).
+    """
+
+    dag_runs: Annotated[list[DAGRunResponse], Field(title="Dag Runs")]
+    total_entries: Annotated[
+        int | None,
+        Field(
+            description="Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.",
+            title="Total Entries",
+        ),
+    ] = None
+    total_entries_limit: Annotated[
+        int | None,
+        Field(
+            description="Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.",
+            title="Total Entries Limit",
+        ),
+    ] = None
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.",
+            title="Next Cursor",
+        ),
+    ] = None
+    previous_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.",
+            title="Previous Cursor",
+        ),
+    ] = None
+
+
+class DAGWarningCollectionResponse(BaseModel):
+    """
+    Dag warning collection serializer for responses.
+    """
+
+    dag_warnings: Annotated[list[DAGWarningResponse], Field(title="Dag Warnings")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class DagStatsCollectionResponse(BaseModel):
+    """
+    Dag Stats Collection serializer for responses.
+    """
+
+    dags: Annotated[list[DagStatsResponse], Field(title="Dags")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class ExecutorInfoResponse(BaseModel):
+    """
+    Executor info serializer for responses.
+    """
+
+    status: HealthStatus | None
+    latest_executor_heartbeat: Annotated[str | None, Field(title="Latest Executor Heartbeat")]
+    detailed_status: DetailedHealthStatus | None
+    instances: Annotated[list[ExecutorInstanceInfoResponse] | None, Field(title="Instances")] = None
+
+
+class HITLDetail(BaseModel):
+    """
+    Schema for Human-in-the-loop detail.
+    """
+
+    options: Annotated[list[str], Field(min_length=1, title="Options")]
+    subject: Annotated[str, Field(title="Subject")]
+    body: Annotated[str | None, Field(title="Body")] = None
+    defaults: Annotated[list[str] | None, Field(title="Defaults")] = None
+    multiple: Annotated[bool | None, Field(title="Multiple")] = False
+    params: Annotated[dict[str, Any] | None, Field(title="Params")] = None
+    assigned_users: Annotated[list[HITLUser] | None, Field(title="Assigned Users")] = None
+    created_at: Annotated[datetime, Field(title="Created At")]
+    responded_by_user: HITLUser | None = None
+    responded_at: Annotated[datetime | None, Field(title="Responded At")] = None
+    chosen_options: Annotated[list[str] | None, Field(title="Chosen Options")] = None
+    params_input: Annotated[dict[str, Any] | None, Field(title="Params Input")] = None
+    response_received: Annotated[bool | None, Field(title="Response Received")] = False
+    task_instance: TaskInstanceResponse
+
+
+class HITLDetailCollection(BaseModel):
+    """
+    Schema for a collection of Human-in-the-loop details.
+    """
+
+    hitl_details: Annotated[list[HITLDetail], Field(title="Hitl Details")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class HITLDetailHistory(BaseModel):
+    """
+    Schema for Human-in-the-loop detail history.
+    """
+
+    options: Annotated[list[str], Field(min_length=1, title="Options")]
+    subject: Annotated[str, Field(title="Subject")]
+    body: Annotated[str | None, Field(title="Body")] = None
+    defaults: Annotated[list[str] | None, Field(title="Defaults")] = None
+    multiple: Annotated[bool | None, Field(title="Multiple")] = False
+    params: Annotated[dict[str, Any] | None, Field(title="Params")] = None
+    assigned_users: Annotated[list[HITLUser] | None, Field(title="Assigned Users")] = None
+    created_at: Annotated[datetime, Field(title="Created At")]
+    responded_by_user: HITLUser | None = None
+    responded_at: Annotated[datetime | None, Field(title="Responded At")] = None
+    chosen_options: Annotated[list[str] | None, Field(title="Chosen Options")] = None
+    params_input: Annotated[dict[str, Any] | None, Field(title="Params Input")] = None
+    response_received: Annotated[bool | None, Field(title="Response Received")] = False
+    task_instance: TaskInstanceHistoryResponse
+
+
+class HealthInfoResponse(BaseModel):
+    """
+    Health serializer for responses.
+    """
+
+    metadatabase: BaseInfoResponse
+    scheduler: SchedulerInfoResponse
+    triggerer: TriggererInfoResponse
+    dag_processor: DagProcessorInfoResponse | None = None
+    executor: ExecutorInfoResponse | None = None
+
+
+class PluginCollectionResponse(BaseModel):
+    """
+    Plugin Collection serializer.
+    """
+
+    plugins: Annotated[list[PluginResponse], Field(title="Plugins")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class ProviderDetailsResponse(BaseModel):
+    """
+    Detailed provider serializer for responses.
+    """
+
+    package_name: Annotated[str, Field(title="Package Name")]
+    description: Annotated[str, Field(title="Description")]
+    version: Annotated[str, Field(title="Version")]
+    documentation_url: Annotated[str | None, Field(title="Documentation Url")]
+    provider_info: ProviderInfoResponse
+
+
+class TaskCollectionResponse(BaseModel):
+    """
+    Task collection serializer for responses.
+    """
+
+    tasks: Annotated[list[TaskResponse], Field(title="Tasks")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class TaskInstanceCollectionResponse(BaseModel):
+    """
+    Task instance collection response supporting both offset and cursor pagination.
+
+    A single flat model is used instead of a discriminated union
+    (``Annotated[Offset | Cursor, Field(discriminator=...)]``) because
+    the OpenAPI ``oneOf`` + ``discriminator`` construct is not handled
+    correctly by ``@hey-api/openapi-ts`` / ``@7nohe/openapi-react-query-codegen``:
+    return types degrade to ``unknown`` in JSDoc and can produce
+    incorrect TypeScript types (see hey-api/openapi-ts#1613, #3270).
+    """
+
+    task_instances: Annotated[list[TaskInstanceResponse], Field(title="Task Instances")]
+    total_entries: Annotated[
+        int | None,
+        Field(
+            description="Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.",
+            title="Total Entries",
+        ),
+    ] = None
+    total_entries_limit: Annotated[
+        int | None,
+        Field(
+            description="Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.",
+            title="Total Entries Limit",
+        ),
+    ] = None
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.",
+            title="Next Cursor",
+        ),
+    ] = None
+    previous_cursor: Annotated[
+        str | None,
+        Field(
+            description="Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.",
+            title="Previous Cursor",
+        ),
+    ] = None
+
+
+class TaskInstanceHistoryCollectionResponse(BaseModel):
+    """
+    TaskInstanceHistory Collection serializer for responses.
+    """
+
+    task_instances: Annotated[list[TaskInstanceHistoryResponse], Field(title="Task Instances")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class TriggerCollectionResponse(BaseModel):
+    """
+    Trigger collection response.
+    """
+
+    triggers: Annotated[list[TriggerDetailResponse], Field(title="Triggers")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class AssetCollectionResponse(BaseModel):
+    """
+    Asset collection response.
+    """
+
+    assets: Annotated[list[AssetResponse], Field(title="Assets")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class BulkBodyBulkDAGBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[BulkCreateActionBulkDAGBody | BulkUpdateActionBulkDAGBody | BulkDeleteActionBulkDAGBody],
+        Field(title="Actions"),
+    ]
+
+
+class BulkBodyBulkDAGRunBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[
+            BulkCreateActionBulkDAGRunBody | BulkUpdateActionBulkDAGRunBody | BulkDeleteActionBulkDAGRunBody
+        ],
+        Field(title="Actions"),
+    ]
+
+
+class BulkBodyBulkTaskInstanceBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    actions: Annotated[
+        list[
+            BulkCreateActionBulkTaskInstanceBody
+            | BulkUpdateActionBulkTaskInstanceBody
+            | BulkDeleteActionBulkTaskInstanceBody
+        ],
+        Field(title="Actions"),
+    ]
+
+
+class AssetExpressionAll(BaseModel):
+    """
+    An "and" node: ``{"all": [...]}`` -- satisfied when all children are satisfied.
+    """
+
+    all: Annotated[
+        list[
+            AssetExpressionAsset
+            | AssetExpressionAlias
+            | AssetExpressionRef
+            | AssetExpressionAny
+            | AssetExpressionAll
+        ],
+        Field(title="All"),
+    ]
+
+
+class AssetExpressionAny(BaseModel):
+    """
+    An "or" node: ``{"any": [...]}`` -- satisfied when any child is satisfied.
+    """
+
+    any: Annotated[
+        list[
+            AssetExpressionAsset
+            | AssetExpressionAlias
+            | AssetExpressionRef
+            | AssetExpressionAny
+            | AssetExpressionAll
+        ],
+        Field(title="Any"),
+    ]
+
+
+class DAGDetailsResponse(BaseModel):
+    """
+    Specific serializer for Dag Details responses.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_display_name: Annotated[str, Field(title="Dag Display Name")]
+    is_paused: Annotated[bool, Field(title="Is Paused")]
+    scheduling_state: DagSchedulingState | None = "active"
+    is_stale: Annotated[bool, Field(title="Is Stale")]
+    last_parsed_time: Annotated[datetime | None, Field(title="Last Parsed Time")]
+    last_parse_duration: Annotated[float | None, Field(title="Last Parse Duration")]
+    last_expired: Annotated[datetime | None, Field(title="Last Expired")]
+    bundle_name: Annotated[str | None, Field(title="Bundle Name")]
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")]
+    relative_fileloc: Annotated[str | None, Field(title="Relative Fileloc")]
+    fileloc: Annotated[str | None, Field(title="Fileloc")]
+    description: Annotated[str | None, Field(title="Description")]
+    timetable_summary: Annotated[str | None, Field(title="Timetable Summary")]
+    timetable_description: Annotated[str | None, Field(title="Timetable Description")]
+    timetable_partitioned: Annotated[bool, Field(title="Timetable Partitioned")]
+    timetable_periodic: Annotated[bool, Field(title="Timetable Periodic")]
+    tags: Annotated[list[DagTagResponse], Field(title="Tags")]
+    max_active_tasks: Annotated[int, Field(title="Max Active Tasks")]
+    max_active_runs: Annotated[int | None, Field(title="Max Active Runs")]
+    max_consecutive_failed_dag_runs: Annotated[int, Field(title="Max Consecutive Failed Dag Runs")]
+    has_task_concurrency_limits: Annotated[bool, Field(title="Has Task Concurrency Limits")]
+    has_import_errors: Annotated[bool, Field(title="Has Import Errors")]
+    next_dagrun_logical_date: Annotated[datetime | None, Field(title="Next Dagrun Logical Date")]
+    next_dagrun_data_interval_start: Annotated[
+        datetime | None, Field(title="Next Dagrun Data Interval Start")
+    ]
+    next_dagrun_data_interval_end: Annotated[datetime | None, Field(title="Next Dagrun Data Interval End")]
+    next_dagrun_run_after: Annotated[datetime | None, Field(title="Next Dagrun Run After")]
+    allowed_run_types: Annotated[list[DagRunType] | None, Field(title="Allowed Run Types")]
+    owners: Annotated[list[str], Field(title="Owners")]
+    catchup: Annotated[bool, Field(title="Catchup")]
+    dag_run_timeout: Annotated[timedelta | None, Field(title="Dag Run Timeout")]
+    asset_expression: Annotated[
+        AssetExpressionAsset
+        | AssetExpressionAlias
+        | AssetExpressionRef
+        | AssetExpressionAny
+        | AssetExpressionAll
+        | None,
+        Field(title="Asset Expression"),
+    ]
+    doc_md: Annotated[str | None, Field(title="Doc Md")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    is_paused_upon_creation: Annotated[bool | None, Field(title="Is Paused Upon Creation")]
+    params: Annotated[dict[str, Any] | None, Field(title="Params")]
+    render_template_as_native_obj: Annotated[bool, Field(title="Render Template As Native Obj")]
+    template_search_path: Annotated[list[str] | None, Field(title="Template Search Path")]
+    timezone: Annotated[str | None, Field(title="Timezone")]
+    last_parsed: Annotated[datetime | None, Field(title="Last Parsed")]
+    default_args: Annotated[dict[str, Any] | None, Field(title="Default Args")]
+    rerun_with_latest_version: Annotated[bool | None, Field(title="Rerun With Latest Version")] = None
+    owner_links: Annotated[dict[str, str] | None, Field(title="Owner Links")] = None
+    is_favorite: Annotated[bool | None, Field(title="Is Favorite")] = False
+    active_runs_count: Annotated[int | None, Field(title="Active Runs Count")] = 0
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
+    latest_dag_version: DagVersionResponse | None
+    is_backfillable: Annotated[
+        bool, Field(description="Whether this Dag's schedule supports backfilling.", title="Is Backfillable")
+    ]
+    file_token: Annotated[str, Field(description="Return file token.", title="File Token")]
+    concurrency: Annotated[
+        int,
+        Field(
+            deprecated=True,
+            description="Return max_active_tasks as concurrency.\n\nDeprecated: Use max_active_tasks instead.",
+            title="Concurrency",
+        ),
+    ]
+
+
+AssetExpressionAll.model_rebuild()
