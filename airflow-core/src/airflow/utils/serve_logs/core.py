@@ -59,6 +59,7 @@ def serve_logs(port=None):
     # are not needed and would be non-JSON noise when json_logs=True.
     uvicorn.run(
         "airflow.utils.serve_logs.log_server:get_app",
+        factory=True,
         host="",
         port=port,
         log_level=uvicorn_log_level,
