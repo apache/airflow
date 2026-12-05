@@ -16,14 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
-
 import pytest
 
 from airflow_breeze.global_constants import (
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     HARDENED_PYTHON_IMAGE_DIGESTS,
-    LEGACY_PYTHON_VERSIONS,
 )
 from airflow_breeze.params.build_ci_params import BuildCiParams
 from airflow_breeze.params.build_prod_params import BuildProdParams
@@ -54,8 +51,6 @@ def _build_args(params) -> dict[str, str]:
             f"@{HARDENED_PYTHON_IMAGE_DIGESTS[PYTHON_3_12_BOOKWORM_TAG]}",
             id="hardened-bookworm",
         ),
-        pytest.param("legacy", "trixie", "debian:trixie-slim", id="legacy-trixie"),
-        pytest.param("legacy", "bookworm", "debian:bookworm-slim", id="legacy-bookworm"),
     ],
 )
 def test_prod_image_base_image_follows_flavor_and_debian_version(
@@ -69,23 +64,14 @@ def test_prod_image_base_image_follows_flavor_and_debian_version(
     assert build_args["AIRFLOW_IMAGE_FLAVOR"] == image_flavor
 
 
-@pytest.mark.parametrize(
-    ("image_flavor", "expected_python_version"),
-    [
-        pytest.param("hardened", ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION["3.12"], id="hardened"),
-        pytest.param("legacy", "3.12.99", id="legacy"),
-    ],
-)
-@mock.patch.dict(LEGACY_PYTHON_VERSIONS, {"3.12": "3.12.99"})
-def test_prod_image_python_version_follows_flavor(image_flavor, expected_python_version):
-    build_args = _build_args(BuildProdParams(python="3.12", image_flavor=image_flavor))
+def test_prod_image_python_version_is_the_pinned_patchlevel():
+    build_args = _build_args(BuildProdParams(python="3.12"))
 
-    assert build_args["AIRFLOW_PYTHON_VERSION"] == expected_python_version
+    assert build_args["AIRFLOW_PYTHON_VERSION"] == ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION["3.12"]
 
 
-@pytest.mark.parametrize("image_flavor", ["hardened", "legacy"])
-def test_explicit_python_image_wins_over_flavor(image_flavor):
-    params = BuildProdParams(python="3.12", image_flavor=image_flavor, python_image="my-registry/python:x")
+def test_explicit_python_image_wins_over_flavor():
+    params = BuildProdParams(python="3.12", python_image="my-registry/python:x")
 
     assert _build_args(params)["BASE_IMAGE"] == "my-registry/python:x"
 

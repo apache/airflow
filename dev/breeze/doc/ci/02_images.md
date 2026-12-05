@@ -351,7 +351,7 @@ The PROD image has two Dockerfiles - see
   (`breeze prod-image build`) and the release process (`breeze release-management release-prod-images`)
   build the images from it. Besides what users need, it covers the CI and development cases:
   installing Airflow and providers from the sources, the pinned OS-dependencies images, upgrading
-  to the newest dependencies, pre-release builds and the `legacy` image flavor of the 3.4.x line.
+  to the newest dependencies and pre-release builds.
 - [Dockerfile](../../../../Dockerfile) is the file users download to build and customize the image
   (see the [Docker stack documentation](https://airflow.apache.org/docs/docker-stack/build.html)). It is
   generated from `Dockerfile.PROD` by the `generate-user-dockerfile` prek hook
@@ -418,7 +418,6 @@ When you add a combination, add its id to the job's matrix as well.
 
 - The pinned OS-dependencies images (`DEV_OS_DEPS_IMAGE`, `RUNTIME_OS_DEPS_IMAGE`) and the marker
   `install_os_dependencies.sh` writes for them - user builds install the OS dependencies on `BASE_IMAGE`.
-- The `legacy` image flavor (the `python-dist` stage and the Python compilation from sources).
 - Installing Airflow from the sources (`AIRFLOW_INSTALLATION_METHOD="."`, `AIRFLOW_SOURCES_FROM`,
   `AIRFLOW_SOURCES_TO`).
 - The CI-only build arguments `UPGRADE_RANDOM_INDICATOR_STRING`, `INCLUDE_PRE_RELEASE`,
@@ -438,8 +437,6 @@ variable and no `/usr/share/airflow/os-dependencies.*` files.
 |----------------------------------------------|-------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `DEV_OS_DEPS_IMAGE`                          | `BASE_IMAGE`      | The image the build stage installs its OS dependencies on. CI and release builds pass a pinned image that already has them - see [Pinned OS-dependencies images](#pinned-os-dependencies-images). |
 | `RUNTIME_OS_DEPS_IMAGE`                      | `BASE_IMAGE`      | The same for the `runtime-os-deps` stage of the final image.                                                                                                                  |
-| `AIRFLOW_IMAGE_FLAVOR`                       | `hardened`        | `legacy` compiles `AIRFLOW_PYTHON_VERSION` from python.org sources on a plain Debian `BASE_IMAGE` (3.4.x line only).                                                           |
-| `AIRFLOW_PYTHON_VERSION`                     |                   | In the `legacy` flavor the Python version compiled from sources - `MAJOR.MINOR` builds the latest release of that line.                                                        |
 | `AIRFLOW_INSTALLATION_METHOD`                | `apache-airflow`  | `.` installs Airflow and the providers from the sources copied with `AIRFLOW_SOURCES_FROM` and `AIRFLOW_SOURCES_TO`.                                                           |
 | `AIRFLOW_SOURCES_FROM`                       | `Dockerfile.PROD` | The sources of Airflow in the build context. Set it to `.` to install from local sources.                                                                                      |
 | `AIRFLOW_SOURCES_TO`                         | `/Dockerfile`     | Where the sources are copied. Set it to `/opt/airflow` to install from local sources.                                                                                          |
@@ -457,16 +454,6 @@ docker build . -f Dockerfile.PROD \
   --build-arg AIRFLOW_SOURCES_FROM="." \
   --build-arg AIRFLOW_SOURCES_TO="/opt/airflow" \
   --tag my-airflow-from-sources
-```
-
-The `legacy` flavor of the 3.4.x line is built the same way - see the
-[legacy images documentation](../../../../docker-stack-docs/legacy-images.rst):
-
-```bash
-docker build . -f Dockerfile.PROD \
-  --build-arg AIRFLOW_IMAGE_FLAVOR="legacy" \
-  --build-arg BASE_IMAGE="debian:bookworm-slim" \
-  --build-arg AIRFLOW_PYTHON_VERSION="3.13"
 ```
 
 An image built on a pinned OS-dependencies image names the image its OS dependencies came from in the

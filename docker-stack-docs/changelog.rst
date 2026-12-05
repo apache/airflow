@@ -45,8 +45,14 @@ Airflow 3.5.0
     process build the published images. It builds the same default image, but leaves out what only
     Airflow's CI and development use: installing Airflow from its sources (``AIRFLOW_SOURCES_FROM``,
     ``AIRFLOW_SOURCES_TO`` and ``AIRFLOW_INSTALLATION_METHOD="."``), the pinned OS-dependencies images
-    (``DEV_OS_DEPS_IMAGE``, ``RUNTIME_OS_DEPS_IMAGE``), ``UPGRADE_RANDOM_INDICATOR_STRING`` and the
-    ``legacy`` image flavor. Use ``Dockerfile.PROD`` from the Airflow sources if you need them.
+    (``DEV_OS_DEPS_IMAGE``, ``RUNTIME_OS_DEPS_IMAGE``) and ``UPGRADE_RANDOM_INDICATOR_STRING``. Use
+    ``Dockerfile.PROD`` from the Airflow sources if you need them.
+
+  * The ``legacy`` image flavor - Python compiled from python.org sources on Debian 12 "bookworm",
+    selected with ``AIRFLOW_IMAGE_FLAVOR="legacy"`` - is removed, as announced for 3.5.0. Neither
+    ``Dockerfile`` nor ``Dockerfile.PROD`` can build it any more, and ``AIRFLOW_IMAGE_FLAVOR`` only accepts
+    ``hardened``; the build fails with a clear error for ``legacy``. The ``Dockerfile.PROD`` of Airflow 3.4
+    still builds it for the 3.4.x line.
 
   * BREAKING CHANGE for users of ``docker-context-files``: the folder with your packages,
     ``requirements.txt``, ``pip.conf`` or constraint files is now passed to the ``Dockerfile`` with

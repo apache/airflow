@@ -131,8 +131,9 @@ running the full CI on every push.
 
 ### Before cutting a beta or an RC: refresh the base images and the important CI versions
 
-The images are built on hardened Python base images pinned to digests, and the legacy images compile
-a pinned Python patch release. Only the "Upgrade important CI environment" upgrade moves those pins,
+The images are built on hardened Python base images pinned to digests (on the v3-4 branches the
+legacy images also compile a pinned Python patch release). Only the "Upgrade important CI environment"
+upgrade moves those pins,
 so a release ships with the latest base images, Python patch releases and their security fixes only
 when the upgrade ran right before it. It is one command, which first mirrors the latest hardened base
 images (a workflow run on `main`, as the mirror is shared by all branches) and waits for it. It needs

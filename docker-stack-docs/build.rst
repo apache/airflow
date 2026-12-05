@@ -203,8 +203,7 @@ Where to go next
 * :doc:`build-advanced` - which approach to follow for custom package sources, restricted, air-gapped
   or FIPS environments, forks of Airflow, and the properties of the hardened base image.
 * :doc:`build-arg-ref` - all build arguments of the ``Dockerfile``.
-* :doc:`legacy-images` - the deprecated ``legacy`` image flavor, which is not published but which you
-  can build yourself.
+* :doc:`legacy-images` - the ``legacy`` image flavor, which is not built since Airflow 3.5.0.
 * :ref:`build:recipes` - recipes for adding tools such as the Google Cloud SDK.
 
 Airflow Summit 2020's `Production Docker Image <https://youtu.be/wDr3Y7q2XoI>`_ talk provides more
