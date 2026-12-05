@@ -276,6 +276,13 @@ class TestPythonPackages:
         )
         assert output == "0"
 
+    def test_prek_is_not_installed(self, default_docker_image):
+        output = run_bash_in_docker(
+            "command -v prek; ls -d ~/.local/share/uv/tools/prek 2>/dev/null; true",
+            image=default_docker_image,
+        )
+        assert output == ""
+
 
 class TestOsPackages:
     def test_no_package_has_a_stale_status_d_record(self, default_docker_image):
