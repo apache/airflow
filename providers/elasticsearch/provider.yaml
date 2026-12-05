@@ -133,6 +133,7 @@ config:
           Elasticsearch host
         version_added: 1.10.4
         type: string
+        sensitive: true
         example: ~
         default: ""
       log_id_template:
@@ -263,3 +264,35 @@ config:
         type: string
         example: ~
         default: "True"
+      api_key:
+        description: |
+          API key used by the Elasticsearch client to authenticate.
+        version_added: 6.10.1
+        type: string
+        sensitive: true
+        example: ~
+        default: ~
+      basic_auth:
+        description: |
+          Username and password used by the Elasticsearch client for HTTP basic authentication.
+        version_added: 6.10.1
+        type: string
+        sensitive: true
+        example: ~
+        default: ~
+      bearer_auth:
+        description: |
+          Bearer token used by the Elasticsearch client to authenticate.
+        version_added: 6.10.1
+        type: string
+        sensitive: true
+        example: ~
+        default: ~
+      http_auth:
+        description: |
+          Deprecated alias of ``basic_auth`` in the Elasticsearch client.
+        version_added: 6.10.1
+        type: string
+        sensitive: true
+        example: ~
+        default: ~

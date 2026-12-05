@@ -725,6 +725,27 @@ class TestTaskHandlerHelpers:
     def test_self_not_valid_arg(self):
         assert "self" not in VALID_ES_CONFIG_KEYS
 
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            ("elasticsearch", "host"),
+            ("elasticsearch_configs", "api_key"),
+            ("elasticsearch_configs", "basic_auth"),
+            ("elasticsearch_configs", "bearer_auth"),
+            ("elasticsearch_configs", "http_auth"),
+        ],
+    )
+    def test_connection_options_are_sensitive(self, section, option):
+        assert (section, option) in conf.sensitive_config_values
+
+    def test_unset_client_auth_options_are_not_passed_to_client(self):
+        args_from_config = get_es_kwargs_from_config().keys()
+        assert args_from_config.isdisjoint({"api_key", "basic_auth", "bearer_auth", "http_auth"})
+
+    @conf_vars({("elasticsearch_configs", "api_key"): "some_api_key"})
+    def test_configured_api_key_is_passed_to_client(self):
+        assert get_es_kwargs_from_config()["api_key"] == "some_api_key"
+
 
 class TestElasticsearchRemoteLogIO:
     @pytest.fixture(autouse=True)
