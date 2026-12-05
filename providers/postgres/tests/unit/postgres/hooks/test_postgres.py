@@ -1388,3 +1388,39 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
             "fast_executemany=True has no effect when using psycopg3. "
             "psycopg3's executemany already uses pipelining for optimal performance."
         )
+
+
+class TestPostgresHookBulkTableName:
+    @pytest.mark.parametrize(
+        ("table", "expected"),
+        [
+            ("my_table", "my_table"),
+            ("MyTable", "MyTable"),
+            ("public.my_table", "public.my_table"),
+            ('"MyTable"', '"MyTable"'),
+            ('"my.schema"."My Table"', '"my.schema"."My Table"'),
+            ('"a""b"', '"a""b"'),
+            ("my-table", '"my-table"'),
+            ("public.my table", 'public."my table"'),
+            ("t TO PROGRAM 'cat'", "\"t TO PROGRAM 'cat'\""),
+            ("t; DROP TABLE x", '"t; DROP TABLE x"'),
+        ],
+    )
+    @pytest.mark.parametrize(("method", "suffix"), [("bulk_load", "FROM STDIN"), ("bulk_dump", "TO STDOUT")])
+    def test_table_name_in_copy_statement(self, table, expected, method, suffix):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            getattr(hook, method)(table, "/tmp/file")
+        copy_expert.assert_called_once_with(f"COPY {expected} {suffix}", "/tmp/file")
+
+    @pytest.mark.parametrize(
+        "table",
+        ["t\" TO PROGRAM 'cat' --", "\"t\" TO PROGRAM 'cat'", "", "public.", '""', 'a"b'],
+    )
+    @pytest.mark.parametrize("method", ["bulk_load", "bulk_dump"])
+    def test_invalid_table_name_rejected(self, table, method):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            with pytest.raises(ValueError, match="Invalid table name"):
+                getattr(hook, method)(table, "/tmp/file")
+        copy_expert.assert_not_called()
