@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from paramiko.sftp_client import SFTPClient
 
 CHUNK_SIZE = 64 * 1024  # 64KB
+PREFETCH_MAX_REQUESTS = 16  # read-ahead requests kept in flight by SFTPHookAsync.retrieve_file
 
 
 class SFTPOperation(str, Enum):
@@ -1074,7 +1075,8 @@ class SFTPHookAsync(BaseHook):
         """
         Transfer the remote file to a local location asynchronously.
 
-        If local_full_path is a string or PathLike path, the file will be put at that location.
+        If local_full_path is a string or PathLike path, the file will be put at that location. If that
+        path is an existing directory, the file is put inside it under the remote file name.
         If it is a BytesIO or other binary file-like object, the file will be streamed into it.
 
         :param remote_full_path: Full path to the remote file.
@@ -1086,10 +1088,19 @@ class SFTPHookAsync(BaseHook):
         """
         sftp = self._get_open_conn()
         if isinstance(local_full_path, (str, os.PathLike)):
-            get_kwargs: dict[str, Any] = {"block_size": chunk_size}
-            if not prefetch:
-                get_kwargs["max_requests"] = 1
-            await sftp.get(remote_full_path, os.fspath(local_full_path), **get_kwargs)
+            # Stream the content rather than using ``sftp.get()``, which copies a remote symlink as a
+            # local symlink. This matches SFTPHook.retrieve_file, which only writes the file content.
+            max_requests = PREFETCH_MAX_REQUESTS if prefetch else 1
+            if await asyncio.to_thread(os.path.isdir, local_full_path):
+                # Like ``sftp.get()``, an existing local directory receives the file under its remote name.
+                local_full_path = os.path.join(local_full_path, posixpath.basename(remote_full_path))
+            async with sftp.open(
+                remote_full_path, "rb", block_size=chunk_size, max_requests=max_requests
+            ) as remote_file:
+                with await asyncio.to_thread(open, local_full_path, "wb") as local_file:
+                    # A read larger than block_size is split into up to max_requests concurrent requests.
+                    while data := await remote_file.read(chunk_size * max_requests):
+                        await asyncio.to_thread(local_file.write, cast("bytes", data))
             return
 
         async with sftp.open(remote_full_path, "rb") as remote_file:
