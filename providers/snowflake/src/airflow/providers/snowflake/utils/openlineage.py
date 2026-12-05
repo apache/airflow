@@ -122,7 +122,7 @@ def _run_single_query_with_api_hook(hook: SnowflakeSqlApiHook, sql: str) -> list
     # `hook.execute_query` resets the query_ids, so we need to save them and re-assign after we're done
     query_ids_before_execution = list(hook.query_ids)
     try:
-        _query_ids = hook.execute_query(sql=sql, statement_count=0)
+        _query_ids = hook.execute_query(sql=sql, statement_count=1)
         hook.wait_for_query(query_id=_query_ids[0], raise_error=True, poll_interval=1, timeout=3)
         return hook.get_result_from_successful_sql_api_query(query_id=_query_ids[0])
     finally:
