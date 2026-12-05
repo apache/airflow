@@ -32,18 +32,21 @@ import pytest
 
 from airflowctl.api.client import Client
 from airflowctl.api.datamodels.generated import (
+    AssetEventAccessControl,
     BackfillPostBody,
     ClearTaskInstancesBody,
     ConnectionBody,
     ConnectionTestResponse,
     DAGPatchBody,
     DagSchedulingState,
+    Note,
     PoolBody,
     PoolCollectionResponse,
     PoolPatchBody,
     PoolResponse,
 )
 from airflowctl.api.operations import (
+    AssetsOperations,
     BackfillOperations,
     ConnectionsOperations,
     DagRunOperations,
@@ -433,6 +436,18 @@ class TestCommandFactory:
         list_type = command_factory._python_type_from_string("list")
 
         assert list_type("dag1, dag2") == ["dag1", "dag2"]
+
+    def test_command_factory_parses_nested_model_fields_as_json(self):
+        """A nested model field takes a JSON object, not a plain string."""
+        command_factory = CommandFactory()
+
+        assert command_factory._python_type_from_string(AssetEventAccessControl) is json_dict_type
+
+    def test_command_factory_keeps_root_model_fields_as_strings(self):
+        """A RootModel field such as ``Note`` still takes a plain string."""
+        command_factory = CommandFactory()
+
+        assert command_factory._python_type_from_string(Note) is str
 
     def test_json_dict_type_returns_dict_input_unchanged(self):
         """A dict input is returned as-is without re-parsing."""
@@ -1724,6 +1739,27 @@ class TestCliConfigMethods:
             args.func(args, api_client=mock.MagicMock(spec=Client))
 
         mocked_update.assert_not_called()
+
+    @mock.patch.object(AirflowConsole, "print_as", autospec=True)
+    @mock.patch.object(AssetsOperations, "create_event", autospec=True)
+    def test_assets_create_event_sends_access_control(self, mocked_create_event, mocked_print_as):
+        """``--access-control`` takes a JSON object and sends it as the nested model."""
+        args = cli_parser.get_parser().parse_args(
+            [
+                "assets",
+                "create-event",
+                "--asset-id",
+                "1",
+                "--access-control",
+                '{"consumer_teams": ["team_a"], "allow_global": false}',
+            ]
+        )
+
+        args.func(args, api_client=mock.MagicMock(spec=Client))
+
+        assert mocked_create_event.call_args.kwargs["asset_event_body"].access_control == (
+            AssetEventAccessControl(consumer_teams=["team_a"], allow_global=False)
+        )
 
     @pytest.mark.parametrize(
         ("extra_argv", "expected_run_on_latest_version"),
