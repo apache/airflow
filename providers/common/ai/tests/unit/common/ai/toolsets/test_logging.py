@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import logging
 from typing import Any
 from unittest.mock import MagicMock, create_autospec
@@ -32,12 +34,22 @@ from pydantic_ai.exceptions import (
     SkipToolValidation,
     ToolFailed,
 )
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset, PrefixedToolset
 from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
 
-from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability, _LoggingToolset
+from airflow.providers.common.ai.durable import AirflowDurability
+from airflow.providers.common.ai.durable.journal import DurableJournal, journal_scope
+from airflow.providers.common.ai.toolsets.logging import (
+    _LOGGED_TOOL_CALL,
+    ToolLoggingCapability,
+    _LoggingToolset,
+    mark_tool_call_replayed,
+)
+from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
+
+from unit.common.ai.durable.memory_storage import MemoryStorage
 
 
 @pytest.fixture
@@ -218,6 +230,189 @@ class TestLoggingToolset:
             await logging_toolset.call_tool("list_tables", {}, ctx, tool)
 
         assert not any("Tool args:" in r.message for r in caplog.records)
+
+
+class _OrdersToolset(AirflowToolset):
+    """An Airflow toolset with one ``query`` tool: AirflowDurability journals its calls itself."""
+
+    def __init__(self, calls: list[str], result: Any = "3 rows") -> None:
+        self._calls = calls
+        self._result = result
+        self.replayable = True
+
+        def query(sql: str) -> str:
+            """Run a query."""
+            raise AssertionError("served by execute_tool")
+
+        self._inner = FunctionToolset(tools=[query])
+
+    @property
+    def id(self) -> str:
+        return "orders"
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
+        tools = await self._inner.get_tools(ctx)
+        return {name: dataclasses.replace(tool, toolset=self) for name, tool in tools.items()}
+
+    async def execute_tool(self, name, tool_args, *, ctx, tool) -> Any:
+        self._calls.append(name)
+        if isinstance(self._result, BaseException):
+            raise self._result
+        return self._result
+
+
+def _function_toolset(calls: list[str]) -> FunctionToolset[None]:
+    """A function toolset: pydantic-ai's durable backend journals its calls."""
+    toolset = FunctionToolset(id="db")
+
+    @toolset.tool_plain
+    def query(sql: str) -> str:
+        calls.append("query")
+        return "3 rows"
+
+    return toolset
+
+
+def _query_then_answer(fail_final: list[bool]):
+    """A model that calls ``query`` once, then fails or answers depending on ``fail_final``."""
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if not any(isinstance(message, ModelResponse) for message in messages):
+            return ModelResponse(parts=[ToolCallPart("query", {"sql": "select 1"})])
+        if fail_final[0]:
+            raise RuntimeError("worker died")
+        return ModelResponse(parts=[TextPart("done")])
+
+    return model_fn
+
+
+class TestDurableReplayLogs:
+    """
+    A retry of a durable run replays recorded tool calls without running them.
+
+    The log of the retry must say a call was replayed, instead of timing a call that did not run.
+    """
+
+    @staticmethod
+    async def _two_attempts(toolset_factory, logger, caplog) -> tuple[list[str], list[str]]:
+        """Run an attempt that fails after the tool call, then a retry; return each one's log lines."""
+        storage = MemoryStorage()
+        fail_final = [True]
+
+        def build() -> Agent[None, str]:
+            return Agent(
+                FunctionModel(_query_then_answer(fail_final)),
+                name="analyst",
+                toolsets=[toolset_factory()],
+                capabilities=[AirflowDurability(), ToolLoggingCapability(logger=logger)],
+            )
+
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            with pytest.raises(RuntimeError, match="worker died"):
+                with journal_scope(DurableJournal(storage)):
+                    await build().run("go")
+        first = [r.getMessage() for r in caplog.records if r.name == logger.name]
+        caplog.clear()
+
+        fail_final[0] = False
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            with journal_scope(DurableJournal(storage)):
+                await build().run("go")
+        second = [r.getMessage() for r in caplog.records if r.name == logger.name]
+        return first, second
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_toolset",
+        [
+            pytest.param(_function_toolset, id="function toolset"),
+            pytest.param(_OrdersToolset, id="airflow toolset"),
+        ],
+    )
+    async def test_a_replayed_tool_call_is_logged_as_replayed(self, make_toolset, logger, caplog):
+        calls: list[str] = []
+
+        first, second = await self._two_attempts(lambda: make_toolset(calls), logger, caplog)
+
+        assert calls == ["query"], "the retry must replay the call, not run the tool again"
+        assert any(line.startswith("Tool query returned in ") for line in first)
+        assert "Tool query replayed from the durable journal" in second
+        assert not any(line.startswith("Tool query returned in ") for line in second)
+
+    @pytest.mark.asyncio
+    async def test_a_replayed_approval_request_is_not_logged_as_waiting(
+        self, logging_toolset, wrapped_toolset, caplog
+    ):
+        def replay_approval_request(name, tool_args, ctx, tool):
+            mark_tool_call_replayed(ctx.tool_call_id)
+            raise ApprovalRequired()
+
+        wrapped_toolset.call_tool.side_effect = replay_approval_request
+        ctx = MagicMock(spec=RunContext)
+        ctx.tool_call_id = "call-1"
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            with pytest.raises(ApprovalRequired):
+                await logging_toolset.call_tool("refund", {}, ctx, MagicMock(spec=ToolsetTool))
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert "Tool refund replayed ApprovalRequired from the durable journal" in messages
+        assert not any("waiting to be approved" in message for message in messages)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("own_id", "replayed_id"),
+        [
+            pytest.param("call-1", "call-2", id="another call replayed"),
+            pytest.param(None, None, id="no tool call id"),
+        ],
+    )
+    async def test_a_replay_of_another_call_does_not_mark_this_one(
+        self, logging_toolset, wrapped_toolset, caplog, own_id, replayed_id
+    ):
+        # A tool running live can replay calls of its own, such as a nested agent's.
+        def run_live_with_a_nested_replay(name, tool_args, ctx, tool):
+            mark_tool_call_replayed(replayed_id)
+            return "result"
+
+        wrapped_toolset.call_tool.side_effect = run_live_with_a_nested_replay
+        ctx = MagicMock(spec=RunContext)
+        ctx.tool_call_id = own_id
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            await logging_toolset.call_tool("query", {}, ctx, MagicMock(spec=ToolsetTool))
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(message.startswith("Tool query returned in ") for message in messages)
+        assert not any("replayed" in message for message in messages)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "outcome",
+        [pytest.param("result", id="returns"), pytest.param(ToolFailed("boom"), id="raises")],
+    )
+    async def test_the_logged_call_is_forgotten_once_it_ends(self, logging_toolset, wrapped_toolset, outcome):
+        wrapped_toolset.call_tool.side_effect = [outcome]
+        ctx = MagicMock(spec=RunContext)
+        ctx.tool_call_id = "call-1"
+
+        with contextlib.suppress(ToolFailed):
+            await logging_toolset.call_tool("query", {}, ctx, MagicMock(spec=ToolsetTool))
+
+        assert _LOGGED_TOOL_CALL.get() is None
+
+    @pytest.mark.asyncio
+    async def test_a_replayed_model_retry_is_logged_as_replayed(self, logger, caplog):
+        calls: list[str] = []
+
+        first, second = await self._two_attempts(
+            lambda: _OrdersToolset(calls, ModelRetry("no column nope")), logger, caplog
+        )
+
+        assert calls == ["query"]
+        assert any(line.startswith("Tool query requested ModelRetry after ") for line in first)
+        assert "Tool query replayed ModelRetry from the durable journal: no column nope" in second
+        assert not any(line.startswith("Tool query requested ModelRetry after ") for line in second)
 
 
 class TestToolLoggingCapability:
