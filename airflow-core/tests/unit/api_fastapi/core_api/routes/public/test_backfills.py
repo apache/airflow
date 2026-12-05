@@ -1609,6 +1609,8 @@ class TestCancelBackfill(TestBackfillEndpoint):
         to_date = timezone.utcnow()
         backfill = Backfill(dag_id=dag.dag_id, from_date=from_date, to_date=to_date)
         session.add(backfill)
+        session.flush()
+        session.add(BackfillDagRun(backfill_id=backfill.id, logical_date=from_date, sort_ordinal=1))
         session.commit()
         response = test_client.put(
             f"/backfills/{backfill.id}/cancel",
@@ -1672,6 +1674,21 @@ class TestCancelBackfill(TestBackfillEndpoint):
         dag_runs = session.scalars(query).all()
         states = [x.state for x in dag_runs]
         assert states == ["running", "failed", "failed", "failed", "failed"]
+
+    def test_cancel_backfill_conflict_while_initializing(self, session, test_client):
+        """A backfill with no run associations yet is still being created and must not be cancelled."""
+        (dag,) = self._create_dag_models()
+        backfill = Backfill(dag_id=dag.dag_id, from_date=timezone.utcnow(), to_date=timezone.utcnow())
+        session.add(backfill)
+        session.commit()
+
+        response = test_client.put(f"/backfills/{backfill.id}/cancel")
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "Backfill is still being created. Retry the cancel shortly."
+        session.refresh(backfill)
+        assert backfill.is_paused is False
+        assert backfill.completed_at is None
 
     def test_cancel_backfill_not_found(self, test_client):
         response = test_client.put("/backfills/999999/cancel")

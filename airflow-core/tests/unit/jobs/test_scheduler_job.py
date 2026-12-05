@@ -53,6 +53,7 @@ from airflow._shared.observability.metrics.metrics_registry import MetricsRegist
 from airflow._shared.timezones import timezone
 from airflow.api.common.delete_dag import delete_dag
 from airflow.api_fastapi.auth.tokens import JWTGenerator
+from airflow.api_fastapi.core_api.routes.public.backfills import cancel_backfill
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
 from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
@@ -10558,6 +10559,55 @@ class TestSchedulerJob:
         assert total_running == expected_running
         assert session.scalar(select(func.count()).select_from(DagRun)) == 6
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 6
+
+    def test_cleared_run_of_cancelled_backfill_is_started(self, dag_maker, session):
+        """
+        Cancelling a backfill leaves it paused and completed. A run of that backfill
+        cleared afterwards goes back to queued and must still be started.
+        """
+        dag1_dag_id = "test_dag1"
+        with dag_maker(
+            dag_id=dag1_dag_id,
+            start_date=DEFAULT_DATE,
+            schedule=timedelta(days=1),
+            max_active_runs=1,
+            catchup=True,
+        ):
+            EmptyOperator(task_id="mytask")
+
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job, executors=[MockExecutor(do_update=False)])
+
+        from_date = pendulum.parse("2021-01-01")
+        to_date = pendulum.parse("2021-01-06")
+        b = _create_backfill(
+            dag_id=dag1_dag_id,
+            from_date=from_date,
+            to_date=to_date,
+            max_active_runs=3,
+            reverse=False,
+            triggering_user_name="test_user",
+            dag_run_conf={},
+        )
+
+        cancel_backfill(backfill_id=b.id, session=session)
+        session.commit()
+
+        runs_query = select(DagRun).where(DagRun.backfill_id == b.id).order_by(DagRun.logical_date)
+        dag_runs = session.scalars(runs_query).all()
+        assert [dr.state for dr in dag_runs] == [DagRunState.FAILED] * 6
+
+        cleared_run = dag_runs[0]
+        clear_task_instances(cleared_run.get_task_instances(session=session), session=session)
+        session.commit()
+        assert cleared_run.state == DagRunState.QUEUED
+
+        self.job_runner._start_queued_dagruns(session)
+        session.flush()
+
+        session.expire_all()
+        states = [dr.state for dr in session.scalars(runs_query)]
+        assert states == [DagRunState.RUNNING] + [DagRunState.FAILED] * 5
 
     def test_backfill_runs_skipped_when_lock_held_by_another_scheduler(self, dag_maker, session):
         """Test that a scheduler skips backfill runs when another scheduler holds the lock."""
