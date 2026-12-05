@@ -17,9 +17,18 @@
 # under the License.
 from __future__ import annotations
 
+import os
+from unittest import mock
+
 import pytest
 
-from airflow.sdk.definitions.context import get_current_context
+from airflow.sdk.definitions.context import (
+    _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME,
+    _AIRFLOW_PARSING_CONTEXT_DAG_ID,
+    _AIRFLOW_PARSING_CONTEXT_TASK_ID,
+    get_current_context,
+    get_parsing_context,
+)
 
 
 class TestCurrentContext:
@@ -39,3 +48,18 @@ class TestCurrentContext:
         monkeypatch.setattr("airflow.sdk.definitions._internal.contextmanager._CURRENT_CONTEXT", [])
         with pytest.raises(RuntimeError, match="Current context was requested but no context was found!"):
             get_current_context()
+
+
+class TestParsingContext:
+    @pytest.mark.parametrize("bundle_name", ["my-bundle", None])
+    def test_bundle_name_is_read_without_changing_tuple_shape(self, bundle_name):
+        env = {_AIRFLOW_PARSING_CONTEXT_DAG_ID: "my_dag", _AIRFLOW_PARSING_CONTEXT_TASK_ID: "my_task"}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME, None)
+            if bundle_name is not None:
+                os.environ[_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME] = bundle_name
+            context = get_parsing_context()
+
+            dag_id, task_id = context
+            assert (dag_id, task_id) == ("my_dag", "my_task")
+            assert context.bundle_name == bundle_name

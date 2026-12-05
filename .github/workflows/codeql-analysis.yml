@@ -50,7 +50,14 @@ jobs:
   detect-languages:
     name: Detect languages to scan
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
-    runs-on: ["ubuntu-slim"]
+    # A bookkeeping job: the small RunsOn runner, as for `check-run-needed` in ci-amd.yml
+    # (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
@@ -112,7 +119,17 @@ jobs:
     needs: detect-languages
     # Skip entirely when no scannable language changed (e.g. docs-only PRs).
     if: needs.detect-languages.outputs.languages != '[]'
-    runs-on: ["ubuntu-22.04"]
+    # Runs the pull request's code, so it takes RunsOn as selective checks would: for pull requests
+    # from apache/airflow branches, not from forks (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-22.04' }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

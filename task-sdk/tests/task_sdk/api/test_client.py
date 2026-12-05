@@ -2848,7 +2848,9 @@ class TestCallbackOperations:
     def test_callback_run_stop(self, attempt_number, seconds_since_start, stops):
         retry_state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
         retry_state.attempt_number = attempt_number
-        retry_state.outcome_timestamp = retry_state.start_time + seconds_since_start
+        # A monotonic start_time can round (start + delay) - start to just below delay.
+        retry_state.start_time = 0.0
+        retry_state.outcome_timestamp = seconds_since_start
 
         assert _callback_run_stop()(retry_state) is stops
 
