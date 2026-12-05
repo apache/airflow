@@ -236,6 +236,10 @@ class ClickHouseHook(DbApiHook):
             k: v for k, v in merged_client_kwargs.items() if k not in _HOOK_MANAGED_KWARGS
         }
 
+        # The connection form stores untouched fields as null; treat a null or empty
+        # ``verify`` as unset so certificate verification keeps its default (on).
+        verify = extra.get("verify")
+
         # Hook-managed connection parameters always take precedence.
         kwargs.update(
             {
@@ -245,7 +249,7 @@ class ClickHouseHook(DbApiHook):
                 "password": conn.password or "",
                 "database": self.database or conn.schema or "default",
                 "secure": bool(extra.get("secure", False)),
-                "verify": bool(extra.get("verify", True)),
+                "verify": True if verify is None or verify == "" else bool(verify),
             }
         )
 
@@ -354,7 +358,7 @@ class ClickHouseHook(DbApiHook):
         params: dict[str, str] = {}
         if extra.get("secure", False):
             params["secure"] = "true"
-        if "verify" in extra and not extra["verify"]:
+        if extra.get("verify") not in (None, "") and not extra["verify"]:
             params["verify"] = "false"
         for key in _OPTIONAL_CLIENT_KWARGS:
             if key in extra:
