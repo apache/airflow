@@ -34,7 +34,7 @@ import time
 from collections import defaultdict
 from collections.abc import Generator, Iterable
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from functools import partial
 from multiprocessing import get_context
@@ -2401,6 +2401,61 @@ def check_skip_latest(airflow_version, skip_latest):
     return skip_latest
 
 
+def get_release_base_image(python: str) -> str:
+    """Return the image the final stage of a released image is built FROM."""
+    return get_pinned_os_deps_image("runtime", python) or get_hardened_python_base_image(python)
+
+
+def get_base_image_annotations(python: str, levels: str) -> list[str]:
+    base_name, _, base_digest = get_release_base_image(python).partition("@")
+    annotations = [f"{levels}:org.opencontainers.image.base.name={base_name}"]
+    if base_digest:
+        annotations.append(f"{levels}:org.opencontainers.image.base.digest={base_digest}")
+    return [flag for annotation in annotations for flag in ("--annotation", annotation)]
+
+
+def get_release_image_attestation_flags(python: str) -> list[str]:
+    """Return the buildx flags that attach supply-chain metadata to a released image.
+
+    BuildKit stores the SBOM (SPDX, of the OS packages and Python distributions of the final image) and
+    the SLSA provenance as attestation manifests in the image index, where registries and image scanners
+    look for them, as they do for the hardened base images. The max provenance mode records every build
+    argument - none of them is a secret in a release build - and the digests of all images the build
+    started from.
+    """
+    return [
+        "--sbom=true",
+        "--provenance=mode=max",
+        *get_base_image_annotations(python, levels="index,manifest"),
+    ]
+
+
+def get_index_annotations_from_labels(image: str) -> list[str]:
+    """Return the OCI annotations for a multi-platform index, copied from its image's OCI labels.
+
+    Registries show the annotations of the index a tag points to, not the labels of the images in it.
+    """
+    # A dry run does not inspect the image, so there are no labels to copy.
+    if get_dry_run():
+        return []
+    result = run_command(
+        ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Image}}"],
+        capture_output=True,
+        text=True,
+    )
+    image_config = json.loads(result.stdout)
+    # A multi-platform image has its configuration per platform; their OCI labels are the same.
+    if "config" not in image_config:
+        image_config = next(iter(image_config.values()))
+    labels: dict[str, str] = image_config.get("config", {}).get("Labels") or {}
+    return [
+        flag
+        for key, value in sorted(labels.items())
+        if key.startswith("org.opencontainers.image.") and value
+        for flag in ("--annotation", f"index:{key}={value}")
+    ]
+
+
 @release_management_group.command(
     name="release-prod-images", help="Release production images to DockerHub (needs DockerHub permissions)."
 )
@@ -2496,11 +2551,13 @@ def release_prod_images(
     else:
         image_prefix = ""
         image_type = "regular"
+    date_created = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     for python in python_versions:
         build_args = {
             "BASE_IMAGE": get_hardened_python_base_image(python),
             "AIRFLOW_PYTHON_VERSION": ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python, python),
             "AIRFLOW_VERSION": airflow_version,
+            "AIRFLOW_IMAGE_DATE_CREATED": date_created,
             "INCLUDE_PRE_RELEASE": "true" if include_pre_release else "false",
             "INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "false",
             "DOCKER_CONTEXT_FILES": "./docker-context-files",
@@ -2525,6 +2582,7 @@ def release_prod_images(
             "--builder",
             "airflow_cache",
             *convert_build_args_dict_to_array_of_args(build_args=python_build_args),
+            *get_release_image_attestation_flags(python),
             "--platform",
             platform,
             "--push",
@@ -2636,6 +2694,8 @@ def merge_prod_images(
             "buildx",
             "imagetools",
             "create",
+            *get_index_annotations_from_labels(digests_to_merge[0]),
+            *get_base_image_annotations(python, levels="index"),
             *digests_to_merge,
             "-t",
             image_name,
