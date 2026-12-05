@@ -23,6 +23,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 from unittest.mock import AsyncMock, call
+from urllib.parse import urlsplit
 
 import aiohttp
 import pytest
@@ -513,6 +514,45 @@ class TestSnowflakeSqlApiHook:
         header, params, url = hook.get_request_url_header_params("uuid")
         assert header == HEADERS
         assert url == "https://airflow.af_region.snowflakecomputing.com/api/v2/statements/uuid"
+
+    @pytest.mark.parametrize(
+        ("query_id", "url_suffix", "expected_path"),
+        [
+            (
+                "01b2c3d4-0000-1a2b-0000-0001000200e6",
+                None,
+                "/api/v2/statements/01b2c3d4-0000-1a2b-0000-0001000200e6",
+            ),
+            ("../users?", None, "/api/v2/statements/..%2Fusers%3F"),
+            ("../users?", "/cancel", "/api/v2/statements/..%2Fusers%3F/cancel"),
+            ("uuid/../../users#", None, "/api/v2/statements/uuid%2F..%2F..%2Fusers%23"),
+            ("%2e%2e", None, "/api/v2/statements/%252e%252e"),
+        ],
+    )
+    @mock.patch(f"{HOOK_PATH}._get_conn_params")
+    @mock.patch(f"{HOOK_PATH}.get_headers")
+    def test_get_request_url_header_params_encodes_query_id(
+        self, mock_get_header, mock_conn_param, query_id, url_suffix, expected_path
+    ):
+        """The statement handle stays a single path segment, also after the request is prepared."""
+        mock_conn_param.return_value = CONN_PARAMS
+        mock_get_header.return_value = HEADERS
+        hook = SnowflakeSqlApiHook("mock_conn_id")
+        _, params, url = hook.get_request_url_header_params(query_id, url_suffix)
+        assert url == f"https://airflow.af_region.snowflakecomputing.com{expected_path}"
+        assert urlsplit(requests.Request("GET", url, params=params).prepare().url).path == expected_path
+
+    @pytest.mark.parametrize("query_id", ["", ".", ".."])
+    @mock.patch(f"{HOOK_PATH}._get_conn_params")
+    @mock.patch(f"{HOOK_PATH}.get_headers")
+    def test_get_request_url_header_params_rejects_dot_segments(
+        self, mock_get_header, mock_conn_param, query_id
+    ):
+        mock_conn_param.return_value = CONN_PARAMS
+        mock_get_header.return_value = HEADERS
+        hook = SnowflakeSqlApiHook("mock_conn_id")
+        with pytest.raises(ValueError, match="Invalid Snowflake statement handle"):
+            hook.get_request_url_header_params(query_id, "/cancel")
 
     @mock.patch(f"{HOOK_PATH}.get_private_key")
     @mock.patch(f"{HOOK_PATH}._get_conn_params")
