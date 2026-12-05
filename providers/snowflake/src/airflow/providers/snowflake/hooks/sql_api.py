@@ -22,6 +22,7 @@ import uuid
 import warnings
 from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 import requests
@@ -279,10 +280,14 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         :param query_id: statement handles query ids for the individual statements.
         :param url_suffix: Optional path suffix to append to the URL. Must start with '/', e.g. '/cancel' or '/result'.
         """
+        # Keep the handle a single path segment below ``statements/``. Percent-encoding leaves
+        # dot segments unchanged, and HTTP clients would resolve them, so those are rejected.
+        if query_id in ("", ".", ".."):
+            raise ValueError(f"Invalid Snowflake statement handle: {query_id!r}")
         req_id = uuid.uuid4()
         header = self.get_headers()
         params = {"requestId": str(req_id)}
-        url = f"{self.account_identifier}.snowflakecomputing.com/api/v2/statements/{query_id}"
+        url = f"{self.account_identifier}.snowflakecomputing.com/api/v2/statements/{quote(query_id, safe='')}"
         if url_suffix:
             url += url_suffix
         return header, params, url
