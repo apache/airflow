@@ -428,7 +428,7 @@ def prepare_docker_build_cache_command(
     final_command.extend(image_params.prepare_arguments_for_docker_build_command())
     final_command.extend(["--target", "main", "."])
     final_command.extend(
-        ["-f", "Dockerfile" if isinstance(image_params, BuildProdParams) else "Dockerfile.ci"]
+        ["-f", "Dockerfile.PROD" if isinstance(image_params, BuildProdParams) else "Dockerfile.ci"]
     )
     final_command.extend(["--platform", image_params.platform])
     final_command.extend(
@@ -495,7 +495,7 @@ def prepare_docker_build_command(
     final_command.extend(image_params.prepare_arguments_for_docker_build_command())
     final_command.extend(["-t", image_params.airflow_image_name, "--target", "main", "."])
     final_command.extend(
-        ["-f", "Dockerfile" if isinstance(image_params, BuildProdParams) else "Dockerfile.ci"]
+        ["-f", "Dockerfile.PROD" if isinstance(image_params, BuildProdParams) else "Dockerfile.ci"]
     )
     final_command.extend(["--platform", image_params.platform])
     if not isinstance(image_params, BuildProdParams):
@@ -698,7 +698,7 @@ def start_worktree_watcher_if_needed() -> None:
 def get_docker_syntax_version() -> str:
     from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
-    return (AIRFLOW_ROOT_PATH / "Dockerfile").read_text().splitlines()[0]
+    return (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text().splitlines()[0]
 
 
 def warm_up_docker_builder(image_params_list: list[CommonBuildParams]):

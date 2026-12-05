@@ -178,8 +178,9 @@ use the PROD image, the regular docker build commands are recommended. See
   :alt: Breeze prod-image
 
 The **Production image** is also maintained in GitHub Container Registry for Caching
-and in ``apache/airflow`` manually pushed for released versions. This Docker image (built using official
-Dockerfile) contains size-optimised Airflow installation with selected extras and dependencies.
+and in ``apache/airflow`` manually pushed for released versions. This Docker image (built using
+``Dockerfile.PROD``, from which the user ``Dockerfile`` is generated) contains size-optimised Airflow
+installation with selected extras and dependencies.
 
 However in many cases you want to add your own custom version of the image - with added apt dependencies,
 python dependencies, additional Airflow extras. Breeze's ``prod-image build`` command helps to build your own,
