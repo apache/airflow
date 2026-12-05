@@ -22,7 +22,7 @@ import copy
 import datetime
 import json
 import logging
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -134,6 +134,8 @@ def build_upsert_stmt(
     conflict_cols: list[str],
     values: dict[str, Any],
     update_fields: dict[str, Any],
+    *,
+    reuse_insert_columns: Collection[str] = (),
 ) -> MySQLInsert | PostgreSQLInsert | SQLiteInsert:
     """
     Build a dialect-specific ``INSERT ... ON CONFLICT DO UPDATE`` (upsert) statement.
@@ -147,24 +149,32 @@ def build_upsert_stmt(
     :param conflict_cols: columns that make up the conflict target (PostgreSQL/SQLite)
     :param values: column values to insert
     :param update_fields: column values to set when a conflicting row already exists
+    :param reuse_insert_columns: columns whose proposed insert values take precedence over their
+        ``update_fields`` values; database triggers can modify the proposed values
     :raises ValueError: if the dialect does not support a known upsert syntax
     """
+    if missing := set(reuse_insert_columns) - (values.keys() & update_fields.keys()):
+        raise ValueError(f"Reused columns must appear in both insert and update values: {sorted(missing)}")
+
     stmt: MySQLInsert | PostgreSQLInsert | SQLiteInsert
     if dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         stmt = pg_insert(model).values(**values)
-        stmt = stmt.on_conflict_do_update(index_elements=conflict_cols, set_=update_fields)
+        updates = {**update_fields, **{column: stmt.excluded[column] for column in reuse_insert_columns}}
+        stmt = stmt.on_conflict_do_update(index_elements=conflict_cols, set_=updates)
     elif dialect == "mysql":
         from sqlalchemy.dialects.mysql import insert as mysql_insert
 
         stmt = mysql_insert(model).values(**values)
-        stmt = stmt.on_duplicate_key_update(**update_fields)
+        updates = {**update_fields, **{column: stmt.inserted[column] for column in reuse_insert_columns}}
+        stmt = stmt.on_duplicate_key_update(**updates)
     elif dialect == "sqlite":
         from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
         stmt = sqlite_insert(model).values(**values)
-        stmt = stmt.on_conflict_do_update(index_elements=conflict_cols, set_=update_fields)
+        updates = {**update_fields, **{column: stmt.excluded[column] for column in reuse_insert_columns}}
+        stmt = stmt.on_conflict_do_update(index_elements=conflict_cols, set_=updates)
     else:
         raise ValueError(
             f"Unsupported database dialect '{dialect}' for upsert. "
