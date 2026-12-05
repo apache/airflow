@@ -72,15 +72,25 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
             | io_kwargs,
         )
 
+    @staticmethod
+    def _encode_remote_path(relative_path: str) -> str:
+        # HDFS rejects ':' in path names, but the default log filename template renders
+        # run ids with ISO timestamps containing ':'. Percent-encode it so the stored
+        # name is valid; upload and read apply the same encoding, so they agree.
+        return relative_path.replace(":", "%3A")
+
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
         path = Path(path)
         if path.is_absolute():
             local_loc = path
-            remote_loc = os.path.join(self.remote_base, path.relative_to(self.base_log_folder))
+            remote_loc = os.path.join(
+                self.remote_base,
+                self._encode_remote_path(path.relative_to(self.base_log_folder).as_posix()),
+            )
         else:
             local_loc = self.base_log_folder.joinpath(path)
-            remote_loc = os.path.join(self.remote_base, path)
+            remote_loc = os.path.join(self.remote_base, self._encode_remote_path(path.as_posix()))
 
         if local_loc.is_file():
             self.hook.load_file(local_loc, remote_loc)
@@ -95,7 +105,7 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
     def read(self, relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
         logs = []
         messages = []
-        file_path = os.path.join(self.remote_base, relative_path)
+        file_path = os.path.join(self.remote_base, self._encode_remote_path(relative_path))
         if relative_path.endswith("/"):
             # Every file under the directory, such as the rotated/ parts of an asset watcher's log.
             directory = file_path.rstrip("/")
