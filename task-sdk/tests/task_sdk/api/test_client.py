@@ -2066,6 +2066,34 @@ class TestDagRunOperations:
 
         assert result == OKResponse(ok=True)
 
+    def test_trigger_conflict_reset_dag_run_error(self):
+        """Test that errors when resetting an existing Dag run are propagated."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id":
+                return httpx2.Response(
+                    status_code=409,
+                    json={"detail": {"reason": "already_exists"}},
+                )
+            if request.url.path == "/dag-runs/test_trigger_conflict_reset/test_run_id/clear":
+                return httpx2.Response(
+                    status_code=404,
+                    json={"detail": {"reason": "not_found"}},
+                )
+            return httpx2.Response(status_code=422)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ServerResponseError) as err:
+            client.dag_runs.trigger(
+                dag_id="test_trigger_conflict_reset",
+                run_id="test_run_id",
+                reset_dag_run=True,
+            )
+
+        assert err.value.response.status_code == 404
+        assert err.value.detail == {"reason": "not_found"}
+
     def test_clear(self):
         """Test that the client can clear a dag run"""
 
@@ -2078,6 +2106,32 @@ class TestDagRunOperations:
         result = client.dag_runs.clear(dag_id="test_clear", run_id="test_run_id")
 
         assert result == OKResponse(ok=True)
+
+    @pytest.mark.parametrize(
+        ("status_code", "reason"),
+        [
+            (400, "import_errors"),
+            (404, "not_found"),
+        ],
+    )
+    def test_clear_error(self, status_code, reason):
+        """Test that errors when clearing a Dag run are propagated."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.url.path == "/dag-runs/test_clear/test_run_id/clear"
+            assert request.method == "POST"
+            return httpx2.Response(
+                status_code=status_code,
+                json={"detail": {"reason": reason}},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ServerResponseError) as err:
+            client.dag_runs.clear(dag_id="test_clear", run_id="test_run_id")
+
+        assert err.value.response.status_code == status_code
+        assert err.value.detail == {"reason": reason}
 
     def test_get_state(self):
         """Test that the client can get the state of a dag run"""

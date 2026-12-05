@@ -1115,7 +1115,6 @@ class DagRunOperations:
     def clear(self, dag_id: str, run_id: str) -> OKResponse:
         """Clear a Dag run via the API server."""
         self.client.post(f"{_path('dag-runs', dag_id, run_id)}/clear")
-        # TODO: Error handling
         return OKResponse(ok=True)
 
     def get_detail(self, dag_id: str, run_id: str) -> DagRun:
