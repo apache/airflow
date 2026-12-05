@@ -30,6 +30,7 @@ from airflow.api_fastapi.core_api.datamodels.common import (
 from airflow.api_fastapi.core_api.datamodels.dags import BulkDAGBody, DAGPatchBody
 from airflow.api_fastapi.core_api.services.public.common import BulkService
 from airflow.models.dag import DagModel
+from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagSchedulingState
 
 
@@ -70,7 +71,13 @@ class BulkDagService(BulkService[BulkDAGBody]):
         dag_map = {
             dag.dag_id: dag
             for dag in self.session.scalars(
-                select(DagModel).where(DagModel.dag_id.in_(entities_by_id.keys()))
+                with_row_locks(
+                    select(DagModel)
+                    .where(DagModel.dag_id.in_(entities_by_id.keys()))
+                    .order_by(DagModel.dag_id),
+                    of=DagModel,
+                    session=self.session,
+                ).execution_options(populate_existing=True)
             )
         }
         not_found_ids = set(entities_by_id) - set(dag_map)
