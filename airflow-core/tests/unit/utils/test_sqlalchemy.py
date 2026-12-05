@@ -36,6 +36,7 @@ from airflow.sdk.timezone import utcnow
 from airflow.serialization.enums import DagAttributeTypes, Encoding
 from airflow.serialization.serialized_objects import BaseSerialization
 from airflow.settings import Session
+from airflow.utils.session import COMMIT_GUARD_INFO_KEY, create_session
 from airflow.utils.sqlalchemy import (
     CompactUUID,
     ExecutorConfigType,
@@ -247,6 +248,25 @@ class TestSqlAlchemyUtils:
                 with self.session.begin_nested():
                     self.session.commit()
             self.session.rollback()
+
+    def test_prohibit_commit_keeps_transaction_for_nested_create_session(self):
+        """A @provide_session function called without a session inside the guard, e.g. from a
+        cluster policy in the scheduler loop, must not roll back or close the guarded session."""
+        pool = Pool(pool="guarded_pool", slots=1, include_deferred=False)
+        try:
+            with create_session() as session, prohibit_commit(session) as guard:
+                session.add(pool)
+                session.flush()
+
+                assert Pool.get_pool("guarded_pool").slots == 1
+                assert pool in session
+                assert pool.slots == 1
+                guard.commit()
+
+                assert COMMIT_GUARD_INFO_KEY in session.info
+            assert COMMIT_GUARD_INFO_KEY not in session.info
+        finally:
+            clear_db_pools()
 
     def teardown_method(self):
         self.session.close()
