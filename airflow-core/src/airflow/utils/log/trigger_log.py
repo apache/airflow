@@ -112,5 +112,5 @@ def get_callback_trigger_log_relative_path(callback: Callback) -> str:
     data = callback.data or {}
     dag_run = ((data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
     dag_id = data.get("dag_id") or dag_run.get("dag_id") or "unknown"
-    run_id = dag_run.get("dag_run_id") or "unknown"
+    run_id = data.get("run_id") or dag_run.get("dag_run_id") or "unknown"
     return get_callback_log_relative_path(dag_id, run_id, callback.id)

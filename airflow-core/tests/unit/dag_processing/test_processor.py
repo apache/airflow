@@ -77,7 +77,7 @@ from airflow.dag_processing.processor import (
 )
 from airflow.models import DagRun
 from airflow.models.dagwarning import DagWarning
-from airflow.sdk import DAG, BaseOperator, task_group
+from airflow.sdk import DAG, BaseNotifier, BaseOperator, Param, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import ConnectionResponse, DagRunState, VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -1554,6 +1554,100 @@ class TestExecuteDagCallbacks:
         from airflow.sdk.definitions.context import CallbackSource
 
         assert context_received["callback"].source is CallbackSource.DAG
+
+    @staticmethod
+    def _failure_request(dag, spy_agency, conf, last_ti_task_id=None):
+        def fake_collect_dags(self, *args, **kwargs):
+            self.dags[dag.dag_id] = dag
+
+        spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
+        dagbag = DagBag()
+        dagbag.collect_dags()
+
+        now = timezone.utcnow()
+        dag_run_data = DRDataModel(
+            dag_id=dag.dag_id,
+            run_id="test_run",
+            logical_date=now,
+            data_interval_start=now,
+            data_interval_end=now,
+            run_after=now,
+            start_date=now,
+            end_date=None,
+            run_type="manual",
+            state="failed",
+            consumed_asset_events=[],
+            partition_key=None,
+            conf=conf,
+        )
+        last_ti = None
+        if last_ti_task_id:
+            last_ti = TIDataModel(
+                id=uuid.uuid4(),
+                dag_id=dag.dag_id,
+                task_id=last_ti_task_id,
+                run_id="test_run",
+                map_index=-1,
+                try_number=1,
+                dag_version_id=uuid.uuid4(),
+            )
+        request = DagCallbackRequest(
+            filepath="test.py",
+            dag_id=dag.dag_id,
+            run_id="test_run",
+            bundle_name="testing",
+            bundle_version=None,
+            context_from_server=DagRunContext(dag_run=dag_run_data, last_ti=last_ti),
+            is_failure_callback=True,
+            msg="Test failure message",
+        )
+        return dagbag, request
+
+    def test_execute_dag_callbacks_runs_with_unvalidated_params_when_they_do_not_validate(
+        self, spy_agency, cap_structlog
+    ):
+        """Params that no longer validate don't stop the callback; it gets the run's values and a warning."""
+        sent = []
+
+        class Notifier(BaseNotifier):
+            template_fields = ("message",)
+
+            def __init__(self, message):
+                super().__init__()
+                self.message = message
+
+            def notify(self, context):
+                sent.append((self.message, context["ti"].task_id))
+
+        with DAG(
+            dag_id="test_dag",
+            params={"x": Param("a", type="string")},
+            on_failure_callback=Notifier("x is {{ params.x }}"),
+        ) as dag:
+            BaseOperator(task_id="test_task")
+        dagbag, request = self._failure_request(dag, spy_agency, {"x": 5}, last_ti_task_id="test_task")
+
+        _execute_dag_callbacks(dagbag, request, structlog.get_logger())
+
+        assert sent == [("x is 5", "test_task")]
+        (warning,) = [
+            log for log in cap_structlog if log["event"].startswith("The Dag's params don't validate")
+        ]
+        assert warning["error"].startswith("Invalid input for param x: 5 is not of type 'string'")
+
+    def test_execute_dag_callbacks_without_last_ti_gets_params(self, spy_agency):
+        received = []
+        with DAG(
+            dag_id="test_dag",
+            params={"x": Param("a", type="string"), "y": 1},
+            on_failure_callback=received.append,
+        ) as dag:
+            BaseOperator(task_id="test_task")
+        dagbag, request = self._failure_request(dag, spy_agency, {"x": "b"})
+
+        _execute_dag_callbacks(dagbag, request, structlog.get_logger())
+
+        assert received[0]["params"] == {"x": "b", "y": 1}
 
     def test_execute_dag_callbacks_success_callback(self, spy_agency):
         """Test _execute_dag_callbacks executes success callback with context_from_server"""

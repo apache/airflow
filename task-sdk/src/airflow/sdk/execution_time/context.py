@@ -41,6 +41,7 @@ from airflow.sdk._shared.secrets_backend.base import call_secrets_backend_method
 from airflow.sdk._shared.state import AssetScope
 from airflow.sdk.configuration import conf
 from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT
+from airflow.sdk.definitions._internal.templater import Templater
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import (
     Asset,
@@ -53,14 +54,18 @@ from airflow.sdk.definitions.asset import (
     AssetUriRef,
     BaseAssetUniqueKey,
 )
+from airflow.sdk.definitions.context import CallbackMeta, CallbackSource, DeadlineContext
+from airflow.sdk.definitions.param import Param, ParamsDict
 from airflow.sdk.exceptions import (
     AirflowNotFoundException,
     AirflowRuntimeError,
     AirflowSecretsBackendAccessDenied,
     DeprecatedVariableNoneValueWarning,
     ErrorType,
+    ParamValidationError,
 )
 from airflow.sdk.execution_time.comms import (
+    AssetEventDagRunReferenceResult,
     AssetsByAliasResult,
     AssetStateStoreResult,
     ClearAssetStateStoreByName,
@@ -92,6 +97,7 @@ from airflow.sdk.execution_time.comms import (
     VariableKeysResult,
 )
 from airflow.sdk.log import amask_secret, mask_secret
+from airflow.sdk.timezone import coerce_datetime
 
 if TYPE_CHECKING:
     from typing import Self
@@ -102,8 +108,8 @@ if TYPE_CHECKING:
     from airflow.sdk.bases.operator import BaseOperator
     from airflow.sdk.definitions.connection import Connection
     from airflow.sdk.definitions.context import Context
+    from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.execution_time.comms import (
-        AssetEventDagRunReferenceResult,
         AssetEventResult,
         AssetEventsResult,
         AssetResult,
@@ -112,7 +118,7 @@ if TYPE_CHECKING:
         ReceiveMsgType,
     )
     from airflow.sdk.state import BaseStoreBackend
-    from airflow.sdk.types import OutletEventAccessorsProtocol, RuntimeTaskInstanceProtocol
+    from airflow.sdk.types import DagRunProtocol, OutletEventAccessorsProtocol, RuntimeTaskInstanceProtocol
 
 
 DEFAULT_FORMAT_PREFIX = "airflow.ctx."
@@ -1872,3 +1878,129 @@ def context_get_outlet_events(context: Context) -> OutletEventAccessorsProtocol:
     except KeyError:
         outlet_events = context["outlet_events"] = OutletEventAccessors()
     return outlet_events
+
+
+def build_dag_run_context(
+    dag_run: DagRunProtocol, dag: DAG | None = None, *, multi_team: bool = False
+) -> Context:
+    """Build the template context keys that come from the Dag run and, if given, the Dag."""
+    from airflow.sdk.plugins_manager import integrate_macros_plugins
+
+    integrate_macros_plugins()
+
+    context: Context = {
+        "dag_run": dag_run,
+        "run_id": dag_run.run_id,
+        "partition_key": dag_run.partition_key,
+        "partition_date": coerce_datetime(dag_run.partition_date),
+        "triggering_asset_events": TriggeringAssetEventsAccessor.build(
+            AssetEventDagRunReferenceResult.from_asset_event_dag_run_reference(event)
+            for event in dag_run.consumed_asset_events
+        ),
+        "macros": MacrosAccessor(team_name=getattr(dag_run, "team_name", None), multi_team=multi_team),
+        "var": {
+            "json": VariableAccessor(deserialize_json=True),
+            "value": VariableAccessor(deserialize_json=False),
+        },
+        "conn": ConnectionAccessor(),
+    }
+
+    if logical_date := coerce_datetime(dag_run.logical_date):
+        ds = logical_date.strftime("%Y-%m-%d")
+        ts = logical_date.isoformat()
+        # logical_date and data_interval either coexist or be None together
+        context.update(
+            {
+                "logical_date": logical_date,
+                "ds": ds,
+                "ds_nodash": ds.replace("-", ""),
+                "ts": ts,
+                "ts_nodash": logical_date.strftime("%Y%m%dT%H%M%S"),
+                "ts_nodash_with_tz": ts.replace("-", "").replace(":", ""),
+                "data_interval_end": coerce_datetime(dag_run.data_interval_end),
+                "data_interval_start": coerce_datetime(dag_run.data_interval_start),
+            }
+        )
+
+    if dag is not None:
+        context["dag"] = dag
+        context["params"] = _dag_run_params(dag, dag_run.conf)
+
+    return context
+
+
+def _dag_run_params(dag: DAG, run_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the Dag's params with the run's conf applied; unvalidated, with a warning, if they fail."""
+    if not conf.getboolean("core", "dag_run_conf_overrides_params"):
+        run_conf = None
+    # Copied into new Params: a serialized Dag's params dict gives its values without their schemas.
+    params = ParamsDict({k: Param(p.value, schema=p.schema) for k, p in dag.params.items()})
+    try:
+        params.update(run_conf or {})
+        return params.validate()
+    except ParamValidationError as e:
+        # Only callbacks pass the Dag here, and the alert matters more than the params' types.
+        log.warning(
+            "The Dag's params don't validate for this run, so the callback gets them unvalidated",
+            error=str(e),
+        )
+        defaults = {k: None if p.value is NOTSET else p.value for k, p in dag.params.items()}
+        return {**defaults, **(run_conf or {})}
+
+
+def build_deadline_callback_context(
+    dag_run: DagRunProtocol,
+    dag: DAG | None = None,
+    *,
+    deadline_id: str | None,
+    deadline_time: str | datetime | None,
+    multi_team: bool = False,
+) -> Context:
+    """Build the context of a deadline callback: a task's context without the task keys."""
+    context = build_dag_run_context(dag_run, dag, multi_team=multi_team)
+    context["callback"] = CallbackMeta(source=CallbackSource.DEADLINE)
+    if deadline_id and deadline_time:
+        if isinstance(deadline_time, str):
+            deadline_time = datetime.fromisoformat(deadline_time)
+        context["deadline"] = DeadlineContext(id=deadline_id, deadline_time=coerce_datetime(deadline_time))
+    return context
+
+
+def convert_stored_callback_context(context: Any) -> Any:
+    """Turn the ``deadline`` dict of a context stored before the upgrade into a ``DeadlineContext``."""
+    if not isinstance(context, dict) or not isinstance(deadline := context.get("deadline"), dict):
+        return context
+    # Anything but the dict those versions stored is passed as it is.
+    if deadline.keys() != {"id", "deadline_time"}:
+        return context
+    return {**context, "deadline": DeadlineContext(**deadline)}
+
+
+class _CallbackKwargsTemplater(Templater):
+    template_fields = ()
+    template_ext = ()
+
+    def __init__(self, render_template_as_native_obj: bool):
+        # Read by Templater._should_render_native(), as on an operator.
+        self.render_template_as_native_obj = render_template_as_native_obj
+
+
+def render_callback_kwargs(kwargs: dict[str, Any], context: Context) -> dict[str, Any]:
+    """Render callback kwargs like ``PythonOperator`` ``op_kwargs``; a failing value is passed unrendered."""
+    dag = context.get("dag")
+    templater = _CallbackKwargsTemplater(bool(getattr(dag, "render_template_as_native_obj", False)))
+    jinja_env = templater.get_template_env(dag=dag)
+
+    rendered = dict(kwargs)
+    for key, value in kwargs.items():
+        if key == "context":
+            continue
+        try:
+            rendered[key] = templater.render_template(value, context, jinja_env)
+        except Exception as e:
+            log.warning(
+                "Could not render the template in callback kwarg, passing it unrendered",
+                kwarg=key,
+                error=f"{type(e).__name__}: {e}",
+            )
+    return rendered

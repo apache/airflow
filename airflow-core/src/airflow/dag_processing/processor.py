@@ -42,7 +42,7 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
-from airflow.sdk.exceptions import TaskNotFound
+from airflow.sdk.exceptions import ParamValidationError, TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
@@ -488,6 +488,7 @@ def _execute_dag_callbacks(
 ) -> None:
     from airflow.sdk.api.datamodels._generated import TIRunContext
     from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
+    from airflow.sdk.execution_time.context import _dag_run_params, build_dag_run_context  # noqa: SDK001
 
     dag, _ = _get_dag_with_task(dagbag, request.dag_id)
     callbacks = dag.on_failure_callback if request.is_failure_callback else dag.on_success_callback
@@ -516,16 +517,22 @@ def _execute_dag_callbacks(
                 task_id=ctx_from_server.last_ti.task_id,
             )
         else:
+            ti_context = TIRunContext.model_construct(dag_run=ctx_from_server.dag_run, max_tries=task.retries)
             runtime_ti = RuntimeTaskInstance.model_construct(
                 **ctx_from_server.last_ti.model_dump(exclude_unset=True),
                 task=task,
-                _ti_context_from_server=TIRunContext.model_construct(
-                    dag_run=ctx_from_server.dag_run,
-                    max_tries=task.retries,
-                ),
+                _ti_context_from_server=ti_context,
             )
-            context = runtime_ti.get_template_context()
+            try:
+                context = runtime_ti.get_template_context()
+            except ParamValidationError:
+                # Params that no longer validate must not cost the user the callback either:
+                # like a deadline callback, it gets them unvalidated, with a warning.
+                context = build_dag_run_context(ti_context.dag_run, dag)
+                context.update({"ti": runtime_ti, "task_instance": runtime_ti, "task": task})
             context["reason"] = request.msg
+    if "params" not in context and ctx_from_server is not None and ctx_from_server.dag_run is not None:
+        context["params"] = _dag_run_params(dag, ctx_from_server.dag_run.conf)
 
     context["callback"] = CallbackMeta(source=CallbackSource.DAG)
 
