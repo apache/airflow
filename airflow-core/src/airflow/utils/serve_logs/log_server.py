@@ -23,6 +23,7 @@ import os
 from functools import cache
 from typing import TYPE_CHECKING, cast
 
+import anyio
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -70,7 +71,7 @@ class _BoundedFileResponse(FileResponse):
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
 
-        async with self._open_file() as file:
+        async with await anyio.open_file(self.path, mode="rb") as file:
             while remaining > 0:
                 chunk = await file.read(min(self.chunk_size, remaining))
                 if not chunk:
