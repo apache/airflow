@@ -47,7 +47,13 @@ Airflow 3.4.1
   * ``prek`` is no longer installed in the production image. It is only used to run Airflow's static
     checks, and its tool environment carried a second copy of ``uv``, together accounting for 44 MB
     of the image. Users who rely on ``prek`` for validating their customizations can install it
-    explicitly using ``uv tool install prek``.
+    explicitly using ``uv tool install prek``, for example in an image extending the released one (see
+    :doc:`build-extending`):
+
+    .. code-block:: Dockerfile
+
+       FROM apache/airflow:3.4.1
+       RUN uv tool install prek
 
   * Image scanners do not report the versions of OS packages that the image build upgraded anymore. The
     hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
