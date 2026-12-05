@@ -1,7 +1,28 @@
 {
   "additional_data": "追加データ",
+  "alias_one": "エイリアス",
+  "alias_other": "エイリアス",
+  "aliases": "エイリアス",
   "asset_many": "アセット",
   "asset_one": "アセット",
+  "assetStateStore": {
+    "add": "Asset State Store を追加",
+    "clearAll": {
+      "resource": "すべての Asset State Store",
+      "title": "Asset State Store をすべてクリア",
+      "warning": "すべての Asset State Store が消去されます。このストアを使って作業を調整しているタスクは、永続化されたメモリを失います。"
+    },
+    "delete": "Asset State Store を削除",
+    "deleteWarning": "この Asset は、この永続化された State Store エントリを失います。",
+    "edit": "Asset State Store を編集",
+    "emptyState": "Asset State Store は、Asset の ID に紐づけられた値を保存し、すべての Dag 実行で共有されます。ワーカーは Task SDK を介して Asset State Store に書き込めます。",
+    "entry_one": "エントリ",
+    "entry_other": "エントリ",
+    "lastUpdatedBy": "最終更新者",
+    "lastUpdatedByApi": "API",
+    "lastUpdatedByWatcher": "Watcher",
+    "title": "Asset State Store"
+  },
   "consumingDags": "Consuming Dags",
   "consumingTasks": "Consuming Tasks",
   "createEvent": {
@@ -25,11 +46,35 @@
     },
     "title": "{{name}} 用のアセットイベントを作成"
   },
-  "extra": "追加情報",
+  "events": "イベント",
+  "filters": {
+    "groupPlaceholder": "グループを検索",
+    "hasEvents": "イベントあり",
+    "lastEventDateRange": "最終イベント日"
+  },
   "group": "グループ",
   "lastAssetEvent": "最終アセットイベント",
   "name": "名前",
+  "partitions": {
+    "consumerRuns": "コンシューマー実行",
+    "consumerRunsHelp": "パーティションの最後の Asset イベントを消費した Dag 実行",
+    "lastProducerRun": "最後のプロデューサー実行",
+    "status": {
+      "in_progress": "進行中",
+      "materialized": "実体化済み"
+    }
+  },
   "producingTasks": "タスクを生成",
   "scheduledDags": "スケジュール済 Dag",
-  "searchPlaceholder": "アセットを検索"
+  "scheduling": "スケジューリング",
+  "searchPlaceholder": "アセットを検索",
+  "taskDependencies": "タスクの依存関係",
+  "watcher_one": "Watcher",
+  "watcher_other": "Watcher",
+  "watcherFailing_one": "Watcher が失敗しています",
+  "watcherFailing_other": "Watcher が失敗しています",
+  "watcherOrphaned_one": "Watcher が孤立しています",
+  "watcherOrphaned_other": "Watcher が孤立しています",
+  "watchers": "Watcher",
+  "extra": "追加情報"
 }
