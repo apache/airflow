@@ -219,7 +219,7 @@ def _encode_outlet_event_accessors(var: OutletEventAccessors) -> dict[str, Any]:
 
 
 def _decode_outlet_event_accessors(var: dict[str, Any]) -> OutletEventAccessors:
-    d = OutletEventAccessors()
+    d = OutletEventAccessors(get_outlets=None)
     d._dict = {
         BaseSerialization.deserialize(row["key"]): _decode_outlet_event_accessor(row["value"])
         for row in var["_dict"]

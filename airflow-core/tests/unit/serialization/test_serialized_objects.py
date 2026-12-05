@@ -245,7 +245,7 @@ EmptyOperator(task_id="task1", dag=DAG_WITH_TASKS)
 def create_outlet_event_accessors(
     key: Asset | AssetAlias, extra: dict[str, JsonValue], asset_alias_events: list[AssetAliasEvent]
 ) -> OutletEventAccessors:
-    o = OutletEventAccessors()
+    o = OutletEventAccessors(get_outlets=None)
     o[key].extra = extra
     o[key].asset_alias_events = asset_alias_events
 
@@ -588,7 +588,7 @@ def test_backcompat_deserialize_connection(conn_uri):
 
 def test_ser_of_asset_event_accessor():
     # todo: (Airflow 3.0) we should force reserialization on upgrade
-    d = OutletEventAccessors()
+    d = OutletEventAccessors(get_outlets=None)
     d[
         Asset("hi")
     ].extra = "blah1"  # todo: this should maybe be forbidden?  i.e. can extra be any json or just dict?

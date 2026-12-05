@@ -25,7 +25,7 @@ import itertools
 import json
 import os
 import warnings
-from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -57,8 +57,10 @@ from airflow.sdk.exceptions import (
     AirflowNotFoundException,
     AirflowRuntimeError,
     AirflowSecretsBackendAccessDenied,
+    ConflictingOutletError,
     DeprecatedVariableNoneValueWarning,
     ErrorType,
+    UndeclaredOutletError,
 )
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
@@ -1373,9 +1375,16 @@ class OutletEventAccessor(_AssetRefResolutionMixin):
         self.partition_keys.update(keys)
 
     def add(self, asset: Asset | AssetRef, extra: dict[str, JsonValue] | None = None) -> None:
-        """Add an AssetEvent to an existing Asset."""
+        """
+        Add an asset event for ``asset`` through this asset alias.
+
+        :raises TypeError: If this accessor is for an asset.
+        """
         if not isinstance(self.key, AssetAliasUniqueKey):
-            return
+            raise TypeError(
+                "add() is only supported on asset alias outlet events; "
+                "set extra or call add_partitions() on an asset outlet event instead."
+            )
 
         if isinstance(asset, AssetRef):
             asset_key, asset_extra = self._resolve_asset_ref(asset)
@@ -1425,10 +1434,18 @@ class OutletEventAccessors(
     Mapping["Asset | AssetAlias", OutletEventAccessor],
     _AssetEventAccessorsMixin[OutletEventAccessor],
 ):
-    """Lazy mapping of outlet asset event accessors."""
+    """
+    Lazy mapping of outlet asset event accessors.
 
-    def __init__(self) -> None:
+    :param get_outlets: Returns the task's declared outlets. Looking up an asset or asset alias
+        that is not among them raises ``InvalidOutletError``. It is called on every lookup, so outlets the
+        task adds while running are accepted. Pass ``None`` only for accessors with no running task
+        behind them, which skips the check.
+    """
+
+    def __init__(self, *, get_outlets: Callable[[], Iterable[Any]] | None) -> None:
         self._dict: dict[BaseAssetUniqueKey, OutletEventAccessor] = {}
+        self._get_outlets = get_outlets
 
     def __str__(self) -> str:
         return f"OutletEventAccessors(_dict={self._dict})"
@@ -1453,8 +1470,46 @@ class OutletEventAccessors(
             raise TypeError(f"Key should be either an asset or an asset alias, not {type(key)}")
 
         if hashable_key not in self._dict:
+            self._check_declared(hashable_key)
             self._dict[hashable_key] = OutletEventAccessor(extra={}, key=hashable_key)
         return self._dict[hashable_key]
+
+    def _check_declared(self, key: BaseAssetUniqueKey) -> None:
+        if self._get_outlets is None:
+            return
+        conflict: AssetUniqueKey | None = None
+        for outlet in self._get_outlets():
+            if isinstance(key, AssetAliasUniqueKey):
+                if isinstance(outlet, AssetAlias) and outlet.name == key.name:
+                    return
+                continue
+            if (outlet_key := self._resolve_outlet_key(outlet, key)) is None:
+                continue
+            if outlet_key == key:
+                return
+            if conflict is None and (outlet_key.name == key.name or outlet_key.uri == key.uri):
+                conflict = outlet_key
+
+        if conflict is None:
+            raise UndeclaredOutletError(f"{key} is not an outlet of this task; add it to the task's outlets.")
+        shared = "name" if conflict.name == key.name else "URI"
+        raise ConflictingOutletError(
+            f"{key} is not an outlet of this task but has the same {shared} as outlet {conflict}."
+        )
+
+    def _resolve_outlet_key(self, outlet: object, key: AssetUniqueKey) -> AssetUniqueKey | None:
+        if isinstance(outlet, Asset):
+            return AssetUniqueKey.from_asset(outlet)
+        # A ref outlet names only half of the asset, so resolve it to compare the full key. Only
+        # refs sharing that half with the key are resolved, to avoid a round trip per outlet.
+        if (isinstance(outlet, AssetNameRef) and outlet.name == key.name) or (
+            isinstance(outlet, AssetUriRef) and outlet.uri == key.uri
+        ):
+            try:
+                return self._resolve_asset_ref(outlet)[0]
+            except AirflowRuntimeError:
+                return None
+        return None
 
 
 @attrs.define(init=False)
@@ -1870,5 +1925,5 @@ def context_get_outlet_events(context: Context) -> OutletEventAccessorsProtocol:
     try:
         outlet_events = context["outlet_events"]
     except KeyError:
-        outlet_events = context["outlet_events"] = OutletEventAccessors()
+        outlet_events = context["outlet_events"] = OutletEventAccessors(get_outlets=None)
     return outlet_events
