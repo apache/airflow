@@ -40,6 +40,27 @@ PROVIDERS_PATHS = {
         "dist": PROVIDERS_ROOT / "fab" / "src" / "airflow" / "providers" / "fab" / "www" / "static" / "dist",
         "hash": PROVIDERS_ROOT / "fab" / "www-hash.txt",
     },
+    "calendarmanager": {
+        "root": PROVIDERS_ROOT / "calendarmanager",
+        "www": PROVIDERS_ROOT
+        / "calendarmanager"
+        / "src"
+        / "airflow"
+        / "providers"
+        / "calendarmanager"
+        / "plugins"
+        / "www",
+        "dist": PROVIDERS_ROOT
+        / "calendarmanager"
+        / "src"
+        / "airflow"
+        / "providers"
+        / "calendarmanager"
+        / "plugins"
+        / "www"
+        / "dist",
+        "hash": PROVIDERS_ROOT / "calendarmanager" / "www-hash.txt",
+    },
     "edge": {
         "root": PROVIDERS_ROOT / "edge3",
         "www": PROVIDERS_ROOT / "edge3" / "src" / "airflow" / "providers" / "edge3" / "plugins" / "www",

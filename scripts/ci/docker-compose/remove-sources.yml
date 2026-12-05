@@ -53,6 +53,7 @@ services:
       - ../../../empty:/opt/airflow/providers/arangodb/src
       - ../../../empty:/opt/airflow/providers/asana/src
       - ../../../empty:/opt/airflow/providers/atlassian/jira/src
+      - ../../../empty:/opt/airflow/providers/calendarmanager/src
       - ../../../empty:/opt/airflow/providers/celery/src
       - ../../../empty:/opt/airflow/providers/clickhousedb/src
       - ../../../empty:/opt/airflow/providers/cloudant/src

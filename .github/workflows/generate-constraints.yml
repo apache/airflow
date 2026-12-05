@@ -144,7 +144,9 @@ jobs:
           platform: ${{ inputs.platform }}
           save-cache: false
           # The hatch_build.py files of the fab, edge3 and common.ai providers run these hooks.
-          hooks: compile-fab-assets compile-edge-assets compile-common-ai-provider-assets
+          hooks: >-
+            compile-calendarmanager-assets compile-fab-assets compile-edge-assets
+            compile-common-ai-provider-assets
       # Resolves the providers from the sources in this checkout. Skipped for a release, which
       # ships only the PyPI constraints and must not have a source tree answer for a provider.
       - name: "Source constraints"

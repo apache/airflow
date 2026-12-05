@@ -407,6 +407,8 @@ pre-installed when Airflow is installed.
 +---------------------+------------------------------------------------------+--------------------------------------+--------------+
 | extra               | install command                                      | enables                              | Preinstalled |
 +=====================+======================================================+======================================+==============+
+| calendarmanager     | ``pip install 'apache-airflow[calendarmanager]'``    | Calendar timetables and designer UI  |              |
++---------------------+------------------------------------------------------+--------------------------------------+--------------+
 | common-ai           | ``pip install 'apache-airflow[common-ai]'``          | Common AI Operators and Hooks        |              |
 +---------------------+------------------------------------------------------+--------------------------------------+--------------+
 | common-compat       | ``pip install 'apache-airflow[common-compat]'``      | Compatibility code for old Airflow   |              |

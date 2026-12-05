@@ -1,0 +1,50 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+default_stages: [pre-commit, pre-push]
+minimum_prek_version: '0.3.4'
+default_language_version:
+  python: python3
+  node: 22.19.0
+repos:
+  - repo: local
+    hooks:
+      - id: ts-compile-lint-calendarmanager-ui
+        name: Compile / format / lint Calendar Manager UI
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: ESLint / Prettier / TypeScript for the Timetable designer page
+        language: node
+        files: ^src/airflow/providers/calendarmanager/plugins/www/.*\.(js|mjs|ts|tsx|css|json)$
+        exclude: |
+          (?x)
+          ^src/airflow/providers/calendarmanager/plugins/www/node_modules/.*|
+          ^src/airflow/providers/calendarmanager/plugins/www/.pnpm-store
+        entry: ../../scripts/ci/prek/ts_compile_lint_calendarmanager.py
+        additional_dependencies: ['pnpm@10.28.1']
+        pass_filenames: true
+        require_serial: true
+      - id: compile-calendarmanager-assets
+        name: Compile Calendar Manager provider assets
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        language: node
+        stages: ['pre-commit', 'manual']
+        files: ^src/airflow/providers/calendarmanager/plugins/www
+        entry: ../../scripts/ci/prek/compile_provider_assets.py calendarmanager
+        pass_filenames: false
+        additional_dependencies: ['pnpm@10.28.1']
