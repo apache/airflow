@@ -56,10 +56,10 @@ many small files can take a long time to stage — a cost paid by every componen
 which with ephemeral workers (e.g. KubernetesExecutor task pods) means on every task start.
 
 ``GCSArchiveDagBundle`` stages the bundle from the ``archive_object``: one metadata read to detect changes
-(unchanged archives are not re-downloaded when the staged tree still has files), one download pinned to that
-object generation, then a local unpack and a swap into place. The archive is the only source of the Dags.
-Configure this class instead of ``GCSDagBundle``; there is no ``prefix`` argument and no second copy to keep
-in sync.
+(the archive is not downloaded again while the ETag marker in the staged tree matches the object's ETag),
+one download pinned to that object generation, then a local unpack and a swap into place. The archive is the
+only source of the Dags. Configure this class instead of ``GCSDagBundle``; there is no ``prefix`` argument
+and no second copy to keep in sync.
 
 Archive mode requires Python 3.11.4 or later, because unpacking uses ``tarfile`` ``filter="data"``
 (added in that release). Constructing ``GCSArchiveDagBundle`` on an older interpreter raises
