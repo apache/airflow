@@ -17,12 +17,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 
+import msgspec
 import pytest
 import time_machine
 import uuid6
@@ -884,6 +886,24 @@ class TestGetDagRuns:
             params={"cursor": "this-is-not-valid", "order_by": "id"},
         )
         assert response.status_code == 400
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_cursor_pagination_rejects_value_with_wrong_sort_type(self, test_client):
+        token = (
+            base64.urlsafe_b64encode(
+                msgspec.msgpack.encode([{"not": "a datetime"}, "019462ab-1234-5678-9abc-def012345678"])
+            )
+            .decode("ascii")
+            .rstrip("=")
+        )
+
+        response = test_client.get(
+            "/dags/~/dagRuns",
+            params={"cursor": token, "order_by": "logical_date"},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Cursor token contains a value of the wrong type"
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_cursor_pagination_nullable_sort_column_returns_all_rows(self, test_client, session):

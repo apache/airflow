@@ -32,6 +32,7 @@ from airflow.api_fastapi.common.cursors import apply_cursor_filter, decode_curso
 from airflow.api_fastapi.common.parameters import SortParam
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
+from airflow.utils.state import TaskInstanceState
 
 
 def _msgpack_cursor_token(payload: object) -> str:
@@ -62,6 +63,34 @@ class TestCursorPagination:
             "2024-01-15T10:00:00+00:00",
             "019462ab-1234-5678-9abc-def012345678",
         ]
+
+    def test_encode_decode_datetime_uuid_and_enum_cursor_values(self):
+        """Datetime, UUID, and enum cursor values keep working through serialization and SQL binding."""
+        state_sort = SortParam(["id", "state"], TaskInstance)
+        state_sort.set_value(["state"])
+        state_sort.to_orm(select(TaskInstance))
+        row = SimpleNamespace(
+            state=TaskInstanceState.SUCCESS,
+            id=uuid.UUID("019462ab-1234-5678-9abc-def012345678"),
+        )
+
+        state_token = encode_cursor(row, state_sort)
+        assert decode_cursor(state_token) == [TaskInstanceState.SUCCESS.value, str(row.id)]
+        apply_cursor_filter(select(TaskInstance), state_token, state_sort, "sqlite")
+
+        datetime_sort = self._make_sort_param_with_resolved_columns(["start_date"])
+        row = SimpleNamespace(
+            start_date=datetime(2024, 1, 15, 10, 0, 0, tzinfo=UTC),
+            id=uuid.UUID("019462ab-1234-5678-9abc-def012345678"),
+        )
+        datetime_token = encode_cursor(row, datetime_sort)
+        decoded_datetime, decoded_id = decode_cursor(datetime_token)
+        assert decoded_datetime == row.start_date
+        assert isinstance(decoded_datetime, datetime)
+        # MessagePack encodes UUID values as strings; _coerce_value converts them back for SQL.
+        assert decoded_id == str(row.id)
+        apply_cursor_filter(select(TaskInstance), datetime_token, datetime_sort, "sqlite")
+        apply_cursor_filter(select(TaskInstance), datetime_token, datetime_sort, "sqlite", is_backward=True)
 
     def test_decode_cursor_invalid_base64(self):
         with pytest.raises(HTTPException, match="Invalid cursor token"):
@@ -127,6 +156,16 @@ class TestCursorPagination:
 
         with pytest.raises(HTTPException, match="does not match"):
             apply_cursor_filter(select(TaskInstance), token, sp, "sqlite")
+
+    @pytest.mark.parametrize("invalid_value", [123, "not-a-date", {"unexpected": "object"}, [1, 2]])
+    def test_apply_cursor_filter_rejects_values_with_wrong_column_type(self, invalid_value):
+        sp = self._make_sort_param_with_resolved_columns(["start_date"])
+        token = _msgpack_cursor_token([invalid_value, uuid.UUID("019462ab-1234-5678-9abc-def012345678")])
+
+        with pytest.raises(HTTPException, match="wrong type") as err:
+            apply_cursor_filter(select(TaskInstance), token, sp, "sqlite")
+
+        assert err.value.status_code == 400
 
     def test_apply_cursor_filter_ascending(self):
         sp = self._make_sort_param_with_resolved_columns(["start_date"])
