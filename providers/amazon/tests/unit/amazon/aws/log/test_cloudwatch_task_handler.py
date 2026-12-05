@@ -215,6 +215,9 @@ def _events(logs):
     return [json.loads(line)["event"] for stream in logs for line in stream]
 
 
+_list_log_stream_names = CloudWatchRemoteLogIO._list_log_stream_names
+
+
 # We only test this directly on Airflow 3
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="This path only works on Airflow 3")
 class TestCloudRemoteLogIO:
@@ -461,18 +464,6 @@ class TestCloudRemoteLogIO:
         with pytest.raises(ClientError, match="AccessDenied"):
             _subject().stream("triggers/7/3/", None)
 
-    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
-    def test_stream_of_a_file_does_not_list_log_streams(self, mock_list):
-        _put_events("tasks", {"dag_id=a/attempt=1.log": ["task line"]})
-
-        messages, logs = _subject().stream("dag_id=a/attempt=1.log", None)
-
-        mock_list.assert_not_called()
-        assert messages == [
-            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log"
-        ]
-        assert _events(logs) == ["task line"]
-
     @pytest.mark.parametrize(
         ("tail_lines", "page_limit", "expected_calls"),
         [
@@ -517,6 +508,59 @@ class TestCloudRemoteLogIO:
             events = subject.get_cloudwatch_logs_tail("triggers/trigger_id=7/x.log", None, tail_lines=10)
             with pytest.raises(ClientError, match="AccessDeniedException"):
                 list(events)
+
+    @pytest.mark.parametrize(
+        ("state", "next_method", "suffixes"),
+        [
+            pytest.param(None, None, [""], id="no-ti"),
+            pytest.param(State.SUCCESS, None, ["", ".trigger.3.log", ".trigger.4.log"], id="finished"),
+            pytest.param(State.DEFERRED, "resume", ["", ".trigger.3.log"], id="deferred"),
+            pytest.param(State.RUNNING, "resume", ["", ".trigger.3.log", ".trigger.4.log"], id="resumed"),
+            pytest.param(State.RUNNING, None, [""], id="never-deferred"),
+        ],
+    )
+    def test_stream_reads_the_trigger_log_streams_of_a_task_log(self, state, next_method, suffixes):
+        names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log", ".trigger.4.log")]
+        _put_events("tasks", {name: [name] for name in [*names, "dag_id=a/attempt=10.log"]})
+        ti = (
+            None
+            if state is None
+            else mock.create_autospec(
+                TaskInstance,
+                instance=True,
+                state=state,
+                next_method=next_method,
+                triggerer_job=mock.Mock(id=4),
+                end_date=None,
+            )
+        )
+
+        with mock.patch.object(
+            CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True, side_effect=_list_log_stream_names
+        ) as mock_list:
+            messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
+
+        assert mock_list.called is (suffixes != [""])
+
+        expected = [f"dag_id=a/attempt=1.log{suffix}" for suffix in suffixes]
+        assert messages == [
+            f"Reading remote log from Cloudwatch log_group: tasks log_stream: {name}" for name in expected
+        ]
+        assert _events(logs) == expected
+
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_reads_the_exact_stream_when_listing_fails(self, mock_list):
+        mock_list.side_effect = ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams")
+        _put_events("tasks", {"dag_id=a/attempt=1.log": ["w"]})
+        ti = mock.create_autospec(TaskInstance, instance=True, state=State.SUCCESS, end_date=None)
+
+        messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
+
+        assert messages[0].startswith("Could not list Cloudwatch log streams under dag_id=a/attempt=1.log: ")
+        assert messages[1:] == [
+            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log"
+        ]
+        assert _events(logs) == ["w"]
 
 
 @pytest.mark.db_test
@@ -678,6 +722,23 @@ class TestCloudwatchTaskHandler:
                     )
                 ]
             ]
+
+    # TODO: Remove when we stop testing for 2.11 compatibility
+    @conf_vars({("core", "use_historical_filename_templates"): "True"})
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_read_remote_logs_does_not_list_log_streams(self, mock_list):
+        generate_log_events(
+            self.conn,
+            self.remote_log_group,
+            self.remote_log_stream,
+            [{"timestamp": int(time.time()) * 1000, "message": "First"}],
+        )
+
+        _, logs = self.cloudwatch_task_handler._read_remote_logs(self.ti, self.ti.try_number)
+
+        assert len(logs) == 1
+        assert logs[0].endswith("] First")
+        mock_list.assert_not_called()
 
     @pytest.mark.parametrize(
         ("end_date", "expected_end_time"),
