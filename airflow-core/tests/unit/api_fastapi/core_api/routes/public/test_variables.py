@@ -1794,3 +1794,32 @@ class TestBulkVariables(TestVariableEndpoint):
         session.commit()
         updated_variables = session.scalars(select(Variable).where(Variable.key.in_(keys))).all()
         assert {variable.val for variable in updated_variables} == {"new_value"}
+
+
+class TestEmptyVariableTeamName(TestVariableEndpoint):
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_post_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.post(
+            "/variables", json={"key": "empty_team_variable", "value": "v", "team_name": ""}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Variable).where(Variable.key == "empty_team_variable")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.patch(
+            "/variables",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [{"key": "empty_team_variable", "value": "v", "team_name": ""}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 422
+        assert session.scalar(select(Variable).where(Variable.key == "empty_team_variable")) is None

@@ -2302,3 +2302,39 @@ class TestPostConnectionExtraBackwardCompatibility(TestConnectionEndpoint):
                 "method": "POST",
             },
         )
+
+
+class TestEmptyConnectionTeamName(TestConnectionEndpoint):
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_post_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.post(
+            "/connections",
+            json={"connection_id": "empty_team_connection", "conn_type": TEST_CONN_TYPE, "team_name": ""},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Connection).where(Connection.conn_id == "empty_team_connection")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [
+                            {
+                                "connection_id": "empty_team_connection",
+                                "conn_type": TEST_CONN_TYPE,
+                                "team_name": "",
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 422
+        assert session.scalar(select(Connection).where(Connection.conn_id == "empty_team_connection")) is None
