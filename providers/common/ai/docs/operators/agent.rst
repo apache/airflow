@@ -511,6 +511,14 @@ logged as it happens:
 Tool arguments are logged at DEBUG level to avoid leaking sensitive data at
 the default log level.
 
+When a retry of a durable run replays a tool call from the journal instead of running it
+(see :ref:`durable-execution`), the call is logged as replayed, with no duration:
+
+.. code-block:: text
+
+    INFO - Tool call: query
+    INFO - Tool query replayed from the durable journal
+
 **Post-run summary** (all operators): after the LLM run finishes, a summary
 is logged with model name, token usage, and the full tool call sequence:
 
