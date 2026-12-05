@@ -576,6 +576,12 @@ class TestSuperviseTaskLaunchError:
 
 @pytest.mark.usefixtures("disable_capturing")
 class TestWatchedSubprocess:
+    @pytest.fixture
+    def unset_as_library(self, monkeypatch):
+        # Where the task process is spawned rather than forked (macOS), it re-imports airflow and
+        # would skip settings.initialize() if this test-only variable leaked into it.
+        monkeypatch.delenv("_AIRFLOW__AS_LIBRARY", raising=False)
+
     @pytest.fixture(autouse=True)
     def disable_log_upload(self, spy_agency):
         spy_agency.spy_on(ActivitySubprocess._upload_logs, call_original=False)
@@ -1027,6 +1033,7 @@ class TestWatchedSubprocess:
         assert proc.wait() == 0
         spy_agency.assert_spy_not_called(heartbeat_spy)
 
+    @pytest.mark.usefixtures("unset_as_library")
     @pytest.mark.parametrize("log_to_file", [False, True])
     def test_run_simple_dag(
         self, test_dags_dir, captured_logs, time_machine, mocker, client_with_ti_start, tmp_path, log_to_file
@@ -1075,6 +1082,7 @@ class TestWatchedSubprocess:
             "timestamp": "2024-11-07T12:34:56.078901Z",
         } in captured_logs
 
+    @pytest.mark.usefixtures("unset_as_library")
     def test_supervise_handles_deferred_task(
         self, test_dags_dir, captured_logs, time_machine, mocker, make_ti_context
     ):
