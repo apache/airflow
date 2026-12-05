@@ -1736,8 +1736,7 @@ class SelectiveChecks:
         return self._should_be_run(FileGroupForCi.KUSTOMIZE_OVERLAYS_FILES) and self._default_branch == "main"
 
     @cached_property
-    @_scoped_to_component_branch
-    def run_unit_tests(self) -> bool:
+    def _unit_tests_needed_without_uv_lock(self) -> bool:
         def _only_new_ui_files() -> bool:
             all_source_files = set(
                 self._matching_files(FileGroupForCi.ALL_SOURCE_FILES, CI_FILE_GROUP_MATCHES)
@@ -1757,6 +1756,21 @@ class SelectiveChecks:
             return False
         # we should run all test
         return self._should_be_run(FileGroupForCi.ALL_SOURCE_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_unit_tests(self) -> bool:
+        return self._unit_tests_needed_without_uv_lock or self.is_uv_lock_update
+
+    @cached_property
+    def _uv_lock_alone_runs_unit_tests(self) -> bool:
+        """
+        True when unit tests run only because uv.lock changed.
+
+        Only core tests run then. A ``pyproject.toml`` change selects all providers, and a uv.lock
+        change that comes with it must not make the provider unit test jobs run.
+        """
+        return self.is_uv_lock_update and not self._unit_tests_needed_without_uv_lock
 
     @cached_property
     def run_system_tests(self) -> bool:
@@ -1871,7 +1885,7 @@ class SelectiveChecks:
         return "allow suspended provider changes" not in self._pr_labels
 
     def _get_core_test_types_to_run(self) -> list[str]:
-        if self.full_tests_needed:
+        if self.full_tests_needed or self.is_uv_lock_update:
             return list(all_selective_core_test_types())
 
         candidate_test_types: set[str] = {"Always"}
@@ -2146,6 +2160,8 @@ class SelectiveChecks:
                 current_test_types.add(f"Providers[{','.join(kept)}]")
 
     def _get_providers_test_types_for_branch(self) -> set[str]:
+        if self._uv_lock_alone_runs_unit_tests:
+            return set()
         current_test_types = set(self._get_providers_test_types_to_run())
         if self._default_branch != "main":
             test_types_to_remove: set[str] = set()
@@ -2196,6 +2212,8 @@ class SelectiveChecks:
         return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
 
     def _get_individual_providers_list(self):
+        if self._uv_lock_alone_runs_unit_tests:
+            return set()
         current_test_types = set(self._get_providers_test_types_to_run(split_to_individual_providers=True))
         if "Providers" in current_test_types:
             current_test_types.remove("Providers")
@@ -2287,7 +2305,7 @@ class SelectiveChecks:
 
     @cached_property
     def is_uv_lock_update(self) -> bool:
-        """True when uv.lock changed — used to gate constraint branch commits on push."""
+        """True when uv.lock changed."""
         if len(self._matching_files(FileGroupForCi.UV_LOCK_FILE, CI_FILE_GROUP_MATCHES)) > 0:
             console_print("[warning]uv.lock file changed[/]")
             return True
@@ -2464,7 +2482,10 @@ class SelectiveChecks:
             self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
             and self._default_branch == "main"
         ):
-            if not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
+            if (
+                not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES)
+                and not self.is_uv_lock_update
+            ):
                 prek_hooks_to_skip.add("mypy-airflow-core")
             if not self._matching_files(FileGroupForCi.ALL_DEV_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-dev")
@@ -2510,16 +2531,16 @@ class SelectiveChecks:
         return ",".join(sorted(prek_hooks_to_skip))
 
     @cached_property
-    def skip_providers_tests(self) -> bool:
+    def _no_provider_tests_selected(self) -> bool:
         if self._default_branch != "main" or self._component_branch is not None:
             return True
         if self.full_tests_needed:
             return False
-        if self._get_providers_test_types_to_run():
-            return False
-        if not self.run_unit_tests:
-            return True
-        return True
+        return not self._get_providers_test_types_to_run()
+
+    @cached_property
+    def skip_providers_tests(self) -> bool:
+        return self._no_provider_tests_selected or self._uv_lock_alone_runs_unit_tests
 
     @cached_property
     def docker_cache(self) -> str:
@@ -2817,7 +2838,7 @@ class SelectiveChecks:
 
     @cached_property
     def testable_providers_integrations(self) -> list[str]:
-        # A provider dependency bump runs no unit tests, but it can break the client/server
+        # A provider dependency bump runs no provider unit tests, but it can break the client/server
         # compatibility that the provider's integration tests check.
         provider_config_changed = bool(
             self._matching_files(
@@ -2825,6 +2846,10 @@ class SelectiveChecks:
             )
         )
         if not self.run_unit_tests and not provider_config_changed:
+            return []
+        # The integration job does not read skip-providers-tests: that output is also true when unit
+        # tests run only because uv.lock changed, and a provider dependency bump comes with uv.lock.
+        if self._no_provider_tests_selected:
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every provider integration.
