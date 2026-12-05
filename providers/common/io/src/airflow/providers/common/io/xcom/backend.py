@@ -113,7 +113,9 @@ class XComObjectStorageBackend(BaseXCom):
             raise TypeError(f"Not a valid url: {data}") from None
 
         if url.scheme:
-            if not ObjectStoragePath(data).is_relative_to(p):
+            path = ObjectStoragePath(data)
+            # is_relative_to compares the paths as written, so a ".." segment could lead outside the base path.
+            if ".." in path.parts or not path.is_relative_to(p):
                 raise ValueError(f"Invalid key: {data}")
             return p / data.replace(str(p), "", 1).lstrip("/")
 

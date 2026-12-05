@@ -570,6 +570,10 @@ class TestXComObjectStorageBackend:
 
             assert deserialized_data == expected_value
 
+    def test_get_full_path_rejects_a_path_resolving_outside_the_base_path(self):
+        with pytest.raises(ValueError, match="Invalid key"):
+            XComObjectStorageBackend._get_full_path(f"{self.path}/../outside.json")
+
     @pytest.mark.parametrize("path", ["", "relative/xcom", "/abs/xcom"])
     def test_serialize_value_rejects_a_path_without_a_scheme(self, path):
         with conf_vars(
