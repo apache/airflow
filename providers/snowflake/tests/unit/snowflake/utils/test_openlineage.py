@@ -229,6 +229,54 @@ def test_get_queries_details_from_snowflake_empty_query_ids():
     assert details == {}
 
 
+_INVALID_QUERY_IDS = [
+    "ABC' OR '1'='1",
+    "ABC'; SELECT 1; SELECT '",
+    'ABC"',
+    "ABC\\",
+    "ABC\n",
+    "ABC DEF",
+    "",
+    None,
+    123,
+    ["ABC"],
+]
+
+
+@pytest.mark.parametrize("hook_class", [SnowflakeHook, SnowflakeSqlApiHook])
+@pytest.mark.parametrize("query_id", _INVALID_QUERY_IDS)
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+def test_get_queries_details_from_snowflake_invalid_query_id_is_not_queried(
+    mock_run_single_query, mock_run_single_query_api, query_id, hook_class
+):
+    hook = hook_class(snowflake_conn_id="test_conn")
+
+    details = _get_queries_details_from_snowflake(hook, [query_id])
+
+    mock_run_single_query.assert_not_called()
+    mock_run_single_query_api.assert_not_called()
+    assert details == {}
+
+
+@pytest.mark.parametrize("query_id", _INVALID_QUERY_IDS)
+@time_machine.travel(FROZEN_NOW, tick=False)
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+def test_get_queries_details_from_snowflake_invalid_query_ids_are_left_out(mock_run_single_query, query_id):
+    hook = SnowflakeHook(snowflake_conn_id="test_conn")
+    uuid_query_id = "01b2c3d4-0000-1a2b-0000-0001000200e6"
+    mock_run_single_query.return_value = []
+
+    _get_queries_details_from_snowflake(hook, ["ABC", query_id, uuid_query_id])
+
+    expected_query = (
+        "SELECT QUERY_ID, EXECUTION_STATUS, START_TIME, END_TIME, QUERY_TEXT, ERROR_CODE, ERROR_MESSAGE "
+        f"FROM table(snowflake.information_schema.query_history({_EXPECTED_TIME_FILTER})) "
+        f"WHERE QUERY_ID IN ('ABC', '{uuid_query_id}');"
+    )
+    mock_run_single_query.assert_called_once_with(hook=hook, sql=expected_query)
+
+
 @time_machine.travel(FROZEN_NOW, tick=False)
 @mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
 def test_get_queries_details_from_snowflake_single_query(mock_run_single_query):
