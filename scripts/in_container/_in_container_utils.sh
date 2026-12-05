@@ -62,7 +62,7 @@ function in_container_go_to_airflow_sources() {
 
 function in_container_get_packaging_tool() {
     ## IMPORTANT: IF YOU MODIFY THIS FUNCTION YOU SHOULD ALSO MODIFY CORRESPONDING FUNCTION IN
-    ## `scripts/docker/common.sh`
+    ## `scripts/docker/install_airflow.py` (get_packaging_tool) and `scripts/docker/common.sh`
     if [[ ${AIRFLOW_USE_UV} == "true" ]]; then
         echo
         echo "${COLOR_BLUE}Using 'uv' to install Airflow${COLOR_RESET}"
