@@ -31,7 +31,7 @@ An attestation is a statement about an image - what is in it, or how it was buil
 by its digest. It follows the `in-toto <https://in-toto.io/>`_ format: a *subject* (the image digest), a
 *predicate type* saying what kind of statement it is, and the *predicate*, the statement itself.
 
-Each released image carries three of them, two stored in the image itself and a signed one stored next
+Each released image carries four of them, two stored in the image itself and two signed ones stored next
 to it:
 
 .. list-table::
@@ -58,6 +58,11 @@ to it:
      - Yes, with `Sigstore <https://www.sigstore.dev/>`_
      - A `SLSA <https://slsa.dev/spec/v1.0/provenance>`_ provenance issued by GitHub Actions: the
        repository, workflow, branch, commit and run that built and published the image.
+   * - Signed SBOM
+     - Each platform image
+     - Yes, with Sigstore
+     - The SBOM without its list of files: every package, with its version, license and package URL, but
+       not the files each package installed.
 
 The SBOM and the build provenance are what Docker Hub, Docker Scout and other scanners read: a scanner
 that finds an SBOM lists the packages from it rather than guessing them from the files of the image.
@@ -74,8 +79,12 @@ workflow, from the commit it names, and has not changed since.
 Its subject is the digest of the multi-platform image, whose index lists, by their digests, the image of
 each platform and the attestation manifests holding the SBOM and the build provenance of each. A digest
 changes with any byte of what it covers, so the SBOM and the build provenance of a verified image are
-verified too - they are not signed separately, as an SBOM of the image is larger than the 16 MB a signed
-GitHub attestation can hold.
+verified too.
+
+The SBOM in the image lists every file each package installed, which makes it larger than the 16 MB a
+signed GitHub attestation can hold. The signed SBOM is a copy without the files, signed for each platform
+image, the same way as the signed provenance. It lists the same packages, which is what vulnerability
+scanners match, and can be used without reading the image.
 
 The image also has OCI annotations: the ``org.opencontainers.image.*`` labels of the image (version,
 revision, source, creation date, license) are repeated on the multi-platform image, where registries show
@@ -127,6 +136,22 @@ The SBOM and the build provenance of the verified image are read from the same d
 
     docker buildx imagetools inspect "apache/airflow@${DIGEST}" \
         --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
+
+The signed SBOM is verified against the digest of one platform image, with its predicate type. The SBOM
+is in the ``predicate`` of the verified statement:
+
+.. code-block:: bash
+
+    PLATFORM_DIGEST=$(docker buildx imagetools inspect "apache/airflow@${DIGEST}" --raw \
+        | jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")
+                 | .digest')
+
+    gh attestation verify "oci://docker.io/apache/airflow@${PLATFORM_DIGEST}" \
+        --repo apache/airflow \
+        --signer-workflow apache/airflow/.github/workflows/release_single_dockerhub_image.yml \
+        --predicate-type https://spdx.dev/Document/v2.3 \
+        --bundle-from-oci --format json \
+        | jq '.[0].verificationResult.statement.predicate'
 
 To keep the signed provenance - for example with the records of a deployment - save it to a file, named
 after the digest of the image, and verify against the file later with ``--bundle``:
