@@ -3454,7 +3454,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         for table in tables_by_id:
             session.execute(delete(table).where(table.ti_id == self.id))
 
-    def expand_mapped_task(self, *, session: Session) -> tuple[Sequence[TaskInstance], int]:
+    def expand_mapped_task(
+        self, *, session: Session, length: int | None = None
+    ) -> tuple[Sequence[TaskInstance], int]:
         """
         Create the mapped task instances for mapped task.
 
@@ -3462,6 +3464,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         placeholder of a pre-region expansion lives in the sentinel region; it moves, with its
         identity, into a newly minted region.
 
+        :param length: The number of instances to expand to, instead of the number the upstream
+            values give, e.g. when a local run is given the task's outputs instead of running it.
         :raise NotMapped: If this task does not need expansion.
         :return: The newly created mapped task instances (if any) in ascending
             order by map index, and the maximum map index value.
@@ -3482,22 +3486,26 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 f"cannot expand unrecognized operator type {type(task).__module__}.{type(task).__name__}"
             )
 
-        try:
-            total_length: int | None = get_mapped_ti_count(
-                task,
-                run_id,
-                session=session,
-                producer_contexts=TaskCoordinateResolver.for_dag(task.dag, session).producer_contexts(self),
-            )
-        except NotFullyPopulated as e:
-            if not task.dag or not task.dag.partial:
-                task.log.error(
-                    "Cannot expand %r for run %s; missing upstream values: %s",
+        total_length = length
+        if total_length is None:
+            try:
+                total_length = get_mapped_ti_count(
                     task,
                     run_id,
-                    sorted(e.missing),
+                    session=session,
+                    producer_contexts=TaskCoordinateResolver.for_dag(task.dag, session).producer_contexts(
+                        self
+                    ),
                 )
-            total_length = None
+            except NotFullyPopulated as e:
+                if not task.dag or not task.dag.partial:
+                    task.log.error(
+                        "Cannot expand %r for run %s; missing upstream values: %s",
+                        task,
+                        run_id,
+                        sorted(e.missing),
+                    )
+                total_length = None
 
         region_id = self.region_id
         unmapped_region_id = region_id
@@ -3926,6 +3934,42 @@ def find_relevant_relatives(
     _visit_relevant_relatives_for_normal(normal_tasks)
     _visit_relevant_relatives_for_mapped(mapped_tasks)
     return visited
+
+
+def find_task_markers_to_clear(
+    task_markers: Iterable[str | tuple[str, int]],
+    *,
+    dag: SerializedDAG,
+    run_id: str,
+    include_upstream: bool,
+    include_downstream: bool,
+    session: Session,
+) -> list[str | tuple[str, int]]:
+    """
+    Return the task IDs and ``(task_id, map_index)`` pairs that clearing ``task_markers`` in one run covers.
+
+    A mapped task instance's relatives are limited to the map indexes it relates to in that run.
+    """
+    mapped_tasks = {marker for marker in task_markers if isinstance(marker, tuple)}
+    normal_task_ids = {marker for marker in task_markers if not isinstance(marker, tuple)}
+    # Both directions must start from the requested tasks only. Merging upstream results
+    # before the downstream pass would also select every descendant of those upstream tasks.
+    relatives: set[str | tuple[str, int]] = set()
+    if include_upstream:
+        relatives.update(
+            find_relevant_relatives(
+                normal_task_ids, mapped_tasks, dag=dag, run_id=run_id, direction="upstream", session=session
+            )
+        )
+    if include_downstream:
+        relatives.update(
+            find_relevant_relatives(
+                normal_task_ids, mapped_tasks, dag=dag, run_id=run_id, direction="downstream", session=session
+            )
+        )
+    normal_task_ids.update(relative for relative in relatives if not isinstance(relative, tuple))
+    mapped_tasks.update(relative for relative in relatives if isinstance(relative, tuple))
+    return [*normal_task_ids, *((t, m) for t, m in mapped_tasks if t not in normal_task_ids)]
 
 
 class TaskInstanceNote(Base):

@@ -33,6 +33,17 @@ import sys
 import warnings
 from typing import TYPE_CHECKING
 
+if sys.argv[:1] == ["-m"]:
+    # Python imports the package before __main__, so CLI isolation must precede configuration imports.
+    from airflow_cli import prepare_module_execution
+
+    prepare_module_execution()
+elif sys.argv[1:]:
+    # A Dag file run as a script imports the package before DAG.run() reads a --no-db option.
+    from airflow_cli import prepare_script_execution
+
+    prepare_script_execution()
+
 from airflow.utils.deprecation_tools import DeprecatedImportWarning
 
 if os.environ.get("_AIRFLOW_PATCH_GEVENT"):
