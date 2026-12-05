@@ -357,7 +357,7 @@ class ClickHouseHook(DbApiHook):
         if "verify" in extra and not extra["verify"]:
             params["verify"] = "false"
         for key in _OPTIONAL_CLIENT_KWARGS:
-            if key in extra:
+            if extra.get(key) is not None:
                 value = extra[key]
                 params[key] = str(value).lower() if isinstance(value, bool) else str(value)
 

@@ -346,6 +346,24 @@ class TestClickHouseHookGetUri:
         assert "compress=false" in uri
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    def test_get_uri_null_tuning_params_not_forwarded(self, mock_get_connection):
+        """Tuning keys stored as null (untouched connection form fields) must not reach the URI."""
+        conn = Connection(
+            conn_id="ch_tuning_null",
+            conn_type="clickhouse",
+            host="host",
+            port=8123,
+            login="user",
+            schema="db",
+            extra=json.dumps(
+                {"connect_timeout": None, "send_receive_timeout": None, "compress": None, "secure": True}
+            ),
+        )
+        mock_get_connection.return_value = conn
+        uri = ClickHouseHook(clickhouse_conn_id="ch_tuning_null").get_uri()
+        assert uri == "clickhousedb://user@host:8123/db?secure=true"
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     def test_get_uri_no_params_when_defaults(self, mock_get_connection):
         """When no extra settings are present the URI must have no query string."""
         mock_get_connection.return_value = MINIMAL_CONN
