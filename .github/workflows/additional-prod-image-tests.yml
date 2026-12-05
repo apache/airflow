@@ -240,6 +240,7 @@ jobs:
           - docker-context-files
           - floating-base-image
           - official-base-image
+          - missing-docker-context-files
     env:
       VERBOSE: "true"
     steps:
