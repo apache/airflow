@@ -46,6 +46,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Reuse one API client and cached token in 'GKEKubernetesAsyncHook' across trigger polls instead of building a new client per call, and add 'close()' (#71349)``
 * ``Stop GCS remote logging from adding a blank line on append (#77063)``
 * ``Reuse one Secret Manager client per process in CloudSecretManagerBackend (#78113)``
 * ``Render BigQueryToMySqlOperator dataset and table ids once (#77972)``
