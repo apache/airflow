@@ -364,9 +364,17 @@ def check_multi_stage(content: str, *, prod: bool = False) -> None:
 
 
 def check_shell_scripts(content: str) -> None:
-    """Check that every shell script inlined into the Dockerfile is still valid bash."""
+    """Check that every script inlined into the Dockerfile is still valid bash or Python."""
     parsed = parse_dockerfile(content)
     for destination, body in parsed.heredocs.items():
+        if destination.endswith(".py"):
+            try:
+                compile(body, destination, "exec")
+            except SyntaxError as error:
+                raise InvariantError(
+                    f"The inlined script {destination} is not valid Python: {error}"
+                ) from error
+            continue
         if not destination.endswith(".sh") and not body.startswith("#!/usr/bin/env bash"):
             continue
         result = subprocess.run(["bash", "-n"], input=body, text=True, capture_output=True, check=False)

@@ -54,6 +54,23 @@ Airflow 3.5.0
     ``hardened``; the build fails with a clear error for ``legacy``. The ``Dockerfile.PROD`` of Airflow 3.4
     still builds it for the 3.4.x line.
 
+  * Airflow and its Python dependencies are installed during the build by a Python script
+    (``scripts/docker/install_airflow.py``) instead of bash scripts. The build arguments are the same, with
+    these differences:
+
+    * ``ADDITIONAL_PYTHON_DEPS`` and ``ADDITIONAL_PIP_INSTALL_FLAGS`` are split on whitespace, without the
+      shell glob expansion that could replace a value such as ``package[extra]`` with matching file names.
+    * The install commands are logged as ``+ <command>`` lines.
+    * When dependencies are upgraded, previously installed Airflow distributions listed as
+      ``name @ file://...`` are uninstalled correctly.
+    * ``INSTALL_MYSQL_CLIENT="false"`` and ``INSTALL_POSTGRES_CLIENT="false"`` now drop the ``mysql``
+      and ``postgres`` extras wherever they are in ``AIRFLOW_EXTRAS``. Before, the extra stayed when it
+      was the only or the last one, so its packages were installed without the client libraries
+      they need.
+    * A missing ``docker-context-files`` folder is reported with both ways of passing it -
+      ``--build-context docker-context-files=<folder>`` for the ``Dockerfile`` and
+      ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` for ``Dockerfile.PROD``.
+
   * The image can be built on the Docker Official Image ``python`` as a supported alternative to the
     Docker Hardened Image: ``--build-arg AIRFLOW_IMAGE_FLAVOR="official"`` together with, for example,
     ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the

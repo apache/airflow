@@ -20,6 +20,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -104,14 +105,6 @@ def test_airflow_ctl_tests_exports_a_stale_lock_without_relocking(
 def test_filtered_image_uses_its_own_python(workspace_with_excluded_provider, tmp_path, monkeypatch, upgrade):
     workspace, uv, target_python = workspace_with_excluded_provider
     image_scripts = AIRFLOW_ROOT_PATH / "scripts" / "docker"
-    installer = tmp_path / "install.sh"
-    installer.write_text(
-        (image_scripts / "install_airflow_when_building_images.sh")
-        .read_text()
-        .split("\ncommon::get_colors\n", 1)[0]
-    )
-    shutil.copy(image_scripts / "filter_ci_install_set.py", tmp_path)
-    (tmp_path / "common.sh").write_text("set -euo pipefail\n")
 
     # Run the real lock and export, then observe the target passed to each installation command.
     (tmp_path / "python3").symlink_to(target_python)
@@ -125,13 +118,16 @@ def test_filtered_image_uses_its_own_python(workspace_with_excluded_provider, tm
     uv_wrapper.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("UPGRADE_RANDOM_INDICATOR_STRING", "upgrade" if upgrade else "")
-    monkeypatch.setenv("PACKAGING_TOOL_CMD", "uv")
+    monkeypatch.setenv("AIRFLOW_USE_UV", "true")
     monkeypatch.setenv("AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION", "false")
-    for color in ("BLUE", "RED", "RESET", "YELLOW"):
-        monkeypatch.setenv(f"COLOR_{color}", "")
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    driver = (
+        "import os, sys; sys.path.insert(0, sys.argv[1]); import install_airflow; "
+        "install_airflow.install_from_sources(os.environ, install_airflow.get_packaging_tool(os.environ))"
+    )
 
     result = subprocess.run(
-        ["bash", "-c", 'source "$1"; install_from_sources', "bash", str(installer)],
+        [sys.executable, "-c", driver, str(image_scripts)],
         cwd=workspace,
         capture_output=True,
         text=True,

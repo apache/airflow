@@ -859,9 +859,7 @@ FILES_FOR_REBUILD_CHECK = [
     "dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json",
     ".dockerignore",
     "scripts/docker/common.sh",
-    "scripts/docker/install_additional_dependencies.sh",
-    "scripts/docker/install_airflow_when_building_images.sh",
-    "scripts/docker/install_from_docker_context_files.sh",
+    "scripts/docker/install_airflow.py",
     "scripts/docker/install_mysql.sh",
 ]
 
