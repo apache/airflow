@@ -98,11 +98,13 @@ class TriggerStatus(str, Enum):
 
     # pending: not picked up yet. running: on a live triggerer and not failed since it last recovered.
     # failing: on a live triggerer and failed since it last recovered. orphaned: its triggerer stopped
-    # sending heartbeats; another triggerer will take it.
+    # sending heartbeats; another triggerer will take it. finished: unreferenced, failed, and kept for the
+    # failure-retention window; it is never run again and is then deleted.
     PENDING = "pending"
     RUNNING = "running"
     FAILING = "failing"
     ORPHANED = "orphaned"
+    FINISHED = "finished"
 
 
 def get_triggerer_alive_clauses(health_check_threshold: float) -> tuple[ColumnElement[bool], ...]:
@@ -164,11 +166,15 @@ class Trigger(Base):
     last_failed_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_event_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # Set once a failed trigger is unreferenced and released from its triggerer; the row is kept
+    # (readable via the API) until it has been finished for [triggerer] failed_trigger_retention seconds.
+    finished_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     # What the trigger is used by, written once by whoever creates it: ``dag_id`` is its Dag and
-    # ``used_by_ref`` the task instance or callback within it, ``{"ti_id": ...}`` or ``{"callback_id": ...}``.
-    # Both stay empty for asset watchers, which are the asset_watcher rows, shared and changing as Dags are
-    # parsed.
+    # ``used_by_ref`` the task instance, callback or asset within it, ``{"ti_id": ...}``,
+    # ``{"callback_id": ...}`` or ``{"kind": "asset_watcher", "asset_id": ..., "watcher_name": ...}``.
+    # A watcher's row is shared and changes as Dags are parsed, so the recorded asset is the one that
+    # first created it; it is kept after the watcher goes so a finished trigger stays readable.
     dag_id: Mapped[str | None] = mapped_column(StringID(), nullable=True)
     used_by_ref: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
@@ -349,6 +355,8 @@ class Trigger(Base):
 
         Triggers have a one-to-many relationship to task instances, so we need to clean those up first.
         Afterward we can drop unreferenced triggers; later triggerer loops drain any remaining batches.
+        Triggers that are still failing are kept in ``finished`` status (never run again) for
+        ``[triggerer] failed_trigger_retention`` seconds before they are deleted; the API keeps listing them.
 
         Database errors are not retried; to retry, run the call again in a new transaction.
         """
@@ -370,19 +378,84 @@ class Trigger(Base):
         cls._delete_unused_batch(batch_size, session=session)
 
     @classmethod
-    def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
-        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
-        ids = select(cls.id).where(*unreferenced).order_by(cls.id).limit(batch_size)
-        ids = with_row_locks(ids, session, of=cls, skip_locked=True, key_share=False)
+    def _failed_trigger_retention(cls) -> int:
+        """Seconds an unreferenced, failed trigger is kept (marked finished) before it is deleted."""
+        retention = conf.getint("triggerer", "failed_trigger_retention")
+        if retention < 0:
+            raise ValueError("[triggerer] failed_trigger_retention must be at least 0")
+        return retention
+
+    @classmethod
+    def _finish_or_delete_unreferenced(
+        cls,
+        unreferenced: tuple[ColumnElement[bool], ...],
+        *,
+        session: Session,
+        batch_size: int | None = None,
+    ) -> None:
+        """
+        Keep failing unreferenced triggers for the retention window, delete the rest.
+
+        A trigger that is still failing is finished on becoming unreferenced: it is released from
+        its triggerer and never run again, and deleted once it has been finished for
+        ``[triggerer] failed_trigger_retention`` seconds. Triggers that are not failing are deleted
+        right away, so the table does not grow with every deferred task; one that failed and then
+        recovered is not failing.
+        """
+        now = timezone.utcnow()
+        retention = cls._failed_trigger_retention()
+        # A failing trigger's owner has let go by the time it is unreferenced, so keep the reference it
+        # recorded. Watcher triggers record their asset when it is added; old rows may only carry this
+        # marker, which still tells the API what kind of trigger it was. Recovery clears the count but
+        # leaves ``last_failed_at``, so only the count says whether it was failing when released.
+        unfinished_failing = and_(cls.consecutive_failures > 0, cls.finished_at.is_(None))
+        if batch_size is not None:
+            finish_ids = select(cls.id).where(*unreferenced, unfinished_failing).order_by(cls.id)
+            finish_ids = with_row_locks(
+                finish_ids.limit(batch_size), session, of=cls, skip_locked=True, key_share=False
+            )
+            finished = list(session.scalars(finish_ids))
+        else:
+            finished = list(session.scalars(select(cls.id).where(*unreferenced, unfinished_failing)))
+        if finished:
+            session.execute(
+                update(cls)
+                .where(cls.id.in_(finished), cls.finished_at.is_(None), *unreferenced)
+                .values(finished_at=now, triggerer_id=None)
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                update(cls)
+                .where(cls.id.in_(finished), cls.used_by_ref.is_(None))
+                .values(used_by_ref={"kind": "asset_watcher"})
+                .execution_options(synchronize_session=False)
+            )
+        cutoff = now - datetime.timedelta(seconds=retention)
+        deletable = or_(
+            cls.consecutive_failures.is_(None),
+            cls.consecutive_failures <= 0,
+            and_(cls.finished_at.is_not(None), cls.finished_at <= cutoff),
+        )
+        if batch_size is None:
+            session.execute(
+                delete(cls).where(*unreferenced, deletable).execution_options(synchronize_session=False)
+            )
+            return
+        ids = select(cls.id).where(*unreferenced, deletable).order_by(cls.id)
+        ids = with_row_locks(ids.limit(batch_size), session, of=cls, skip_locked=True, key_share=False)
         ids_list = list(session.scalars(ids))
         if not ids_list:
             return
-
         session.execute(
             delete(cls)
             .where(cls.id.in_(ids_list), *unreferenced)
             .execution_options(synchronize_session=False)
         )
+
+    @classmethod
+    def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
+        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
+        cls._finish_or_delete_unreferenced(unreferenced, session=session, batch_size=batch_size)
 
     @classmethod
     @provide_session
@@ -526,6 +599,8 @@ class Trigger(Base):
             return TriggerKind.TASK
         if "callback_id" in used_by_ref:
             return TriggerKind.CALLBACK
+        if used_by_ref.get("kind") == "asset_watcher":
+            return TriggerKind.ASSET_WATCHER
         if self.asset_watchers:
             return TriggerKind.ASSET_WATCHER
         return None
@@ -536,6 +611,7 @@ class Trigger(Base):
         return case(
             (cls.used_by_ref["ti_id"].as_string().is_not(None), TriggerKind.TASK.value),
             (cls.used_by_ref["callback_id"].as_string().is_not(None), TriggerKind.CALLBACK.value),
+            (cls.used_by_ref["kind"].as_string() == "asset_watcher", TriggerKind.ASSET_WATCHER.value),
             (cls.id.in_(select(AssetWatcherModel.trigger_id)), TriggerKind.ASSET_WATCHER.value),
             else_=None,
         )
@@ -576,6 +652,7 @@ class Trigger(Base):
         # it falls through to "orphaned" as it does in Python.
         alive = and_(*get_triggerer_alive_clauses(threshold))
         return case(
+            (cls.finished_at.is_not(None), TriggerStatus.FINISHED.value),
             (cls.triggerer_id.is_(None), TriggerStatus.PENDING.value),
             (and_(alive, cls.consecutive_failures > 0), TriggerStatus.FAILING.value),
             (alive, TriggerStatus.RUNNING.value),
@@ -595,6 +672,8 @@ class Trigger(Base):
 
     def status(self) -> TriggerStatus:
         """Return the :class:`TriggerStatus` of this trigger; needs ``triggerer_job`` loaded."""
+        if self.finished_at is not None:
+            return TriggerStatus.FINISHED
         if self.triggerer_id is None:
             return TriggerStatus.PENDING
         if not self.is_owner_alive():
@@ -631,15 +710,17 @@ class Trigger(Base):
             else:
                 query = query.filter(cls.team_name.is_(None))
 
-        return list(session.scalars(query).all())
+        return list(session.scalars(query.where(cls.finished_at.is_(None))).all())
 
     @classmethod
     @provide_session
     def fetch_assignments(
         cls, ids: Iterable[int], *, session: Session = NEW_SESSION
     ) -> dict[int, int | None]:
-        """Map each of ``ids`` that still has a trigger row to its current ``triggerer_id``."""
-        rows = session.execute(select(cls.id, cls.triggerer_id).where(cls.id.in_(ids)))
+        """Map each of ``ids`` that still has an unfinished trigger row to its current ``triggerer_id``."""
+        rows = session.execute(
+            select(cls.id, cls.triggerer_id).where(cls.id.in_(ids), cls.finished_at.is_(None))
+        )
         return {trigger_id: triggerer_id for trigger_id, triggerer_id in rows}
 
     @classmethod
@@ -726,19 +807,26 @@ class Trigger(Base):
             # Callback triggers
             select(cls.id)
             .join(Callback, isouter=False)
-            .where(or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)))
+            .where(
+                or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
+            )
             .order_by(Callback.priority_weight.desc(), cls.created_date),
             # Task Instance triggers
             select(cls.id)
             .prefix_with("STRAIGHT_JOIN", dialect="mysql")
             .join(TaskInstance, cls.id == TaskInstance.trigger_id, isouter=False)
-            .where(or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)))
+            .where(
+                or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
+            )
             .order_by(coalesce(TaskInstance.priority_weight, 0).desc(), cls.created_date),
             # Asset triggers
             select(cls.id)
             .where(
                 cls.assets.any(),
                 or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
             )
             .order_by(cls.created_date),
         ]

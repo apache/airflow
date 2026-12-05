@@ -3219,6 +3219,17 @@ triggerer:
       type: integer
       example: ~
       default: "500"
+    failed_trigger_retention:
+      description: |
+        How many seconds an unreferenced trigger that is still failing is kept after nothing
+        references it, marked `finished` and released from its triggerer, before it is deleted.
+        The API keeps listing it in the meantime. Triggers that are not failing, including one that
+        failed and then recovered, are deleted right away. Set to 0 to delete failing triggers as
+        soon as they stop being referenced.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "604800"
     on_kill_timeout:
       description: |
         Maximum number of seconds the triggerer will wait for ``BaseTrigger.on_kill()`` to complete
