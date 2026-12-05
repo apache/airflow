@@ -765,9 +765,9 @@ def mirror_base_images_before_upgrade(target_branch: str, github_token: str | No
     mirror_hardened_base_images(
         "apache/airflow",
         hint="Or skip it with --no-mirror-base-images.",
-        # The mirror would otherwise start a second main upgrade next to this one.
-        trigger_upgrade_check=target_branch != "main",
-        build_os_deps_images=False,
+        trigger_upgrade_check=False,
+        # Only main pins the OS-dependencies images, so only its upgrade builds them first.
+        build_os_deps_images=target_branch == "main",
     )
 
 
@@ -799,6 +799,177 @@ def read_floors_report(report_path: Path) -> str | None:
 
 def build_update_pr_body_command(branch_name: str, pr_body: str) -> list[str]:
     return ["gh", "pr", "edit", branch_name, "--repo", "apache/airflow", "--body", pr_body]
+
+
+def publish_upgrade_pr(
+    *,
+    branch_name: str,
+    title: str,
+    body: str,
+    target_branch: str,
+    push_remote: str,
+    fork_owner: str | None,
+    draft: bool,
+    command_env: dict[str, str],
+) -> None:
+    """Force-push an upgrade branch and open its PR, or update the PR a previous run opened."""
+    console_print(f"[info]Pushing branch {branch_name} to {push_remote}...[/]")
+    push_result = run_command(
+        ["git", "push", "-u", push_remote, branch_name, "--force"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if push_result.returncode != 0:
+        console_print(f"[error]Failed to push branch:\n{push_result.stdout}\n{push_result.stderr}[/]")
+        sys.exit(1)
+    console_print(f"[success]Branch {branch_name} pushed to {push_remote}.[/]")
+
+    # gh pr create needs --head in the "owner:branch" form for a PR from a fork.
+    if fork_owner:
+        head_ref = f"{fork_owner}:{branch_name}"
+        console_print(f"[info]Creating PR from {head_ref} to apache/airflow {target_branch}...[/]")
+    else:
+        head_ref = branch_name
+        console_print("[warning]Could not determine fork repository. Using branch name only.[/]")
+
+    # gh pr list / gh pr ready filter by the bare head-branch name, not the
+    # "owner:branch" label that gh pr create needs for cross-fork PRs.
+    existing_pr_result = run_command(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            "apache/airflow",
+            "--head",
+            branch_name,
+            "--base",
+            target_branch,
+            "--state",
+            "open",
+            "--json",
+            "number,url",
+            "--jq",
+            ".[0]",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=command_env,
+    )
+    existing_pr = existing_pr_result.stdout.strip() if existing_pr_result.returncode == 0 else ""
+
+    if existing_pr and existing_pr != "null":
+        console_print(f"[success]Existing PR found and updated with force push: {existing_pr}[/]")
+        # The body carries this run's dependency-floors report, so it must follow the pushed diff.
+        run_command(
+            build_update_pr_body_command(branch_name, body),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=command_env,
+        )
+        if draft:
+            # Convert back to draft so a human must undraft to trigger CI
+            run_command(
+                ["gh", "pr", "ready", "--repo", "apache/airflow", "--undo", branch_name],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=command_env,
+            )
+            console_print("[info]Existing PR converted back to draft.[/]")
+        return
+
+    gh_create_cmd = [
+        "gh",
+        "pr",
+        "create",
+        "--repo",
+        "apache/airflow",
+        "--head",
+        head_ref,
+        "--base",
+        target_branch,
+        "--title",
+        title,
+        "--body",
+        body,
+    ]
+    if draft:
+        gh_create_cmd.append("--draft")
+    pr_result = run_command(gh_create_cmd, capture_output=True, text=True, check=False, env=command_env)
+    if pr_result.returncode != 0:
+        # The branch was already force-pushed, so an existing PR is already
+        # up to date — treat a duplicate as success rather than failing the run.
+        if "already exists" in pr_result.stderr:
+            console_print(f"[success]PR already exists for {head_ref}, updated with force push.[/]")
+        else:
+            console_print(f"[error]Failed to create PR:\n{pr_result.stdout}\n{pr_result.stderr}[/]")
+            sys.exit(1)
+    else:
+        console_print(f"[success]PR created successfully: {pr_result.stdout.strip()}.[/]")
+
+
+IMAGE_PINS_FILES = ("dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json",)
+IMAGE_PINS_PR_BODY = """\
+Moves the pinned OS-dependencies images to the latest ones the "Mirror hardened base images" workflow
+published - the same pins as in the "Upgrade important CI environment" PR of this run, on their own.
+
+Breeze uses a pinned image only while it was built from the OS-dependency scripts of the tree being
+built, so after a change to those scripts every image build installs them from scratch until the pins
+move. This PR moves them without waiting for everything else the upgrade PR carries.
+"""
+
+
+def open_image_pins_pr(
+    *,
+    upgrade_branch: str,
+    base_commit: str,
+    target_branch: str,
+    push_remote: str,
+    fork_owner: str | None,
+    draft: bool,
+    command_env: dict[str, str],
+) -> str | None:
+    """
+    Open the image pins of an upgrade as a PR of their own, returning its local branch.
+
+    The upgrade PR carries many unrelated bumps and often stays red for a while; the pins should not wait
+    for it. Once the pins PR is merged, the same change in the upgrade PR is a no-op.
+    """
+    unchanged = run_command(
+        ["git", "diff", "--quiet", base_commit, upgrade_branch, "--", *IMAGE_PINS_FILES], check=False
+    )
+    if unchanged.returncode == 0:
+        console_print("[info]The upgrade does not move the image pins - no image pins PR.[/]")
+        return None
+    branch_name = f"ci-upgrade-image-pins-{target_branch}"
+    run_command(["git", "checkout", "-B", branch_name, base_commit])
+    run_command(["git", "checkout", upgrade_branch, "--", *IMAGE_PINS_FILES])
+    run_command(
+        [
+            "git",
+            "commit",
+            # Only JSON files change, and the upgrade commit already ran the checks on them.
+            "--no-verify",
+            "--message",
+            f"[{target_branch}] CI: Move the pinned OS-dependencies images",
+        ]
+    )
+    publish_upgrade_pr(
+        branch_name=branch_name,
+        title=f"[{target_branch}] Move the pinned OS-dependencies images",
+        body=IMAGE_PINS_PR_BODY,
+        target_branch=target_branch,
+        push_remote=push_remote,
+        fork_owner=fork_owner,
+        draft=draft,
+        command_env=command_env,
+    )
+    remove_backport_labels(branch_name=branch_name, command_env=command_env)
+    return branch_name
 
 
 @ci_group.command(
@@ -1147,136 +1318,35 @@ def upgrade(
             console_print(f"[info]Branch {branch_name} already exists, deleting it...[/]")
             run_command(["git", "branch", "-D", branch_name])
 
+        base_commit = run_command(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         run_command(["git", "checkout", "-b", branch_name])
         commit_upgrade_changes(target_branch)
 
-        # Push the branch to origin (use detected origin or fallback to 'origin')
         push_remote = origin_remote_name if origin_remote_name else "origin"
-        console_print(f"[info]Pushing branch {branch_name} to {push_remote}...[/]")
-        push_result = run_command(
-            ["git", "push", "-u", push_remote, branch_name, "--force"],
-            capture_output=True,
-            text=True,
-            check=False,
+        fork_owner = origin_repo.split("/")[0] if origin_repo else None
+        publish_upgrade_pr(
+            branch_name=branch_name,
+            title=f"[{target_branch}] Upgrade important CI environment",
+            body=build_upgrade_pr_body(floors_report),
+            target_branch=target_branch,
+            push_remote=push_remote,
+            fork_owner=fork_owner,
+            draft=draft,
+            command_env=command_env,
         )
-        if push_result.returncode != 0:
-            console_print(f"[error]Failed to push branch:\n{push_result.stdout}\n{push_result.stderr}[/]")
-            sys.exit(1)
-        console_print(f"[success]Branch {branch_name} pushed to {push_remote}.[/]")
-
-        # Create PR from the pushed branch
-        # gh pr create needs --head in format "username:branch" when creating a PR from a fork
-        # Extract username from origin_repo (e.g., "username/airflow" -> "username")
-        if origin_repo:
-            owner = origin_repo.split("/")[0]
-            head_ref = f"{owner}:{branch_name}"
-            console_print(
-                f"[info]Creating PR from {origin_repo} branch {branch_name} to apache/airflow {target_branch}...[/]"
-            )
-        else:
-            # Fallback to just branch name if we couldn't determine the fork
-            head_ref = branch_name
-            console_print("[warning]Could not determine fork repository. Using branch name only.[/]")
-
-        pr_title = f"[{target_branch}] Upgrade important CI environment"
-        pr_body = build_upgrade_pr_body(floors_report)
-
-        # Check if there's already an open PR for this branch.
-        # gh pr list / gh pr ready filter by the bare head-branch name, not the
-        # "owner:branch" label that gh pr create needs for cross-fork PRs.
-        existing_pr_result = run_command(
-            [
-                "gh",
-                "pr",
-                "list",
-                "--repo",
-                "apache/airflow",
-                "--head",
-                branch_name,
-                "--base",
-                target_branch,
-                "--state",
-                "open",
-                "--json",
-                "number,url",
-                "--jq",
-                ".[0]",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=command_env,
-        )
-
-        existing_pr = existing_pr_result.stdout.strip() if existing_pr_result.returncode == 0 else ""
-
-        if existing_pr and existing_pr != "null" and existing_pr != "":
-            console_print(f"[success]Existing PR found and updated with force push: {existing_pr}[/]")
-            # The body carries this run's dependency-floors report, so it must follow the pushed diff.
-            run_command(
-                build_update_pr_body_command(branch_name, pr_body),
-                capture_output=True,
-                text=True,
-                check=False,
-                env=command_env,
-            )
-            if draft:
-                # Convert back to draft so a human must undraft to trigger CI
-                run_command(
-                    [
-                        "gh",
-                        "pr",
-                        "ready",
-                        "--repo",
-                        "apache/airflow",
-                        "--undo",
-                        branch_name,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    env=command_env,
-                )
-                console_print("[info]Existing PR converted back to draft.[/]")
-        else:
-            # Create a new PR
-            gh_create_cmd = [
-                "gh",
-                "pr",
-                "create",
-                "--repo",
-                "apache/airflow",
-                "--head",
-                head_ref,
-                "--base",
-                target_branch,
-                "--title",
-                pr_title,
-                "--body",
-                pr_body,
-            ]
-            if draft:
-                gh_create_cmd.append("--draft")
-
-            pr_result = run_command(
-                gh_create_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                env=command_env,
-            )
-            if pr_result.returncode != 0:
-                # The branch was already force-pushed, so an existing PR is already
-                # up to date — treat a duplicate as success rather than failing the run.
-                if "already exists" in pr_result.stderr:
-                    console_print(f"[success]PR already exists for {head_ref}, updated with force push.[/]")
-                else:
-                    console_print(f"[error]Failed to create PR:\n{pr_result.stdout}\n{pr_result.stderr}[/]")
-                    sys.exit(1)
-            else:
-                console_print(f"[success]PR created successfully: {pr_result.stdout.strip()}.[/]")
-
         remove_backport_labels(branch_name=branch_name, command_env=command_env)
+        # Only main pins OS-dependencies images.
+        image_pins_branch = None
+        if target_branch == "main":
+            image_pins_branch = open_image_pins_pr(
+                upgrade_branch=branch_name,
+                base_commit=base_commit,
+                target_branch=target_branch,
+                push_remote=push_remote,
+                fork_owner=fork_owner,
+                draft=draft,
+                command_env=command_env,
+            )
 
         # Switch back to appropriate branch and delete the temporary branch
         console_print(f"[info]Cleaning up temporary branch {branch_name}...[/]")
@@ -1294,9 +1364,11 @@ def upgrade(
                 console_print(f"[info]Restoring to original branch {original_branch}...[/]")
                 run_command(["git", "checkout", original_branch])
 
-        # Delete local branch
-        run_command(["git", "branch", "-D", branch_name])
-        console_print(f"[success]Local branch {branch_name} deleted.[/]")
+        # Delete local branches
+        for local_branch in (branch_name, image_pins_branch):
+            if local_branch:
+                run_command(["git", "branch", "-D", local_branch])
+                console_print(f"[success]Local branch {local_branch} deleted.[/]")
     else:
         console_print("[info]PR creation skipped. Changes are committed locally.[/]")
 

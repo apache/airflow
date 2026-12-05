@@ -29,6 +29,8 @@ from airflow_breeze.commands.ci_commands import (
     build_upgrade_pr_body,
     get_step_enabled,
     mirror_base_images_before_upgrade,
+    open_image_pins_pr,
+    publish_upgrade_pr,
     push_upgrade_to_target_branch,
     read_floors_report,
     upgrade,
@@ -142,26 +144,27 @@ def test_read_floors_report_removes_its_temp_dir(tmp_path, content, expected):
 
 
 @pytest.mark.parametrize(
-    ("target_branch", "trigger_upgrade_check"),
+    ("target_branch", "build_os_deps_images"),
     [
-        pytest.param("main", False, id="main-upgrade-runs-once"),
-        pytest.param("v3-4-test", True, id="release-branch-also-upgrades-main"),
+        pytest.param("main", True, id="main-builds-the-images-it-pins"),
+        pytest.param("v3-4-test", False, id="release-branch-pins-no-os-deps-images"),
     ],
 )
 @mock.patch("airflow_breeze.commands.ci_commands.mirror_hardened_base_images", autospec=True)
 def test_upgrade_mirrors_the_base_images_with_its_token(
-    mock_mirror, monkeypatch, target_branch, trigger_upgrade_check
+    mock_mirror, monkeypatch, target_branch, build_os_deps_images
 ):
     monkeypatch.setenv("GITHUB_TOKEN", "ambient-token")
 
     mirror_base_images_before_upgrade(target_branch, "explicit-token")
 
     assert os.environ["GITHUB_TOKEN"] == "explicit-token"
+    # No upgrade starts another one: each branch's upgrade check runs on its own schedule.
     mock_mirror.assert_called_once_with(
         "apache/airflow",
         hint="Or skip it with --no-mirror-base-images.",
-        trigger_upgrade_check=trigger_upgrade_check,
-        build_os_deps_images=False,
+        trigger_upgrade_check=False,
+        build_os_deps_images=build_os_deps_images,
     )
 
 
@@ -227,3 +230,86 @@ def test_push_upgrade_to_target_branch_pushes_the_commit_onto_the_branch(mock_ru
     assert commands[-1] == ["git", "push", "upstream", "HEAD:refs/heads/v3-4-test"]
     assert ["git", "add", "--all"] in commands
     assert ["git", "commit", "--message", "[v3-4-test] CI: Upgrade important CI environment"] in commands
+
+
+PINS_FILE = "dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json"
+PINS_PR_KWARGS = {
+    "upgrade_branch": "ci-upgrade-main",
+    "base_commit": "base-sha",
+    "target_branch": "main",
+    "push_remote": "origin",
+    "fork_owner": "someone",
+    "draft": True,
+    "command_env": {},
+}
+
+
+@mock.patch("airflow_breeze.commands.ci_commands.publish_upgrade_pr", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_commands.run_command", autospec=True)
+def test_image_pins_pr_is_not_opened_when_the_upgrade_keeps_the_pins(mock_run_command, mock_publish):
+    mock_run_command.return_value = CompletedProcess([], 0)
+
+    assert open_image_pins_pr(**PINS_PR_KWARGS) is None
+
+    mock_run_command.assert_called_once_with(
+        ["git", "diff", "--quiet", "base-sha", "ci-upgrade-main", "--", PINS_FILE], check=False
+    )
+    mock_publish.assert_not_called()
+
+
+@mock.patch("airflow_breeze.commands.ci_commands.remove_backport_labels", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_commands.publish_upgrade_pr", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_commands.run_command", autospec=True)
+def test_image_pins_pr_carries_only_the_pins_of_the_upgrade(mock_run_command, mock_publish, mock_labels):
+    mock_run_command.return_value = CompletedProcess([], 1)
+
+    assert open_image_pins_pr(**PINS_PR_KWARGS) == "ci-upgrade-image-pins-main"
+
+    assert [call.args[0] for call in mock_run_command.call_args_list][1:] == [
+        ["git", "checkout", "-B", "ci-upgrade-image-pins-main", "base-sha"],
+        ["git", "checkout", "ci-upgrade-main", "--", PINS_FILE],
+        ["git", "commit", "--no-verify", "--message", "[main] CI: Move the pinned OS-dependencies images"],
+    ]
+    mock_publish.assert_called_once_with(
+        branch_name="ci-upgrade-image-pins-main",
+        title="[main] Move the pinned OS-dependencies images",
+        body=mock.ANY,
+        target_branch="main",
+        push_remote="origin",
+        fork_owner="someone",
+        draft=True,
+        command_env={},
+    )
+    mock_labels.assert_called_once_with(branch_name="ci-upgrade-image-pins-main", command_env={})
+
+
+@pytest.mark.parametrize(
+    ("existing_pr", "draft", "expected_command"),
+    [
+        pytest.param("", True, "create", id="new-draft-pr"),
+        pytest.param('{"number": 1}', False, "edit", id="existing-pr-gets-the-new-body"),
+    ],
+)
+@mock.patch("airflow_breeze.commands.ci_commands.run_command", autospec=True)
+def test_publish_upgrade_pr_pushes_and_opens_or_updates_the_pr(
+    mock_run_command, existing_pr, draft, expected_command
+):
+    mock_run_command.return_value = CompletedProcess([], 0, stdout=existing_pr, stderr="")
+
+    publish_upgrade_pr(
+        branch_name="ci-upgrade-image-pins-main",
+        title="title",
+        body="body",
+        target_branch="main",
+        push_remote="origin",
+        fork_owner="someone",
+        draft=draft,
+        command_env={},
+    )
+
+    commands = [call.args[0] for call in mock_run_command.call_args_list]
+    assert commands[0] == ["git", "push", "-u", "origin", "ci-upgrade-image-pins-main", "--force"]
+    assert commands[-1][:3] == ["gh", "pr", expected_command]
+    if expected_command == "create":
+        assert commands[-1][commands[-1].index("--head") + 1] == "someone:ci-upgrade-image-pins-main"
+        assert commands[-1][-1] == "--draft"

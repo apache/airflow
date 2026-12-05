@@ -1051,7 +1051,9 @@ OS_DEPS_IMAGE_TYPES = (
 # ones install their OS dependencies from the apt repositories.
 OS_DEPS_IMAGE_DEBIAN_VERSION = ALLOWED_DEBIAN_VERSIONS[0]
 # Written by scripts/ci/prek/upgrade_important_versions.py together with the Python base image digests,
-# so the pins only move in the upgrade PR, after the full CI has passed on them. Only main carries pins:
+# so the pins only move in the upgrade PR, after the full CI has passed on them. Each pin is the image
+# digest and the hash of the inputs it was built from, which breeze checks against this tree's before it
+# uses the image - see utils/os_deps_images.py. Only main carries pins:
 # the images are built from main's install_os_dependencies.sh and Dockerfiles, so the upgrade leaves the
 # file empty on other branches until there are images per branch.
 HARDENED_OS_DEPS_IMAGE_DIGESTS_PATH = (
@@ -1063,7 +1065,9 @@ HARDENED_OS_DEPS_IMAGE_DIGESTS_PATH = (
     / "files"
     / "hardened_os_deps_image_digests.json"
 )
-HARDENED_OS_DEPS_IMAGE_DIGESTS: dict[str, str] = json.loads(HARDENED_OS_DEPS_IMAGE_DIGESTS_PATH.read_text())
+HARDENED_OS_DEPS_IMAGE_DIGESTS: dict[str, dict[str, str]] = json.loads(
+    HARDENED_OS_DEPS_IMAGE_DIGESTS_PATH.read_text()
+)
 
 
 def get_os_deps_image_tag(image_type: str, python: str) -> str:
@@ -1074,13 +1078,6 @@ def get_os_deps_image_tag(image_type: str, python: str) -> str:
 def get_os_deps_image_python_tag(image_type: str, python_tag: str, python_digest: str) -> str:
     """Return the prefix of the tags of the OS-dependencies images built on one base image digest."""
     return f"{image_type}-{python_tag}-{python_digest.removeprefix('sha256:')[:12]}"
-
-
-def get_pinned_os_deps_image(image_type: str, python: str) -> str | None:
-    """Return the pinned OS-dependencies image of an installation type, or None if there is no pin."""
-    tag = get_os_deps_image_tag(image_type, python)
-    digest = HARDENED_OS_DEPS_IMAGE_DIGESTS.get(tag)
-    return f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}@{digest}" if digest else None
 
 
 def get_legacy_base_image(debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]) -> str:

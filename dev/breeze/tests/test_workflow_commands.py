@@ -398,13 +398,14 @@ class TestSyncStagingToMain:
 @pytest.mark.parametrize(
     ("args", "trigger_upgrade_check", "build_os_deps_images"),
     [
-        pytest.param([], True, True, id="default"),
+        pytest.param([], False, True, id="default"),
         pytest.param(
             ["--no-trigger-upgrade-check", "--no-build-os-deps-images"],
             False,
             False,
-            id="called-by-the-main-upgrade",
+            id="called-by-a-release-branch-upgrade",
         ),
+        pytest.param(["--trigger-upgrade-check"], True, True, id="manual-run-asks-for-an-upgrade"),
     ],
 )
 @patch("airflow_breeze.commands.workflow_commands.mirror_hardened_base_images", autospec=True)

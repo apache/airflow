@@ -31,40 +31,34 @@ name: Mirror hardened base images
 # The builds do not use these moving tags: they are pinned to digests that only "breeze ci upgrade"
 # moves, in a PR that has to pass the full CI. A pinned image cannot pin the dhi.io apt repository
 # the OS dependencies are installed from, though: it moves on - and drops the versions it replaced -
-# whenever Docker rebuilds its images. So the daily run also installs the OS dependencies once, in
-# images built on the mirrored base images, and the CI and release builds start from those, pinned
-# the same way. The six-hourly runs only mirror. An OS-dependencies image is built only when one of
-# its inputs changed - the base image, install_os_dependencies.sh or its Dockerfile stage - as every
-# input is part of its tag.
+# whenever Docker rebuilds its images. So the run also installs the OS dependencies once, in images
+# built on the mirrored base images, and the CI and release builds start from those, pinned the same
+# way. An OS-dependencies image is built only when one of its inputs changed - the base image,
+# install_os_dependencies.sh or its Dockerfile stage - as every input is part of its tag.
 #
-# A run that moves a mirrored tag past its pin, or publishes a new OS-dependencies image, triggers
-# the upgrade check. It pins the latest published OS-dependencies image of each Python patch release,
-# whatever base image digest it was built on: the image carries its own Python, so it does not have
-# to share the base image pin's digest.
+# It has no schedule: the upgrade check runs it - for main and for the release branches, each twice a
+# week - and waits for it, so images are mirrored and built only right before an upgrade pins them.
+# Only main's upgrade builds the OS-dependencies images, as only main pins them. It pins the latest
+# published image of each Python patch release, whatever base image digest it was built on: the image
+# carries its own Python, so it does not have to share the base image pin's digest.
 on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
     inputs:
       trigger-upgrade-check:
         description: >-
           Run the main upgrade check when a tag moves past its pin or a new OS-dependencies image is
-          published. "breeze ci upgrade" for main turns it off, as it is the upgrade that pins the images.
+          published - for a manual run. The upgrade check, which runs this workflow, turns it off.
         type: boolean
-        default: true
+        default: false
       build-os-deps-images:
-        description: >-
-          Also build and publish the OS-dependencies images. The upgrade check turns it off: it pins the
-          images the daily build published.
+        description: Also build and publish the OS-dependencies images.
         type: boolean
         default: true
-  schedule:
-    - cron: '27 */6 * * *'
-    # The daily run also builds the OS-dependencies images - the jobs below match this exact string.
-    - cron: '47 2 * * *'
 permissions:
   contents: read
 # Concurrency is per job, not per run: the mirror jobs of all runs are serialized, the OS-dependencies
 # builds have groups of their own, so a mirror-only run - such as the one the upgrade check dispatches
-# and waits for - never queues behind a daily build. The builds use the digests their own run's mirror
+# and waits for - never queues behind another run's builds. The builds use the digests their own run's mirror
 # job mirrored, so a later mirror moving the tags does not change what they build or publish.
 jobs:
   # Picks the runners the way CI does: RunsOn in apache/airflow, public runners when the repository
@@ -97,14 +91,14 @@ jobs:
         with:
           free-space: "false"
       - name: "Save github context to file"
-        # Same as in ci-amd.yml: a scheduled or dispatched run has no attacker-controlled context, and
+        # Same as in ci-amd.yml: a dispatched run has no attacker-controlled context, and
         # the single-quoted heredoc disables every shell expansion of the JSON anyway.
         shell: bash
         run: |  # zizmor: ignore[template-injection]
           cat > "${RUNNER_TEMP}/github_context.json" << '__GITHUB_CONTEXT_END__'
           ${{ toJson(github) }}
           __GITHUB_CONTEXT_END__
-      # A scheduled or dispatched run selects every Python version.
+      # A dispatched run selects every Python version.
       - name: "Selective checks"
         id: selective-checks
         env:
@@ -168,7 +162,7 @@ jobs:
       - name: "Mirror base images"
         id: mirror
         run: breeze release-management mirror-base-images
-  # Daily, or when dispatched with build-os-deps-images. Each platform builds natively, on a runner of
+  # When dispatched with build-os-deps-images. Each platform builds natively, on a runner of
   # its own, and each Python version in a job of its own. The OS-dependencies images are built on the
   # tags the mirror serves now, and only for the Python versions and the Debian version main builds on.
   build-os-deps-images:
@@ -178,8 +172,7 @@ jobs:
     if: >-
       !cancelled() && needs.build-info.result == 'success' &&
       github.repository == 'apache/airflow' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'schedule' && github.event.schedule == '47 2 * * *') ||
-      (github.event_name == 'workflow_dispatch' && inputs.build-os-deps-images))
+      inputs.build-os-deps-images
     strategy:
       fail-fast: false
       matrix:
@@ -226,8 +219,7 @@ jobs:
     if: >-
       !cancelled() && needs.build-info.result == 'success' &&
       github.repository == 'apache/airflow' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'schedule' && github.event.schedule == '47 2 * * *') ||
-      (github.event_name == 'workflow_dispatch' && inputs.build-os-deps-images))
+      inputs.build-os-deps-images
     runs-on: ${{ format(fromJSON(needs.build-info.outputs.runner-type)[0], '2+4', '8+16') }}
     timeout-minutes: 30
     concurrency:
@@ -268,7 +260,7 @@ jobs:
       !cancelled() && needs.build-info.result == 'success' &&
       (needs.mirror.outputs.moved-past-pins == 'true' ||
       needs.publish-os-deps-images.outputs.moved-os-deps-images == 'true') &&
-      (github.event_name == 'schedule' || inputs.trigger-upgrade-check)
+      github.event_name == 'workflow_dispatch' && inputs.trigger-upgrade-check
     runs-on: ${{ format(fromJSON(needs.build-info.outputs.runner-type)[0], '2+4', '8+16') }}
     timeout-minutes: 10
     permissions:
