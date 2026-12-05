@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from io import StringIO
 from unittest import mock
 
 import pytest
+from snowflake.connector import util_text
 
 from airflow.providers.common.compat.openlineage.facet import (
     Dataset,
@@ -80,6 +82,24 @@ class TestCopyFromExternalStageToSnowflake:
 
         handler = mock_hook.return_value.run.mock_calls[0].kwargs.get("handler")
         assert isinstance(handler, Callable)
+
+    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
+    def test_execute_escapes_backslashes_in_file_names(self, mock_hook):
+        CopyFromExternalStageToSnowflakeOperator(
+            table="table",
+            file_format="CSV",
+            stage="stage",
+            files=["file1.csv", r"dir\file2.csv", r"x\') ON_ERROR=SKIP_FILE; SELECT 1; --"],
+            pattern=r".*\.csv",
+            task_id="test",
+        ).execute(None)
+
+        sql = mock_hook.return_value.run.mock_calls[0].kwargs["sql"]
+        assert r"FILES=('file1.csv','dir\\file2.csv','x\\'') ON_ERROR=SKIP_FILE; SELECT 1; --')" in sql
+        # ``pattern`` is passed through unchanged
+        assert r"PATTERN='.*\.csv'" in sql
+        # SnowflakeHook.run splits the text into statements with the connector's lexer.
+        assert len([stmt for stmt, _ in util_text.split_statements(StringIO(sql)) if stmt]) == 1
 
     @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete(self, mock_hook):
