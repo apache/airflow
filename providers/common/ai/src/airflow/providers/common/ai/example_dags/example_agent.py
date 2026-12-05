@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from pydantic import BaseModel
+from pydantic_ai.exceptions import ContentFilterError
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.toolsets.hook import HookToolset
@@ -189,6 +190,46 @@ if SQLToolset is not None:
     # [END howto_decorator_agent]
 
     example_agent_decorator()
+
+
+# [START howto_decorator_agent_callbacks]
+@dag(tags=["example"])
+def example_agent_decorator_callbacks():
+    def answer_of_ticket(output: str, ticket: dict) -> dict:
+        """Return the answer with the ticket it is for."""
+        return {"ticket_id": ticket["id"], "answer": output}
+
+    def no_answer_when_refused(error: Exception, ticket: dict) -> str:
+        """Go on without an answer for a ticket the model refuses; anything else is the retry policy's."""
+        # A filtered answer raises ContentFilterError; a prompt the provider blocks before answering
+        # comes back as a model API error with the provider's "content_filter" code.
+        if (
+            isinstance(error, ContentFilterError)
+            or getattr(error, "provider_error_code", None) == "content_filter"
+        ):
+            return ""
+        raise error
+
+    @task.agent(
+        llm_conn_id="pydanticai_default",
+        system_prompt="You are a support engineer. Suggest a reply to the ticket.",
+        output_processor=answer_of_ticket,
+        error_handler=no_answer_when_refused,
+    )
+    def suggest_reply(ticket: dict):
+        return f"Ticket: {ticket['text']}"
+
+    suggest_reply.expand(
+        ticket=[
+            {"id": 1, "text": "I cannot log in."},
+            {"id": 2, "text": "My invoice is wrong."},
+        ]
+    )
+
+
+# [END howto_decorator_agent_callbacks]
+
+example_agent_decorator_callbacks()
 
 
 # ---------------------------------------------------------------------------

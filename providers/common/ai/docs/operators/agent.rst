@@ -83,6 +83,49 @@ the prompt string; all other parameters are passed to the operator.
     :start-after: [START howto_decorator_agent]
     :end-before: [END howto_decorator_agent]
 
+Shaping the result and handling a failed run
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The decorated function only builds the prompt, so two optional callables cover what happens
+after the run:
+
+- ``output_processor(output, ...)`` is called with the agent's output, as the task would return
+  it, and what it returns is the task's result. Use it when the task must return more than what
+  the model said, such as which of its inputs the answer is for: mapped results can then be
+  joined by key instead of by position.
+- ``error_handler(error, ...)`` is called with the exception of a failed agent run and returns
+  the output to use instead, so the task succeeds with it; that output then goes through
+  ``output_processor``. Use it when a failed run still has a result the Dag can go on with,
+  such as no answer for a ticket the model refuses.
+
+``error_handler`` does not decide whether a failure is retried, failed at once or waited out:
+that is the task's ``retry_policy``. The handler runs first. An exception it raises again
+reaches the retry policy unchanged; one it returns from never does. pydantic-ai raises its
+failures by kind, so a rule on the type is enough to fail a request that sending again would
+not fix (Airflow 3.3+):
+
+.. code-block:: python
+
+    from pydantic_ai.exceptions import ContentFilterError, ModelRequestRejectedError
+
+    from airflow.sdk import ExceptionRetryPolicy, RetryAction, RetryRule
+
+    retry_policy = ExceptionRetryPolicy(
+        rules=[RetryRule(exception=[ContentFilterError, ModelRequestRejectedError], action=RetryAction.FAIL)]
+    )
+
+After their first parameter, both name the arguments of the decorated function they need
+(``ticket``, ``ti``, ...), as the function itself does. They also run when a task that paused
+for tool approval or for a review resumes. An error of the decorated function itself is not
+handed to ``error_handler``. What ``output_processor`` returns is pushed to XCom as it is, so
+return values XCom can carry. A failure ``error_handler`` handles ends the task, so under
+durable execution the journal of the failed run is deleted, as after a run that succeeded.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
+    :language: python
+    :start-after: [START howto_decorator_agent_callbacks]
+    :end-before: [END howto_decorator_agent_callbacks]
+
 .. _howto/operator:agent-multimodal:
 
 Multimodal prompts
