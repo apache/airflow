@@ -157,12 +157,16 @@ class TISuccessStatePayload(StrictBaseModel):
     loop_decision: LoopDecisionPayload | None = None
     external_clear_target: ExternalClearTargetPayload | None = None
     """A task in another Dag to clear whenever this attempt is cleared with its downstream tasks."""
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TITargetStatePayload(StrictBaseModel):
     """Schema for updating TaskInstance to a target state, excluding terminal and running states."""
 
     state: IntermediateTIState
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TIDeferredStatePayload(StrictBaseModel):
@@ -190,6 +194,8 @@ class TIDeferredStatePayload(StrictBaseModel):
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
     """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TIRescheduleStatePayload(StrictBaseModel):
@@ -208,6 +214,8 @@ class TIRescheduleStatePayload(StrictBaseModel):
     ]
     reschedule_date: UtcDateTime
     end_date: UtcDateTime
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TIAwaitingInputStatePayload(StrictBaseModel):
@@ -231,6 +239,8 @@ class TIAwaitingInputStatePayload(StrictBaseModel):
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
     """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TIRetryStatePayload(StrictBaseModel):
@@ -251,6 +261,8 @@ class TIRetryStatePayload(StrictBaseModel):
     rendered_map_index: str | None = None
     retry_delay_seconds: float | None = None
     retry_reason: str | None = None
+    hostname: str | None = None
+    pid: int | None = None
 
 
 class TISkippedDownstreamTasksStatePayload(StrictBaseModel):
