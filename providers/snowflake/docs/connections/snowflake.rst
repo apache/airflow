@@ -101,6 +101,22 @@ Extra (optional)
     * ``host``: Target Snowflake hostname to connect to (e.g., for local testing with LocalStack).
     * ``port``: Target Snowflake port to connect to (e.g., for local testing with LocalStack).
     * ``ocsp_fail_open``: Specify `ocsp_fail_open <https://docs.snowflake.com/en/developer-guide/python-connector/python-connector-connect#label-python-ocsp-choosing-fail-open-or-fail-close-mode>`_.
+    * ``login_timeout``: Maximum number of seconds to wait for the login to Snowflake to complete.
+      Must be a whole number. If not set, the connector's default is used. See the
+      `connector parameters <https://docs.snowflake.com/en/developer-guide/python-connector/python-connector-api>`_.
+    * ``network_timeout``: Maximum number of seconds to wait for a request to Snowflake to complete.
+      Must be a whole number. If not set, the connector's default is used.
+    * ``socket_timeout``: Maximum number of seconds to wait for a single socket connect or read.
+      Must be a whole number. If not set, the connector's default is used.
+
+      .. note::
+         With ``snowflake-connector-python>=5.0.0``, ``network_timeout`` and ``socket_timeout`` are
+         deprecated aliases and emit a ``DeprecationWarning``. ``network_timeout`` is copied to
+         ``query_timeout`` and ``request_timeout``, and ``socket_timeout`` to ``connect_timeout`` and
+         ``retry_timeout``. ``retry_timeout`` caps the whole HTTP attempt, including the body
+         download, so ``socket_timeout=30`` can stop a result download after 30 seconds even while
+         data is still arriving. See the
+         `connector upgrade guide <https://docs.snowflake.com/en/developer-guide/python-connector/python-connector-upgrade>`_.
     * ``enable_server_session_keep_alive_auto_detection``: Whether closing the connection checks for
       async queries still running on it first. ``true`` (the default) keeps the server session open
       while any are running, so they finish; ``false`` always logs out on close, and Snowflake may
