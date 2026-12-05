@@ -2129,10 +2129,10 @@ class TriggerRunner:
                 try:
                     req_encoder.encode(entry.event)
                 except Exception as e:
-                    logger.error(
-                        "Trigger returned non-serializable result %r. Cancelling trigger (trigger_id=%s).",
+                    self.log.error(
+                        "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
-                        entry.trigger_id,
+                        trigger_id=entry.trigger_id,
                     )
                     # The dropped event's seq (if any) is never confirmed, so
                     # the bound shared-stream advance times out as failed and
