@@ -568,6 +568,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # each scheduler writes its own row, so a Dag gets one row per scheduler per episode.
         self._partition_cap_reported_dag_ids: set[str] = set()
         self._dag_id_to_team_name: dict[str, str | None] = {}
+        self._exit_signal: int | None = None
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
@@ -930,17 +931,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         return team_name
 
     def _exit_gracefully(self, signum: int, frame: FrameType | None) -> None:
-        """Clean up processor_agent to avoid leaving orphan processes."""
+        """Initiate graceful shutdown without logging inside the signal handler."""
         if not _is_parent_process():
             # Only the parent process should perform the cleanup.
             return
 
+        if self._exit_signal is not None:
+            return
+        self._exit_signal = signum
         if self._enable_tracemalloc:
             import tracemalloc
 
             tracemalloc.stop()
-
-        self.log.info("Exiting gracefully upon receiving signal %s", signum)
         sys.exit(os.EX_OK)
 
     def _log_memory_usage(self, signum: int, frame: FrameType | None) -> None:
@@ -2537,6 +2539,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 self._end_executor_jobs(executor_jobs_state)
             except Exception:
                 self.log.exception("Failed to close this scheduler's ExecutorJob rows")
+
+            if self._exit_signal is not None:
+                self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
 
             # Under normal execution, this doesn't matter, but by resetting signals it lets us run more things
             # in the same process under testing without leaking global state

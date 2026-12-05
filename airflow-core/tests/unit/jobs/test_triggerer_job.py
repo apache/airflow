@@ -30,6 +30,7 @@ import os
 import random
 import selectors
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import structlog
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -4312,7 +4314,6 @@ def test_trigger_runner_exception_stops_triggerer():
     Checks that if an exception occurs when creating triggers, that the triggerer
     process stops
     """
-    import signal
 
     job_runner = TriggererJobRunner(Job())
 
@@ -6776,3 +6777,53 @@ class TestEncryptPlaintextTriggerKwargs:
         refreshed = session.get(Trigger, trigger_id)
         assert refreshed is not None
         assert refreshed.encrypted_kwargs == original_encrypted
+
+
+def test_triggerer_exit_gracefully_does_not_log_in_signal_handler():
+    """Signal handler must not log or drain sockets while structlog's WriteLogger lock is forbidden."""
+
+    class _ForbidLock:
+        def __enter__(self):
+            raise AssertionError("WriteLogger lock acquired inside signal handler")
+
+        def __exit__(self, *args):
+            return False
+
+    class _DummyProcess:
+        ProcessNotFound = ProcessLookupError
+
+        def __init__(self, pid: int):
+            self.pid = pid
+            self.sent_signals: list[signal.Signals] = []
+
+        def send_signal(self, sig: signal.Signals) -> None:
+            self.sent_signals.append(sig)
+
+    dummy_proc = _DummyProcess(pid=999999)
+    subprocess_wrapper = TriggerRunnerSupervisor(
+        id="test-trigger-runner",
+        pid=dummy_proc.pid,
+        stdin=MagicMock(),
+        process=dummy_proc,  # type: ignore[arg-type]
+        process_log=MagicMock(),
+        capacity=10,
+        new_process_group=False,
+    )
+    subprocess_wrapper.stop = False
+
+    runner = TriggererJobRunner(job=Job())
+    runner.trigger_runner = subprocess_wrapper
+    write_logger = structlog.WriteLogger(file=MagicMock())
+    write_logger._lock = _ForbidLock()  # type: ignore[assignment]
+    runner._log = structlog.wrap_logger(write_logger)
+
+    # First signal: sets flag and stops trigger_runner without acquiring WriteLogger._lock.
+    runner._exit_gracefully(signal.SIGTERM, None)
+
+    assert runner._exit_signal == signal.SIGTERM
+    assert subprocess_wrapper.stop is True
+
+    # Second signal: sends SIGKILL without hard-exiting the parent process.
+    runner._exit_gracefully(signal.SIGTERM, None)
+
+    assert dummy_proc.sent_signals == [signal.SIGKILL]

@@ -22,6 +22,7 @@ import datetime
 import logging
 import os
 import re
+import signal
 import threading
 import time
 from collections import Counter, deque
@@ -39,6 +40,7 @@ from uuid import UUID, uuid4
 import pendulum
 import psutil
 import pytest
+import structlog
 import time_machine
 from sqlalchemy import Delete, delete, event as sa_event, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
@@ -5770,6 +5772,44 @@ class TestSchedulerJob:
         self.job_runner._run_scheduler_loop()
 
         call_regular_interval.assert_any_call(mock.ANY, 123.0, cleanup_processor_metadata, non_fatal=True)
+
+    def test_scheduler_signal_interrupts_idle_sleep(self):
+        import signal
+
+        from airflow.configuration import conf
+
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        original_getboolean = conf.getboolean
+
+        def getboolean_with_unit_test_mode_disabled(section, key, *args, **kwargs):
+            if section == "core" and key == "unit_test_mode":
+                return False
+            return original_getboolean(section, key, *args, **kwargs)
+
+        def send_sigterm(_):
+            self.job_runner._exit_gracefully(signal.SIGTERM, None)
+
+        with (
+            mock.patch(
+                "airflow.jobs.scheduler_job_runner.conf.getboolean",
+                side_effect=getboolean_with_unit_test_mode_disabled,
+            ),
+            mock.patch(
+                "airflow.jobs.scheduler_job_runner.time.sleep",
+                side_effect=send_sigterm,
+            ) as mock_sleep,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            self.job_runner._run_scheduler_loop()
+
+        assert exc_info.value.code == os.EX_OK
+        assert self.job_runner._exit_signal == signal.SIGTERM
+        mock_sleep.assert_called_once()
 
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
     def test_partition_wait_warnings_run_every_minute_without_stopping_scheduling(
@@ -19877,3 +19917,40 @@ class TestSchedulerObservabilityMetrics:
             self.job_runner._find_and_purge_task_instances_without_heartbeats()
 
         mock_stats.incr.assert_not_called()
+
+    def test_exit_gracefully_does_not_log_in_signal_handler(self):
+        """Signal handler must raise SystemExit without acquiring structlog's WriteLogger lock."""
+
+        class _ForbidLock:
+            def __enter__(self):
+                raise AssertionError("WriteLogger lock acquired inside signal handler")
+
+            def __exit__(self, *args):
+                return False
+
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+        write_logger = structlog.WriteLogger(file=mock.MagicMock())
+        write_logger._lock = _ForbidLock()  # type: ignore[assignment]
+        self.job_runner._log = structlog.wrap_logger(write_logger)
+
+        with pytest.raises(SystemExit) as exc_info:
+            self.job_runner._exit_gracefully(signal.SIGTERM, None)
+
+        assert exc_info.value.code == os.EX_OK
+        assert self.job_runner._exit_signal == signal.SIGTERM
+
+        with mock.patch("os._exit") as mock_os_exit:
+            self.job_runner._exit_gracefully(signal.SIGTERM, None)
+        mock_os_exit.assert_not_called()
+
+        write_logger._lock = threading.Lock()
+        with (
+            mock.patch.object(self.job_runner, "_run_scheduler_loop", side_effect=SystemExit(os.EX_OK)),
+            mock.patch.object(self.job_runner, "_end_executor_jobs"),
+            mock.patch.object(self.job_runner.log, "info") as mock_log_info,
+            pytest.raises(SystemExit),
+        ):
+            self.job_runner._execute()
+
+        mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)

@@ -9438,6 +9438,55 @@ def _make_retirement(cause: Exception) -> DagProcessorRegistrationRetired:
     return retirement
 
 
+def test_manager_exit_gracefully_does_not_log_in_signal_handler():
+    """Signal handler must raise SystemExit without acquiring structlog's WriteLogger lock."""
+    from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
+    from airflow.jobs.job import Job
+
+    class _ForbidLock:
+        def __enter__(self):
+            raise AssertionError("WriteLogger lock acquired inside signal handler")
+
+        def __exit__(self, *args):
+            return False
+
+    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+    work_source = mock.create_autospec(RequestedWorkSource, instance=True)
+    manager = DagFileProcessorManager(
+        max_runs=1,
+        api_client=client,
+        work_source=work_source,
+    )
+    write_logger = structlog.WriteLogger(file=mock.MagicMock())
+    write_logger._lock = _ForbidLock()  # type: ignore[assignment]
+    manager._log = structlog.wrap_logger(write_logger)
+
+    with pytest.raises(SystemExit) as exc_info:
+        manager._exit_gracefully(signal.SIGTERM, None)
+
+    assert exc_info.value.code == os.EX_OK
+    assert manager._exit_signal == signal.SIGTERM
+
+    processor = mock.MagicMock()
+    manager._processors["test.py"] = processor
+    manager._exit_gracefully(signal.SIGTERM, None)
+    processor.send_signal.assert_called_once_with(signal.SIGKILL)
+
+    runner = DagProcessorJobRunner(job=Job(), processor=manager)
+    with (
+        mock.patch.object(manager, "run", side_effect=SystemExit(os.EX_OK)),
+        mock.patch.object(manager, "terminate") as mock_terminate,
+        mock.patch.object(manager, "end") as mock_end,
+        mock.patch.object(runner.log, "info") as mock_log_info,
+        pytest.raises(SystemExit),
+    ):
+        runner._execute()
+
+    mock_terminate.assert_called_once()
+    mock_end.assert_called_once()
+    mock_log_info.assert_any_call("Exiting gracefully upon receiving signal %s", signal.SIGTERM)
+
+
 @pytest.mark.parametrize(
     ("failure", "logged_retirement"),
     [

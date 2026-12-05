@@ -26,7 +26,6 @@ import math
 import os
 import selectors
 import signal
-import sys
 import threading
 import time
 from collections import Counter, deque
@@ -271,6 +270,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
         # Set up only when _execute() starts the subprocess; keep it defined so that
         # signal handlers (or other code) firing before startup don't hit AttributeError.
         self.trigger_runner: TriggerRunnerSupervisor | None = None
+        self._exit_signal: int | None = None
 
     def register_signals(self) -> None:
         """Register signals that stop child processes."""
@@ -297,15 +297,15 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
         self.trigger_runner.stop = True
 
     def _exit_gracefully(self, signum, frame) -> None:
-        # The first time, try to exit nicely
-        if self.trigger_runner and not self.trigger_runner.stop:
-            self.log.info("Exiting gracefully upon receiving signal %s", signum)
-            self.trigger_runner.stop = True
-        else:
-            self.log.warning("Forcing exit due to second exit signal %s", signum)
+        # Avoid logging inside signal handlers to prevent deadlocking on structlog's write lock.
+        if self._exit_signal is None:
+            self._exit_signal = signum
             if self.trigger_runner:
-                self.trigger_runner.kill(signal.SIGKILL)
-            sys.exit(os.EX_SOFTWARE)
+                self.trigger_runner.stop = True
+        else:
+            if self.trigger_runner:
+                with suppress(Exception):
+                    self.trigger_runner.send_signal(signal.SIGKILL)
 
     def _execute(self) -> int | None:
         # Mark as server context for secrets backend detection when handling GetConnection
@@ -334,8 +334,12 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 # If we later let a triggerer take several ``--team-name`` values, this must fan out.
                 team_name=next(iter(self.job.team_names), None),
             )
+            if self._exit_signal is not None:
+                self.trigger_runner.stop = True
             # Run the main DB comms loop in this process
             self.trigger_runner.run()
+            if self._exit_signal is not None:
+                self.log.info("Exiting gracefully upon receiving signal %s", self._exit_signal)
             return self.trigger_runner._exit_code
         except Exception:
             self.log.exception("Exception when executing TriggerRunnerSupervisor.run")

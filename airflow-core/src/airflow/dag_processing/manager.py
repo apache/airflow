@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import functools
 import gc
-import inspect
 import json
 import logging
 import math
@@ -32,7 +31,7 @@ import signal
 import sys
 import time
 from collections import Counter, OrderedDict, defaultdict, deque
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -424,6 +423,8 @@ class DagFileProcessorManager(LoggingMixin):
     _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
     """In-process API server, created only when there is no :attr:`api_client`."""
 
+    _exit_signal: int | None = attrs.field(init=False, default=None)
+
     def register_exit_signals(self):
         """Register signals that stop child processes."""
         signal.signal(signal.SIGINT, self._exit_gracefully)
@@ -454,8 +455,12 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _exit_gracefully(self, signum, frame):
         """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
-        self.log.info("Exiting gracefully upon receiving signal %s", signum)
-        self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
+        if self._exit_signal is not None:
+            for processor in list(self._processors.values()):
+                with suppress(Exception):
+                    processor.send_signal(signal.SIGKILL)
+            return
+        self._exit_signal = signum
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)

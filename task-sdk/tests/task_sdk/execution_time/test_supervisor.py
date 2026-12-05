@@ -2135,6 +2135,66 @@ class TestWatchedSubprocessKill:
         mock_killpg.assert_not_called()
         mock_process.send_signal.assert_called_once_with(signal.SIGTERM)
 
+    def test_send_signal_skips_when_already_exited(self, watched_subprocess, mock_process, mocker):
+        """send_signal must be a no-op once the subprocess exit code has been recorded."""
+        mock_killpg = mocker.patch("os.killpg")
+        watched_subprocess._exit_code = 0
+
+        watched_subprocess.send_signal(signal.SIGKILL)
+
+        mock_killpg.assert_not_called()
+        mock_process.send_signal.assert_not_called()
+
+    def test_send_signal_forwards_to_process_group_without_logging_or_socket_io(
+        self, watched_subprocess, mock_process, mocker
+    ):
+        """send_signal must use process-group signaling when new_process_group=True without logging."""
+        mocker.patch("os.getpgid", side_effect=lambda pid: 12345 if pid else 54321)
+        mock_killpg = mocker.patch("os.killpg")
+
+        watched_subprocess.send_signal(signal.SIGKILL)
+
+        mock_killpg.assert_called_once_with(12345, signal.SIGKILL)
+        mock_process.send_signal.assert_not_called()
+        watched_subprocess.process_log.info.assert_not_called()
+        watched_subprocess.process_log.warning.assert_not_called()
+        watched_subprocess.selector.select.assert_not_called()
+
+    def test_send_signal_direct_pid_without_new_process_group(self, mocker, mock_process):
+        """send_signal must signal the child PID directly when new_process_group=False (triggerer case)."""
+        proc = ActivitySubprocess(
+            process_log=mocker.MagicMock(),
+            id=TI_ID,
+            pid=12345,
+            stdin=mocker.Mock(),
+            client=mocker.Mock(),
+            process=mock_process,
+        )
+        proc.selector = mocker.Mock(spec=selectors.DefaultSelector)
+        mock_getpgid = mocker.patch("os.getpgid")
+        mock_killpg = mocker.patch("os.killpg")
+
+        proc.send_signal(signal.SIGKILL)
+
+        mock_getpgid.assert_not_called()
+        mock_killpg.assert_not_called()
+        mock_process.send_signal.assert_called_once_with(signal.SIGKILL)
+        proc.process_log.info.assert_not_called()
+        proc.process_log.warning.assert_not_called()
+        proc.selector.select.assert_not_called()
+
+    def test_send_signal_suppresses_process_not_found(self, watched_subprocess, mock_process, mocker):
+        """send_signal must suppress ProcessNotFound without mutating _exit_code."""
+        mocker.patch("os.getpgid", side_effect=ProcessLookupError)
+        mock_process.send_signal.side_effect = psutil.NoSuchProcess(pid=12345)
+
+        watched_subprocess.send_signal(signal.SIGKILL)
+
+        mock_process.send_signal.assert_called_once_with(signal.SIGKILL)
+        assert watched_subprocess._exit_code is None
+        watched_subprocess.process_log.info.assert_not_called()
+        watched_subprocess.process_log.warning.assert_not_called()
+
     @pytest.mark.parametrize("failing_call", ["getpgid", "killpg"])
     @pytest.mark.parametrize("exc", [ProcessLookupError, PermissionError])
     def test_kill_falls_back_to_send_signal_when_group_signal_fails(
