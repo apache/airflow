@@ -54,6 +54,11 @@ Airflow 3.5.0
     ``hardened``; the build fails with a clear error for ``legacy``. The ``Dockerfile.PROD`` of Airflow 3.4
     still builds it for the 3.4.x line.
 
+  * The image can be built on the Docker Official Image ``python`` as a supported alternative to the
+    Docker Hardened Image: ``--build-arg AIRFLOW_IMAGE_FLAVOR="official"`` together with, for example,
+    ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the
+    base image. The published images stay on the hardened base. See :ref:`image-build-official-python`.
+
   * BREAKING CHANGE for users of ``docker-context-files``: the folder with your packages,
     ``requirements.txt``, ``pip.conf`` or constraint files is now passed to the ``Dockerfile`` with
     ``--build-context docker-context-files=<folder>`` instead of

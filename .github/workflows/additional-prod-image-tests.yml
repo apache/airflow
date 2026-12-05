@@ -239,6 +239,7 @@ jobs:
           - slim-no-providers-constraints
           - docker-context-files
           - floating-base-image
+          - official-base-image
     env:
       VERBOSE: "true"
     steps:
