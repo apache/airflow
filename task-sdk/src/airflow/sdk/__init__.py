@@ -90,6 +90,7 @@ __all__ = [
     "RollupMapper",
     "SegmentWindow",
     "SkipMixin",
+    "SkippedIntervalsCallbackContext",
     "SyncCallback",
     "StartOfDayMapper",
     "StartOfHourMapper",
@@ -165,6 +166,7 @@ if TYPE_CHECKING:
         CallbackMeta as CallbackMeta,
         CallbackSource as CallbackSource,
         Context,
+        SkippedIntervalsCallbackContext,
         get_current_context,
         get_parsing_context,
     )
@@ -324,6 +326,7 @@ __lazy_imports: dict[str, tuple[str, str]] = {
     "SecretCache": (".execution_time.cache", "SecretCache"),
     "SegmentWindow": (".definitions.partition_mappers.window", "SegmentWindow"),
     "SkipMixin": (".bases.skipmixin", "SkipMixin"),
+    "SkippedIntervalsCallbackContext": (".definitions.context", "SkippedIntervalsCallbackContext"),
     "SyncCallback": (".definitions.callback", "SyncCallback"),
     "StartOfDayMapper": (".definitions.partition_mappers.temporal", "StartOfDayMapper"),
     "StartOfHourMapper": (".definitions.partition_mappers.temporal", "StartOfHourMapper"),

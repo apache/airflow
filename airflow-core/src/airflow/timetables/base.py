@@ -74,6 +74,20 @@ class DataInterval(NamedTuple):
         return cls(start=at, end=at)
 
 
+class SkippedIntervalsSummary(NamedTuple):
+    """
+    Summary of scheduled data intervals skipped due to ``catchup=False``.
+
+    ``skipped_range`` starts at the logical date of the first skipped run and ends just
+    before the logical date of the new Dag run. Call
+    :meth:`~airflow.serialization.definitions.dag.SerializedDAG.iter_dagrun_infos_between`
+    with ``skipped_range.start`` and ``skipped_range.end`` in a callback if the full sequence
+    is required; it yields exactly the skipped runs, excluding the previous and new runs.
+    """
+
+    skipped_range: DataInterval
+
+
 class TimeRestriction(NamedTuple):
     """
     Restriction on when a DAG can be scheduled for a run.

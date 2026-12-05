@@ -30,6 +30,8 @@ New bodies in this version:
 
 from __future__ import annotations
 
+import logging
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -44,6 +46,10 @@ from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
+
+logger = logging.getLogger(__name__)
+
+_SKIPPED_INTERVALS_CALLBACK_TYPE = "DagSkippedIntervalsCallbackRequest"
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -123,3 +129,31 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddDagSkippedIntervalsCallbackRequest(VersionChange):
+    """Introduce ``DagSkippedIntervalsCallbackRequest`` in the ``CallbackRequest`` union."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(DagFileParseRequest)  # type: ignore[arg-type]
+    def _drop_dag_skipped_intervals_callbacks(response: ResponseInfo) -> None:  # type: ignore[misc]
+        callbacks = response.body.get("callback_requests")
+        if not callbacks:
+            return
+
+        filtered: list[object] = []
+        for callback in callbacks:
+            if isinstance(callback, dict) and callback.get("type") == _SKIPPED_INTERVALS_CALLBACK_TYPE:
+                logger.info(
+                    "Dropping unsupported callback request for supervisor schema downgrade",
+                    extra={
+                        "callback_type": _SKIPPED_INTERVALS_CALLBACK_TYPE,
+                        "dag_id": callback.get("dag_id"),
+                    },
+                )
+                continue
+            filtered.append(callback)
+        response.body["callback_requests"] = filtered
