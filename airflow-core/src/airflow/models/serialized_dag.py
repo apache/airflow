@@ -437,6 +437,49 @@ class SerializedDagModel(Base):
         return uuid_mapping
 
     @classmethod
+    def _resolve_deadline_references(
+        cls, deadlines: list[str | dict], dag_id: str, session: Session
+    ) -> list[dict]:
+        """
+        Swap deadline UUIDs for the alert definitions they point to.
+
+        Stored Dag data only keeps the UUIDs of its deadline alerts, so a Dag rebuilt from it
+        has no definitions to compare against.
+
+        :param deadlines: The Dag's deadline alerts, as definitions or UUID references
+        :param dag_id: The Dag the alerts are stored for
+        :param session: ORM Session
+        :return: The deadline alert definitions
+        """
+        stored_alerts = session.scalars(
+            select(DeadlineAlertModel)
+            .join(cls, DeadlineAlertModel.serialized_dag_id == cls.id)
+            .where(
+                cls.dag_id == dag_id,
+                DeadlineAlertModel.id.in_(
+                    [UUID(deadline) for deadline in deadlines if isinstance(deadline, str)]
+                ),
+            )
+        )
+        alerts = {str(alert.id): alert for alert in stored_alerts}
+        definitions = []
+        for deadline in deadlines:
+            if not isinstance(deadline, str):
+                definitions.append(deadline)
+                continue
+            if (alert := alerts.get(deadline)) is None:
+                raise ValueError(f"Deadline alert {deadline} is not stored for this Dag")
+            definitions.append(
+                {
+                    DeadlineAlertFields.NAME: alert.name,
+                    DeadlineAlertFields.REFERENCE: alert.reference,
+                    DeadlineAlertFields.INTERVAL: alert.interval,
+                    DeadlineAlertFields.CALLBACK: alert.callback_def,
+                }
+            )
+        return definitions
+
+    @classmethod
     def _try_reuse_deadline_uuids(
         cls,
         existing_deadline_uuids: list[str],
@@ -663,6 +706,10 @@ class SerializedDagModel(Base):
             dag = dag.model_copy(update={"data": copy.deepcopy(dag.data)})
             # Try to reuse existing deadline UUIDs if the deadline definitions haven't changed.
             # This preserves the hash and avoids unnecessary SerializedDagModel recreations.
+            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
+                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
+                    dag.data["dag"]["deadline"], dag.dag_id, session
+                )
             existing_serialized_dag = session.scalar(
                 select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
             )
