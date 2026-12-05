@@ -130,6 +130,9 @@ class _TableConfig:
         (e.g. ``task_instance.dag_version_id``) — such deletes fail and, on MySQL, can leave the cleanup
         command blocked on metadata locks. ``referenced_pk_column`` must be listed in ``extra_columns``.
     :param referenced_pk_column: the primary-key column of this table that ``skip_if_referenced`` FKs point at.
+    :param orphan_of: ``(fk_column, referenced_table)`` for a table that points at its parent without a
+        foreign key. Rows whose parent is gone are deleted whatever their age, also right after the parent
+        table is cleaned. ``fk_column`` must be listed in ``extra_columns``.
     """
 
     table_name: str
@@ -147,6 +150,7 @@ class _TableConfig:
     extra_filters: list[Any] | None = None
     skip_if_referenced: list[tuple[str, str]] | None = None
     referenced_pk_column: str = "id"
+    orphan_of: tuple[str, str] | None = None
 
     # Calculated from table_name and populated in __post_init__.
     schema_name: str = dataclasses.field(init=False)
@@ -266,6 +270,8 @@ config_list: list[_TableConfig] = [
         table_name="task_state_store",
         recency_column_name="expires_at",
         dag_id_column_name="dag_id",
+        extra_columns=["dag_run_id"],
+        orphan_of=("dag_run_id", "dag_run"),
     ),
     # task_reschedule.dag_id was dropped in 3.0.0; a reschedule now reaches its Dag through its
     # task instance. ti_id is NOT NULL, so no row is unattributed.
@@ -703,6 +709,17 @@ def _compile_create_table_as__other(element, compiler, **kw):
     return f"CREATE TABLE {element.name} AS {compiler.process(element.query)}"
 
 
+def _parent_missing(fk_column, referenced_table: str, schema: str | None):
+    parent = table(referenced_table, column("id"), schema=schema)
+    return (
+        ~select(literal(1))
+        .select_from(parent)
+        .where(parent.c.id == fk_column)
+        .correlate_except(parent)
+        .exists()
+    )
+
+
 def _build_query(
     *,
     orm_model,
@@ -719,13 +736,18 @@ def _build_query(
     extra_filters: list[Any] | None = None,
     skip_if_referenced: list[tuple[str, str]] | None = None,
     referenced_pk_column: str = "id",
+    orphan_of: tuple[str, str] | None = None,
     **kwargs,
 ) -> Select:
     base_table_alias = _BASE_TABLE_ALIAS
     base_table = aliased(orm_model, name=base_table_alias)
     query = select(text(f"{base_table_alias}.*")).select_from(base_table)
     base_table_recency_col = base_table.c[recency_column.name]
-    conditions = [base_table_recency_col < clean_before_timestamp]
+    old = base_table_recency_col < clean_before_timestamp
+    if orphan_of:
+        fk_column, referenced_table = orphan_of
+        old = or_(old, _parent_missing(base_table.c[fk_column], referenced_table, orm_model.schema))
+    conditions = [old]
 
     if extra_filters:
         conditions.extend(extra_filters)
@@ -818,6 +840,7 @@ def _cleanup_table(
     extra_filters: list[Any] | None = None,
     skip_if_referenced: list[tuple[str, str]] | None = None,
     referenced_pk_column: str = "id",
+    orphan_of: tuple[str, str] | None = None,
     **kwargs,
 ) -> None:
     print()
@@ -837,6 +860,7 @@ def _cleanup_table(
         extra_filters=extra_filters,
         skip_if_referenced=skip_if_referenced,
         referenced_pk_column=referenced_pk_column,
+        orphan_of=orphan_of,
         session=session,
     )
     logger.debug("old rows query:\n%s", query.selectable.compile())
@@ -867,8 +891,19 @@ def _cleanup_table(
             skip_if_referenced=skip_if_referenced,
             referenced_pk_column=referenced_pk_column,
         )
+        _delete_orphans_of(orm_model, session=session)
 
     session.commit()
+
+
+def _delete_orphans_of(parent: Base, *, session: Session) -> None:
+    for child in config_dict.values():
+        if child.orphan_of and child.orphan_of[1] == parent.name:
+            fk_column = child.orphan_of[0]
+            orphans = table(child.bare_table_name, column(fk_column), schema=child.schema_name)
+            session.execute(
+                orphans.delete().where(_parent_missing(orphans.c[fk_column], parent.name, parent.schema))
+            )
 
 
 def _shadowed_legacy_xcom_query(v2_query: Select) -> Select:

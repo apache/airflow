@@ -96,6 +96,7 @@ from airflow.models.dynamic_region import (
     DynamicRegion,
     public_region_filter,
 )
+from airflow.models.task_state_store import delete_task_state_of_run
 from airflow.models.taskinstance import TaskInstance as TI, _add_and_prime_mapped_ti
 from airflow.models.tasklog import LogTemplate
 from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
@@ -3270,6 +3271,7 @@ def get_or_create_dagrun(
             select(DagRun).where(DagRun.dag_id == dag.dag_id, DagRun.logical_date == logical_date)
         )
         if dr:
+            delete_task_state_of_run(dr.id, session=session)
             session.delete(dr)
             session.flush()
     dr = dag.create_dagrun(

@@ -2250,6 +2250,96 @@ class TestTaskStoreCleanup:
         assert "result" in not_deleted, "NEVER_EXPIRE row (expires_at=NULL) must survive"
         assert "future_key" in not_deleted, "not-yet-expired row must survive"
 
+    @pytest.mark.parametrize(
+        ("skip_archive", "batch_size"), [(True, None), (False, None), (True, 1), (False, 1)]
+    )
+    def test_rows_of_cleaned_dag_runs_deleted(self, skip_archive, batch_size):
+        """Cleaning a Dag run deletes its task state rows."""
+        now = pendulum.now(tz="UTC")
+        with create_session() as session:
+            session.add(DagBundleModel(name="ts_test_bundle"))
+            session.flush()
+            session.add(DagModel(dag_id="ts_test_dag", bundle_name="ts_test_bundle"))
+            SerializedDagModel.write_dag(
+                LazyDeserializedDAG.from_dag(DAG(dag_id="ts_test_dag")), bundle_name="ts_test_bundle"
+            )
+            runs = (
+                ("old_run", now.subtract(days=30)),
+                ("older_run", now.subtract(days=40)),
+                ("new_run", now),
+            )
+            for run_id, start_date in runs:
+                dag_run = DagRun(
+                    "ts_test_dag", run_id=run_id, run_type=DagRunType.MANUAL, start_date=start_date
+                )
+                session.add(dag_run)
+                session.flush()
+                session.add(
+                    TaskStateStoreModel(
+                        dag_run_id=dag_run.id,
+                        task_id="t1",
+                        region_index=-1,
+                        key="job_id",
+                        dag_id="ts_test_dag",
+                        run_id=run_id,
+                        value="job",
+                        expires_at=None,
+                    )
+                )
+            session.commit()
+
+        with create_session() as session:
+            _cleanup_table(
+                **config_dict["dag_run"].__dict__,
+                clean_before_timestamp=now.subtract(days=1),
+                dry_run=False,
+                verbose=False,
+                confirm=False,
+                skip_archive=skip_archive,
+                batch_size=batch_size,
+                session=session,
+            )
+
+        with create_session() as session:
+            remaining = session.scalars(
+                select(TaskStateStoreModel.run_id).where(TaskStateStoreModel.dag_id == "ts_test_dag")
+            ).all()
+        assert remaining == ["new_run"]
+
+    def test_orphaned_rows_deleted(self):
+        """Rows whose Dag run is gone are deleted even when they never expire."""
+        now = pendulum.now(tz="UTC")
+        with create_session() as session:
+            session.add(
+                TaskStateStoreModel(
+                    dag_run_id=999_999,
+                    task_id="t1",
+                    region_index=-1,
+                    key="job_id",
+                    dag_id="ts_test_dag",
+                    run_id="gone_run",
+                    value="job",
+                    expires_at=None,
+                )
+            )
+            session.commit()
+
+        with create_session() as session:
+            _cleanup_table(
+                **config_dict["task_state_store"].__dict__,
+                clean_before_timestamp=now.subtract(days=1),
+                dry_run=False,
+                verbose=False,
+                confirm=False,
+                skip_archive=True,
+                session=session,
+            )
+
+        with create_session() as session:
+            assert not session.scalars(
+                select(TaskStateStoreModel).where(TaskStateStoreModel.run_id == "gone_run")
+            ).all()
+
 
 @pytest.mark.db_test
 class TestConnectionTestRequestCleanup:
