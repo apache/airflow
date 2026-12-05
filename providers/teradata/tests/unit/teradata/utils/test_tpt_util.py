@@ -958,3 +958,126 @@ class TestTptUtil:
         """Test read_file with non-existent file."""
         with pytest.raises(FileNotFoundError, match="The file /nonexistent/file does not exist"):
             read_file("/nonexistent/file")
+
+
+@pytest.mark.parametrize(
+    ("args", "remote_os", "expected"),
+    [
+        (["tbuild", "-f", "/tmp/a b.sql", "job"], "unix", "tbuild -f '/tmp/a b.sql' job"),
+        (
+            ["tbuild", "-f", "C:\\Windows\\Temp\\tbuild_script.sql", "job"],
+            "windows",
+            "tbuild -f C:\\Windows\\Temp\\tbuild_script.sql job",
+        ),
+        (["tdload", "--opt", "a b", 'x"y', ""], "windows", 'tdload --opt "a b" "x""y" ""'),
+        (["tdload", "a&b", "C:\\dir with space\\"], "windows", 'tdload "a&b" "C:\\dir with space\\\\"'),
+        (["tdload", 'a\\"b c'], "windows", 'tdload "a\\\\""b c"'),
+        (["tdload", "a\\\\b c\\\\"], "windows", 'tdload "a\\\\b c\\\\\\\\"'),
+        (["tdload", "--opt", "100%"], "unix", "tdload --opt 100%"),
+    ],
+    ids=[
+        "unix",
+        "windows_temp_path",
+        "windows_spaces_quotes_empty",
+        "windows_metachar_trailing_backslash",
+        "windows_backslash_before_quote",
+        "windows_inner_and_trailing_backslashes",
+        "unix_percent",
+    ],
+)
+def test_join_remote_command(args, remote_os, expected):
+    from airflow.providers.teradata.utils.tpt_util import join_remote_command
+
+    assert join_remote_command(args, remote_os) == expected
+
+
+def _parse_msvc_command_line(command_line: str) -> list[str]:
+    """Split a command line the way the Microsoft C runtime (Visual C++ 2008 and later) builds argv."""
+    args: list[str] = []
+    current: list[str] = []
+    in_arg = False
+    in_quotes = False
+    i = 0
+    while i < len(command_line):
+        char = command_line[i]
+        if char in " \t" and not in_quotes:
+            if in_arg:
+                args.append("".join(current))
+                current = []
+                in_arg = False
+            i += 1
+            continue
+        in_arg = True
+        if char == "\\":
+            run_end = i
+            while run_end < len(command_line) and command_line[run_end] == "\\":
+                run_end += 1
+            run = run_end - i
+            if run_end < len(command_line) and command_line[run_end] == '"':
+                current.append("\\" * (run // 2))
+                if run % 2:
+                    current.append('"')
+                    run_end += 1
+            else:
+                current.append("\\" * run)
+            i = run_end
+            continue
+        if char == '"':
+            if in_quotes and command_line[i + 1 : i + 2] == '"':
+                current.append('"')
+                i += 2
+                continue
+            in_quotes = not in_quotes
+            i += 1
+            continue
+        current.append(char)
+        i += 1
+    if in_arg:
+        args.append("".join(current))
+    return args
+
+
+def _cmd_unquoted_text(command_line: str) -> str:
+    """Return the characters cmd.exe reads outside double quotes; each double quote toggles the state."""
+    unquoted = []
+    in_quotes = False
+    for char in command_line:
+        if char == '"':
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            unquoted.append(char)
+    assert not in_quotes, "unbalanced double quotes"
+    return "".join(unquoted)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'a\\"b c',
+        'a\\\\"b',
+        'x"y',
+        '"',
+        '""',
+        "trailing\\",
+        "C:\\dir with space\\\\",
+        'a & b | c > d < e ^ f ( g ) "h & i"',
+        "",
+        "plain",
+        "C:\\path\\file.txt",
+    ],
+)
+def test_join_remote_command_windows_round_trip(argument):
+    from airflow.providers.teradata.utils.tpt_util import join_remote_command
+
+    command_line = join_remote_command(["tdload", argument], "windows")
+
+    assert _parse_msvc_command_line(command_line) == ["tdload", argument]
+    assert not set(_cmd_unquoted_text(command_line)) & set('&|<>^()"')
+
+
+@pytest.mark.parametrize("argument", ["%PATH%", "100%", "a%b c"])
+def test_join_remote_command_windows_refuses_percent(argument):
+    from airflow.providers.teradata.utils.tpt_util import join_remote_command
+
+    with pytest.raises(ValueError, match="contains '%'"):
+        join_remote_command(["tdload", argument], "windows")
