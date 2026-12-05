@@ -39,6 +39,8 @@ from airflow.providers.common.compat.notifier import BaseNotifier
 from airflow.providers.common.compat.sdk import DAG
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTriggerEventError
 
+from unit.common.ai.notifiers import RecordingNotifier
+
 if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput
 
@@ -46,19 +48,6 @@ HITL_TRIGGER_PATH = "airflow.providers.standard.triggers.hitl.HITLTrigger"
 UPSERT_HITL_PATH = "airflow.sdk.execution_time.hitl.upsert_hitl_detail"
 UTCNOW_PATH = "airflow.sdk.timezone.utcnow"
 AWAIT_INPUT_FLAG_PATH = "airflow.providers.common.ai.mixins.approval.AIRFLOW_V_3_3_PLUS"
-
-
-class RecordingNotifier(BaseNotifier):
-    template_fields: Sequence[str] = ("subject", "message")
-
-    def __init__(self, *, subject: str | None = None, message: str = "{{ task.subject }}: {{ task.body }}"):
-        super().__init__()
-        self.subject = subject
-        self.message = message
-        self.sent: list[str] = []
-
-    def notify(self, context):
-        self.sent.append(self.message)
 
 
 class FakeOperator(LLMApprovalMixin):
