@@ -75,7 +75,13 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
+from airflow.exceptions import (
+    DagNotFound,
+    DagRunDiscardedError,
+    ParamValidationError,
+    TaskNotFound,
+    UnknownExecutorException,
+)
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
@@ -2891,7 +2897,22 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # Put a check in place to make sure we don't commit unexpectedly
         with prohibit_commit(session) as guard:
             if self._scheduler_use_job_schedule:
-                self._create_dagruns_for_dags(guard, session)
+                try:
+                    self._create_dagruns_for_dags(guard, session)
+                except DagRunDiscardedError as e:
+                    # Rolling back below discards every Dag run created so far in this loop and releases the
+                    # DagModel row locks, so creating more could race another scheduler; stop here. The next
+                    # loop creates the discarded runs again, unless the same alert ends that loop too.
+                    self.log.exception(
+                        "A deadline alert broke the scheduler's session; no more Dag runs are "
+                        "created in this loop",
+                        dag_id=e.dag_id,
+                        run_id=e.run_id,
+                        dag_version_id=e.dag_version_id,
+                        deadline_alert_id=e.deadline_alert_id,
+                    )
+                    stats.incr("scheduler.dagrun_creation_discarded", tags={"dag_id": e.dag_id})
+                    session.rollback()
 
             self._start_queued_dagruns(session)
             guard.commit()
@@ -3558,6 +3579,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         session=session,
                     )
 
+            except DagRunDiscardedError:
+                raise
             # Exceptions like ValueError, ParamValidationError, etc. are raised by
             # DagModel.create_dagrun() when dag is misconfigured. The scheduler should not
             # crash due to misconfigured dags. We should log any exception encountered

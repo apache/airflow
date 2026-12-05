@@ -596,7 +596,34 @@ followed by a more urgent escalation if the Dag is still running.
   of an ``AirflowPlugin``, so the plugins directory is the natural home for them.
 * **API Server Restart**: Restart the Airflow API Server after adding or modifying custom references.
 * **Dag run context**: Add a ``dagrun`` parameter to ``_evaluate_with()`` to use the Dag run being evaluated.
+  Only ``dag_id``, ``logical_date`` and ``queued_at`` are guaranteed to be available.
 * **Required Parameters** *(deprecated)*: ``required_kwargs`` declares which parameters your reference
   needs. It still works but is deprecated and will be removed in Airflow 4.0 — declare the keyword-only
   parameters your ``_evaluate_with()`` needs instead.
-* **Database Access**: Use the ``session`` parameter for Airflow database queries if needed.
+* **Database Access**: Use the ``session`` parameter for read-only Airflow database queries if needed.
+  When a Dag run is created, the session is separate from the scheduler's own, shared by the Dag run's
+  deadline alerts, and discarded once they are evaluated. It is read-only on PostgreSQL, MySQL and
+  SQLite, so writing through it, or on PostgreSQL and MySQL locking rows (``SELECT ... FOR UPDATE``),
+  raises an error and the alert is skipped. Do not do either: the scheduler holds locks on the Dag's rows
+  while it creates the Dag run, so a write or a row lock would wait for the scheduler, which in turn
+  waits for your reference. The session uses a second connection from the database connection pool, so
+  size the pool for it. Being a separate connection, it cannot see the Dag run being created or its task
+  instances, which are not committed yet: use the ``dagrun`` parameter for the Dag run's fields instead of
+  looking the Dag run up. With an in-memory SQLite database, which has a single connection, the session is
+  the scheduler's own and is not read-only.
+
+  While the alerts are evaluated, ``provide_session``, ``create_session`` and ``settings.Session()``
+  return this same session. A reference that gets hold of the scheduler's own session some other way
+  (or shares it, with in-memory SQLite) and rolls it back, commits it (which the scheduler rejects), fails
+  a flush on it, or on PostgreSQL fails any statement on it, discards the Dag run being created. The
+  scheduler then rolls back and creates no more Dag runs in that loop, and does the same in every loop
+  until the reference is fixed, so a single scheduler creates no new Dag runs for any Dag until then. Each
+  such loop logs ``A deadline alert broke the scheduler's session`` with the ``dag_id``, ``run_id`` and
+  ``deadline_alert_id``, and increments the ``scheduler.dagrun_creation_discarded`` metric, tagged with the
+  ``dag_id``. A count that keeps rising points to the Dag whose reference needs fixing.
+
+  When task instances are cleared, references anchored to the time the Dag run was queued are
+  re-evaluated on the session of the clearing request, with the full Dag run. That session is not isolated,
+  so the same rules apply: a ``commit()`` on it writes the clear's pending changes early, and a
+  ``rollback()`` discards the changes made so far while the rest of the clear is still applied, leaving
+  the clear half done.

@@ -332,6 +332,14 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "scheduler.dagrun_creation_discarded"
+    description: "Number of scheduler loops that stopped creating Dag runs because a deadline alert broke
+    the scheduler's session, discarding the Dag runs created so far in that loop. A count that keeps rising
+    means the alert ends every loop. Metric with dag_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "scheduler.critical_section_refill_limit_reached"
     description: "Count of times the scheduler stopped querying for more task instances to fill
     its batch because it reached the per-loop limit of refill queries. The remaining runnable
