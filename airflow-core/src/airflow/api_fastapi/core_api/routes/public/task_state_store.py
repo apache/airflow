@@ -34,6 +34,7 @@ from airflow.api_fastapi.core_api.datamodels.task_state_store import (
     TaskStateStoreCollectionResponse,
     TaskStateStorePatchBody,
     TaskStateStoreResponse,
+    check_state_store_reference,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import requires_access_dag
@@ -302,6 +303,17 @@ def set_task_state_store(
     session: SessionDep,
 ) -> None:
     """Set a task state store value. Creates or overwrites the key."""
+    stored = session.scalar(
+        select(TaskStateStoreModel.value).where(
+            TaskStateStoreModel.dag_id == scope.dag_id,
+            TaskStateStoreModel.run_id == scope.run_id,
+            TaskStateStoreModel.task_id == scope.task_id,
+            TaskStateStoreModel.region_id == scope.region_id,
+            TaskStateStoreModel.region_index == scope.region_index,
+            TaskStateStoreModel.key == key,
+        )
+    )
+    check_state_store_reference(body.value, stored)
     expires_at = _resolve_expires_at(body.expires_at)
     try:
         _get_db_backend().set(scope, key, json.dumps(body.value), expires_at=expires_at, session=session)
@@ -325,7 +337,7 @@ def patch_task_state_store(
 ) -> None:
     """Update the value of an existing task state store key."""
     existing = session.execute(
-        select(TaskStateStoreModel.expires_at).where(
+        select(TaskStateStoreModel.expires_at, TaskStateStoreModel.value).where(
             TaskStateStoreModel.dag_id == scope.dag_id,
             TaskStateStoreModel.run_id == scope.run_id,
             TaskStateStoreModel.task_id == scope.task_id,
@@ -340,6 +352,7 @@ def patch_task_state_store(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task state store key {key!r} not found",
         )
+    check_state_store_reference(body.value, existing.value)
 
     try:
         _get_db_backend().set(
