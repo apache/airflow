@@ -48,6 +48,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import structlog
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -1235,19 +1236,26 @@ def test_create_workload_watched_assets_none_when_no_assets(jobless_supervisor, 
     assert workload.watched_assets is None
 
 
-def test_create_workload_records_watched_assets_for_watcher(jobless_supervisor, mocker):
-    """_create_workload() should record a watcher's assets on the supervisor."""
-    asset1 = mocker.Mock(spec=Asset)
-    asset1.name = "my_asset"
-    asset1.uri = "s3://bucket/key"
+@pytest.mark.parametrize(
+    "expected_watched_assets",
+    [{"my_asset": "s3://bucket/key"}, None],
+    ids=["watcher-records-assets", "no-assets-clears-entry"],
+)
+def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expected_watched_assets):
+    """_create_workload() should record a watcher's assets and clear a stale entry when there are none."""
+    asset = mocker.Mock(spec=Asset)
+    asset.name = "my_asset"
+    asset.uri = "s3://bucket/key"
 
     trigger = mocker.Mock(spec=BaseEventTrigger)
     trigger.id = 42
     trigger.classpath = "some.path.Trigger"
     trigger.encrypted_kwargs = "encrypted"
     trigger.task_instance = None
-    trigger.assets = [asset1]
+    trigger.assets = [asset] if expected_watched_assets else []
     trigger.consecutive_failures = None  # nothing recorded on the row
+
+    jobless_supervisor.watched_assets[42] = {"stale": "s3://bucket/stale"}
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
@@ -1257,38 +1265,14 @@ def test_create_workload_records_watched_assets_for_watcher(jobless_supervisor, 
     )
 
     assert workload is not None
-    assert jobless_supervisor.watched_assets[42] == {"my_asset": "s3://bucket/key"}
-
-
-def test_create_workload_clears_watched_assets_when_no_assets(jobless_supervisor, mocker):
-    """_create_workload() should clear a stale watched_assets entry for a trigger with no assets."""
-    jobless_supervisor.watched_assets[43] = {"my_asset": "s3://bucket/key"}
-
-    trigger = mocker.Mock(spec=BaseEventTrigger)
-    trigger.id = 43
-    trigger.classpath = "some.path.Trigger"
-    trigger.encrypted_kwargs = "encrypted"
-    trigger.consecutive_failures = None  # nothing recorded on the row
-    trigger.task_instance = None
-    trigger.assets = []  # No Assets are attached to the trigger
-
-    workload = jobless_supervisor._create_workload(
-        trigger=trigger,
-        dag_bag=mocker.Mock(),
-        render_log_fname=mocker.Mock(),
-        session=mocker.Mock(),
-    )
-
-    assert workload is not None
-    assert 43 not in jobless_supervisor.watched_assets
+    if expected_watched_assets is None:
+        assert 42 not in jobless_supervisor.watched_assets
+    else:
+        assert jobless_supervisor.watched_assets[42] == expected_watched_assets
 
 
 def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervisor, mocker):
     """The supervisor should re-attach trigger_id and a watcher's assets to lines going to its output."""
-    import json
-
-    import structlog
-
     fallback = mocker.Mock()
     mocker.patch("airflow.sdk.log.configure_logging")
     mocker.patch("airflow.sdk.log.logging_processors", return_value=[])
@@ -1308,10 +1292,6 @@ def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervi
 
 def test_process_log_messages_leaves_trigger_id_to_the_trigger_log_factory(jobless_supervisor, mocker):
     """A line with a log file gets its trigger_id from the factory, not passed along twice."""
-    import json
-
-    import structlog
-
     fallback = mocker.Mock()
     trigger_log = mocker.Mock()
     jobless_supervisor.logger_cache[42] = mocker.Mock(return_value=trigger_log)
