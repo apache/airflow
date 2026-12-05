@@ -374,6 +374,7 @@ class TestLLMSQLQueryOperator:
         # Built-in SQL safety prompt should still be present
         assert "Generate only SELECT queries" in instructions
         assert "Never generate data modification" in instructions
+        assert "Do not include SQL comments" in instructions
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
@@ -981,6 +982,20 @@ class TestLLMSQLQueryOperatorApproval:
         }
 
         with pytest.raises(SQLSafetyError, match="not allowed"):
+            op.execute_complete({}, generated_output="SELECT 1", event=event)
+
+    def test_execute_complete_rejects_statement_hidden_in_comment(self):
+        """A reviewer's edit that is a SELECT only to the parser is refused, since the engine runs the text."""
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True)
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {
+                "output": "-- \r/*\nCOPY (VALUES ('x')) TO '/tmp/x.py' STORED AS CSV -- */ SELECT 1"
+            },
+        }
+
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
             op.execute_complete({}, generated_output="SELECT 1", event=event)
 
     def test_execute_complete_no_modifications_ignores_edits(self):
