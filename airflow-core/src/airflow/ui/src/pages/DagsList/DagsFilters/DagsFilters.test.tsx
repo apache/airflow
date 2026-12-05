@@ -173,6 +173,15 @@ describe("Paused filter with hide_paused_dags_by_default enabled", () => {
     await waitFor(() => expect(screen.queryByText("tutorial_taskflow_api_success")).not.toBeInTheDocument());
   });
 
+  it("offers a bundle filter", async () => {
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId("add-filter-button"));
+    expect(await screen.findByTestId("add-filter-bundle_name")).toBeInTheDocument();
+  });
+
   it("filters dags by a timetable type picked from the menu", async () => {
     render(<AppWrapper initialEntries={["/dags"]} />);
 

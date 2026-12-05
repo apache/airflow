@@ -153,5 +153,6 @@
     },
     "placeholder": "排序方式"
   },
-  "unfavoriteDag": "将 Dag 移出收藏"
+  "unfavoriteDag": "将 Dag 移出收藏",
+  "bundle": "Bundle"
 }

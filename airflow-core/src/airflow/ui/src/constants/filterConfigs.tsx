@@ -74,6 +74,7 @@ import {
   taskInstanceStateOptions,
 } from "src/constants/stateOptions";
 import { useConfig } from "src/queries/useConfig";
+import { useDagBundles } from "src/queries/useDagBundles";
 
 import { SearchParamsKeys } from "./searchParams";
 
@@ -96,6 +97,7 @@ const withoutAllOption = <TOption extends { value: string }>(options: ReadonlyAr
   options.filter((option) => option.value !== "all");
 
 export const useFilterConfigs = () => {
+  const { data: dagBundles } = useDagBundles();
   const { t: translate } = useTranslation([
     "assets",
     "browse",
@@ -138,6 +140,13 @@ export const useFilterConfigs = () => {
       icon: <MdSearch />,
       label: translate("hitl:filters.body"),
       type: FilterTypes.TEXT,
+    },
+    [SearchParamsKeys.BUNDLE_NAME]: {
+      hotkeyDisabled: true,
+      icon: <MdCode />,
+      label: translate("dags:bundle"),
+      options: (dagBundles ?? []).map((bundle) => ({ label: bundle.name, value: bundle.name })),
+      type: FilterTypes.SELECT,
     },
     [SearchParamsKeys.BUNDLE_VERSION]: {
       hotkeyDisabled: true,

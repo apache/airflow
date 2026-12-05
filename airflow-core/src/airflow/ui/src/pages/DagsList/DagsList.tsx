@@ -64,6 +64,7 @@ import { MAX_RECENT_RUNS } from "./recentRunsLayout";
 import { usePausedDefault } from "./usePausedDefault";
 
 const {
+  BUNDLE_NAME,
   DAG_BUNDLE,
   DAG_FOLDER,
   DAG_RUN_STATE,
@@ -182,6 +183,7 @@ export const DagsList = () => {
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
   const selectedFolder = searchParams.get(DAG_FOLDER) ?? undefined;
   const selectedBundle = searchParams.get(DAG_BUNDLE) ?? undefined;
+  const filterBundleName = searchParams.get(BUNDLE_NAME) ?? undefined;
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
@@ -258,7 +260,7 @@ export const DagsList = () => {
 
   const { data, error, isLoading } = useDags({
     advancedSearch: advancedSearch.enabled,
-    bundleName: selectedBundle,
+    bundleName: filterBundleName ?? selectedBundle,
     dagDisplayNamePattern: Boolean(dagDisplayNamePattern) ? dagDisplayNamePattern : undefined,
     dagRunsLimit,
     dagRunState,
