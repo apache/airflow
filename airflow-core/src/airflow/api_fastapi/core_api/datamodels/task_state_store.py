@@ -20,10 +20,44 @@ import json
 from datetime import datetime
 from typing import Literal
 
+from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, JsonValue, field_validator
 
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.configuration import conf
+
+#: Top-level key marking a value kept by the configured ``[workers] state_store_backend``.
+#: Only the worker writes it, through the Execution API.
+STATE_STORE_REFERENCE_KEY = "__airflow_state_ref__"
+
+
+def check_state_store_reference(value: JsonValue, stored: str | None) -> None:
+    """
+    Reject a value carrying :data:`STATE_STORE_REFERENCE_KEY` unless it equals the stored value.
+
+    Saving such a value unchanged (for example from the UI edit dialog) is allowed; setting a new or
+    different one is not. ``stored`` is the JSON-encoded value currently stored for the key, if any.
+    The error has the same shape as a request body validation error.
+    """
+    if not isinstance(value, dict) or STATE_STORE_REFERENCE_KEY not in value:
+        return
+    if stored is not None and json.loads(stored) == value:
+        return
+    message = (
+        f"value cannot contain the reserved key {STATE_STORE_REFERENCE_KEY!r} "
+        "unless it is unchanged from the stored value"
+    )
+    raise RequestValidationError(
+        [
+            {
+                "type": "value_error",
+                "loc": ("body", "value"),
+                "msg": f"Value error, {message}",
+                "input": value,
+                "ctx": {"error": message},
+            }
+        ]
+    )
 
 
 class TaskStateStoreResponse(BaseModel):

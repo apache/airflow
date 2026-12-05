@@ -44,7 +44,7 @@ def _create_asset(session) -> AssetModel:
     return asset
 
 
-def _create_asset_state_store_row(session, asset_id: int, key: str, value: str) -> None:
+def _create_asset_state_store_row(session, asset_id: int, key: str, value: object) -> None:
     row = AssetStateStoreModel(asset_id=asset_id, key=key, value=json.dumps(value))
     session.add(row)
     session.flush()
@@ -291,6 +291,34 @@ class TestSetAssetState(TestAssetStateEndpoint):
     def test_put_value_over_limit_accepted_when_limit_disabled(self, test_client):
         big = "x" * 70000
         assert test_client.put(f"{self._base_url}/watermark", json={"value": big}).status_code == 204
+
+    def test_put_reference_value_for_new_key_returns_422(self, test_client):
+        value = {"__airflow_state_ref__": "file:///tmp/base/asset-state/key"}
+        response = test_client.put(f"{self._base_url}/watermark", json={"value": value})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "value"]
+        assert "__airflow_state_ref__" in response.json()["detail"][0]["msg"]
+        assert test_client.get(f"{self._base_url}/watermark").status_code == 404
+
+    def test_put_changed_reference_value_returns_422(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/asset-state/key"}
+        _create_asset_state_store_row(self._session, self.asset.id, "watermark", stored)
+        self._session.commit()
+        value = {"__airflow_state_ref__": "file:///tmp/base/asset-state/other"}
+        response = test_client.put(f"{self._base_url}/watermark", json={"value": value})
+        assert response.status_code == 422
+        assert test_client.get(f"{self._base_url}/watermark").json()["value"] == stored
+
+    def test_put_unchanged_reference_value_is_accepted(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/asset-state/key"}
+        _create_asset_state_store_row(self._session, self.asset.id, "watermark", stored)
+        self._session.commit()
+        assert test_client.put(f"{self._base_url}/watermark", json={"value": stored}).status_code == 204
+        assert test_client.get(f"{self._base_url}/watermark").json()["value"] == stored
+
+    def test_put_reserved_reference_key_nested_is_accepted(self, test_client):
+        value = {"inner": {"__airflow_state_ref__": "x"}}
+        assert test_client.put(f"{self._base_url}/watermark", json={"value": value}).status_code == 204
 
     @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), {"a": float("nan")}, [float("inf")]])
     def test_non_finite_float_rejected_by_validator(self, bad_value):
