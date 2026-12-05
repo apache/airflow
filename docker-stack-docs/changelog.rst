@@ -81,8 +81,9 @@ Airflow 3.5.0
           --build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true" \
           --tag my-image:0.0.1
 
-    The ``DOCKER_CONTEXT_FILES`` build argument passed to the ``Dockerfile`` is now ignored (Docker
-    warns about an unused build argument), so a build that still uses it silently installs nothing from
+    A build of the ``Dockerfile`` that still passes ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` fails
+    early with an error that tells you to use ``--build-context docker-context-files=<folder>`` instead,
+    rather than silently installing nothing from
     your folder. ``Dockerfile.PROD`` in the Airflow sources keeps the build argument for Airflow's CI.
     See :ref:`using-docker-context-files`.
 

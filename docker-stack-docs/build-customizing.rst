@@ -193,7 +193,8 @@ You can use ``docker-context-files`` for the following purposes:
 .. warning::
   CHANGED in Airflow 3.5.0: the folder is passed with ``--build-context docker-context-files=<folder>``.
   The ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` build argument of the earlier ``Dockerfile`` versions
-  is gone from the ``Dockerfile``, so that its default build reads no file from the build context.
+  is gone, so that the default build reads no file from the build context - a build that still passes it
+  fails with an error telling you to use ``--build-context`` instead.
 
 .. _image-build-pypi:
 

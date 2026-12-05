@@ -392,6 +392,25 @@ def check_prod_context_copies_default_to_itself(content: str) -> None:
             )
 
 
+OLD_DOCKER_CONTEXT_FILES_CHECK = "--build-context docker-context-files="
+
+
+def check_old_docker_context_files_arg_fails(content: str) -> None:
+    """The user Dockerfile must fail - not ignore - the DOCKER_CONTEXT_FILES build arg of its earlier versions."""
+    for stage in parse_dockerfile(content).stages:
+        if 'ARG DOCKER_CONTEXT_FILES=""' in stage.instructions and any(
+            instruction.startswith("RUN ")
+            and OLD_DOCKER_CONTEXT_FILES_CHECK in instruction
+            and "exit 1" in instruction
+            for instruction in stage.instructions
+        ):
+            return
+    raise InvariantError(
+        "The user Dockerfile must declare DOCKER_CONTEXT_FILES and fail when it is passed, pointing to "
+        f"{OLD_DOCKER_CONTEXT_FILES_CHECK}<folder>"
+    )
+
+
 def check_dockerfiles(prod_content: str, user_content: str) -> None:
     if (
         not prod_content.startswith("# syntax=")
@@ -404,6 +423,7 @@ def check_dockerfiles(prod_content: str, user_content: str) -> None:
     check_standalone(user_content)
     check_multi_stage(user_content)
     check_shell_scripts(user_content)
+    check_old_docker_context_files_arg_fails(user_content)
     if any(marker in user_content for marker in ("user-dockerfile-skip]", "user-dockerfile-replace]")):
         raise InvariantError("The user Dockerfile still contains user-dockerfile markers")
 

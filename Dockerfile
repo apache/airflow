@@ -2433,6 +2433,16 @@ EOF
 ##############################################################################################
 FROM ${BASE_IMAGE} as dev-os-deps
 
+# Since Airflow 3.5.0 the docker-context-files folder is passed with --build-context. A build that
+# still passes the folder as a build arg fails here, rather than silently installing nothing from it.
+ARG DOCKER_CONTEXT_FILES=""
+RUN if [ -n "${DOCKER_CONTEXT_FILES}" ]; then \
+        echo "ERROR! --build-arg DOCKER_CONTEXT_FILES is not supported by this Dockerfile since Airflow 3.5.0." >&2; \
+        echo "Pass the folder with --build-context docker-context-files=${DOCKER_CONTEXT_FILES} instead -" >&2; \
+        echo "see the 3.5.0 entry of https://airflow.apache.org/docs/docker-stack/changelog.html" >&2; \
+        exit 1; \
+    fi
+
 # Nolog bash flag is currently ignored - but you can replace it with
 # xtrace - to show commands executed)
 SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-o", "nounset", "-o", "nolog", "-c"]
