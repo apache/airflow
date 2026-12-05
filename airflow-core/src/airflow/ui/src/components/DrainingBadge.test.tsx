@@ -24,8 +24,9 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { DrainingBadge } from "./DrainingBadge";
 
-const mocks = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ isPending: false, mutate: vi.fn(), requireConfirmation: false }));
 
+vi.mock("src/queries/useConfig", () => ({ useConfig: () => mocks.requireConfirmation }));
 vi.mock("src/queries/useTogglePause", () => ({
   useTogglePause: () => ({ isPending: mocks.isPending, mutate: mocks.mutate }),
 }));
@@ -35,6 +36,7 @@ const openPopover = () => fireEvent.click(screen.getByTestId("draining-badge"));
 afterEach(() => {
   mocks.mutate.mockReset();
   mocks.isPending = false;
+  mocks.requireConfirmation = false;
 });
 
 describe("DrainingBadge", () => {
@@ -68,5 +70,24 @@ describe("DrainingBadge", () => {
       dagId: "example_dag",
       requestBody: { scheduling_state: schedulingState },
     });
+  });
+
+  it("asks for confirmation before pausing a Dag from the drain banner", async () => {
+    mocks.requireConfirmation = true;
+    render(<DrainingBadge dagId="example_dag" />, { wrapper: Wrapper });
+
+    openPopover();
+    await waitFor(() => expect(screen.getByTestId("banner-pause-now")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("banner-pause-now"));
+
+    expect(await screen.findByTestId("confirmation-modal")).toBeInTheDocument();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("confirmation-confirm-button"));
+
+    await waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith({
+      dagId: "example_dag",
+      requestBody: { scheduling_state: "paused" },
+    }));
   });
 });
