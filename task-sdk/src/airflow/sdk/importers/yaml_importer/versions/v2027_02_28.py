@@ -57,6 +57,18 @@ def _flatten_xcom_refs(value: Any) -> Any:
     return {marker: operand["task"], "key": operand["key"]}
 
 
+class AddTaskMapping(VersionChange):
+    """
+    Add task mapping: ``$expand``, ``$zip``, ``$concat``, and ``{$: expand}``.
+
+    This only adds syntax. An older document cannot contain any of it, since a
+    ``$`` key it does not know was already an error, so nothing is migrated.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+
 class FlattenKeyedXComReference(VersionChange):
     """
     Write a keyed XCom reference as ``{$x: task, key: k}``.
