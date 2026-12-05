@@ -36,6 +36,17 @@ def _validate_parameter(param_name: str, value: str | None) -> str | None:
     return value
 
 
+def _enclose_file_name(file_name: str) -> str:
+    r"""
+    Enclose a staged file name in single quotes.
+
+    Snowflake interprets ``\`` in single-quoted string constants as an escape character, so
+    backslashes are doubled before ``enclose_param`` doubles the single quotes. This keeps a
+    file name containing ``\`` (for example ``dir\file.csv``) as the literal name.
+    """
+    return enclose_param(file_name.replace("\\", "\\\\"))
+
+
 class CopyFromExternalStageToSnowflakeOperator(BaseOperator):
     """
     Executes a COPY INTO command to load files from an external stage from clouds to Snowflake.
@@ -146,7 +157,7 @@ class CopyFromExternalStageToSnowflakeOperator(BaseOperator):
         self._sql = f"""
         COPY INTO {into}
              FROM  @{self.stage}/{self.prefix or ""}
-        {"FILES=(" + ",".join(map(enclose_param, self.files)) + ")" if self.files else ""}
+        {"FILES=(" + ",".join(map(_enclose_file_name, self.files)) + ")" if self.files else ""}
         {"PATTERN=" + enclose_param(self.pattern) if self.pattern else ""}
         FILE_FORMAT={self.file_format}
         {self.copy_options or ""}
