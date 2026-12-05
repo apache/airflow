@@ -132,6 +132,21 @@ whole ``max_tokens`` budget before producing visible output) is also ``invalid_o
     :start-after: [START howto_operator_llm_batch_structured_output_class]
     :end-before: [END howto_operator_llm_batch_structured_output_class]
 
+Asking again for failed requests
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A batch has no conversation to retry in, so ``output_retries`` does not apply, and a retry of the
+task re-lands the same results. To ask again only for the requests that did not produce a valid
+result, :func:`~airflow.providers.common.ai.batch.repair.plan_repair` reads the landed rows and
+builds a second batch's requests. An ``invalid_output`` request gets the model's previous answer and
+the validation error added to its prompt. :func:`~airflow.providers.common.ai.batch.repair.merge_repair`
+then puts the second batch's valid answers back at their original indexes. Both are experimental.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_batch.py
+    :language: python
+    :start-after: [START howto_operator_llm_batch_repair]
+    :end-before: [END howto_operator_llm_batch_repair]
+
 ``@task.llm_batch``
 --------------------
 

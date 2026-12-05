@@ -30,8 +30,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from airflow.providers.common.ai.batch.repair import merge_repair, plan_repair
 from airflow.providers.common.ai.operators.llm_batch import LLMBatchOperator
-from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
+from airflow.providers.common.compat.sdk import AirflowSkipException, ObjectStoragePath, dag, task
 
 REVIEWS = [
     "Absolutely loved it, would buy again.",
@@ -214,3 +215,60 @@ def example_llm_batch_per_request_overrides():
 # [END howto_operator_llm_batch_per_request]
 
 example_llm_batch_per_request_overrides()
+
+
+# [START howto_operator_llm_batch_repair]
+def _read_rows(result_uri: str) -> list[dict]:
+    return [json.loads(line) for line in ObjectStoragePath(result_uri).read_text().splitlines() if line]
+
+
+@dag(tags=["example"])
+def example_llm_batch_repair():
+    requests = [f"Review: {review!r}" for review in REVIEWS]
+    classify = LLMBatchOperator(
+        task_id="classify_reviews",
+        requests=requests,
+        result_path=f"{RESULT_ROOT}/classify",
+        llm_conn_id="pydanticai_default",
+        model_id="openai:gpt-6.1-terra",
+        system_prompt="Classify the sentiment of this product review.",
+        output_type=Sentiment,
+        deferrable=True,
+    )
+
+    @task(multiple_outputs=True)
+    def plan(manifest: dict) -> dict:
+        # An ``invalid_output`` request is asked again with its previous answer and the validation error.
+        result = plan_repair(requests, _read_rows(manifest["result_uri"]))
+        if not result["requests"]:
+            raise AirflowSkipException("Every request has a valid result.")
+        return dict(result)
+
+    repair_plan = plan(classify.output)
+    repair = LLMBatchOperator(
+        task_id="repair_reviews",
+        requests=repair_plan["requests"],
+        result_path=f"{RESULT_ROOT}/repair",
+        llm_conn_id="pydanticai_default",
+        model_id="openai:gpt-6.1-terra",
+        system_prompt="Classify the sentiment of this product review.",
+        output_type=Sentiment,
+        deferrable=True,
+    )
+
+    @task
+    def merge(manifest: dict, repair_manifest: dict, indexes: list[int]) -> str:
+        merged = merge_repair(
+            _read_rows(manifest["result_uri"]), _read_rows(repair_manifest["result_uri"]), indexes
+        )
+        # Next to the first batch's results, so each Dag run keeps its own merged file.
+        destination = ObjectStoragePath(manifest["result_uri"]).parent / "merged.jsonl"
+        destination.write_text("".join(json.dumps(row) + "\n" for row in merged))
+        return str(destination)
+
+    merge(classify.output, repair.output, repair_plan["indexes"])
+
+
+# [END howto_operator_llm_batch_repair]
+
+example_llm_batch_repair()
