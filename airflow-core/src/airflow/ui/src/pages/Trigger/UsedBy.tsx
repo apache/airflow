@@ -37,10 +37,11 @@ import { TriggerUsedBy } from "src/pages/Triggers/TriggerUsedBy";
 
 import { AssetEvents } from "src/components/Assets/AssetEvents";
 import { DataTable } from "src/components/DataTable";
-import { usePageSize } from "src/components/DataTable/usePageSize";
 import type { DataTableFeatures } from "src/components/DataTable/features";
 import { StateBadge } from "src/components/StateBadge";
 import Time from "src/components/Time";
+
+import { useConfig } from "src/queries/useConfig";
 
 const RECENT_EVENTS = 5;
 
@@ -95,7 +96,7 @@ const WatchedAssets = ({
   readonly triggerId: number;
 }) => {
   const { t: translate } = useTranslation("assets");
-  const pageSize = usePageSize();
+  const pageSize = useConfig("fallback_page_limit") as number;
   const [pageIndex, setPageIndex] = useState(0);
   const { data: assets, isLoading: isLoadingAssets } = useAssetServiceGetAssets(
     { limit: pageSize, offset: pageIndex * pageSize, triggerId },
