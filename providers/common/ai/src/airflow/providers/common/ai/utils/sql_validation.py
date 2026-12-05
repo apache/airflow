@@ -29,7 +29,9 @@ from typing import NamedTuple
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects import Dialects
-from sqlglot.errors import ErrorLevel
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ErrorLevel, TokenError
+from sqlglot.tokens import Token, TokenType
 
 # Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
 # value never breaks parsing (sqlglot raises on an unknown dialect).
@@ -427,6 +429,11 @@ def validate_sql(
     SQL (separated by semicolons) is rejected unless ``allow_multiple_statements=True``,
     because multi-statement inputs can hide dangerous operations after a benign SELECT.
 
+    SQL that contains a comment (see :func:`reject_sql_comments`) or a Unicode-escaped
+    identifier or string such as ``U&"..."`` is rejected: callers execute ``sql`` itself
+    rather than the parsed statements, so the checks only hold while the engine and
+    sqlglot read the same statement.
+
     Returns parsed statements on success, raises :class:`SQLSafetyError` on violation.
 
     :param sql: SQL string to validate.
@@ -445,7 +452,8 @@ def validate_sql(
         statement when a ``dialect`` that supports it is given. Default ``False``.
     :return: List of parsed sqlglot Expression objects.
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
-        or has multiple statements when not permitted.
+        contains a comment or a Unicode escape, or has multiple statements when not
+        permitted.
     """
     if allowed_types is None:
         types: tuple[type[exp.Expr], ...] = DEFAULT_ALLOWED_TYPES
@@ -466,6 +474,8 @@ def validate_sql(
     )
 
     parsed = parse_sql(sql, dialect=dialect, allow_multiple_statements=allow_multiple_statements)
+    reject_sql_comments(sql, dialect=dialect)
+    _reject_unicode_escapes(sql, dialect=dialect)
 
     for stmt in parsed:
         if not isinstance(stmt, types):
@@ -480,6 +490,110 @@ def validate_sql(
         _check_for_data_modifying_nodes(parsed)
 
     return parsed
+
+
+def reject_sql_comments(sql: str, *, dialect: str | None = None) -> None:
+    """
+    Reject SQL that contains a comment, including ``/*+ ... */`` hints.
+
+    The checks in this module see the statement sqlglot parsed, in which a comment is
+    inert, while callers send the original text to the engine. Engines do not all agree
+    with sqlglot on what a comment is or where it ends (MySQL runs the body of
+    ``/*! ... */``; a carriage return ends a ``--`` comment for sqlglot but not for every
+    engine), so text that is a comment to the check can be part of the executed statement.
+
+    This reads sqlglot's tokens rather than the AST, because the parser drops comments it
+    has no node for and turns ``/*+ ... */`` into a hint. It also reads the body of a
+    statement sqlglot keeps as raw text (``exp.Command``, e.g. ``EXPLAIN SELECT ...`` in
+    most dialects). A ``--`` or ``/*`` inside a string literal or a quoted identifier is
+    not a comment and passes.
+
+    :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
+    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :raises SQLSafetyError: If the SQL contains a comment.
+    """
+    if any(token.comments for tokens in _token_runs(sql, dialect) for token in tokens):
+        raise SQLSafetyError(
+            "SQL comments (including /*+ ... */ optimizer hints) are not allowed. Remove them and try again."
+        )
+
+
+def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
+    r"""
+    Reject Unicode-escaped identifiers and strings (``U&"..."``, ``U&'...'``).
+
+    PostgreSQL decodes the escapes, so ``U&"n\0065xtval"`` names ``nextval``. sqlglot
+    keeps the escape sequence as the name (or, outside the postgres dialect, reads
+    ``U & "..."`` as a bitwise AND), so the name the checks see is not the one the engine
+    runs. The prefix only counts when ``U&`` and the opening quote touch, as PostgreSQL
+    requires; ``U&`` inside a string literal is part of the literal and passes. Like
+    :func:`reject_sql_comments`, this also reads the raw body of an ``exp.Command``.
+
+    :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
+    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :raises SQLSafetyError: If the SQL contains a Unicode-escaped identifier or string.
+    """
+    # Dialects that know the syntax emit one UNICODE_STRING token for ``U&'...'``; the
+    # rest split it into ``U``, ``&`` and a quoted token that touch each other.
+    found = any(
+        any(token.token_type == TokenType.UNICODE_STRING for token in tokens)
+        or any(
+            prefix.token_type == TokenType.VAR
+            and prefix.text.casefold() == "u"
+            and amp.token_type == TokenType.AMP
+            and amp.start == prefix.end + 1
+            and quoted.token_type in (TokenType.IDENTIFIER, TokenType.STRING)
+            and quoted.start == amp.end + 1
+            for prefix, amp, quoted in zip(tokens, tokens[1:], tokens[2:])
+        )
+        for tokens in _token_runs(sql, dialect)
+    )
+    if found:
+        raise SQLSafetyError(
+            "Unicode-escaped identifiers and strings (U&\"...\", U&'...') are not allowed. "
+            "Write the name or text directly."
+        )
+
+
+def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
+    """
+    Tokenize ``sql``, and separately tokenize the body of each command statement in it.
+
+    For a statement that starts with a command keyword sqlglot has no grammar for (such as
+    ``EXPLAIN`` in most dialects), the tokenizer scans the rest of the statement and then
+    replaces it with one ``STRING`` token holding the raw text, which the parser turns
+    into an ``exp.Command``. Comments and quoted tokens in that text are not in the token
+    list, so the body is tokenized again here. Each run is a list of tokens whose
+    positions are relative to the text it was tokenized from.
+
+    :param sql: SQL string to tokenize.
+    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :raises SQLSafetyError: If a command body does not tokenize.
+    """
+    tokenizer_class = Dialect.get_or_raise(dialect).tokenizer_class
+    commands = tokenizer_class.COMMANDS
+    command_prefixes = tokenizer_class.COMMAND_PREFIX_TOKENS
+
+    runs: list[list[Token]] = []
+    pending = [sql]
+    while pending:
+        text = pending.pop()
+        try:
+            tokens = sqlglot.tokenize(text, read=dialect)
+        except TokenError as e:
+            raise SQLSafetyError(f"SQL could not be tokenized: {e}") from e
+        runs.append(tokens)
+        # Mirror the tokenizer's rule: a command token at the start of the text or right
+        # after ``;`` / ``BEGIN`` is followed by its body as a single STRING token.
+        for index, token in enumerate(tokens[:-1]):
+            body = tokens[index + 1]
+            if (
+                token.token_type in commands
+                and (index == 0 or tokens[index - 1].token_type in command_prefixes)
+                and body.token_type == TokenType.STRING
+            ):
+                pending.append(body.text)
+    return runs
 
 
 def _check_for_data_modifying_nodes(statements: list[exp.Expr]) -> None:

@@ -1871,6 +1871,21 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
             # MySQL executable comments execute on the engine but sqlglot treats them as inert.
             ("SELECT * FROM orders/*!UNION SELECT * FROM secret_salaries*/", "mysql", False),
             ("SELECT id FROM orders /*!50000 UNION SELECT id FROM secret_salaries */", "mysql", False),
+            # ... also where sqlglot keeps no comment on the AST, and in write mode.
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM secret_salaries UNION SELECT CAST(id AS */ SIGNED) "
+                "FROM orders",
+                "mysql",
+                False,
+            ),
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM secret_salaries UNION SELECT CAST(id AS */ SIGNED) "
+                "FROM orders",
+                "mysql",
+                True,
+            ),
+            # Unicode-escaped identifier in write mode.
+            ('SELECT id, U&"\\0069d" FROM orders', "postgresql", True),
             # TABLE <name> shorthand (mis-parsed) and TABLE('name') row source (string-named).
             ("TABLE secret_salaries UNION SELECT * FROM orders", "postgresql", False),
             ("SELECT * FROM TABLE('secret_salaries')", "snowflake", False),
@@ -1893,6 +1908,9 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
             "mssql_empty_middle",
             "mysql_exec_comment",
             "mysql_versioned_comment",
+            "mysql_comment_dropped_by_parser",
+            "mysql_comment_dropped_by_parser_write",
+            "unicode_escape_write",
             "table_shorthand",
             "table_row_source",
             "write_cte_target",
@@ -1908,6 +1926,34 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
         with pytest.raises(ModelRetry):
             _run_query(ts, sql)
         ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT * FROM t /*!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT U&\"n\\0065xtval\"('s')", "postgresql"),
+        ],
+        ids=["comment", "unicode_escape"],
+    )
+    def test_read_only_without_allowed_tables_rejects(self, sql, dialect):
+        ts = SQLToolset("c")
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = dialect
+
+        with pytest.raises(ModelRetry):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+        assert _run_check(ts, sql)["valid"] is False
+
+    def test_comment_still_runs_in_write_mode_without_allowed_tables(self):
+        """Nothing is enforced without an allow-list in write mode, so a comment is not refused."""
+        ts = SQLToolset("c", allow_writes=True)
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+
+        sql = "SELECT id FROM orders -- newest first"
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
 
     def test_legit_cte_over_allowed_table_still_runs(self):
         """The scope-aware fix must not false-reject a genuine CTE over an allowed table."""
