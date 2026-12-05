@@ -3186,7 +3186,6 @@ export type state = 'queued' | 'running' | 'success' | 'failed' | 'planned';
  */
 export type ConfigResponse = {
     fallback_page_limit: number;
-    maximum_page_limit: number;
     auto_refresh_interval: number;
     hide_paused_dags_by_default: boolean;
     instance_name: string;
