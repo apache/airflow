@@ -65,18 +65,7 @@ class SambaHook(BaseHook):
         conn = self.get_connection(samba_conn_id)
         extra = conn.extra_dejson
 
-        legacy_auth = extra.get("auth")
-        legacy_auth_protocol = (
-            legacy_auth
-            if isinstance(legacy_auth, str) and legacy_auth in self.VALID_AUTH_PROTOCOLS
-            else "negotiate"
-        )
-        self._auth_protocol: str = auth_protocol or extra.get("auth_protocol", legacy_auth_protocol)
-        if self._auth_protocol not in self.VALID_AUTH_PROTOCOLS:
-            raise ValueError(
-                f"Invalid auth_protocol '{self._auth_protocol}'. "
-                f"Must be one of {sorted(self.VALID_AUTH_PROTOCOLS)}."
-            )
+        self._auth_protocol: str = _get_auth_protocol(extra, auth_protocol)
 
         uses_kerberos = self._auth_protocol == "kerberos"
 
@@ -375,3 +364,19 @@ class SambaHook(BaseHook):
                 default="negotiate",
             ),
         }
+
+
+def _get_auth_protocol(extra: dict[str, Any], auth_protocol: str | None = None) -> str:
+    """Resolve the authentication protocol from an explicit value or the connection extras."""
+    legacy_auth = extra.get("auth")
+    legacy_auth_protocol = (
+        legacy_auth
+        if isinstance(legacy_auth, str) and legacy_auth in SambaHook.VALID_AUTH_PROTOCOLS
+        else "negotiate"
+    )
+    resolved = auth_protocol or extra.get("auth_protocol", legacy_auth_protocol)
+    if resolved not in SambaHook.VALID_AUTH_PROTOCOLS:
+        raise ValueError(
+            f"Invalid auth_protocol '{resolved}'. Must be one of {sorted(SambaHook.VALID_AUTH_PROTOCOLS)}."
+        )
+    return resolved
