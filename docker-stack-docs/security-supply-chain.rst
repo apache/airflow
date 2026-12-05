@@ -31,7 +31,7 @@ An attestation is a statement about an image - what is in it, or how it was buil
 by its digest. It follows the `in-toto <https://in-toto.io/>`_ format: a *subject* (the image digest), a
 *predicate type* saying what kind of statement it is, and the *predicate*, the statement itself.
 
-Each released image carries four of them, two stored in the image itself and two signed ones stored next
+Each released image carries three of them, two stored in the image itself and a signed one stored next
 to it:
 
 .. list-table::
@@ -44,12 +44,12 @@ to it:
      - What it tells you
    * - SBOM
      - Each platform image (``linux/amd64``, ``linux/arm64``)
-     - No - part of the image index, so pinned by the image digest
+     - Through the signed provenance
      - Every Debian package and Python distribution installed in the image, with versions and licenses,
        in the `SPDX <https://spdx.dev/>`_ format. BuildKit generates it while building the image.
    * - Build provenance
      - Each platform image
-     - No - part of the image index
+     - Through the signed provenance
      - How BuildKit built the image: the ``Dockerfile``, every build argument (including the Airflow
        version and the constraints used), the commit, and the digest of every image the build started
        from - among them the hardened base image.
@@ -58,86 +58,90 @@ to it:
      - Yes, with `Sigstore <https://www.sigstore.dev/>`_
      - A `SLSA <https://slsa.dev/spec/v1.0/provenance>`_ provenance issued by GitHub Actions: the
        repository, workflow, branch, commit and run that built and published the image.
-   * - Signed SBOM
-     - Each platform image
-     - Yes, with Sigstore
-     - The same SPDX SBOM as above, signed in the workflow that released the image.
 
-The unsigned attestations are what Docker Hub, Docker Scout and other scanners read: a scanner that
-finds an SBOM lists the packages from it rather than guessing them from the files of the image.
-Anyone able to push an image could attach such attestations to it, though, so they tell you what an
-image contains, not who made it.
+The SBOM and the build provenance are what Docker Hub, Docker Scout and other scanners read: a scanner
+that finds an SBOM lists the packages from it rather than guessing them from the files of the image.
+Anyone able to push an image could attach such attestations to it, though, so on their own they tell you
+what an image contains, not who made it.
 
-The signed attestations add that. The release workflow gets a short-lived certificate from Sigstore for
+The signed provenance adds that. The release workflow gets a short-lived certificate from Sigstore for
 the identity GitHub Actions gives it - the ``apache/airflow`` repository and the workflow file that ran -
-signs the attestations with it, and records the signature in Sigstore's public transparency log. The
-attestations are stored in Docker Hub next to the image and in GitHub's attestation store of the
-``apache/airflow`` repository. Verifying them shows that the image was published by Airflow's release
-workflow, from the commit they name, and has not changed since.
+signs the provenance with it, and records the signature in Sigstore's public transparency log. The signed
+provenance is stored in Docker Hub next to the image and in GitHub's attestation store of the
+``apache/airflow`` repository. Verifying it shows that the image was published by Airflow's release
+workflow, from the commit it names, and has not changed since.
+
+Its subject is the digest of the multi-platform image, whose index lists, by their digests, the image of
+each platform and the attestation manifests holding the SBOM and the build provenance of each. A digest
+changes with any byte of what it covers, so the SBOM and the build provenance of a verified image are
+verified too - they are not signed separately, as an SBOM of the image is larger than the 16 MB a signed
+GitHub attestation can hold.
 
 The image also has OCI annotations: the ``org.opencontainers.image.*`` labels of the image (version,
 revision, source, creation date, license) are repeated on the multi-platform image, where registries show
 them, together with ``org.opencontainers.image.base.name`` and ``org.opencontainers.image.base.digest``
 naming the image the final stage of the ``Dockerfile`` is built from.
 
-Verifying the signed attestations
----------------------------------
+Verifying the image
+-------------------
 
 The commands below use the ``gh attestation`` command of the `GitHub CLI <https://cli.github.com/>`_.
-With ``--bundle-from-oci`` it reads the attestations from Docker Hub, next to the image, instead of from
-GitHub's attestation store.
+With ``--bundle-from-oci`` it reads the signed provenance from Docker Hub, next to the image, instead of
+from GitHub's attestation store.
 
-Verify that an image was published by Airflow's release workflow:
+A tag can be moved to another image at any time, so work with the digest of the image: look it up once,
+then verify, deploy and inspect that digest.
 
 .. code-block:: bash
 
-    gh attestation verify oci://docker.io/apache/airflow:3.5.0-python3.13 \
+    DIGEST=$(docker buildx imagetools inspect apache/airflow:3.5.0-python3.13 \
+        --format '{{json .Manifest}}' | jq -r .digest)
+
+Verify that the image was published by Airflow's release workflow:
+
+.. code-block:: bash
+
+    gh attestation verify "oci://docker.io/apache/airflow@${DIGEST}" \
         --repo apache/airflow \
         --signer-workflow apache/airflow/.github/workflows/release_single_dockerhub_image.yml \
         --bundle-from-oci
 
 ``--repo`` alone accepts any workflow of the repository; ``--signer-workflow`` narrows it to the one that
-releases images. The command resolves the tag to its digest first, so it checks the image the tag points
-to now. Pin images by that digest in your deployments, so the image you verified is the image you run:
+releases images. Use ``apache/airflow@${DIGEST}`` in your deployments, so the image you verified is the
+image you run.
+
+To see what was verified - the workflow, branch and commit the image was built from, and the run that
+published it - add ``--format json``:
 
 .. code-block:: bash
 
-    docker buildx imagetools inspect apache/airflow:3.5.0-python3.13 --format '{{json .Manifest}}' \
-        | jq -r .digest
+    gh attestation verify "oci://docker.io/apache/airflow@${DIGEST}" \
+        --repo apache/airflow \
+        --signer-workflow apache/airflow/.github/workflows/release_single_dockerhub_image.yml \
+        --bundle-from-oci --format json \
+        | jq '.[0].verificationResult.signature.certificate'
 
-To see what the provenance says - for example the commit and the branch the image was built from - add
-``--format json``:
-
-.. code-block:: bash
-
-    gh attestation verify oci://docker.io/apache/airflow:3.5.0-python3.13 \
-        --repo apache/airflow --bundle-from-oci --format json \
-        | jq '.[0].verificationResult.statement.predicate.buildDefinition'
-
-The signed SBOM is attached to each platform image, so it is verified against the digest of that
-platform. List the platform digests, then verify the SBOM of one of them:
+The SBOM and the build provenance of the verified image are read from the same digest:
 
 .. code-block:: bash
 
-    docker buildx imagetools inspect apache/airflow:3.5.0-python3.13 --raw \
-        | jq -r '.manifests[] | select(.platform.os == "linux") | "\(.platform.architecture) \(.digest)"'
+    docker buildx imagetools inspect "apache/airflow@${DIGEST}" \
+        --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
 
-    gh attestation verify oci://docker.io/apache/airflow@sha256:<digest of the linux/amd64 image> \
-        --repo apache/airflow --bundle-from-oci \
-        --predicate-type https://spdx.dev/Document/v2.3
-
-To keep the attestations - for example with the records of a deployment - save them to a file, named
+To keep the signed provenance - for example with the records of a deployment - save it to a file, named
 after the digest of the image, and verify against the file later with ``--bundle``:
 
 .. code-block:: bash
 
-    gh attestation download oci://docker.io/apache/airflow:3.5.0-python3.13 --repo apache/airflow
+    gh attestation download "oci://docker.io/apache/airflow@${DIGEST}" --repo apache/airflow
 
-    gh attestation verify oci://docker.io/apache/airflow:3.5.0-python3.13 \
-        --repo apache/airflow --bundle sha256:<digest>.jsonl
+    gh attestation verify "oci://docker.io/apache/airflow@${DIGEST}" \
+        --repo apache/airflow \
+        --signer-workflow apache/airflow/.github/workflows/release_single_dockerhub_image.yml \
+        --bundle "${DIGEST}.jsonl"
 
-Reading the unsigned attestations
----------------------------------
+Reading the SBOM and the build provenance
+-----------------------------------------
 
 Show the build provenance and the SBOM of the ``linux/amd64`` image:
 

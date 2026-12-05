@@ -18,10 +18,9 @@
 ---
 name: 'Attest PROD image'
 description: >-
-  Signs the provenance of a released multi-platform PROD image and the SBOM of each of its platforms
-  with Sigstore, through GitHub artifact attestations, and pushes the attestations to the registry.
-  The unsigned SBOM and provenance BuildKit stores in the image cannot show who built the image;
-  these can be verified with "gh attestation verify oci://<image> -R apache/airflow".
+  Signs the provenance of a released multi-platform PROD image with Sigstore, through GitHub artifact
+  attestations, and pushes it to the registry. It can be verified with
+  "gh attestation verify oci://<image> -R apache/airflow".
   The job needs the id-token: write and attestations: write permissions and a registry login.
 inputs:
   image:
@@ -29,60 +28,29 @@ inputs:
     required: true
   subject-name:
     description: >-
-      The fully-qualified image name, without a tag, the attestations are pushed to
+      The fully-qualified image name, without a tag, the attestation is pushed to
       (e.g. docker.io/apache/airflow)
     required: true
 runs:
   using: "composite"
   steps:
-    - name: "Find the digests and SBOMs of ${{ inputs.image }}"
-      id: subjects
+    - name: "Find the digest of ${{ inputs.image }}"
+      id: subject
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
-        index_digest=$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest}}' \
-          | jq -r .digest)
-        echo "digest=${index_digest}" >> "${GITHUB_OUTPUT}"
-        raw_index=$(docker buildx imagetools inspect "${IMAGE}" --raw)
-        sbom_dir="${RUNNER_TEMP}/sbom/${IMAGE//[\/:]/-}"
-        mkdir -p "${sbom_dir}"
-        for arch in amd64 arm64; do
-          digest=$(jq -r --arg arch "${arch}" '.manifests[]
-            | select(.platform.os == "linux" and .platform.architecture == $arch)
-            | .digest' <<< "${raw_index}")
-          if [[ -z "${digest}" ]]; then
-            continue
-          fi
-          docker buildx imagetools inspect "${IMAGE}" \
-            --format "{{ json (index .SBOM \"linux/${arch}\").SPDX }}" > "${sbom_dir}/${arch}.spdx.json"
-          echo "${arch}-digest=${digest}" >> "${GITHUB_OUTPUT}"
-          echo "${arch}-sbom=${sbom_dir}/${arch}.spdx.json" >> "${GITHUB_OUTPUT}"
-        done
+        digest=$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest}}' | jq -r .digest)
+        echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+    # The SBOMs are not signed on their own: they exceed the 16MB a signed attestation can hold. The
+    # image index the signed digest names lists the attestation manifests BuildKit stores the SBOMs
+    # and the build provenance in, by their digests, so verifying it covers them too.
     - name: "Attest the provenance of ${{ inputs.image }}"
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
       with:
         subject-name: ${{ inputs.subject-name }}
-        subject-digest: ${{ steps.subjects.outputs.digest }}
+        subject-digest: ${{ steps.subject.outputs.digest }}
         push-to-registry: true
         # Storage records need the artifact-metadata permission and are not needed to verify.
-        create-storage-record: false
-    - name: "Attest the linux/amd64 SBOM of ${{ inputs.image }}"
-      if: steps.subjects.outputs.amd64-digest != ''
-      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
-      with:
-        subject-name: ${{ inputs.subject-name }}
-        subject-digest: ${{ steps.subjects.outputs.amd64-digest }}
-        sbom-path: ${{ steps.subjects.outputs.amd64-sbom }}
-        push-to-registry: true
-        create-storage-record: false
-    - name: "Attest the linux/arm64 SBOM of ${{ inputs.image }}"
-      if: steps.subjects.outputs.arm64-digest != ''
-      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
-      with:
-        subject-name: ${{ inputs.subject-name }}
-        subject-digest: ${{ steps.subjects.outputs.arm64-digest }}
-        sbom-path: ${{ steps.subjects.outputs.arm64-sbom }}
-        push-to-registry: true
         create-storage-record: false
