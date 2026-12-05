@@ -183,6 +183,18 @@ def test_mapped_operator_reads_inherits_from_empty_operator(operator_class, expe
     assert mapped.inherits_from_empty_operator is expected
 
 
+
+def test_mapped_teardown_preserves_on_success_succeed_dagrun():
+    mapped = MockOperator.partial(task_id="mapped").expand(arg2=["a", "b"])
+    mapped.as_teardown(on_success_succeed_dagrun=False)
+
+    assert mapped.on_success_succeed_dagrun is False
+    assert mapped.partial_kwargs["on_success_succeed_dagrun"] is False
+
+    unmapped = mapped.unmap({"arg2": "a"})
+    assert unmapped.is_teardown is True
+    assert unmapped.on_success_succeed_dagrun is False
+
 def test_map_unknown_arg_raises():
     with pytest.raises(TypeError, match=r"argument 'file'"):
         BaseOperator.partial(task_id="a").expand(file=[1, 2, {"a": "b"}])
