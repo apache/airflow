@@ -313,11 +313,19 @@ class CeleryExecutor(BaseExecutor):
 
     def end(self, synchronous: bool = False) -> None:
         if synchronous:
-            while self.workloads and any(
-                state not in celery_states.READY_STATES
-                for state, _ in self.bulk_state_fetcher.get_many(self.workloads.values()).values()
-            ):
-                time.sleep(5)
+            # Stop polling a workload once it has reached a ready state, so a result that expires
+            # later cannot turn it back into PENDING. A workload missing from the fetched states
+            # (a failed fetch) is still waited for.
+            pending = list(self.workloads.values())
+            while pending:
+                states = self.bulk_state_fetcher.get_many(pending)
+                pending = [
+                    result
+                    for result in pending
+                    if states.get(result.task_id, (None, None))[0] not in celery_states.READY_STATES
+                ]
+                if pending:
+                    time.sleep(5)
         self.sync()
 
     def terminate(self):

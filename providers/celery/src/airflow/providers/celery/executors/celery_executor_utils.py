@@ -439,6 +439,9 @@ class ExceptionWithTraceback:
         self.traceback = exception_traceback
 
 
+_NOT_SET = object()
+
+
 def _return_unchanged(stored_exception: Any) -> Any:
     return stored_exception
 
@@ -452,11 +455,17 @@ def _disable_exception_rebuild(backend: BaseBackend) -> Iterator[None]:
     exception. The backend is shared by everything using its Celery app, so the change is undone
     on exit.
     """
+    previous = vars(backend).get("exception_to_python", _NOT_SET)
     backend.exception_to_python = _return_unchanged  # type: ignore[method-assign]
     try:
         yield
     finally:
-        del backend.exception_to_python
+        # Restore what was there before, so nested blocks on one backend leave it patched
+        # until the outermost block exits.
+        if previous is _NOT_SET:
+            vars(backend).pop("exception_to_python", None)
+        else:
+            backend.exception_to_python = previous  # type: ignore[method-assign]
 
 
 def send_workload_to_executor(

@@ -2103,15 +2103,54 @@ def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(i
     client = mocker.patch.object(type(app.backend), "client", new_callable=mock.PropertyMock).return_value
     # A failed subscribe makes Celery reconnect and read the stored results of subscribed tasks.
     client.pubsub.return_value.subscribe.side_effect = [redis.ConnectionError, None]
-    client.mget.return_value = [json.dumps(_get_stored_meta("celery-a", "RETRY"))]
+    # The Celery task id is pre-assigned only on Airflow versions whose workload carries
+    # external_executor_id, so answer for whichever id was subscribed.
+    client.mget.side_effect = lambda keys: [
+        json.dumps(_get_stored_meta(key.decode().removeprefix("celery-task-meta-"), "RETRY")) for key in keys
+    ]
     _StoredException.built = 0
 
     _, _, result = celery_executor_utils.send_workload_to_executor(
         (identity_workload.ti.key, identity_workload, "default", None)
     )
 
-    assert result.task_id == "celery-a"
-    client.mget.assert_called_once_with({b"celery-task-meta-celery-a"})
+    client.mget.assert_called_once_with({f"celery-task-meta-{result.task_id}".encode()})
     assert _StoredException.built == 0
     assert isinstance(app.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
     app.close()
+
+
+def test_disable_exception_rebuild_nested_restores_on_outermost_exit():
+    app = Celery("stored-result-test", broker="memory://")
+    backend = BaseBackend(app=app)
+    with celery_executor_utils._disable_exception_rebuild(backend):
+        with celery_executor_utils._disable_exception_rebuild(backend):
+            pass
+        assert backend.exception_to_python(_STORED_EXCEPTION) is _STORED_EXCEPTION
+    assert "exception_to_python" not in vars(backend)
+    app.close()
+
+
+def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
+    executor = CeleryExecutor()
+    done = mock.MagicMock(task_id="done")
+    running = mock.MagicMock(task_id="running")
+    executor.workloads = {"a": done, "b": running}
+    mocker.patch.object(executor, "sync")
+    sleep = mocker.patch.object(celery_executor.time, "sleep")
+    get_many = mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        side_effect=[
+            # The fetch for "running" failed, so it is missing; it must still be waited for.
+            {"done": ("SUCCESS", None)},
+            # "done" is no longer polled, so its result expiring cannot block the loop.
+            {"running": ("SUCCESS", None)},
+        ],
+    )
+
+    executor.end(synchronous=True)
+
+    assert get_many.call_count == 2
+    assert get_many.call_args_list[1].args[0] == [running]
+    sleep.assert_called_once_with(5)
