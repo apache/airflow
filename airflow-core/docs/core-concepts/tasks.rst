@@ -588,6 +588,45 @@ instead, such as ``HTTPStatusRetryPolicy: retry``. That string is the task's ``r
 on a FAIL as well as a RETRY; when no policy decided, it appears only in the task log as the
 ``Retry policy decision`` line.
 
+.. _concepts:retry-policies-retry-after:
+
+Waiting as long as the service asked
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. versionadded:: 3.5.0
+
+A service that throttles a caller or is briefly unavailable often says how long to wait, for
+instance in an HTTP ``Retry-After`` header. A hook or operator that raises such a failure can
+keep that wait on its exception as ``retry_after``, a number of seconds.
+``RetryAfterPolicy`` reads it and runs the task again once the wait has passed, so the scheduler
+waits, not a worker slot:
+
+.. exampleinclude:: /../src/airflow/example_dags/example_retry_policy.py
+    :language: python
+    :start-after: [START retry_policy_retry_after]
+    :end-before: [END retry_policy_retry_after]
+
+``RetryAfterPolicy`` is an ``ExceptionRetryPolicy``, and its rules are evaluated first:
+
+* A rule that retries or reschedules waits the ``retry_after``, or its own ``retry_delay`` when
+  that is longer. A RESCHEDULE keeps its bounds, so a throttled task can wait without using a
+  retry.
+* A rule that fails or returns DEFAULT applies as it is.
+* A failure no rule matches is retried after its ``retry_after``, within the task's ``retries``.
+  Without one, the policy's ``default`` applies.
+
+The policy looks for ``retry_after`` on the exception and on every exception in its chain
+(``raise ... from``, an exception raised while handling another, the members of an
+``ExceptionGroup``), so a throttling error wrapped by the code between the hook and the task still
+counts. The first usable value wins: a non-negative, finite ``int`` or ``float``.
+
+The wait replaces ``retry_delay``, the exponential backoff and ``max_retry_delay``, so a service
+could ask for a long one. ``max_delay`` caps it.
+
+**For hook and operator authors:** to make a throttling failure work with this policy, raise
+it with a ``retry_after`` attribute holding the seconds the service asked for, or ``None``
+when it gave no wait.
+
 Custom retry policies
 ~~~~~~~~~~~~~~~~~~~~~
 

@@ -170,6 +170,8 @@ Tasks page in the core docs for usage and design rationale.
 
 .. autoapiclass:: airflow.sdk.ChainRetryPolicy
 
+.. autoapiclass:: airflow.sdk.RetryAfterPolicy
+
 .. autoapiclass:: airflow.sdk.RetryRule
 
 .. autoapiclass:: airflow.sdk.RetryDecision

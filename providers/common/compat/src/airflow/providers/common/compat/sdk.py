@@ -123,6 +123,7 @@ if TYPE_CHECKING:
             ChainRetryPolicy as ChainRetryPolicy,
             ExceptionRetryPolicy as ExceptionRetryPolicy,
             RetryAction as RetryAction,
+            RetryAfterPolicy as RetryAfterPolicy,
             RetryDecision as RetryDecision,
             RetryPolicy as RetryPolicy,
             RetryRule as RetryRule,
@@ -366,9 +367,9 @@ if AIRFLOW_V_3_0_PLUS:
     # 3.2+: airflow.sdk.lineage.AssetLineageInfo
     _IMPORT_MAP["AssetLineageInfo"] = ("airflow.sdk.lineage", "airflow.lineage.hook")
 
-# Retry policies arrived in Airflow 3.3 (AIP-105) and ChainRetryPolicy in 3.4. The SDK module is tried
-# first, so wherever it has the class (3.4 and later) that one is used and the copy in this provider is
-# never imported; on 3.3 the copy stands in for it.
+# Retry policies arrived in Airflow 3.3 (AIP-105), ChainRetryPolicy in 3.4 and RetryAfterPolicy in 3.5.
+# The SDK module is tried first, so wherever it has the class that one is used and the copy in this
+# provider is never imported; on older versions the copy stands in for it.
 _AIRFLOW_3_3_ONLY_RETRY_POLICIES: dict[str, str | tuple[str, ...]] = {
     "ChainRetryPolicy": (
         "airflow.sdk.definitions.retry_policy",
@@ -376,6 +377,10 @@ _AIRFLOW_3_3_ONLY_RETRY_POLICIES: dict[str, str | tuple[str, ...]] = {
     ),
     "ExceptionRetryPolicy": "airflow.sdk.definitions.retry_policy",
     "RetryAction": "airflow.sdk.definitions.retry_policy",
+    "RetryAfterPolicy": (
+        "airflow.sdk.definitions.retry_policy",
+        "airflow.providers.common.compat._retry_policy",
+    ),
     "RetryDecision": "airflow.sdk.definitions.retry_policy",
     "RetryPolicy": "airflow.sdk.definitions.retry_policy",
     "RetryRule": "airflow.sdk.definitions.retry_policy",
