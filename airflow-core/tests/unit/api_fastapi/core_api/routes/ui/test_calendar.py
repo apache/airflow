@@ -271,6 +271,101 @@ class TestCalendar:
         assert body == result
 
 
+class TestCalendarRunsWithoutLogicalDate:
+    """Runs with neither a logical date nor a partition date cannot be placed on the calendar."""
+
+    DAG_NAME = "test_dag_runs_without_logical_date"
+
+    @pytest.fixture(autouse=True)
+    @provide_session
+    def setup_dag_runs(self, dag_maker, *, session: Session = NEW_SESSION) -> None:
+        clear_db_runs()
+        clear_db_dags()
+        with dag_maker(
+            self.DAG_NAME,
+            schedule="0 0,1 * * *",
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 1, 3, 2),
+            catchup=True,
+            serialized=True,
+            session=session,
+        ):
+            EmptyOperator(task_id="test_task1")
+        dag_maker.create_dagrun(run_id="run_1", state=DagRunState.FAILED, logical_date=datetime(2025, 1, 1))
+        dag_maker.create_dagrun(
+            run_id="run_2",
+            state=DagRunState.SUCCESS,
+            logical_date=datetime(2025, 1, 1, 1),
+        )
+        dag_maker.create_dagrun(run_id="run_3", state=DagRunState.RUNNING, logical_date=datetime(2025, 1, 2))
+        dag_maker.create_dagrun(
+            run_id="run_no_logical_date",
+            state=DagRunState.SUCCESS,
+            logical_date=None,
+        )
+
+        dag_maker.sync_dagbag_to_db()
+
+        session.commit()
+
+    def teardown_method(self) -> None:
+        clear_db_runs()
+        clear_db_dags()
+
+    def test_daily_calendar_ignores_run_without_logical_date(self, test_client):
+        with assert_queries_count(4):
+            response = test_client.get(f"/calendar/{self.DAG_NAME}")
+        assert response.status_code == 200
+        assert response.json() == {
+            "total_entries": 5,
+            "dag_runs": [
+                {"date": "2025-01-01T00:00:00Z", "state": "failed", "count": 1, "is_backfill": False},
+                {"date": "2025-01-01T00:00:00Z", "state": "success", "count": 1, "is_backfill": False},
+                {"date": "2025-01-02T00:00:00Z", "state": "running", "count": 1, "is_backfill": False},
+                {"date": "2025-01-02T00:00:00Z", "state": "planned", "count": 1, "is_backfill": False},
+                {"date": "2025-01-03T00:00:00Z", "state": "planned", "count": 2, "is_backfill": False},
+            ],
+        }
+
+
+class TestCalendarOnlyRunWithoutLogicalDate:
+    """A Dag whose only run has no logical date returns an empty calendar instead of a 500."""
+
+    DAG_NAME = "test_dag_only_run_without_logical_date"
+
+    @pytest.fixture(autouse=True)
+    @provide_session
+    def setup_dag_runs(self, dag_maker, *, session: Session = NEW_SESSION) -> None:
+        clear_db_runs()
+        clear_db_dags()
+        with dag_maker(
+            self.DAG_NAME,
+            schedule=None,
+            start_date=datetime(2025, 1, 1),
+            serialized=True,
+            session=session,
+        ):
+            EmptyOperator(task_id="test_task1")
+        dag_maker.create_dagrun(
+            run_id="run_no_logical_date",
+            state=DagRunState.SUCCESS,
+            logical_date=None,
+        )
+
+        dag_maker.sync_dagbag_to_db()
+
+        session.commit()
+
+    def teardown_method(self) -> None:
+        clear_db_runs()
+        clear_db_dags()
+
+    def test_calendar_with_only_run_without_logical_date(self, test_client):
+        response = test_client.get(f"/calendar/{self.DAG_NAME}")
+        assert response.status_code == 200
+        assert response.json() == {"total_entries": 0, "dag_runs": []}
+
+
 class TestCalendarCronNonUTCTimezone:
     """Planned runs for a cron timetable must be computed in the timetable's own timezone, not UTC."""
 
