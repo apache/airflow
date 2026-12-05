@@ -854,7 +854,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
-                self.watched_assets.pop(id, None)
                 self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
