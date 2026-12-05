@@ -234,6 +234,52 @@ class TestBaseOperator:
         with pytest.raises(TypeError, match="missing keyword argument 'test_param'"):
             FakeOperator(default_args=default_args)
 
+    def test_executor_config_from_default_args_is_not_shared(self):
+        default_args = {"executor_config": {"KubernetesExecutor": {"image": "base:latest"}}}
+
+        with DAG(dag_id="dag1", default_args=default_args, schedule=None):
+            task_a = BaseOperator(task_id="task_a")
+            task_b = BaseOperator(task_id="task_b")
+        with DAG(dag_id="dag2", default_args=default_args, schedule=None):
+            task_c = BaseOperator(task_id="task_c")
+
+        assert task_a.executor_config is not task_b.executor_config
+        task_a.executor_config["KubernetesExecutor"]["image"] = "custom:v2"
+        task_a.executor_config["KubernetesExecutor"]["new_key"] = "leaked"
+
+        expected = {"KubernetesExecutor": {"image": "base:latest"}}
+        assert task_b.executor_config == expected
+        assert task_c.executor_config == expected
+        assert default_args["executor_config"] == expected
+
+    def test_executor_config_from_task_group_default_args_is_not_shared(self):
+        with DAG(dag_id="dag", schedule=None):
+            with TaskGroup(
+                group_id="group", default_args={"executor_config": {"KubernetesExecutor": {"cpu": "1"}}}
+            ):
+                task_a = BaseOperator(task_id="task_a")
+                task_b = BaseOperator(task_id="task_b")
+
+        task_a.executor_config["KubernetesExecutor"]["cpu"] = "4"
+        assert task_b.executor_config == {"KubernetesExecutor": {"cpu": "1"}}
+
+    def test_default_args_values_other_than_executor_config_are_not_deep_copied(self):
+        import threading
+
+        class Notifier:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __call__(self, context):
+                pass
+
+        notifier = Notifier()
+        with DAG(dag_id="dag", default_args={"on_failure_callback": notifier}, schedule=None):
+            task = BaseOperator(task_id="task")
+
+        assert task.on_failure_callback == [notifier]
+        assert task.on_failure_callback[0] is notifier
+
     def test_incorrect_priority_weight(self):
         error_msg = "'priority_weight' for task 'test_op' expects <class 'int'>, got <class 'str'>"
         with pytest.raises(TypeError, match=error_msg):
