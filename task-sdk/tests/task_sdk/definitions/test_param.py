@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 from jsonschema import FormatChecker
 
+from airflow.sdk import DAG
 from airflow.sdk.definitions.param import Param, ParamsDict
 from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
 from airflow.serialization.definitions.param import SerializedParam
@@ -403,3 +404,17 @@ class TestParamsDict:
                 "key2": Param("value", source="task"),
             }
         )
+
+
+class TestDagParam:
+    @pytest.mark.parametrize(
+        ("context", "expected"),
+        [
+            pytest.param({"params": {"x": "from-params"}}, "from-params", id="params-win-over-default"),
+            pytest.param({}, "from-default", id="default-without-params"),
+        ],
+    )
+    def test_resolve(self, context, expected):
+        dag = DAG("dag_with_param", schedule=None)
+
+        assert dag.param("x", "from-default").resolve(context) == expected
