@@ -2471,6 +2471,28 @@ class TestSchedulerJob:
         assert tis[3].key in res_keys
         session.rollback()
 
+    def test_selection_logs_the_candidates_at_debug_level(self, dag_maker, session, caplog):
+        with dag_maker(dag_id="selection_logs", session=session):
+            EmptyOperator(task_id="t1")
+            EmptyOperator(task_id="t2")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.SCHEDULED
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with caplog.at_level(logging.DEBUG, logger="airflow.jobs.scheduler_job_runner"):
+            queued_tis = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+
+        assert len(queued_tis) == 2
+        assert {"event": "2 tasks up for execution", "log_level": "info"} in caplog
+        assert {"event": re.compile(r"^Tasks up for execution:\n"), "log_level": "debug"} in caplog
+        run_counts = re.compile(r"^Dag run .+ has \d+/\d+ running and queued tasks$")
+        assert {"event": run_counts, "log_level": "debug"} in caplog
+        assert {"event": run_counts, "log_level": "info"} not in caplog
+
     @conf_vars({("core", "multi_team"): "true"})
     def test_find_executable_task_instances_pool_team_enforcement(self, dag_maker, session):
         """Tasks using a pool owned by another team are not scheduled."""
