@@ -28,14 +28,7 @@ kind: NetworkPolicy
 metadata:
   name: {{ include "airflow.fullname" . }}-pgbouncer-policy
   labels:
-    tier: airflow
-    component: airflow-pgbouncer-policy
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
-    {{- if or .Values.labels .Values.pgbouncer.labels }}
-      {{- mustMerge .Values.pgbouncer.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "airflow-pgbouncer-policy" "labels" .Values.pgbouncer.labels) | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
