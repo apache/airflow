@@ -22,6 +22,7 @@ from unittest import mock
 from unittest.mock import PropertyMock
 
 import pytest
+from azure.core.exceptions import ResourceExistsError
 from azure.core.pipeline.policies._universal import ProxyPolicy
 from azure.identity.aio import (
     ClientSecretCredential as AsyncClientSecretCredential,
@@ -474,6 +475,24 @@ class TestAzureDataLakeStorageV2Hook:
         credential_cls.assert_not_called()
         client.__aexit__.assert_awaited_once()
         credential.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes_closes_the_client_and_credential_when_the_upload_fails(
+        self, mock_get_async_conn
+    ):
+        client = self.async_service_client()
+        client.credential = mock.create_autospec(AsyncClientSecretCredential, instance=True)
+        file_client = client.get_file_system_client.return_value.get_file_client.return_value
+        file_client.upload_data.side_effect = ResourceExistsError("The specified path already exists.")
+        mock_get_async_conn.return_value = client
+        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+
+        with pytest.raises(ResourceExistsError):
+            await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", b"data")
+
+        client.__aexit__.assert_awaited_once()
+        client.credential.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_a_service_principal(self):
