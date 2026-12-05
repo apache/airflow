@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import subprocess
 import textwrap
 
 import pytest
@@ -27,6 +28,7 @@ from ci.prek.generate_user_dockerfile import (
     MarkerError,
     check_dockerfiles,
     check_multi_stage,
+    check_old_docker_context_files_arg_fails,
     check_shell_scripts,
     check_standalone,
     extract_user_dockerfile,
@@ -308,6 +310,38 @@ class TestRepositoryDockerfiles:
         ]
         copies = [i for stage in stages for i in stage.instructions if i.startswith(("COPY", "ADD"))]
         assert all("<<" in copy or "--from=" in copy for copy in copies)
+
+    @pytest.mark.parametrize(
+        ("value", "fails"),
+        [pytest.param("", False, id="not-passed"), pytest.param("./docker-context-files", True, id="passed")],
+    )
+    def test_user_dockerfile_fails_on_the_old_docker_context_files_arg(self, value, fails):
+        stage = next(
+            stage
+            for stage in parse_dockerfile(USER_DOCKERFILE_PATH.read_text()).stages
+            if stage.name == "dev-os-deps"
+        )
+        assert 'ARG DOCKER_CONTEXT_FILES=""' in stage.instructions
+        check = next(i for i in stage.instructions if i.startswith("RUN ") and "DOCKER_CONTEXT_FILES" in i)
+
+        result = subprocess.run(
+            ["sh", "-c", check.removeprefix("RUN ")],
+            env={"DOCKER_CONTEXT_FILES": value, "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert (result.returncode != 0) is fails
+        if fails:
+            assert "--build-context docker-context-files=./docker-context-files" in result.stderr
+
+    def test_dockerfile_prod_keeps_the_docker_context_files_arg(self):
+        prod = DOCKERFILE_PROD_PATH.read_text()
+
+        assert 'ARG DOCKER_CONTEXT_FILES="Dockerfile.PROD"' in prod
+        with pytest.raises(InvariantError, match="DOCKER_CONTEXT_FILES"):
+            check_old_docker_context_files_arg_fails(prod)
 
     def test_user_dockerfile_leaves_out_ci_and_legacy_only_parts(self):
         user_dockerfile = USER_DOCKERFILE_PATH.read_text()
