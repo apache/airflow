@@ -96,11 +96,28 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
         logs = []
         messages = []
         file_path = os.path.join(self.remote_base, relative_path)
-        if self.hook.check_for_path(file_path):
+        if relative_path.endswith("/"):
+            # Every file under the directory, such as the rotated/ parts of an asset watcher's log.
+            directory = file_path.rstrip("/")
+            paths = sorted(self._list_files(directory)) if self.hook.check_for_path(directory) else []
+            messages.extend(paths)
+            logs = [self.hook.read_file(path).decode("utf-8") for path in paths]
+        elif self.hook.check_for_path(file_path):
             logs.append(self.hook.read_file(file_path).decode("utf-8"))
-        else:
+        if not logs:
             messages.append(f"No logs found on hdfs for ti={ti}")
         return messages, logs
+
+    def _list_files(self, directory: str) -> list[str]:
+        """Return the files in ``directory``, recursing into subdirectories."""
+        files = []
+        for child, status in self.hook.get_conn().list(directory, status=True):
+            path = os.path.join(directory, child)
+            if status.get("type") == "DIRECTORY":
+                files.extend(self._list_files(path))
+            else:
+                files.append(path)
+        return files
 
 
 class HdfsTaskHandler(FileTaskHandler, LoggingMixin):
