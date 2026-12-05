@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
@@ -680,7 +681,9 @@ class TestDatabricksWarehouseStateTrigger:
                 "warehouse_id": WAREHOUSE_ID,
                 "target_state": "RUNNING",
                 "databricks_conn_id": DEFAULT_CONN_ID,
-                "end_time": WAREHOUSE_END_TIME,
+                "end_time": datetime.fromtimestamp(WAREHOUSE_END_TIME, tz=UTC),
+                "poll_interval": POLLING_INTERVAL_SECONDS,
+                "max_retries": 0,
                 "polling_period_seconds": POLLING_INTERVAL_SECONDS,
                 "retry_delay": 10,
                 "retry_limit": 3,
@@ -701,7 +704,9 @@ class TestDatabricksWarehouseStateTrigger:
         restored = DatabricksWarehouseStateTrigger(**kwargs)
         assert restored.caller == WAREHOUSE_CALLER
         assert restored.target_state == "STOPPED"
-        assert restored.end_time == WAREHOUSE_END_TIME
+        assert restored.end_time == datetime.fromtimestamp(WAREHOUSE_END_TIME, tz=UTC)
+        assert restored.poll_interval == POLLING_INTERVAL_SECONDS
+        assert restored.max_retries == 0
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
@@ -723,7 +728,7 @@ class TestDatabricksWarehouseStateTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
+    @mock.patch("airflow.triggers.polling.asyncio.sleep")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
     async def test_run_keeps_polling_stale_stopped(self, mock_a_get_warehouse_state, mock_sleep):
         mock_a_get_warehouse_state.side_effect = [
@@ -766,25 +771,23 @@ class TestDatabricksWarehouseStateTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0)
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
+    @mock.patch("airflow.triggers.polling.asyncio.sleep")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
-    async def test_run_timeout(self, mock_a_get_warehouse_state, mock_sleep, mock_time):
+    async def test_run_timeout(self, mock_a_get_warehouse_state, mock_sleep):
         mock_a_get_warehouse_state.return_value = WarehouseState("STARTING")
         trigger = DatabricksWarehouseStateTrigger(
             warehouse_id=WAREHOUSE_ID,
             target_state="RUNNING",
             databricks_conn_id=DEFAULT_CONN_ID,
             polling_period_seconds=POLLING_INTERVAL_SECONDS,
-            end_time=WAREHOUSE_TIMEOUT_SECONDS,
+            end_time=WAREHOUSE_END_TIME,
         )
 
-        def advance_to_deadline(seconds):
-            mock_time.return_value = seconds
-
-        mock_sleep.side_effect = advance_to_deadline
-
-        events = [event async for event in trigger.run()]
+        with (
+            mock.patch.object(trigger, "_deadline_reached", side_effect=[False, True]),
+            mock.patch.object(trigger, "_sleep_duration", return_value=POLLING_INTERVAL_SECONDS),
+        ):
+            events = [event async for event in trigger.run()]
 
         assert events == [
             TriggerEvent(
@@ -798,29 +801,24 @@ class TestDatabricksWarehouseStateTrigger:
             )
         ]
         mock_a_get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
-        mock_sleep.assert_called_once_with(WAREHOUSE_TIMEOUT_SECONDS)
+        mock_sleep.assert_awaited_once_with(POLLING_INTERVAL_SECONDS)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.databricks.triggers.databricks.time.time", return_value=0)
-    @mock.patch("airflow.providers.databricks.triggers.databricks.asyncio.sleep")
+    @mock.patch("airflow.triggers.polling.asyncio.sleep")
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
-    async def test_run_accepts_target_received_after_deadline(
-        self, mock_a_get_warehouse_state, mock_sleep, mock_time
-    ):
-        def get_state_after_deadline(_):
-            mock_time.return_value = WAREHOUSE_TIMEOUT_SECONDS + 1
-            return WarehouseState("RUNNING")
-
-        mock_a_get_warehouse_state.side_effect = get_state_after_deadline
+    async def test_run_accepts_target_received_after_deadline(self, mock_a_get_warehouse_state, mock_sleep):
+        mock_a_get_warehouse_state.return_value = WarehouseState("RUNNING")
         trigger = DatabricksWarehouseStateTrigger(
             warehouse_id=WAREHOUSE_ID,
             target_state="RUNNING",
             databricks_conn_id=DEFAULT_CONN_ID,
             polling_period_seconds=POLLING_INTERVAL_SECONDS,
-            end_time=WAREHOUSE_TIMEOUT_SECONDS,
+            end_time=WAREHOUSE_END_TIME,
         )
 
-        events = [event async for event in trigger.run()]
+        # The deadline is checked before polling, not again after a terminal event.
+        with mock.patch.object(trigger, "_deadline_reached", return_value=False) as deadline_check:
+            events = [event async for event in trigger.run()]
 
         assert events == [
             TriggerEvent(
@@ -833,7 +831,9 @@ class TestDatabricksWarehouseStateTrigger:
                 }
             )
         ]
-        mock_sleep.assert_not_called()
+        deadline_check.assert_called_once()
+        mock_a_get_warehouse_state.assert_awaited_once_with(WAREHOUSE_ID)
+        mock_sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.databricks.hooks.databricks.DatabricksHook.a_get_warehouse_state")
