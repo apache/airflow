@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.exc import DataError, IntegrityError
@@ -31,6 +31,7 @@ from airflow.api_fastapi.common.exceptions import (
     ERROR_HANDLERS,
     DagErrorHandler,
     DataErrorHandler,
+    SQLiteOverflowErrorHandler,
     _DatabaseDialect,
     _UniqueConstraintErrorHandler,
 )
@@ -401,6 +402,35 @@ class TestUniqueConstraintErrorHandler:
         assert response_detail == expected_detail
         assert "INSERT INTO dag_run" in actual_statement
         assert exeinfo_response_error.value.detail == expected_exception.detail
+
+
+class TestSQLiteOverflowErrorHandler:
+    @pytest.mark.parametrize("expose_stacktrace", ["True", "False"])
+    def test_sqlite_integer_overflow_returns_422(self, expose_stacktrace):
+        with conf_vars({("api", "expose_stacktrace"): expose_stacktrace}):
+            with pytest.raises(HTTPException) as exc_info:
+                SQLiteOverflowErrorHandler().exception_handler(
+                    Mock(spec=Request), OverflowError("Python int too large to convert to SQLite INTEGER")
+                )
+
+        assert exc_info.value.status_code == HTTP_422_UNPROCESSABLE_CONTENT
+        assert exc_info.value.detail["reason"] == "Value rejected by database"
+        assert exc_info.value.detail["statement"] == "hidden"
+        assert exc_info.value.detail["orig_error"] == "hidden"
+
+    def test_unrelated_overflow_remains_a_server_error(self):
+        app = FastAPI()
+        for handler in ERROR_HANDLERS:
+            app.add_exception_handler(handler.exception_cls, handler.exception_handler)
+
+        @app.get("/test")
+        def trigger_overflow():
+            raise OverflowError("date value out of range")
+
+        with pytest.raises(OverflowError, match="date value out of range"):
+            TestClient(app).get("/test")
+        response = TestClient(app, raise_server_exceptions=False).get("/test")
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
 class TestDataErrorHandler:

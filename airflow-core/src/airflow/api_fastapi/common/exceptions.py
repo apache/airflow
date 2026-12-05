@@ -32,7 +32,7 @@ from airflow.exceptions import DeserializationError
 from airflow.utils.strings import get_random_string
 
 T = TypeVar("T", bound=Exception)
-DBError = TypeVar("DBError", bound=SQLAlchemyError)
+DBError = TypeVar("DBError", bound=Exception)
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ class _DatabaseDialect(Enum):
 
 class _DatabaseErrorHandler(BaseErrorHandler[DBError]):
     """
-    Base for handlers that turn a SQLAlchemy error into an actionable HTTP response.
+    Base for handlers that turn a database or driver error into an actionable HTTP response.
 
     The failing statement is logged under a random lookup id and echoed back to the
     caller only when ``[api] expose_stacktrace`` is set; otherwise the response just
@@ -151,6 +151,21 @@ class DataErrorHandler(_DatabaseErrorHandler[DataError]):
         super().__init__(DataError)
 
 
+class SQLiteOverflowErrorHandler(_DatabaseErrorHandler[OverflowError]):
+    """Translate SQLite's unwrapped integer binding overflow into a 422."""
+
+    status_code = HTTP_422_UNPROCESSABLE_CONTENT
+    reason = "Value rejected by database"
+
+    def __init__(self):
+        super().__init__(OverflowError)
+
+    def exception_handler(self, request: Request, exc: OverflowError):
+        if str(exc) != "Python int too large to convert to SQLite INTEGER":
+            raise exc
+        self._raise_database_error_response(exc)
+
+
 class DagErrorHandler(BaseErrorHandler[DeserializationError]):
     """Handler for Dag related errors."""
 
@@ -190,6 +205,7 @@ class SQLAlchemyErrorHandler(_DatabaseErrorHandler[SQLAlchemyError]):
 ERROR_HANDLERS: list[BaseErrorHandler] = [
     _UniqueConstraintErrorHandler(),
     DataErrorHandler(),
+    SQLiteOverflowErrorHandler(),
     SQLAlchemyErrorHandler(),
     DagErrorHandler(),
 ]
