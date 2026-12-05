@@ -20,7 +20,6 @@ import subprocess
 from unittest import mock
 
 import pytest
-
 from ci.prune_image_cache_tags import delete_version, get_package_path, select_versions_to_delete
 
 
