@@ -4989,12 +4989,6 @@
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "enabled": {
-                            "description": "Enable default user creation.",
-                            "type": "boolean",
-                            "x-docsSection": "Common",
-                            "default": true
-                        },
                         "role": {
                             "description": "Default user role.",
                             "type": "string",
