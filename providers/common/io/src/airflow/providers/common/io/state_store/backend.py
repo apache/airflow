@@ -130,7 +130,9 @@ def _is_storage_ref(value: str) -> bool:
     try:
         if not urlsplit(value).scheme:
             return False
-        return ObjectStoragePath(value).is_relative_to(base_path)
+        path = ObjectStoragePath(value)
+        # is_relative_to compares the paths as written, so a ".." segment could lead outside the base path.
+        return ".." not in path.parts and path.is_relative_to(base_path)
     except Exception:
         return False
 

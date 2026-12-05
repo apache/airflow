@@ -290,6 +290,18 @@ class TestStateStoreObjectStorageBackend:
         result = store.deserialize_task_state_store_from_ref(f"{conf_overrides}/no/such/path")
         assert result is None
 
+    @pytest.mark.parametrize(
+        "deserialize",
+        ["deserialize_task_state_store_from_ref", "deserialize_asset_state_store_from_ref"],
+    )
+    def test_deserialize_does_not_read_ref_resolving_outside_base_path(
+        self, store, conf_overrides, tmp_path, deserialize
+    ):
+        (tmp_path / "outside.json").write_text('{"x": 1}')
+        ref = f"{conf_overrides}/task-state/../../outside.json"
+        with pytest.raises(ValueError, match="Expecting value"):
+            getattr(store, deserialize)(ref)
+
     def test_task_serialize_offloads_to_storage(self, task_scope, base_path):
         with conf_vars(
             {
