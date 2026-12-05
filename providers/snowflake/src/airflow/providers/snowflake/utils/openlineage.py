@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse, urlunparse
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
+
+_QUERY_ID_PATTERN = re.compile(r"\A[A-Za-z0-9-]+\Z")
 
 
 def fix_account_name(name: str) -> str:
@@ -143,6 +146,18 @@ def _get_queries_details_from_snowflake(
     task_start_time: datetime.datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Retrieve execution details for specific queries from Snowflake's query history."""
+    # Query IDs are placed in the SQL text below; Snowflake query IDs are UUIDs, so keep only
+    # values made of letters, digits and hyphens.
+    valid_query_ids = [
+        query_id for query_id in query_ids if isinstance(query_id, str) and _QUERY_ID_PATTERN.match(query_id)
+    ]
+    if len(valid_query_ids) != len(query_ids):
+        log.warning(
+            "OpenLineage will not retrieve additional metadata from Snowflake for %s value(s)"
+            " that are not valid Snowflake query IDs.",
+            len(query_ids) - len(valid_query_ids),
+        )
+    query_ids = valid_query_ids
     if not query_ids:
         return {}
     query_condition = f"IN {tuple(query_ids)}" if len(query_ids) > 1 else f"= '{query_ids[0]}'"
