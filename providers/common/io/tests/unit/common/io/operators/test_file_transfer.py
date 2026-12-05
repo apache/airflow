@@ -24,7 +24,9 @@ import fsspec
 import pytest
 
 from airflow.providers.common.compat.openlineage.facet import Dataset
+from airflow.providers.common.io import path_copy
 from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
+from airflow.providers.common.io.path_copy import DEFAULT_CHUNK_SIZE
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -46,20 +48,28 @@ def test_file_transfer_copy():
         source_path.exists.return_value = True
         source_path.is_dir.return_value = False
         target_path.exists.return_value = False
+        target_path.key = "test_target"
+        target_path.sep = "/"
+        target_path.fs.isdir.return_value = False
         operator = FileTransferOperator(
             task_id="test_common_io_file_transfer_task",
             src="test_source",
             dst="test_target",
         )
-        operator.execute(context={})
+        with mock.patch(
+            "airflow.providers.common.io.operators.file_transfer.copy_object", autospec=True
+        ) as copy_object:
+            operator.execute(context={})
         mock_object_storage_path.assert_has_calls(
             [
                 mock.call("test_source", conn_id=None),
                 mock.call("test_target", conn_id=None),
             ],
         )
-        source_path.copy.assert_called_once_with(target_path)
-        target_path.copy.assert_not_called()
+        copy_object.assert_called_once_with(
+            source_path, target_path, chunk_size=DEFAULT_CHUNK_SIZE, source_fs=None, destination_fs=None
+        )
+        source_path.copy.assert_not_called()
 
 
 def test_get_openlineage_facets_on_start():
@@ -413,16 +423,6 @@ class TestFileTransferOperatorStorageOptions:
         assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["a.txt"]
         assert (tmp_path / "out" / "a.txt").read_bytes() == b"old"
 
-    def test_single_file_without_options_keeps_path_copy(self, memory_prefix):
-        _write(memory_prefix, {"a.txt": b"1"})
-        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
-        with mock.patch(
-            "airflow.providers.common.io.operators.file_transfer.copy_object", autospec=True
-        ) as copy_object:
-            op.execute(context={})
-        copy_object.assert_not_called()
-        assert ObjectStoragePath(f"{memory_prefix}/b.txt").read_bytes() == b"1"
-
     def test_rejects_non_mapping_options(self, memory_prefix):
         _write(memory_prefix, {"a.txt": b"1"})
         op = FileTransferOperator(
@@ -433,3 +433,136 @@ class TestFileTransferOperatorStorageOptions:
         )
         with pytest.raises(TypeError, match="destination_storage_options must be a mapping"):
             op.execute(context={})
+
+
+@pytest.fixture
+def roots(request, memory_prefix, tmp_path):
+    """A source and a destination root of the requested kinds (``memory`` or ``file``)."""
+
+    def root(kind: str, name: str) -> ObjectStoragePath:
+        if kind == "memory":
+            return ObjectStoragePath(f"{memory_prefix}/{name}/")
+        (tmp_path / name).mkdir()
+        return ObjectStoragePath(f"file://{tmp_path / name}/")
+
+    source_kind, destination_kind = request.param
+    return root(source_kind, "src"), root(destination_kind, "dst")
+
+
+def _interrupt_copies(
+    monkeypatch, source_root: ObjectStoragePath, destination_root: ObjectStoragePath
+) -> None:
+    """
+    Make every copy fail part-way, the way each kind of backend fails.
+
+    A stream writes its first chunk and then fails. A same-store copy on a filesystem that
+    writes in place (local disk, memory) writes part of its target and then fails.
+    """
+
+    def copyfileobj(reader, writer, length=0):
+        writer.write(reader.read(length or 16))
+        raise OSError("interrupted copy")
+
+    in_place = path_copy._writes_in_place(destination_root)
+    fs = source_root.fs
+
+    def fs_copy(path1, path2, *args, **kwargs):
+        if in_place:
+            with fs.open(path2, "wb") as target:
+                target.write(b"partial")
+        raise OSError("interrupted copy")
+
+    monkeypatch.setattr(path_copy.shutil, "copyfileobj", copyfileobj)
+    monkeypatch.setattr(fs, "copy", fs_copy)
+
+
+PAIRS = [("memory", "file"), ("file", "memory"), ("file", "file"), ("memory", "memory")]
+
+
+class TestFileTransferOperatorSingleFileAtomic:
+    def test_exact_key_goes_through_copy_object(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"1"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+        with mock.patch(
+            "airflow.providers.common.io.operators.file_transfer.copy_object", autospec=True
+        ) as copy_object:
+            assert op.execute(context={}) is None
+        copy_object.assert_called_once_with(
+            ObjectStoragePath(f"{memory_prefix}/a.txt"),
+            ObjectStoragePath(f"{memory_prefix}/b.txt"),
+            chunk_size=DEFAULT_CHUNK_SIZE,
+            source_fs=None,
+            destination_fs=None,
+        )
+
+    def test_exact_key_is_copied(self, memory_prefix, tmp_path):
+        _write(memory_prefix, {"a.txt": b"1"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"file://{tmp_path}/x/b.txt")
+        assert op.execute(context={}) is None
+        assert (tmp_path / "x" / "b.txt").read_bytes() == b"1"
+        assert sorted(p.name for p in (tmp_path / "x").iterdir()) == ["b.txt"]
+
+    def test_exact_key_is_reported_to_hook_lineage(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"1"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+        with mock.patch(
+            "airflow.providers.common.compat.lineage.hook.get_hook_lineage_collector", autospec=True
+        ) as get_collector:
+            op.execute(context={})
+        collector = get_collector.return_value
+        src, dst = ObjectStoragePath(f"{memory_prefix}/a.txt"), ObjectStoragePath(f"{memory_prefix}/b.txt")
+        collector.add_input_asset.assert_called_once_with(context=src, uri=str(src))
+        collector.add_output_asset.assert_called_once_with(context=dst, uri=str(dst))
+
+    def test_existing_destination_still_fails_without_overwrite(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"1", "b.txt": b"old"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+        with pytest.raises(ValueError, match="already exists"):
+            op.execute(context={})
+        assert ObjectStoragePath(f"{memory_prefix}/b.txt").read_bytes() == b"old"
+
+    @pytest.mark.parametrize("trailing_slash", [True, False])
+    def test_directory_destination_keeps_path_copy(self, memory_prefix, tmp_path, trailing_slash):
+        _write(memory_prefix, {"a.txt": b"1"})
+        (tmp_path / "out").mkdir()
+        dst = f"file://{tmp_path}/out" + ("/" if trailing_slash else "")
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=dst)
+        with mock.patch(
+            "airflow.providers.common.io.operators.file_transfer.copy_object", autospec=True
+        ) as copy_object:
+            op.execute(context={})
+        copy_object.assert_not_called()
+        assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["a.txt"]
+        assert (tmp_path / "out" / "a.txt").read_bytes() == b"1"
+
+    @pytest.mark.parametrize("roots", PAIRS, indirect=True, ids=lambda pair: "-".join(pair))
+    def test_interrupted_overwrite_keeps_the_previous_object(self, roots, monkeypatch):
+        source_root, destination_root = roots
+        (source_root / "a.bin").write_bytes(b"new payload " * 64)
+        (destination_root / "a.bin").write_bytes(b"previous")
+        op = FileTransferOperator(
+            task_id="t", src=str(source_root / "a.bin"), dst=str(destination_root / "a.bin"), overwrite=True
+        )
+        with monkeypatch.context() as patched:
+            _interrupt_copies(patched, source_root, destination_root)
+            with pytest.raises(OSError, match="interrupted copy"):
+                op.execute(context={})
+        assert (destination_root / "a.bin").read_bytes() == b"previous"
+        assert sorted(p.name for p in destination_root.iterdir()) == ["a.bin"]
+
+    @pytest.mark.parametrize("roots", PAIRS, indirect=True, ids=lambda pair: "-".join(pair))
+    def test_interrupted_copy_leaves_nothing_and_a_retry_copies_it(self, roots, monkeypatch):
+        source_root, destination_root = roots
+        payload = b"new payload " * 64
+        (source_root / "a.bin").write_bytes(payload)
+        (destination_root / "keep.txt").write_bytes(b"keep")
+        op = FileTransferOperator(
+            task_id="t", src=str(source_root / "a.bin"), dst=str(destination_root / "a.bin")
+        )
+        with monkeypatch.context() as patched:
+            _interrupt_copies(patched, source_root, destination_root)
+            with pytest.raises(OSError, match="interrupted copy"):
+                op.execute(context={})
+        assert sorted(p.name for p in destination_root.iterdir()) == ["keep.txt"]
+        assert op.execute(context={}) is None
+        assert (destination_root / "a.bin").read_bytes() == payload
