@@ -27,7 +27,7 @@ import textwrap
 from configparser import ConfigParser
 from enum import Enum
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -1331,3 +1331,60 @@ existing_list = one,two,three
             test_conf.load_providers_configuration()
         assert test_conf._use_providers_configuration is True
         assert "configuration_description" not in test_conf.__dict__
+
+    def test_local_only_resolves_env_var_and_config_file(self):
+        test_conf = AirflowConfigParser()
+        test_conf.read_string("[test]\nfrom_file = file_value\nfrom_env = file_value\n")
+        test_conf.sensitive_config_values.add(("test", "from_file"))
+
+        with patch.dict(os.environ, {"AIRFLOW__TEST__FROM_ENV": "env_value"}):
+            assert test_conf.get("test", "from_file", local_only=True) == "file_value"
+            assert test_conf.get("test", "from_env", local_only=True) == "env_value"
+
+    @pytest.mark.parametrize("source", ["env_cmd", "file_cmd", "env_secret", "file_secret"])
+    def test_local_only_skips_cmd_and_secret_lookups(self, source):
+        class TestParserWithSecretBackend(AirflowConfigParser):
+            _get_config_value_from_secret_backend = Mock(return_value="secret_value_from_backend")
+
+        test_conf = TestParserWithSecretBackend()
+        test_conf.sensitive_config_values.add(("test", "sensitive_key"))
+        env = {}
+        if source.startswith("env"):
+            env[f"AIRFLOW__TEST__SENSITIVE_KEY_{source.removeprefix('env_').upper()}"] = "indirect"
+        else:
+            test_conf.read_string(f"[test]\nsensitive_key_{source.removeprefix('file_')} = indirect\n")
+
+        with (
+            patch.dict(os.environ, env),
+            patch("airflow_shared.configuration.parser.run_command") as run_command,
+        ):
+            assert test_conf.get("test", "sensitive_key", local_only=True, fallback=None) is None
+            with pytest.raises(AirflowConfigException):
+                test_conf.get("test", "sensitive_key", local_only=True)
+
+        run_command.assert_not_called()
+        test_conf._get_config_value_from_secret_backend.assert_not_called()
+
+    def test_local_only_skips_defaults(self):
+        test_conf = AirflowConfigParser()
+
+        assert test_conf.get("test", "key1") == "default_value"
+        assert test_conf.get("test", "key1", local_only=True, fallback=None) is None
+
+    @pytest.mark.parametrize("suffix", ["CMD", "SECRET"])
+    def test_local_only_keeps_interpolation_lookup_local(self, suffix):
+        class TestParserWithSecretBackend(AirflowConfigParser):
+            _get_config_value_from_secret_backend = Mock(return_value="secret_value_from_backend")
+
+        test_conf = TestParserWithSecretBackend()
+        test_conf.read_string("[test]\nbase = value\nsensitive_key = prefix-%(base)s\n")
+        test_conf.sensitive_config_values.add(("test", "sensitive_key"))
+
+        with (
+            patch.dict(os.environ, {f"AIRFLOW__TEST__SENSITIVE_KEY_{suffix}": "indirect"}),
+            patch("airflow_shared.configuration.parser.run_command", return_value="cmd_value") as run_command,
+        ):
+            assert test_conf.get("test", "sensitive_key", local_only=True) == "prefix-value"
+
+        run_command.assert_not_called()
+        test_conf._get_config_value_from_secret_backend.assert_not_called()

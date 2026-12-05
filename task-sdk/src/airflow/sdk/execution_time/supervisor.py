@@ -3290,6 +3290,8 @@ def supervise_task(
         reset_secrets_masker()
 
         try:
+            # Redaction at task launch must not run config commands or fetch secrets from a backend.
+            conf.mask_secrets(local_only=True)
             result = coordinator.execute_task(
                 what=ti,
                 dag_rel_path=dag_rel_path,

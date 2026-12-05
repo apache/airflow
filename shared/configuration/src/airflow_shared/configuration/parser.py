@@ -33,6 +33,7 @@ import warnings
 from collections.abc import Callable, Generator, Iterable
 from configparser import ConfigParser, NoOptionError, NoSectionError
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from enum import Enum
 from json.decoder import JSONDecodeError
@@ -42,6 +43,8 @@ from typing import IO, TYPE_CHECKING, Any, TypeVar, overload
 from .exceptions import AirflowConfigException
 
 log = logging.getLogger(__name__)
+
+_local_config_only: ContextVar[bool] = ContextVar("_local_config_only", default=False)
 
 
 def _build_kwarg_env_prefix(section: str, kwargs_key: str) -> str:
@@ -1140,11 +1143,15 @@ class AirflowConfigParser(ConfigParser):
         team_component: str = f"{team_name.upper()}___" if team_name else ""
         return f"{ENV_VAR_PREFIX}{team_component}{section.replace('.', '_').upper()}__{key.upper()}"
 
-    def _get_env_var_option(self, section: str, key: str, team_name: str | None = None):
+    def _get_env_var_option(
+        self, section: str, key: str, team_name: str | None = None, *, local_only: bool = False
+    ):
         """Get config option from environment variable."""
         env_var: str = self._env_var_name(section, key, team_name=team_name)
         if env_var in os.environ:
             return expand_env_var(os.environ[env_var])
+        if local_only:
+            return None
         # alternatively AIRFLOW__{SECTION}__{KEY}_CMD (for a command)
         env_var_cmd = env_var + "_CMD"
         if env_var_cmd in os.environ:
@@ -1194,16 +1201,19 @@ class AirflowConfigParser(ConfigParser):
         section: str,
         issue_warning: bool = True,
         extra_stacklevel: int = 0,
+        local_only: bool = False,
         **kwargs,
     ) -> str | ValueNotFound:
         """Get config option from environment variables."""
         team_name = kwargs.get("team_name", None)
-        option = self._get_env_var_option(section, key, team_name=team_name)
+        option = self._get_env_var_option(section, key, team_name=team_name, local_only=local_only)
         if option is not None:
             return option
         if deprecated_section and deprecated_key:
             with self.suppress_future_warnings():
-                option = self._get_env_var_option(deprecated_section, deprecated_key, team_name=team_name)
+                option = self._get_env_var_option(
+                    deprecated_section, deprecated_key, team_name=team_name, local_only=local_only
+                )
             if option is not None:
                 if issue_warning:
                     self._warn_deprecate(section, key, deprecated_section, deprecated_key, extra_stacklevel)
@@ -1234,6 +1244,14 @@ class AirflowConfigParser(ConfigParser):
                 with self.suppress_future_warnings():
                     return expand_env_var(super().get(deprecated_section, deprecated_key, **kwargs))
         return VALUE_NOT_FOUND_SENTINEL
+
+    def _get_option_from_local_config_file(self, **kwargs) -> str | ValueNotFound:
+        # ConfigParser interpolation re-enters get(). Keep that lookup local too.
+        token = _local_config_only.set(True)
+        try:
+            return self._get_option_from_config_file(**kwargs)
+        finally:
+            _local_config_only.reset(token)
 
     def _get_option_from_commands(
         self,
@@ -1425,12 +1443,16 @@ class AirflowConfigParser(ConfigParser):
         lookup_from_deprecated: bool = True,
         _extra_stacklevel: int = 0,
         team_name: str | None = None,
+        *,
+        local_only: bool = False,
         **kwargs,
     ) -> str | None:
         """
         Get config value by iterating through lookup sequence.
 
         Priority order is defined by _lookup_sequence property.
+
+        With local_only, look up only values set directly in the environment or config file.
         """
         section, key, deprecated_section, deprecated_key, warning_emitted = self._resolve_deprecated_lookup(
             section=section,
@@ -1442,7 +1464,14 @@ class AirflowConfigParser(ConfigParser):
         if team_name is not None:
             kwargs["team_name"] = team_name
 
-        for lookup_method in self._lookup_sequence:
+        lookup_methods = self._lookup_sequence
+        if local_only or _local_config_only.get():
+            lookup_methods = [
+                functools.partial(self._get_environment_variables, local_only=True),
+                self._get_option_from_local_config_file,
+            ]
+
+        for lookup_method in lookup_methods:
             value = lookup_method(
                 deprecated_key=deprecated_key,
                 deprecated_section=deprecated_section,
