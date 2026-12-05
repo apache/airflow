@@ -406,6 +406,14 @@ The hook also checks that every script inlined into the user `Dockerfile` is val
 only Dockerfile instructions and that both files start with the same `# syntax=` directive.
 The tests are in [test_generate_user_dockerfile.py](../../../../scripts/tests/ci/prek/test_generate_user_dockerfile.py).
 
+Canary runs also build the user `Dockerfile`, from an empty context, in the "Build the user Dockerfile"
+job of [additional-prod-image-tests.yml](../../../../.github/workflows/additional-prod-image-tests.yml) -
+one matrix job per option combination in `USER_DOCKERFILE_BUILDS` of
+[test_examples_of_prod_image_building.py](../../../../docker-tests/tests/docker_tests/test_examples_of_prod_image_building.py).
+Locally, run them with
+`cd docker-tests && uv run pytest tests/docker_tests/test_examples_of_prod_image_building.py -k test_user_dockerfile_builds`.
+When you add a combination, add its id to the job's matrix as well.
+
 ## What the user Dockerfile leaves out
 
 - The pinned OS-dependencies images (`DEV_OS_DEPS_IMAGE`, `RUNTIME_OS_DEPS_IMAGE`) and the marker
