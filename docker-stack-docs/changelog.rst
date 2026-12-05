@@ -76,6 +76,17 @@ Airflow 3.5.0
     ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the
     base image. The published images stay on the hardened base. See :ref:`image-build-official-python`.
 
+  * The image entrypoint (``/entrypoint``) is a Python script instead of a bash script. Its behaviour
+    and variables are unchanged, and wrapping it with ``exec /entrypoint "$@"`` from your own entrypoint
+    works as before, with these differences:
+
+    * ``_PIP_ADDITIONAL_REQUIREMENTS`` is split on whitespace, without shell glob expansion.
+    * A ``CONNECTION_CHECK_MAX_COUNT`` or ``CONNECTION_CHECK_SLEEP_TIME`` that is not an integer now fails
+      with a clear error; before, it was silently treated as 0.
+
+    ``scripts/docker/entrypoint_prod.sh`` only remains to hand over to ``/entrypoint`` for Dockerfiles that
+    download it; use ``/entrypoint`` of the image instead.
+
   * BREAKING CHANGE for users of ``docker-context-files``: the folder with your packages,
     ``requirements.txt``, ``pip.conf`` or constraint files is now passed to the ``Dockerfile`` with
     ``--build-context docker-context-files=<folder>`` instead of

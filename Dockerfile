@@ -1947,321 +1947,354 @@ create_prod_venv
 common::install_packaging_tools
 EOF
 
-# The content below is automatically copied from scripts/docker/entrypoint_prod.sh
-COPY <<"EOF" /entrypoint_prod.sh
-#!/usr/bin/env bash
-AIRFLOW_COMMAND="${1:-}"
-AIRFLOW_COMMAND_TO_RUN="${AIRFLOW_COMMAND}"
-if [[ "${AIRFLOW_COMMAND}" == "airflow" ]]; then
-    AIRFLOW_COMMAND_TO_RUN="${2:-}"
-elif [[ "${AIRFLOW_COMMAND}" =~ ^(bash|sh)$ ]] \
-    && [[ "${2:-}" == "-c" ]] \
-    && [[ "${3:-}" =~ (^|[[:space:]])(exec[[:space:]]+)?airflow[[:space:]]+(scheduler|dag-processor|triggerer|api-server)([[:space:]]|$) ]]; then
-    AIRFLOW_COMMAND_TO_RUN="${BASH_REMATCH[3]}"
-fi
+# The content below is automatically copied from scripts/docker/entrypoint_prod.py
+COPY <<"EOF" /entrypoint_prod.py
+#!/usr/python/bin/python -I
+"""
+Entrypoint of the Airflow PROD image (/entrypoint) - see docker-stack-docs/entrypoint.rst.
 
-set -euo pipefail
+It runs with the base image's Python in isolated mode and uses the standard library only. It prepares
+the container (user, umask, PYTHONPATH for root), optionally waits for the database and the Celery
+broker, migrates the database, creates the admin user and installs additional requirements, and then
+replaces itself with the command - "bash", "python" or an "airflow" command - so that dumb-init
+delivers the signals straight to it.
+"""
 
-LD_PRELOAD="/usr/lib/$(uname -m)-linux-gnu/libstdc++.so.6"
-export LD_PRELOAD
+from __future__ import annotations
 
-function run_check_with_retries {
-    local cmd
-    cmd="${1}"
-    local countdown
-    countdown="${CONNECTION_CHECK_MAX_COUNT}"
+import os
+import platform
+import pwd
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, MutableMapping, Sequence
+from urllib.parse import urlsplit
 
-    while true
-    do
-        set +e
-        local last_check_result
-        local res
-        last_check_result=$(eval "${cmd} 2>&1")
-        res=$?
-        set -e
-        if [[ ${res} == 0 ]]; then
-            echo
-            break
-        else
-            echo -n "."
-            countdown=$((countdown-1))
-        fi
-        if [[ ${countdown} == 0 ]]; then
-            echo
-            echo "ERROR! Maximum number of retries (${CONNECTION_CHECK_MAX_COUNT}) reached."
-            echo
-            echo "Last check result:"
-            echo "$ ${cmd}"
-            echo "${last_check_result}"
-            echo
-            exit 1
-        else
-            sleep "${CONNECTION_CHECK_SLEEP_TIME}"
-        fi
-    done
-}
+AIRFLOW_COMPONENTS_WITH_DB_CHECK = ("scheduler", "dag-processor", "triggerer", "api-server")
+BASH_C_AIRFLOW_COMPONENT = re.compile(
+    r"(^|\s)(exec\s+)?airflow\s+(scheduler|dag-processor|triggerer|api-server)(\s|$)"
+)
+DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "redis": 6379, "amqp": 5672}
+DOCS_URL = "https://airflow.apache.org/docs/docker-stack/entrypoint.html"
 
-function run_nc() {
-    # Checks if it is possible to connect to the host using netcat.
-    #
-    # We want to avoid misleading messages and perform only forward lookup of the service IP address.
-    # Netcat when run without -n performs both forward and reverse lookup and fails if the reverse
-    # lookup name does not match the original name even if the host is reachable via IP. This happens
-    # randomly with docker-compose in GitHub Actions.
-    # Since we are not using reverse lookup elsewhere, we can perform forward lookup in python
-    # And use the IP in NC and add '-n' switch to disable any DNS use.
-    # Even if this message might be harmless, it might hide the real reason for the problem
-    # Which is the long time needed to start some services, seeing this message might be totally misleading
-    # when you try to analyse the problem, that's why it's best to avoid it,
-    local host="${1}"
-    local port="${2}"
-    local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-    nc -zvvn "${ip}" "${port}"
-}
+class EntrypointExit(Exception):
+    def __init__(self, code: int):
+        super().__init__(code)
+        self.code = code
 
-function wait_for_connection {
-    # Waits for Connection to the backend specified via URL passed as first parameter
-    # Detects backend type depending on the URL schema and assigns
-    # default port numbers if not specified in the URL.
-    # Then it loops until connection to the host/port specified can be established
-    # It tries `CONNECTION_CHECK_MAX_COUNT` times and sleeps `CONNECTION_CHECK_SLEEP_TIME` between checks
-    local connection_url
-    connection_url="${1}"
-    local detected_backend
-    detected_backend=$(python -c "from urllib.parse import urlsplit; import sys; print(urlsplit(sys.argv[1]).scheme)" "${connection_url}")
-    local detected_host
-    detected_host=$(python -c "from urllib.parse import urlsplit; import sys; print(urlsplit(sys.argv[1]).hostname or '')" "${connection_url}")
-    local detected_port
-    detected_port=$(python -c "from urllib.parse import urlsplit; import sys; print(urlsplit(sys.argv[1]).port or '')" "${connection_url}")
+def eprint(*lines: str) -> None:
+    for line in lines:
+        print(line, file=sys.stderr, flush=True)
 
-    echo BACKEND="${BACKEND:=${detected_backend}}"
-    readonly BACKEND
+def shell_quote(value: str) -> str:
+    """Quote like bash's ${VAR@Q}, which the error messages always showed."""
+    return "'" + value.replace("'", "'\\''") + "'"
 
-    if [[ -z "${detected_port=}" ]]; then
-        if [[ ${BACKEND} == "postgres"* ]]; then
-            detected_port=5432
-        elif [[ ${BACKEND} == "mysql"* ]]; then
-            detected_port=3306
-        elif [[ ${BACKEND} == "mssql"* ]]; then
-            detected_port=1433
-        elif [[ ${BACKEND} == "redis"* ]]; then
-            detected_port=6379
-        elif [[ ${BACKEND} == "amqp"* ]]; then
-            detected_port=5672
-        fi
-    fi
+def get_airflow_command_to_run(args: Sequence[str]) -> str:
+    command = args[0] if args else ""
+    if command == "airflow":
+        return args[1] if len(args) > 1 else ""
+    if command in ("bash", "sh") and len(args) > 2 and args[1] == "-c":
+        match = BASH_C_AIRFLOW_COMPONENT.search(args[2])
+        if match:
+            return match.group(3)
+    return command
 
-    detected_host=${detected_host:="localhost"}
+def run_check_with_retries(
+    description: str, check: Callable[[], tuple[bool, str]], max_count: int, sleep_time: float
+) -> None:
+    countdown = max_count
+    while True:
+        succeeded, last_check_result = check()
+        if succeeded:
+            print(flush=True)
+            return
+        print(".", end="", flush=True)
+        countdown -= 1
+        if countdown == 0:
+            print()
+            print(f"ERROR! Maximum number of retries ({max_count}) reached.")
+            print()
+            print("Last check result:")
+            print(f"$ {description}")
+            print(last_check_result)
+            print(flush=True)
+            raise EntrypointExit(1)
+        time.sleep(sleep_time)
 
-    # Allow the DB parameters to be overridden by environment variable
-    echo DB_HOST="${DB_HOST:=${detected_host}}"
-    readonly DB_HOST
+def check_command(command: Sequence[str]) -> Callable[[], tuple[bool, str]]:
+    def check() -> tuple[bool, str]:
+        result = subprocess.run(list(command), capture_output=True, text=True, check=False)
+        return result.returncode == 0, (result.stdout + result.stderr).rstrip("\n")
 
-    echo DB_PORT="${DB_PORT:=${detected_port}}"
-    readonly DB_PORT
-    if [[ -n "${DB_HOST=}" ]] && [[ -n "${DB_PORT=}" ]]; then
-        run_check_with_retries "run_nc ${DB_HOST@Q} ${DB_PORT@Q}"
-    else
-        >&2 echo "The connection details to the broker could not be determined. Connectivity checks were skipped."
-    fi
-}
+    return check
 
-function create_www_user() {
-    local local_password=""
-    # Warning: command environment variables (*_CMD) have priority over usual configuration variables
-    # for configuration parameters that require sensitive information. This is the case for the SQL database
-    # and the broker backend in this entrypoint script.
-    if [[ -n "${_AIRFLOW_WWW_USER_PASSWORD_CMD=}" ]]; then
-        local_password=$(eval "${_AIRFLOW_WWW_USER_PASSWORD_CMD}")
-        unset _AIRFLOW_WWW_USER_PASSWORD_CMD
-    elif [[ -n "${_AIRFLOW_WWW_USER_PASSWORD=}" ]]; then
-        local_password="${_AIRFLOW_WWW_USER_PASSWORD}"
-        unset _AIRFLOW_WWW_USER_PASSWORD
-    fi
-    if [[ -z ${local_password} ]]; then
-        echo
-        echo "ERROR! Airflow Admin password not set via _AIRFLOW_WWW_USER_PASSWORD or _AIRFLOW_WWW_USER_PASSWORD_CMD variables!"
-        echo
-        exit 1
-    fi
+def check_nc(host: str, port: str) -> Callable[[], tuple[bool, str]]:
+    def check() -> tuple[bool, str]:
+        # Only a forward lookup: netcat without -n also does a reverse one, and fails when the name it
+        # gets back differs, even though the host is reachable - which misleads when a service is slow
+        # to start.
+        try:
+            ip = socket.gethostbyname(host)
+        except OSError as error:
+            return False, str(error)
+        return check_command(["nc", "-zvvn", ip, port])()
 
-    # Not grep -q: at DEBUG level the command still logs to stdout after the match, and with pipefail
-    # its broken pipe would fail the check.
-    if airflow config get-value core auth_manager | grep "FabAuthManager" >/dev/null; then
-        airflow users create \
-           --username "${_AIRFLOW_WWW_USER_USERNAME="admin"}" \
-           --firstname "${_AIRFLOW_WWW_USER_FIRSTNAME="Airflow"}" \
-           --lastname "${_AIRFLOW_WWW_USER_LASTNAME="Admin"}" \
-           --email "${_AIRFLOW_WWW_USER_EMAIL="airflowadmin@example.com"}" \
-           --role "${_AIRFLOW_WWW_USER_ROLE="Admin"}" \
-           --password "${local_password}" || true
-    else
-        echo "Skipping user creation as auth manager different from Fab is used"
-    fi
-}
+    return check
 
-function create_system_user_if_missing() {
-    # This is needed in case of OpenShift-compatible container execution. In case of OpenShift random
-    # User id is used when starting the image, however group 0 is kept as the user group. Our production
-    # Image is OpenShift compatible, so all permissions on all folders are set so that 0 group can exercise
-    # the same privileges as the default "airflow" user, this code checks if the user is already
-    # present in /etc/passwd and will create the system user dynamically, including setting its
-    # HOME directory to the /home/airflow so that (for example) the ${HOME}/.local folder where airflow is
-    # Installed can be automatically added to PYTHONPATH
-    if ! whoami &> /dev/null; then
-      if [[ -w /etc/passwd ]]; then
-        echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${AIRFLOW_USER_HOME_DIR}:/sbin/nologin" \
-            >> /etc/passwd
-      fi
-      export HOME="${AIRFLOW_USER_HOME_DIR}"
-    fi
-}
+def wait_for_connection(
+    connection_url: str, environ: MutableMapping[str, str], max_count: int, sleep: float
+) -> None:
+    """Wait until the host and port of the backend in the URL accept connections."""
+    url = urlsplit(connection_url)
+    backend = environ.get("BACKEND") or url.scheme
+    print(f"BACKEND={backend}")
+    detected_port = str(url.port or "")
+    if not detected_port:
+        detected_port = next(
+            (str(port) for prefix, port in DEFAULT_PORTS.items() if backend.startswith(prefix)), ""
+        )
+    # The DB parameters can be overridden by environment variables
+    db_host = environ.get("DB_HOST") or url.hostname or "localhost"
+    print(f"DB_HOST={db_host}")
+    db_port = environ.get("DB_PORT") or detected_port
+    print(f"DB_PORT={db_port}", flush=True)
+    if db_host and db_port:
+        run_check_with_retries(
+            f"run_nc {shell_quote(db_host)} {shell_quote(db_port)}",
+            check_nc(db_host, db_port),
+            max_count,
+            sleep,
+        )
+    else:
+        eprint(
+            "The connection details to the broker could not be determined. Connectivity checks were skipped."
+        )
 
-function set_pythonpath_for_root_user() {
-    # Airflow is installed as a local user application which means that if the container is running as root
-    # the application is not available. because Python then only load system-wide applications.
-    # Now also adds applications installed as local user "airflow".
-    if [[ $UID == "0" ]]; then
-        local python_major_minor
-        python_major_minor=$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-        export PYTHONPATH="${AIRFLOW_USER_HOME_DIR}/.local/lib/python${python_major_minor}/site-packages:${PYTHONPATH:-}"
-        >&2 echo "The container is run as root user. For security, consider using a regular user account."
-    fi
-}
+def get_airflow_config(section: str, key: str) -> str:
+    # Only stdout is captured, as by the shell's $(...): errors go straight to the container's stderr.
+    return subprocess.run(
+        ["airflow", "config", "get-value", section, key], stdout=subprocess.PIPE, text=True, check=True
+    ).stdout.strip()
 
-function wait_for_airflow_db() {
-    # Wait for the command to run successfully to validate the database connection.
-    run_check_with_retries "airflow db check"
-}
+def create_www_user(environ: MutableMapping[str, str]) -> None:
+    # The command variables (*_CMD) have priority over the plain ones for sensitive values.
+    password = ""
+    if environ.get("_AIRFLOW_WWW_USER_PASSWORD_CMD"):
+        # The command may hold a secret, so neither it nor its output is ever printed. Only stdout is
+        # captured; its stderr goes straight to the container's stderr, as in the shell's $(...). It runs
+        # in bash, as the bash entrypoint's "eval" did - /bin/sh is dash, which rejects bash syntax.
+        result = subprocess.run(
+            ["/bin/bash", "-c", environ.pop("_AIRFLOW_WWW_USER_PASSWORD_CMD")],
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            eprint(f"ERROR! _AIRFLOW_WWW_USER_PASSWORD_CMD failed with exit code {result.returncode}")
+            raise EntrypointExit(result.returncode)
+        password = result.stdout.rstrip("\n")
+    elif environ.get("_AIRFLOW_WWW_USER_PASSWORD"):
+        password = environ.pop("_AIRFLOW_WWW_USER_PASSWORD")
+    if not password:
+        print()
+        print(
+            "ERROR! Airflow Admin password not set via _AIRFLOW_WWW_USER_PASSWORD or "
+            "_AIRFLOW_WWW_USER_PASSWORD_CMD variables!"
+        )
+        print(flush=True)
+        raise EntrypointExit(1)
+    if "FabAuthManager" in get_airflow_config("core", "auth_manager"):
+        subprocess.run(
+            [
+                "airflow",
+                "users",
+                "create",
+                "--username",
+                environ.get("_AIRFLOW_WWW_USER_USERNAME", "admin"),
+                "--firstname",
+                environ.get("_AIRFLOW_WWW_USER_FIRSTNAME", "Airflow"),
+                "--lastname",
+                environ.get("_AIRFLOW_WWW_USER_LASTNAME", "Admin"),
+                "--email",
+                environ.get("_AIRFLOW_WWW_USER_EMAIL", "airflowadmin@example.com"),
+                "--role",
+                environ.get("_AIRFLOW_WWW_USER_ROLE", "Admin"),
+                "--password",
+                password,
+            ],
+            check=False,
+        )
+    else:
+        print("Skipping user creation as auth manager different from Fab is used", flush=True)
 
-function migrate_db() {
-    # Runs airflow db migrate
-    airflow db migrate || true
-}
+def create_system_user_if_missing(environ: MutableMapping[str, str]) -> None:
+    """
+    Add the arbitrary UID OpenShift starts the container with to /etc/passwd, with /home/airflow as HOME.
 
-function wait_for_celery_broker() {
-    # Verifies connection to Celery Broker
-    local executor
-    executor="$(airflow config get-value core executor)"
-    if [[ "${executor}" == "CeleryExecutor" ]]; then
-        local connection_url
-        connection_url="$(airflow config get-value celery broker_url)"
-        wait_for_connection "${connection_url}"
-    fi
-}
-
-function exec_to_bash_or_python_command_if_specified() {
-    # If one of the commands: 'bash', 'python' is used, either run appropriate
-    # command with exec
-    if [[ ${AIRFLOW_COMMAND} == "bash" ]]; then
-       shift
-       exec "/bin/bash" "${@}"
-    elif [[ ${AIRFLOW_COMMAND} == "python" ]]; then
-       shift
-       exec "python" "${@}"
-    fi
-}
-
-function check_uid_gid() {
-    if [[ $(id -g) == "0" ]]; then
+    The image gives group 0 the same permissions as the "airflow" user, so any UID with GID 0 works once
+    it has a user - and the HOME where Airflow's packages are installed.
+    """
+    try:
+        pwd.getpwuid(os.getuid())
         return
-    fi
-    if [[ $(id -u) == "50000" ]]; then
-        >&2 echo
-        >&2 echo "WARNING! You should run the image with GID (Group ID) set to 0"
-        >&2 echo "         even if you use 'airflow' user (UID=50000)"
-        >&2 echo
-        >&2 echo " You started the image with UID=$(id -u) and GID=$(id -g)"
-        >&2 echo
-        >&2 echo " This is to make sure you can run the image with an arbitrary UID in the future."
-        >&2 echo
-        >&2 echo " See more about it in the Airflow's docker image documentation"
-        >&2 echo "     https://airflow.apache.org/docs/docker-stack/entrypoint.html"
-        >&2 echo
-        # We still allow the image to run with `airflow` user.
+    except KeyError:
+        pass
+    user_home = environ.get("AIRFLOW_USER_HOME_DIR", "")
+    if os.access("/etc/passwd", os.W_OK):
+        user_name = environ.get("USER_NAME") or "default"
+        with open("/etc/passwd", "a") as passwd:
+            passwd.write(f"{user_name}:x:{os.getuid()}:0:{user_name} user:{user_home}:/sbin/nologin\n")
+    environ["HOME"] = user_home
+
+def set_pythonpath_for_root_user(environ: MutableMapping[str, str]) -> None:
+    # Airflow is installed for the "airflow" user, so root only sees it on PYTHONPATH.
+    if os.getuid() != 0:
         return
-    else
-        >&2 echo
-        >&2 echo "ERROR! You should run the image with GID=0"
-        >&2 echo
-        >&2 echo " You started the image with UID=$(id -u) and GID=$(id -g)"
-        >&2 echo
-        >&2 echo "The image should always be run with GID (Group ID) set to 0 regardless of the UID used."
-        >&2 echo " This is to make sure you can run the image with an arbitrary UID."
-        >&2 echo
-        >&2 echo " See more about it in the Airflow's docker image documentation"
-        >&2 echo "     https://airflow.apache.org/docs/docker-stack/entrypoint.html"
-        # This will not work so we fail hard
-        exit 1
-    fi
-}
+    python_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    site_packages = (
+        f"{environ.get('AIRFLOW_USER_HOME_DIR', '')}/.local/lib/python{python_version}/site-packages"
+    )
+    environ["PYTHONPATH"] = f"{site_packages}:{environ.get('PYTHONPATH', '')}"
+    eprint("The container is run as root user. For security, consider using a regular user account.")
 
-unset PIP_USER
+def check_uid_gid() -> None:
+    if os.getegid() == 0:
+        return
+    uid, gid = os.geteuid(), os.getegid()
+    if uid == 50000:
+        eprint(
+            "",
+            "WARNING! You should run the image with GID (Group ID) set to 0",
+            "         even if you use 'airflow' user (UID=50000)",
+            "",
+            f" You started the image with UID={uid} and GID={gid}",
+            "",
+            " This is to make sure you can run the image with an arbitrary UID in the future.",
+            "",
+            " See more about it in the Airflow's docker image documentation",
+            f"     {DOCS_URL}",
+            "",
+        )
+        return
+    eprint(
+        "",
+        "ERROR! You should run the image with GID=0",
+        "",
+        f" You started the image with UID={uid} and GID={gid}",
+        "",
+        "The image should always be run with GID (Group ID) set to 0 regardless of the UID used.",
+        " This is to make sure you can run the image with an arbitrary UID.",
+        "",
+        " See more about it in the Airflow's docker image documentation",
+        f"     {DOCS_URL}",
+    )
+    raise EntrypointExit(1)
 
-check_uid_gid
+def install_additional_requirements(requirements: str) -> None:
+    eprint(
+        "",
+        f"!!!!!  Installing additional requirements: '{requirements}' !!!!!!!!!!!!",
+        "",
+        "WARNING: This is a development/test feature only. NEVER use it in production!",
+        "         Instead, build a custom image as described in",
+        "",
+        "         https://airflow.apache.org/docs/docker-stack/build.html",
+        "",
+        "         Adding requirements at container startup is fragile and is done every time",
+        "         the container starts, so it is only useful for testing and trying out",
+        "         of adding dependencies.",
+        "",
+    )
+    result = subprocess.run(
+        ["pip", "install", "--root-user-action", "ignore", *requirements.split()], check=False
+    )
+    if result.returncode != 0:
+        raise EntrypointExit(result.returncode)
 
-umask 0002
+def get_int(environ: MutableMapping[str, str], name: str, default: str) -> int:
+    value = environ.get(name) or default
+    try:
+        return int(value)
+    except ValueError:
+        eprint(f"ERROR! {name} should be an integer, not '{value}'.")
+        raise EntrypointExit(1) from None
 
-CONNECTION_CHECK_MAX_COUNT=${CONNECTION_CHECK_MAX_COUNT:=20}
-readonly CONNECTION_CHECK_MAX_COUNT
+def exec_command(command: str, args: Sequence[str]) -> None:
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Python ignores SIGPIPE and SIGXFSZ at startup and exec keeps ignored signals ignored, so without
+    # this the command would not get the default dispositions it had under the bash entrypoint - and a
+    # shell cannot trap a signal that was ignored when it started.
+    for signal_number in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(signal_number, signal.SIG_DFL)
+    os.execvp(command, [command, *args])
 
-CONNECTION_CHECK_SLEEP_TIME=${CONNECTION_CHECK_SLEEP_TIME:=3}
-readonly CONNECTION_CHECK_SLEEP_TIME
+def run(args: list[str], environ: MutableMapping[str, str]) -> None:
+    airflow_command = args[0] if args else ""
+    airflow_command_to_run = get_airflow_command_to_run(args)
+    # Works around https://github.com/apache/airflow/issues/17546 - "libstdc++.so.6: cannot allocate
+    # memory in static TLS block" - at the cost of a slightly slower start of every binary.
+    environ["LD_PRELOAD"] = f"/usr/lib/{platform.machine()}-linux-gnu/libstdc++.so.6"
+    # PythonVirtualenvOperator creates virtualenvs, which pip's --user default would break.
+    environ.pop("PIP_USER", None)
+    check_uid_gid()
+    # Group-writable files, so that a volume stays writable when it is reused with another UID (and GID 0).
+    os.umask(0o002)
+    max_count = get_int(environ, "CONNECTION_CHECK_MAX_COUNT", "20")
+    sleep_time = get_int(environ, "CONNECTION_CHECK_SLEEP_TIME", "3")
+    create_system_user_if_missing(environ)
+    set_pythonpath_for_root_user(environ)
+    if max_count > 0 and airflow_command_to_run in AIRFLOW_COMPONENTS_WITH_DB_CHECK:
+        run_check_with_retries(
+            "airflow db check", check_command(["airflow", "db", "check"]), max_count, sleep_time
+        )
+    if environ.get("_AIRFLOW_DB_UPGRADE") or environ.get("_AIRFLOW_DB_MIGRATE"):
+        subprocess.run(["airflow", "db", "migrate"], check=False)
+    if environ.get("_AIRFLOW_DB_UPGRADE"):
+        eprint(
+            "WARNING: Environment variable '_AIRFLOW_DB_UPGRADE' is deprecated please use '_AIRFLOW_DB_MIGRATE' instead"
+        )
+    if environ.get("_AIRFLOW_WWW_USER_CREATE"):
+        create_www_user(environ)
+    if environ.get("_PIP_ADDITIONAL_REQUIREMENTS"):
+        install_additional_requirements(environ["_PIP_ADDITIONAL_REQUIREMENTS"])
+    if airflow_command == "bash":
+        exec_command("/bin/bash", args[1:])
+    if airflow_command == "python":
+        exec_command("python", args[1:])
+    # "docker run IMAGE airflow scheduler" and "docker run IMAGE scheduler" work the same way.
+    if airflow_command == "airflow":
+        args = args[1:]
+        airflow_command = args[0] if args else ""
+    # Only a subset of the components use the broker.
+    if airflow_command in ("scheduler", "celery") and max_count > 0:
+        if get_airflow_config("core", "executor") == "CeleryExecutor":
+            wait_for_connection(get_airflow_config("celery", "broker_url"), environ, max_count, sleep_time)
+    if not args and environ.get("_AIRFLOW_DB_MIGRATE") == "true":
+        print(
+            "[INFO] No commands passed and _AIRFLOW_DB_MIGRATE=true. Exiting script with code 0.", flush=True
+        )
+        raise EntrypointExit(0)
+    exec_command("airflow", args)
 
-create_system_user_if_missing
-set_pythonpath_for_root_user
-if [[ "${CONNECTION_CHECK_MAX_COUNT}" -gt "0" ]] \
-    && [[ ${AIRFLOW_COMMAND_TO_RUN} =~ ^(scheduler|dag-processor|triggerer|api-server)$ ]]; then
-    wait_for_airflow_db
-fi
+def main(args: list[str], environ: MutableMapping[str, str]) -> int:
+    try:
+        run(args, environ)
+    except EntrypointExit as exit_:
+        return exit_.code
+    except subprocess.CalledProcessError as error:
+        # Like "set -e" in the shell version: the failed command already wrote its errors to stderr, and
+        # neither the command nor its output is repeated, as a command may hold a secret.
+        return error.returncode or 1
+    return 0
 
-if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] || [[ -n "${_AIRFLOW_DB_MIGRATE=}" ]] ; then
-    migrate_db
-fi
-
-if [[ -n "${_AIRFLOW_DB_UPGRADE=}" ]] ; then
-    >&2 echo "WARNING: Environment variable '_AIRFLOW_DB_UPGRADE' is deprecated please use '_AIRFLOW_DB_MIGRATE' instead"
-fi
-
-if [[ -n "${_AIRFLOW_WWW_USER_CREATE=}" ]] ; then
-    create_www_user
-fi
-
-if [[ -n "${_PIP_ADDITIONAL_REQUIREMENTS=}" ]] ; then
-    >&2 echo
-    >&2 echo "!!!!!  Installing additional requirements: '${_PIP_ADDITIONAL_REQUIREMENTS}' !!!!!!!!!!!!"
-    >&2 echo
-    >&2 echo "WARNING: This is a development/test feature only. NEVER use it in production!"
-    >&2 echo "         Instead, build a custom image as described in"
-    >&2 echo
-    >&2 echo "         https://airflow.apache.org/docs/docker-stack/build.html"
-    >&2 echo
-    >&2 echo "         Adding requirements at container startup is fragile and is done every time"
-    >&2 echo "         the container starts, so it is only useful for testing and trying out"
-    >&2 echo "         of adding dependencies."
-    >&2 echo
-    pip install --root-user-action ignore ${_PIP_ADDITIONAL_REQUIREMENTS}
-fi
-
-exec_to_bash_or_python_command_if_specified "${@}"
-
-if [[ ${AIRFLOW_COMMAND} == "airflow" ]]; then
-   AIRFLOW_COMMAND="${2:-}"
-   shift
-fi
-
-if [[ ${AIRFLOW_COMMAND} =~ ^(scheduler|celery)$ ]] \
-    && [[ "${CONNECTION_CHECK_MAX_COUNT}" -gt "0" ]]; then
-    wait_for_celery_broker
-fi
-
-if [[ "$#" -eq 0 && "${_AIRFLOW_DB_MIGRATE}" == "true" ]]; then
-    echo "[INFO] No commands passed and _AIRFLOW_DB_MIGRATE=true. Exiting script with code 0."
-    exit 0
-fi
-
-exec "airflow" "${@}"
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], os.environ))
 EOF
 
 # The content below is automatically copied from scripts/docker/clean-logs.sh
@@ -2856,7 +2889,7 @@ COPY --from=airflow-build-image --chown=airflow:0 \
 COPY --from=airflow-build-image --chown=airflow:0 \
      "${AIRFLOW_USER_HOME_DIR}/constraints.txt" "${AIRFLOW_USER_HOME_DIR}/constraints.txt"
 
-COPY --from=scripts entrypoint_prod.sh /entrypoint
+COPY --from=scripts entrypoint_prod.py /entrypoint
 COPY --from=scripts clean-logs.sh /clean-logs
 COPY --from=scripts airflow-scheduler-autorestart.sh /airflow-scheduler-autorestart
 

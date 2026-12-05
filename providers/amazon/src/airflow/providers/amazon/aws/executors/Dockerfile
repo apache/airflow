@@ -29,9 +29,6 @@ RUN curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2
     && ./aws/install \
     && rm -rf ./aws awscliv2.zip
 
-RUN curl "https://raw.githubusercontent.com/apache/airflow/main/scripts/docker/entrypoint_prod.sh" -o "/home/airflow/entrypoint.sh" \
-    && chmod +x /home/airflow/entrypoint.sh
-
 # Add a script to run the aws s3 sync command when the container is run
 COPY <<"EOF" /install_dags_entrypoint.sh
 #!/bin/bash
@@ -39,7 +36,7 @@ COPY <<"EOF" /install_dags_entrypoint.sh
 echo "Downloading Dags from S3 bucket"
 aws s3 sync "$S3_URI" "$CONTAINER_DAG_PATH"
 
-/home/airflow/entrypoint.sh "$@"
+exec /entrypoint "$@"
 EOF
 
 RUN chmod +x /install_dags_entrypoint.sh
@@ -101,7 +98,7 @@ ENV CONTAINER_DAG_PATH=$container_dag_path
 ARG s3_uri
 ENV S3_URI=$s3_uri
 # If using S3 bucket as source of Dags, uncommenting the next ENTRYPOINT command will overwrite this one.
-ENTRYPOINT ["/usr/bin/dumb-init", "--", "/home/airflow/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/dumb-init", "--", "/entrypoint"]
 
 # Uncomment the line if using S3 bucket as the source of Dags
 # ENTRYPOINT ["/usr/bin/dumb-init", "--", "/install_dags_entrypoint.sh"]
