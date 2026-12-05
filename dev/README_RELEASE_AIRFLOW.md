@@ -131,8 +131,9 @@ running the full CI on every push.
 
 ### Before cutting a beta or an RC: refresh the base images and the important CI versions
 
-The images are built on hardened Python base images pinned to digests, and the legacy images compile
-a pinned Python patch release. Only the "Upgrade important CI environment" upgrade moves those pins,
+The images are built on hardened Python base images pinned to digests (on the v3-4 branches the
+legacy images also compile a pinned Python patch release). Only the "Upgrade important CI environment"
+upgrade moves those pins,
 so a release ships with the latest base images, Python patch releases and their security fixes only
 when the upgrade ran right before it. It is one command, which first mirrors the latest hardened base
 images (a workflow run on `main`, as the mirror is shared by all branches) and waits for it. It needs
@@ -1908,7 +1909,7 @@ This includes:
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
-- Updating `Dockerfile` with the new version.
+- Updating `Dockerfile.PROD` with the new version (the `generate-user-dockerfile` prek hook regenerates `Dockerfile`).
 - Updating `1-airflow_bug_report.yml` issue template in `.github/ISSUE_TEMPLATE/` with the new version.
 - Update `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py` so that latest
   compatibility check uses the latest released version of Airflow.

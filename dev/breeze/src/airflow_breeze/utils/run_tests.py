@@ -89,9 +89,12 @@ def verify_an_image(
         return command_result.returncode, f"Testing {image_type} python {image_name}"
     pytest_args = ("-n", str(os.cpu_count()), "--color=yes")
     if image_type == "PROD":
-        test_path = DOCKER_TESTS_TESTS_MODULE_PATH / "test_prod_image.py"
+        test_paths = [
+            DOCKER_TESTS_TESTS_MODULE_PATH / "test_prod_image.py",
+            DOCKER_TESTS_TESTS_MODULE_PATH / "test_prod_image_entrypoint.py",
+        ]
     else:
-        test_path = DOCKER_TESTS_TESTS_MODULE_PATH / "test_ci_image.py"
+        test_paths = [DOCKER_TESTS_TESTS_MODULE_PATH / "test_ci_image.py"]
     env = os.environ.copy()
     env["DOCKER_IMAGE"] = image_name
     if slim_image:
@@ -103,7 +106,7 @@ def verify_an_image(
             "--frozen",
             "--isolated",
             "pytest",
-            test_path.as_posix(),
+            *(test_path.as_posix() for test_path in test_paths),
             *pytest_args,
             *extra_pytest_args,
         ],

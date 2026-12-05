@@ -22,93 +22,80 @@ The following build arguments (``--build-arg`` in docker build command) can be u
 Those arguments are used when you want to customize the image. You can see some examples of it in
 :ref:`Building from PyPI packages<image-build-pypi>`.
 
+These are the build arguments of the ``Dockerfile`` that Airflow releases. ``Dockerfile.PROD``, from which
+the ``Dockerfile`` is generated and Airflow's CI and release process build the published images, has a few
+more that only CI and development use - for example to install Airflow from its sources or to start from
+pinned OS-dependencies images. They are described in the
+`images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
+
 Basic arguments
 ...............
 
 Those are the most common arguments that you use when you want to build a custom image.
 
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| Build argument                           | Default value                             | Description                                 |
-+==========================================+===========================================+=============================================+
-| ``AIRFLOW_VERSION``                      | :subst-code:`|airflow-version|`           | Version of Airflow.                         |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_IMAGE_FLAVOR``                 | ``hardened``                              | ``hardened`` takes Python from              |
-|                                          |                                           | ``BASE_IMAGE``. ``legacy`` compiles         |
-|                                          |                                           | ``AIRFLOW_PYTHON_VERSION`` from sources on  |
-|                                          |                                           | a plain Debian ``BASE_IMAGE`` (see below    |
-|                                          |                                           | the table).                                 |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_PYTHON_VERSION``               |                                           | Python version recorded, as passed, in the  |
-|                                          |                                           | image labels (the published images record   |
-|                                          |                                           | the full patch release). In the hardened    |
-|                                          |                                           | flavor Python comes from ``BASE_IMAGE``:    |
-|                                          |                                           | leave it empty, and a version that does not |
-|                                          |                                           | match ``BASE_IMAGE`` fails the build. In    |
-|                                          |                                           | the legacy flavor it is                     |
-|                                          |                                           | the version compiled from sources:          |
-|                                          |                                           | ``MAJOR.MINOR`` builds the latest release   |
-|                                          |                                           | of that line.                               |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``BASE_IMAGE``                           | (see below the table)                     | Airflow's public mirror of the Docker       |
-|                                          |                                           | Hardened Image that Python comes from.      |
-|                                          |                                           | Point it at a ``dhi.io`` ``-fips-`` variant |
-|                                          |                                           | to build a FIPS-compliant image.            |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``DEV_OS_DEPS_IMAGE``                    | ``BASE_IMAGE``                            | The image the build stage installs its OS   |
-|                                          |                                           | dependencies on. Airflow's CI and release   |
-|                                          |                                           | builds pass a pinned image that already has |
-|                                          |                                           | them, built from ``BASE_IMAGE`` by the      |
-|                                          |                                           | ``dev-os-deps`` stage. Any other image runs |
-|                                          |                                           | the installation. The OS dependencies       |
-|                                          |                                           | include the database clients the            |
-|                                          |                                           | ``INSTALL_*_CLIENT`` args select.           |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``RUNTIME_OS_DEPS_IMAGE``                | ``BASE_IMAGE``                            | The image the final image installs its OS   |
-|                                          |                                           | dependencies on - like                      |
-|                                          |                                           | ``DEV_OS_DEPS_IMAGE``, for the              |
-|                                          |                                           | ``runtime-os-deps`` stage.                  |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_EXTRAS``                       | (see below the table)                     | Default extras with which Airflow is        |
-|                                          |                                           | installed.                                  |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``ADDITIONAL_AIRFLOW_EXTRAS``            |                                           | Optional additional extras with which       |
-|                                          |                                           | Airflow is installed.                       |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_HOME``                         | ``/opt/airflow``                          | Airflow's HOME (that's where logs and       |
-|                                          |                                           | SQLite databases are stored).               |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_USER_HOME_DIR``                | ``/home/airflow``                         | Home directory of the Airflow user.         |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_PIP_VERSION``                  | ``<LATEST_AVAILABLE_IN_PYPI>``            |  PIP version used.                          |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_UV_VERSION``                   | ``<LATEST_AVAILABLE_IN_PYPI>``            |  UV version used.                           |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_USE_UV``                       | ``false``                                 |  Whether to use UV to build the image.      |
-|                                          |                                           |  This is an experimental feature.           |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``ADDITIONAL_PIP_INSTALL_FLAGS``         |                                           | additional ``pip`` flags passed to the      |
-|                                          |                                           | installation commands (except when          |
-|                                          |                                           | reinstalling ``pip`` itself)                |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``PIP_PROGRESS_BAR``                     | ``on``                                    | Progress bar for PIP installation           |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_UID``                          | ``50000``                                 | Airflow user UID.                           |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_CONSTRAINTS``                  | ``constraints``                           | Type of constraints to build the image.     |
-|                                          |                                           | This can be ``constraints`` for regular     |
-|                                          |                                           | images or ``constraints-no-providers`` for  |
-|                                          |                                           | slim images.                                |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
-| ``AIRFLOW_CONSTRAINTS_REFERENCE``        |                                           | Reference (branch or tag) from GitHub       |
-|                                          |                                           | where constraints file is taken from        |
-|                                          |                                           | It can be ``constraints-main`` or           |
-|                                          |                                           | ``constraints-3-X`` for                     |
-|                                          |                                           | 3.X.* installation. In case of building     |
-|                                          |                                           | specific version you want to point it       |
-|                                          |                                           | to specific tag, for example                |
-|                                          |                                           | :subst-code:`constraints-|airflow-version|`.|
-|                                          |                                           | Auto-detected if empty.                     |
-+------------------------------------------+-------------------------------------------+---------------------------------------------+
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| Build argument                           | Default value                             | Description                                    |
++==========================================+===========================================+================================================+
+| ``AIRFLOW_VERSION``                      | :subst-code:`|airflow-version|`           | Version of Airflow.                            |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_IMAGE_FLAVOR``                 | ``hardened``                              | ``hardened`` - ``BASE_IMAGE`` is a Docker      |
+|                                          |                                           | Hardened Image - or ``official`` - a Docker    |
+|                                          |                                           | Official Image ``python``, see                 |
+|                                          |                                           | :ref:`image-build-official-python`. The        |
+|                                          |                                           | ``legacy`` flavor is not built since Airflow   |
+|                                          |                                           | 3.5.0, see :doc:`legacy-images`.               |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_PYTHON_VERSION``               |                                           | Python version recorded, as passed, in the     |
+|                                          |                                           | image labels (the published images record the  |
+|                                          |                                           | full patch release). Python comes from         |
+|                                          |                                           | ``BASE_IMAGE``: leave it empty, and a version  |
+|                                          |                                           | that does not match ``BASE_IMAGE`` fails the   |
+|                                          |                                           | build.                                         |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``BASE_IMAGE``                           | (see below the table)                     | Airflow's public mirror of the Docker Hardened |
+|                                          |                                           | Image that Python comes from. Point it at a    |
+|                                          |                                           | ``dhi.io`` ``-fips-`` variant to build a       |
+|                                          |                                           | FIPS-compliant image.                          |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_EXTRAS``                       | (see below the table)                     | Default extras with which Airflow is           |
+|                                          |                                           | installed.                                     |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``ADDITIONAL_AIRFLOW_EXTRAS``            |                                           | Optional additional extras with which Airflow  |
+|                                          |                                           | is installed.                                  |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_HOME``                         | ``/opt/airflow``                          | Airflow's HOME (that's where logs and SQLite   |
+|                                          |                                           | databases are stored).                         |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_USER_HOME_DIR``                | ``/home/airflow``                         | Home directory of the Airflow user.            |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_PIP_VERSION``                  | ``<LATEST_AVAILABLE_IN_PYPI>``            | PIP version used.                              |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_UV_VERSION``                   | ``<LATEST_AVAILABLE_IN_PYPI>``            | UV version used.                               |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_USE_UV``                       | ``false``                                 | Whether to use UV to build the image. This is  |
+|                                          |                                           | an experimental feature.                       |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``ADDITIONAL_PIP_INSTALL_FLAGS``         |                                           | additional ``pip`` flags passed to the         |
+|                                          |                                           | installation commands (except when             |
+|                                          |                                           | reinstalling ``pip`` itself)                   |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``PIP_PROGRESS_BAR``                     | ``on``                                    | Progress bar for PIP installation              |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_UID``                          | ``50000``                                 | Airflow user UID.                              |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_CONSTRAINTS_MODE``             | ``constraints``                           | Type of constraints to build the image. This   |
+|                                          |                                           | can be ``constraints`` for regular images or   |
+|                                          |                                           | ``constraints-no-providers`` for slim images.  |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
+| ``AIRFLOW_CONSTRAINTS_REFERENCE``        |                                           | Reference (branch or tag) from GitHub where    |
+|                                          |                                           | constraints file is taken from It can be       |
+|                                          |                                           | ``constraints-main`` or ``constraints-3-X``    |
+|                                          |                                           | for 3.X.* installation. In case of building    |
+|                                          |                                           | specific version you want to point it to       |
+|                                          |                                           | specific tag, for example                      |
+|                                          |                                           | :subst-code:`constraints-|airflow-version|`.   |
+|                                          |                                           | Auto-detected if empty.                        |
++------------------------------------------+-------------------------------------------+------------------------------------------------+
 
 .. note::
 
@@ -120,17 +107,10 @@ Python - for Airflow |airflow-version| that is ``ghcr.io/apache/airflow/base/pyt
 pinned to the digest the Airflow CI last passed on (see :ref:`the hardened base images <image-hardened-base>`). Pulling the mirror needs no
 credentials; pulling ``dhi.io`` directly requires a ``docker login dhi.io``.
 
-In the default ``hardened`` flavor ``BASE_IMAGE`` has to provide Python, so the build fails on a plain Debian
-image such as ``debian:trixie-slim``. Use the ``legacy`` flavor below to build on one.
-
-For the 3.4.x line Airflow also publishes ``legacy`` images, built the way all images were built before
-3.4.0: Python is downloaded from python.org, its signature verified and compiled on a ``debian:bookworm-slim``
-base. They are deprecated and will be removed in Airflow 3.5.0. To build one yourself, set these arguments:
-
-.. code-block:: bash
-
-    docker build . --build-arg AIRFLOW_IMAGE_FLAVOR="legacy" --build-arg BASE_IMAGE="debian:bookworm-slim" \
-      --build-arg AIRFLOW_PYTHON_VERSION="3.13"
+``BASE_IMAGE`` has to provide Python, so the build fails on a plain Debian image such as
+``debian:trixie-slim``. Images built the way all images were built before 3.4.0 - Python compiled from
+python.org sources on a ``debian:bookworm-slim`` base - are not built since Airflow 3.5.0, see
+:doc:`legacy-images`.
 
 List of default extras in the production Dockerfile:
 
@@ -185,57 +165,50 @@ for examples of using those arguments.
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | Build argument                      | Default value                            | Description                              |
 +=====================================+==========================================+==========================================+
-| ``UPGRADE_RANDOM_INDICATOR_STRING`` |                                          | If set to a random, non-empty value      |
-|                                     |                                          | the dependencies are upgraded to newer   |
-|                                     |                                          | versions. In CI it is set to build id    |
-|                                     |                                          | to make sure subsequent builds are not   |
-|                                     |                                          | reusing cached images with same value.   |
-+-------------------------------------+------------------------------------------+------------------------------------------+
-| ``ADDITIONAL_PYTHON_DEPS``          |                                          | Optional python packages to extend       |
-|                                     |                                          | the image with some extra dependencies.  |
+| ``ADDITIONAL_PYTHON_DEPS``          |                                          | Optional python packages to extend the   |
+|                                     |                                          | image with some extra dependencies.      |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``DEV_APT_COMMAND``                 |                                          | Dev apt command executed before dev deps |
 |                                     |                                          | are installed in the Build image.        |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``ADDITIONAL_DEV_APT_COMMAND``      |                                          | Additional Dev apt command executed      |
-|                                     |                                          | before dev dep are installed             |
-|                                     |                                          | in the Build image. Should start with    |
-|                                     |                                          | ``&&``.                                  |
+|                                     |                                          | before dev dep are installed in the      |
+|                                     |                                          | Build image. Should start with ``&&``.   |
 +-------------------------------------+------------------------------------------+------------------------------------------+
-| ``DEV_APT_DEPS``                    | Empty - install default dependencies     | Dev APT dependencies installed           |
-|                                     | (see ``install_os_dependencies.sh``)     | in the Build image.                      |
+| ``DEV_APT_DEPS``                    | Empty - install default dependencies     | Dev APT dependencies installed in the    |
+|                                     | (see ``install_os_dependencies.sh``)     | Build image.                             |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``ADDITIONAL_DEV_APT_DEPS``         |                                          | Additional apt dev dependencies          |
 |                                     |                                          | installed in the Build image.            |
 +-------------------------------------+------------------------------------------+------------------------------------------+
-| ``ADDITIONAL_DEV_APT_ENV``          |                                          | Additional env variables defined         |
-|                                     |                                          | when installing dev deps.                |
+| ``ADDITIONAL_DEV_APT_ENV``          |                                          | Additional env variables defined when    |
+|                                     |                                          | installing dev deps.                     |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``RUNTIME_APT_COMMAND``             |                                          | Runtime apt command executed before deps |
 |                                     |                                          | are installed in the ``main`` stage.     |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``ADDITIONAL_RUNTIME_APT_COMMAND``  |                                          | Additional Runtime apt command executed  |
-|                                     |                                          | before runtime dep are installed         |
-|                                     |                                          | in the ``main`` stage. Should start with |
+|                                     |                                          | before runtime dep are installed in the  |
+|                                     |                                          | ``main`` stage. Should start with        |
 |                                     |                                          | ``&&``.                                  |
 +-------------------------------------+------------------------------------------+------------------------------------------+
-| ``RUNTIME_APT_DEPS``                | Empty - install default dependencies     | Runtime APT dependencies installed       |
-|                                     | (see ``install_os_dependencies.sh``)     | in the Main image.                       |
+| ``RUNTIME_APT_DEPS``                | Empty - install default dependencies     | Runtime APT dependencies installed in    |
+|                                     | (see ``install_os_dependencies.sh``)     | the Main image.                          |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``ADDITIONAL_RUNTIME_APT_DEPS``     |                                          | Additional apt runtime dependencies      |
 |                                     |                                          | installed in the Main image.             |
 +-------------------------------------+------------------------------------------+------------------------------------------+
-| ``ADDITIONAL_RUNTIME_APT_ENV``      |                                          | Additional env variables defined         |
-|                                     |                                          | when installing runtime deps.            |
+| ``ADDITIONAL_RUNTIME_APT_ENV``      |                                          | Additional env variables defined when    |
+|                                     |                                          | installing runtime deps.                 |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``INSTALL_MYSQL_CLIENT``            | ``true``                                 | Whether MySQL client should be installed |
 |                                     |                                          | The mysql extra is removed from extras   |
 |                                     |                                          | if the client is not installed.          |
 +-------------------------------------+------------------------------------------+------------------------------------------+
-| ``INSTALL_MYSQL_CLIENT_TYPE``       | ``mariadb``                              | Type of MySQL client library. This       |
-|                                     |                                          | can be ``mariadb`` or ``mysql``          |
-|                                     |                                          | Regardless of the parameter, ``mariadb`` |
-|                                     |                                          | will always be used on ARM.              |
+| ``INSTALL_MYSQL_CLIENT_TYPE``       | ``mariadb``                              | Type of MySQL client library. This can   |
+|                                     |                                          | be ``mariadb`` or ``mysql`` Regardless   |
+|                                     |                                          | of the parameter, ``mariadb`` will       |
+|                                     |                                          | always be used on ARM.                   |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``INSTALL_MSSQL_CLIENT``            | ``true``                                 | Whether MsSQL client should be installed |
 +-------------------------------------+------------------------------------------+------------------------------------------+
@@ -254,67 +227,47 @@ for examples of using those arguments.
 Installing Airflow using different methods
 ..........................................
 
-Those parameters are useful only if you want to install Airflow using different installation methods than the default
-(installing from PyPI packages).
+Those parameters are useful only if you want to install Airflow from other sources than PyPI - for
+example from previously prepared binary Python packages, which might be useful if you need to build Airflow
+in environments that require high levels of security. Pass the folder holding the packages with
+``--build-context docker-context-files=<folder>`` - it is mapped to ``/docker-context-files`` in the build
+stage of the image.
 
-This is usually only useful if you have your own fork of Airflow and want to build the images locally from
-those sources - either locally or from packages. This way you do not need to release your
-Airflow and Providers via PyPI - they can be installed directly from sources.
-
-Another option of installation is to build Airflow from previously prepared binary Python packages which might
-be useful if you need to build Airflow in environments that require high levels of security.
+Installing Airflow from its sources - for example from your own fork - needs ``Dockerfile.PROD`` and the
+Airflow sources, see the
+`images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 
 You can see some examples of those in:
   * :ref:`Using custom installation sources<image-build-custom>`,
   * :ref:`Build images in security restricted environments<image-build-secure-environments>`
 
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| Build argument                           | Default value                            | Description                              |
-+==========================================+==========================================+==========================================+
-| ``AIRFLOW_INSTALLATION_METHOD``          | ``apache-airflow``                       | Installation method of Apache Airflow.   |
-|                                          |                                          | ``apache-airflow`` for installation from |
-|                                          |                                          | PyPI  or "." to install from             |
-|                                          |                                          | local sources. Installing from sources   |
-|                                          |                                          | requires appropriate values of the       |
-|                                          |                                          | ``AIRFLOW_SOURCES_FROM`` and             |
-|                                          |                                          | ``AIRFLOW_SOURCES_TO`` variables (see    |
-|                                          |                                          | below)                                   |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``AIRFLOW_SOURCES_FROM``                 | ``Dockerfile``                           | Sources of Airflow. Set it to "." when   |
-|                                          |                                          | you install Airflow from local sources   |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``AIRFLOW_SOURCES_TO``                   | ``/Dockerfile``                          | Target for Airflow sources. Set to       |
-|                                          |                                          | "/opt/airflow" when you install Airflow  |
-|                                          |                                          | from local sources.                      |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``AIRFLOW_VERSION_SPECIFICATION``        |                                          | Optional - might be used for using limit |
-|                                          |                                          | for Airflow version installation - for   |
-|                                          |                                          | example ``<2.0.2`` for automated builds. |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``AIRFLOW_CONSTRAINTS_LOCATION``         |                                          | If not empty, it will override the       |
-|                                          |                                          | source of the constraints with the       |
-|                                          |                                          | specified URL or file. Note that the     |
-|                                          |                                          | file has to be in Docker context so      |
-|                                          |                                          | it's best to place such file in          |
-|                                          |                                          | one of the folders included in           |
-|                                          |                                          | ``.dockerignore`` file.                  |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``DOCKER_CONTEXT_FILES``                 | ``Dockerfile``                           | If set to a folder (for example to       |
-|                                          |                                          | ``docker-context-files`` folder), then   |
-|                                          |                                          | this folder will be copied to the        |
-|                                          |                                          | ``docker-context-files`` inside the      |
-|                                          |                                          | context of docker and you will be able   |
-|                                          |                                          | to install from binary files present     |
-|                                          |                                          | there. By default we set it to           |
-|                                          |                                          | Dockerfile as we know the file is there, |
-|                                          |                                          | otherwise the COPY instruction fails.    |
-+------------------------------------------+------------------------------------------+------------------------------------------+
-| ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT``   | ``false``                                | If set to true, Airflow, providers and   |
-|                                          |                                          | all dependencies are installed from      |
-|                                          |                                          | from locally built/downloaded            |
-|                                          |                                          | .whl and .tar.gz files placed in the     |
-|                                          |                                          | ``docker-context-files``.                |
-+------------------------------------------+------------------------------------------+------------------------------------------+
++------------------------------------------+------------------------------------------+----------------------------------------------+
+| Build argument                           | Default value                            | Description                                  |
++==========================================+==========================================+==============================================+
+| ``AIRFLOW_INSTALLATION_METHOD``          | ``apache-airflow``                       | Installation method of Apache Airflow. Only  |
+|                                          |                                          | ``apache-airflow`` - installation from PyPI  |
+|                                          |                                          | or from the packages in                      |
+|                                          |                                          | ``docker-context-files`` - is supported by   |
+|                                          |                                          | the ``Dockerfile``.                          |
++------------------------------------------+------------------------------------------+----------------------------------------------+
+| ``AIRFLOW_VERSION_SPECIFICATION``        |                                          | Optional - might be used for using limit for |
+|                                          |                                          | Airflow version installation - for example   |
+|                                          |                                          | ``<2.0.2`` for automated builds.             |
++------------------------------------------+------------------------------------------+----------------------------------------------+
+| ``AIRFLOW_CONSTRAINTS_LOCATION``         |                                          | If not empty, it will override the source of |
+|                                          |                                          | the constraints with the specified URL or    |
+|                                          |                                          | file. A file has to be in the folder passed  |
+|                                          |                                          | with ``--build-context                       |
+|                                          |                                          | docker-context-files=<folder>`` - for        |
+|                                          |                                          | example                                      |
+|                                          |                                          | ``/docker-context-files/constraints.txt``.   |
++------------------------------------------+------------------------------------------+----------------------------------------------+
+| ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT``   | ``false``                                | If set to true, Airflow, providers and all   |
+|                                          |                                          | dependencies are installed from locally      |
+|                                          |                                          | built/downloaded .whl and .tar.gz files in   |
+|                                          |                                          | the folder passed with ``--build-context     |
+|                                          |                                          | docker-context-files=<folder>``.             |
++------------------------------------------+------------------------------------------+----------------------------------------------+
 
 Caching dependencies
 ....................

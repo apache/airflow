@@ -180,9 +180,10 @@ OTHER_PROVIDERS_INTEGRATIONS = [OPENLINEAGE_INTEGRATION]
 # The first one is the default. Only the PROD image can be built on the others - the CI image is
 # always built on the default one.
 ALLOWED_DEBIAN_VERSIONS = ["trixie", "bookworm"]
-# "hardened" images get Python from a Docker Hardened Image base, "legacy" ones compile it from
-# source on a plain debian-slim base - the way all images were built before.
-ALLOWED_IMAGE_FLAVORS = ["hardened", "legacy"]
+# "hardened" images get Python from a Docker Hardened Image base, "official" ones from a Docker Official
+# Image "python". The "legacy" flavor - Python compiled from sources on Debian bookworm - is only built
+# on the v3-4 branches.
+ALLOWED_IMAGE_FLAVORS = ["hardened", "official"]
 ALL_CORE_INTEGRATIONS = sorted(
     [
         *TESTABLE_CORE_INTEGRATIONS,
@@ -829,7 +830,7 @@ def get_ts_sdk_version() -> str:
 
 @clearable_cache
 def get_airflow_extras():
-    airflow_dockerfile = AIRFLOW_ROOT_PATH / "Dockerfile"
+    airflow_dockerfile = AIRFLOW_ROOT_PATH / "Dockerfile.PROD"
     with open(airflow_dockerfile) as dockerfile:
         for line_raw in dockerfile:
             if "ARG AIRFLOW_EXTRAS=" in line_raw:
@@ -858,9 +859,7 @@ FILES_FOR_REBUILD_CHECK = [
     "dev/breeze/src/airflow_breeze/files/hardened_os_deps_image_digests.json",
     ".dockerignore",
     "scripts/docker/common.sh",
-    "scripts/docker/install_additional_dependencies.sh",
-    "scripts/docker/install_airflow_when_building_images.sh",
-    "scripts/docker/install_from_docker_context_files.sh",
+    "scripts/docker/install_airflow.py",
     "scripts/docker/install_mysql.sh",
 ]
 
@@ -1042,9 +1041,14 @@ class OsDepsImageType:
 
 OS_DEPS_IMAGE_TYPES = (
     OsDepsImageType(name="ci", dockerfile="Dockerfile.ci", target="ci-os-deps", build_arg="CI_OS_DEPS_IMAGE"),
-    OsDepsImageType(name="dev", dockerfile="Dockerfile", target="dev-os-deps", build_arg="DEV_OS_DEPS_IMAGE"),
     OsDepsImageType(
-        name="runtime", dockerfile="Dockerfile", target="runtime-os-deps", build_arg="RUNTIME_OS_DEPS_IMAGE"
+        name="dev", dockerfile="Dockerfile.PROD", target="dev-os-deps", build_arg="DEV_OS_DEPS_IMAGE"
+    ),
+    OsDepsImageType(
+        name="runtime",
+        dockerfile="Dockerfile.PROD",
+        target="runtime-os-deps",
+        build_arg="RUNTIME_OS_DEPS_IMAGE",
     ),
 )
 # Only the default Debian version: the CI image and the default PROD image are built on it, the other
@@ -1083,17 +1087,9 @@ def get_pinned_os_deps_image(image_type: str, python: str) -> str | None:
     return f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}@{digest}" if digest else None
 
 
-def get_legacy_base_image(debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]) -> str:
-    return f"debian:{debian_version}-slim"
-
-
-# The legacy flavor compiles Python from python.org sources, which get a patch release days before the
-# hardened images do, so it has patchlevels of its own. "breeze ci upgrade" moves them, which changes
-# the AIRFLOW_PYTHON_VERSION build arg and so rebuilds the legacy images on the new patch release.
-LEGACY_PYTHON_VERSIONS_PATH = (
-    AIRFLOW_ROOT_PATH / "dev" / "breeze" / "src" / "airflow_breeze" / "files" / "legacy_python_versions.json"
-)
-LEGACY_PYTHON_VERSIONS: dict[str, str] = json.loads(LEGACY_PYTHON_VERSIONS_PATH.read_text())
+def get_official_python_base_image(python: str, debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]) -> str:
+    """The Docker Official Image "python" of a Python version - not mirrored or pinned like the hardened ones."""
+    return f"python:{python}-slim-{debian_version}"
 
 
 # Number of slices for low dep tests

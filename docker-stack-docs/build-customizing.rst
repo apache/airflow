@@ -51,10 +51,19 @@ You can extract the officially released version of the Dockerfile from the
 `released sources <https://airflow.apache.org/docs/apache-airflow/stable/installation/installing-from-sources.html>`_.
 You can also conveniently download the latest released version
 `from GitHub <https://raw.githubusercontent.com/apache/airflow/|airflow-version|/Dockerfile>`_. You can save it
-in any directory - there is no need for any other files to be present there. If you wish to use your own
-files (for example custom configuration of ``pip`` or your own ``requirements`` or custom dependencies,
-you need to use ``DOCKER_CONTEXT_FILES`` build arg and place the files in the directory pointed at by
-the arg (see :ref:`Using docker context files <using-docker-context-files>` for details).
+in any directory - there is no need for any other files to be present there: the build reads no file
+from the build context. If you wish to use your own files (for example custom configuration of ``pip`` or
+your own ``requirements`` or custom dependencies), place them in a folder and pass it with
+``--build-context docker-context-files=<folder>`` (see
+:ref:`Using docker context files <using-docker-context-files>` for details).
+
+.. note::
+
+    The ``Dockerfile`` is generated from ``Dockerfile.PROD``, the file Airflow's CI and release process
+    build the published images from. The ``Dockerfile`` covers everything described in this documentation;
+    ``Dockerfile.PROD`` additionally covers the cases only Airflow's CI and development need - such as
+    installing Airflow from its sources or starting from pinned OS-dependencies images. See the
+    `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_ if you need those.
 
 Customizing the image is an optimized way of adding your own dependencies to the image - better
 suited to prepare highly optimized (for size) production images, especially when you have dependencies
@@ -82,10 +91,9 @@ When customizing the image you can choose a number of options how you install Ai
 
 * From the PyPI releases (default)
 * From the custom installation sources - using additional/replacing the original apt or PyPI repositories
-* From local sources. This is used mostly during development.
-* From tag or branch, or specific commit from a GitHub Airflow repository (or fork). This is particularly
-  useful when you build image for a custom version of Airflow that you keep in your fork and you do not
-  want to release the custom Airflow version to PyPI.
+* From local sources of Airflow - for example of a fork or a branch that you do not want to release to
+  PyPI. This needs ``Dockerfile.PROD`` and the Airflow sources, as Airflow's CI does it - see the
+  `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 * From locally stored binary packages for Airflow, Airflow Providers and other dependencies. This is
   particularly useful if you want to build Airflow in a highly-secure environment where all such packages
   must be vetted by your security team and stored in your private artifact registry. This also
@@ -131,10 +139,10 @@ Using docker-context-files
 --------------------------
 
 When customizing the image, you can optionally make Airflow install custom binaries or provide custom
-configuration for your pip in ``docker-context-files``. In order to enable it, you need to add
-``--build-arg DOCKER_CONTEXT_FILES=docker-context-files`` build arg when you build the image.
-You can pass any subdirectory of your docker context, it will always be mapped to ``/docker-context-files``
-during the build.
+configuration for your pip in ``docker-context-files``. In order to enable it, pass the folder with
+``--build-context docker-context-files=docker-context-files`` when you build the image. You can pass any
+folder - it replaces the empty ``docker-context-files`` stage of the ``Dockerfile`` and is always mapped
+to ``/docker-context-files`` of the build stage.
 
 You can use ``docker-context-files`` for the following purposes:
 
@@ -178,24 +186,15 @@ You can use ``docker-context-files`` for the following purposes:
     :end-before: [END download]
 
 .. note::
-  You can also pass ``--build-arg DOCKER_CONTEXT_FILES=.`` if you want to place your ``requirements.txt``
-  in the main directory without creating a dedicated folder. However, it is a good practice to keep any files
-  that you copy to the image context in a sub-folder. This makes it easier to separate things that
-  are used on the host from those that are passed in Docker context. Of course, by default when you run
-  ``docker build .`` the whole folder is available as "Docker build context" and sent to the docker
-  engine, but the ``DOCKER_CONTEXT_FILES`` are always copied to the ``build`` segment of the image so
-  copying all your local folder might unnecessarily increase time needed to build the image and your
-  cache will be invalidated every time any of the files in your local folder change.
+  Keep the files you pass in a dedicated folder: the whole folder is copied to the ``build`` stage of the
+  image, so passing a folder with unrelated files makes the build slower and invalidates its cache
+  whenever any of them changes.
 
 .. warning::
-  BREAKING CHANGE! As of Airflow 2.3.0 you need to specify additional flag:
-  ``--build-arg DOCKER_CONTEXT_Files=docker-context-files`` in order to use the files placed
-  in ``docker-context-files``. Previously that switch was not needed. Unfortunately this change is needed
-  in order to enable ``Dockerfile`` as standalone Dockerfile without any extra files. As of Airflow 2.3.0
-  the ``Dockerfile`` that is released with Airflow does not need any extra folders or files and can
-  be copied and used from any folder. Previously you needed to copy Airflow sources together with the
-  Dockerfile as some scripts were needed to make it work. With Airflow 2.3.0, we are using ``Buildkit``
-  features that enable us to make the ``Dockerfile`` a completely standalone file that can be used "as-is".
+  CHANGED in Airflow 3.5.0: the folder is passed with ``--build-context docker-context-files=<folder>``.
+  The ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` build argument of the earlier ``Dockerfile`` versions
+  is gone, so that the default build reads no file from the build context - a build that still passes it
+  fails with an error telling you to use ``--build-context`` instead.
 
 .. _image-build-pypi:
 
@@ -222,7 +221,7 @@ version. The constraints for that version are used automatically.
     :end-before: [END build]
 
 The following example builds the production image for the default Python version with additional Airflow extras
-(``mssql,hdfs``) from a selected Airflow version on PyPI, and additional dependency (``oauth2client``).
+(``microsoft-mssql,apache-hdfs``) from a selected Airflow version on PyPI, and additional dependency (``oauth2client``).
 
 .. exampleinclude:: docker-examples/customizing/pypi-extras-and-deps.sh
     :language: bash

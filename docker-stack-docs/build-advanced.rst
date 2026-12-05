@@ -43,20 +43,24 @@ What do you want to do?
   with ``pip.conf`` or custom installation sources, see :ref:`using-docker-context-files` and
   :ref:`image-build-custom`.
 
-* **Build Airflow from a fork, a branch or a commit** - customize the image with the ``AIRFLOW_INSTALLATION_METHOD``
-  and ``AIRFLOW_VERSION_SPECIFICATION`` build arguments, see :doc:`build-arg-ref`.
+* **Build Airflow from a fork, a branch or a commit** - build the image from the Airflow sources with
+  ``Dockerfile.PROD``, the way Airflow's CI does it, see the
+  `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 
 * **Build in an air-gapped environment or from packages vetted by your security team** - see
   :ref:`image-build-secure-environments`.
 
 * **Build an image that has to run in a FIPS-compliant environment** - see :ref:`image-build-fips`.
 
+* **Build on the Docker Official Image "python" instead of the Docker Hardened Image** - see
+  :ref:`image-build-official-python`.
+
 * **Understand why something behaves differently since Airflow 3.4.0** - for example ``apt`` installing
   a second Python, C extensions failing to compile, or renamed Debian packages - see
   :ref:`image-hardened-base` and :ref:`image-debian-trixie`.
 
-* **Keep using the Debian "bookworm" based images with python.org Python** - build the deprecated
-  ``legacy`` flavor, see :doc:`legacy-images`.
+* **Keep using the Debian "bookworm" based images with python.org Python** - not possible since
+  Airflow 3.5.0, see :doc:`legacy-images`.
 
 * **Add tools such as the Google Cloud SDK, the Hadoop stack or Go** - see :ref:`build:recipes`.
 
@@ -113,7 +117,8 @@ which allows for the flow where you will download the packages on one machine, s
 security vetting and only use the new packages when they were vetted.
 
 On a separate (air-gapped) system, all the PyPI packages can be copied to ``docker-context-files``
-where you can build the image using the packages downloaded by passing those build args:
+where you can build the image using the packages downloaded by passing the folder with
+``--build-context docker-context-files=./docker-context-files`` and those build args:
 
 * ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"``  - to use packages present in ``docker-context-files``
 * ``AIRFLOW_CONSTRAINTS_LOCATION=/docker-context-files/YOUR_CONSTRAINT_FILE.txt`` - to downloaded constraint files
@@ -161,6 +166,51 @@ Docker subscription, so they cannot be the default, but you can point the build 
    to make the image fully FIPS compliant. There might be other reasons for FIPS incompatibility
    (for example usage of non-FIPS compliant algorithms in the software installed in the image).
    You should verify the compliance of the image yourself.
+
+.. _image-build-official-python:
+
+Build images on the official Python images
+..........................................
+
+The default base image is a `Docker Hardened Image <https://dhi.io>`_ for Python (see
+:ref:`image-hardened-base`). As a supported alternative, the ``Dockerfile`` can build the image on the
+`Docker Official Image "python" <https://hub.docker.com/_/python>`_ - maintained by the
+`docker-library/python <https://github.com/docker-library/python>`_ community and built by Docker with
+provenance attestations and SBOMs. Select it with the ``AIRFLOW_IMAGE_FLAVOR`` build argument and pass
+the image, for example the "slim" Debian 13 variant:
+
+.. code-block:: bash
+
+    docker build . \
+      --build-arg AIRFLOW_IMAGE_FLAVOR="official" \
+      --build-arg BASE_IMAGE="python:3.14-slim-trixie" \
+      --tag my-image:my-tag
+
+The build checks that the flavor matches ``BASE_IMAGE`` - a Docker Hardened Image identifies itself in
+``/etc/os-release`` - and fails with a hint if it does not. The image has the same layout as the default
+one: Python is in ``/usr/local``, and ``/usr/python`` points to it as in every Airflow image; the compilers
+are only in the build stage.
+
+Choose it when:
+
+* you cannot or do not want to depend on Docker Hardened Images - for example when your policies only
+  allow Docker Official Images, or when the hardened images or their ``dhi.io`` apt repository are
+  unavailable to you;
+* you need a stock Debian userland: the official images use Debian's own apt repositories only, with
+  none of the hardened-image adjustments described in :ref:`image-hardened-base`.
+
+Trade-offs compared to the default:
+
+* **CVE posture** - the hardened images are rebuilt with security fixes up to several times a day,
+  including fixes in Docker's rebuilds of Debian packages; the official images are rebuilt when Python or
+  the Debian base image is updated, and take Debian's security updates as Debian publishes them.
+* **Update cadence and pinning** - Airflow's CI pins the hardened base by digest and moves the pin only
+  after the full CI passes; the official image is not pinned by the ``Dockerfile``, so pin it yourself
+  (``python:3.14-slim-trixie@sha256:...``) if you need reproducible builds.
+* **Provenance** - both are built by Docker with provenance and SBOMs; the hardened images additionally
+  come with Docker's hardening (minimal OS, patched Python) and its FIPS variants.
+* **Testing** - the published images are built on the hardened base; Airflow's canary CI builds the
+  ``Dockerfile`` on the official image too, but the regular CI runs on the hardened one.
 
 The base image
 --------------
@@ -251,18 +301,12 @@ previous images that can matter when you extend or run the image are:
   is used. Pass a tag without a digest to build on the newest mirrored base instead. The mirror also copies
   the newest Python patch release Docker publishes, and the same upgrade moves the pinned patch level to it,
   so the images follow Docker's releases rather than python.org's.
-* **The OS dependencies come from pinned images too.** A digest pins the base image, but not ``dhi.io``'s apt
-  repository: it moves on - and drops the package versions it replaced - whenever Docker rebuilds its
-  images, so installing the OS dependencies from it can fail for a commit that built fine before. Airflow's
-  CI and release builds therefore start their OS dependencies - the database clients included - from
-  images in which ``install_os_dependencies.sh`` already ran, built daily on the mirrored base images and
-  pinned to a digest by the same upgrade, passed as ``DEV_OS_DEPS_IMAGE`` and ``RUNTIME_OS_DEPS_IMAGE``. The
-  script records what it installed with and does nothing when nothing differs, so a build with other apt
-  dependencies or database clients still installs them. A plain ``docker build`` leaves both at
-  ``BASE_IMAGE`` and installs everything as before.
-  The ``AIRFLOW_OS_DEPS_IMAGE`` environment variable of an image names the image its OS dependencies came
-  from, and ``/usr/share/airflow/os-dependencies.base-image`` the base image they were installed on - which
-  can be an older digest than ``BASE_IMAGE``.
+* **Your build installs the OS dependencies from the live apt repositories.** A digest pins the base
+  image, but not ``dhi.io``'s apt repository: it moves on - and drops the package versions it replaced -
+  whenever Docker rebuilds its images, so installing the OS dependencies can fail for a ``Dockerfile`` that
+  built fine before. The published images do not have this problem - Airflow's CI and release builds start
+  from pinned images with the OS dependencies already installed (see the
+  `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md#pinned-os-dependencies-images>`_) - and building again a bit later, or with a newer ``BASE_IMAGE``, usually fixes it.
 * **Packages come from Docker's apt repository first.** The image keeps stock Debian's apt sources beside
   ``dhi.io``, and ``/etc/apt/preferences.d/airflow-prefer-dhi`` ranks ``dhi.io`` higher, so apt installs
   Docker's build of a package whenever ``dhi.io`` publishes it and falls back to Debian's otherwise - also
@@ -284,8 +328,7 @@ Together with the hardened base, the default images moved from Debian 12 "bookwo
   ``mysql`` named commands are provided by ``mariadb-client-compat``.
 
 The images built before Airflow 3.4.0 - on ``debian:bookworm-slim``, with Python compiled from
-python.org sources - can still be built as the deprecated ``legacy`` flavor. Those images are not
-published; see :doc:`legacy-images` for how to build one.
+python.org sources - are not built since Airflow 3.5.0; see :doc:`legacy-images`.
 
 .. _build:recipes:
 
@@ -381,28 +424,19 @@ and rebase your changes.
 
 There are a few things to remember when you modify the ``Dockerfile``:
 
-* We are using the widely recommended pattern of ``.dockerignore`` where everything is ignored by default
-  and only the required folders are added through exclusion (!). This allows to keep docker context small
-  because there are many binary artifacts generated in the sources of Airflow and if they are added to
-  the context, the time of building the image would increase significantly. If you want to add any new
-  folders to be available in the image you must add them here with leading ``!``
+* The ``Dockerfile`` is generated from ``Dockerfile.PROD`` in the Airflow sources. Keep your modified copy
+  in your own repository, and compare it with the ``Dockerfile`` of each new Airflow release.
 
-  .. code-block:: text
+* The ``Dockerfile`` is standalone - its default build reads no file from the build context - and a
+  multi-stage build: compilers and development headers are only installed in the ``airflow-build-image``
+  stage, and the final ``main`` stage only copies the installed packages from it. Keep it that way to keep
+  your image small.
 
-      # Ignore everything
-      **
-
-      # Allow only these directories
-      !airflow
-      ...
-
-
-* The ``docker-context-files`` folder is automatically added to the context of the image, so if you want
-  to add individual files, binaries, requirement files etc you can add them there. The
-  ``docker-context-files`` is copied to the ``/docker-context-files`` folder of the build segment of the
-  image, so it is not present in the final image - which makes the final image smaller in case you want
-  to use those files only in the ``build`` segment. You must copy any files from the directory manually,
-  using COPY command if you want to get the files in your final image (in the main image segment).
+* The folder passed with ``--build-context docker-context-files=<folder>`` is copied to the
+  ``/docker-context-files`` folder of the build stage of the image, so it is not present in the final
+  image - which makes the final image smaller in case you want to use those files only in the build
+  stage. You must copy any files from the directory manually, using COPY command if you want to get the
+  files in your final image (in the ``main`` stage).
 
 .. _build:dependency-caching:
 
@@ -435,4 +469,5 @@ More details
 
 * :doc:`build-arg-ref` - all build arguments of the ``Dockerfile``.
 * `Images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_ -
-  the architecture of the images: their context, parameters and internal structure.
+  the architecture of the images and ``Dockerfile.PROD``: how Airflow's CI and release process build
+  the images, and the build arguments only they use.

@@ -41,6 +41,91 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+  * The ``Dockerfile`` is now generated from ``Dockerfile.PROD``, from which Airflow's CI and release
+    process build the published images. It builds the same default image, but leaves out what only
+    Airflow's CI and development use: installing Airflow from its sources (``AIRFLOW_SOURCES_FROM``,
+    ``AIRFLOW_SOURCES_TO`` and ``AIRFLOW_INSTALLATION_METHOD="."``), the pinned OS-dependencies images
+    (``DEV_OS_DEPS_IMAGE``, ``RUNTIME_OS_DEPS_IMAGE``) and ``UPGRADE_RANDOM_INDICATOR_STRING``. Use
+    ``Dockerfile.PROD`` from the Airflow sources if you need them.
+
+  * The ``legacy`` image flavor - Python compiled from python.org sources on Debian 12 "bookworm",
+    selected with ``AIRFLOW_IMAGE_FLAVOR="legacy"`` - is removed, as announced for 3.5.0. Neither
+    ``Dockerfile`` nor ``Dockerfile.PROD`` can build it any more, and ``AIRFLOW_IMAGE_FLAVOR`` only accepts
+    ``hardened``; the build fails with a clear error for ``legacy``. The ``Dockerfile.PROD`` of Airflow 3.4
+    still builds it for the 3.4.x line.
+
+  * Airflow and its Python dependencies are installed during the build by a Python script
+    (``scripts/docker/install_airflow.py``) instead of bash scripts. The build arguments are the same, with
+    these differences:
+
+    * ``ADDITIONAL_PYTHON_DEPS`` and ``ADDITIONAL_PIP_INSTALL_FLAGS`` are split on whitespace, without the
+      shell glob expansion that could replace a value such as ``package[extra]`` with matching file names.
+    * The install commands are logged as ``+ <command>`` lines.
+    * When dependencies are upgraded, previously installed Airflow distributions listed as
+      ``name @ file://...`` are uninstalled correctly.
+    * ``INSTALL_MYSQL_CLIENT="false"`` and ``INSTALL_POSTGRES_CLIENT="false"`` now drop the ``mysql``
+      and ``postgres`` extras wherever they are in ``AIRFLOW_EXTRAS``. Before, the extra stayed when it
+      was the only or the last one, so its packages were installed without the client libraries
+      they need.
+    * A missing ``docker-context-files`` folder is reported with both ways of passing it -
+      ``--build-context docker-context-files=<folder>`` for the ``Dockerfile`` and
+      ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` for ``Dockerfile.PROD``.
+
+  * The image can be built on the Docker Official Image ``python`` as a supported alternative to the
+    Docker Hardened Image: ``--build-arg AIRFLOW_IMAGE_FLAVOR="official"`` together with, for example,
+    ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the
+    base image. The published images stay on the hardened base. See :ref:`image-build-official-python`.
+
+  * The image entrypoint (``/entrypoint``) is a Python script instead of a bash script. Its behaviour
+    and variables are unchanged, and wrapping it with ``exec /entrypoint "$@"`` from your own entrypoint
+    works as before, with these differences:
+
+    * ``_PIP_ADDITIONAL_REQUIREMENTS`` is split on whitespace, without shell glob expansion.
+    * A ``CONNECTION_CHECK_MAX_COUNT`` or ``CONNECTION_CHECK_SLEEP_TIME`` that is not an integer now fails
+      with a clear error; before, it was silently treated as 0.
+
+    ``scripts/docker/entrypoint_prod.sh`` only remains to hand over to ``/entrypoint`` for Dockerfiles that
+    download it; use ``/entrypoint`` of the image instead.
+
+  * BREAKING CHANGE for users of ``docker-context-files``: the folder with your packages,
+    ``requirements.txt``, ``pip.conf`` or constraint files is now passed to the ``Dockerfile`` with
+    ``--build-context docker-context-files=<folder>`` instead of
+    ``--build-arg DOCKER_CONTEXT_FILES=<folder>``.
+
+    Why: the ``Dockerfile`` is standalone - you can download just that file to an empty directory
+    and run ``docker build .``. Its default build must therefore read no file from the build context.
+    The old build argument needed a ``COPY`` from the build context that defaulted to the
+    ``Dockerfile`` itself; now the files come from an empty ``docker-context-files`` stage of the
+    ``Dockerfile``, which ``--build-context`` replaces with your folder. Everything else - the
+    ``/docker-context-files`` path in the build stage, ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` and
+    ``AIRFLOW_CONSTRAINTS_LOCATION`` pointing to a file there - works as before. Building with
+    ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"`` without passing the folder fails with a message that
+    names ``--build-context``.
+
+    Before:
+
+    .. code-block:: bash
+
+        docker build . \
+          --build-arg DOCKER_CONTEXT_FILES=./docker-context-files \
+          --build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true" \
+          --tag my-image:0.0.1
+
+    After:
+
+    .. code-block:: bash
+
+        docker build . \
+          --build-context docker-context-files=./docker-context-files \
+          --build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true" \
+          --tag my-image:0.0.1
+
+    A build of the ``Dockerfile`` that still passes ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` fails
+    early with an error that tells you to use ``--build-context docker-context-files=<folder>`` instead,
+    rather than silently installing nothing from
+    your folder. ``Dockerfile.PROD`` in the Airflow sources keeps the build argument for Airflow's CI.
+    See :ref:`using-docker-context-files`.
+
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 

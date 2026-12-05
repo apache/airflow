@@ -42,8 +42,8 @@ The standard ways of building your own image need nothing but ``docker`` and a s
 * :doc:`build-advanced` - custom package sources, restricted, air-gapped and FIPS environments, forks
   of Airflow and the details of the base image, starting with a guide to which approach to follow.
 * :doc:`build-publishing` - building, testing and using your image in your deployment.
-* :doc:`legacy-images` - the deprecated ``legacy`` images, built the way the images were built before
-  Airflow 3.4.0. For the 3.4.x line they are not published, but you can build them yourself.
+* :doc:`legacy-images` - the ``legacy`` images, built the way the images were built before Airflow
+  3.4.0. They are not built since Airflow 3.5.0.
 
 .. note::
    Creating custom images means that you also need to maintain the automation that re-creates them

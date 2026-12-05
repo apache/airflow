@@ -2565,7 +2565,7 @@ def release_prod_images(
         }
         for os_deps_image_type in OS_DEPS_IMAGE_TYPES:
             os_deps_image = get_pinned_os_deps_image(os_deps_image_type.name, python)
-            if os_deps_image_type.dockerfile == "Dockerfile" and os_deps_image:
+            if os_deps_image_type.dockerfile == "Dockerfile.PROD" and os_deps_image:
                 build_args[os_deps_image_type.build_arg] = os_deps_image
         if commit_sha:
             build_args["COMMIT_SHA"] = commit_sha
@@ -2581,6 +2581,8 @@ def release_prod_images(
             "build",
             "--builder",
             "airflow_cache",
+            "--file",
+            "Dockerfile.PROD",
             *convert_build_args_dict_to_array_of_args(build_args=python_build_args),
             *get_release_image_attestation_flags(python),
             "--platform",
@@ -5490,7 +5492,7 @@ def get_os_deps_image_build_args(
         "BASE_IMAGE": f"{HARDENED_PYTHON_IMAGE_MIRROR}:{python_tag}@{python_digest}",
         "AIRFLOW_PYTHON_VERSION": python_tag.split("-", 1)[0],
     }
-    if image_type.dockerfile == "Dockerfile":
+    if image_type.dockerfile == "Dockerfile.PROD":
         prod_params = BuildProdParams()
         build_args.update(
             {
@@ -5621,20 +5623,6 @@ option_base_image_digests = click.option(
 )
 
 
-def find_built_os_deps_image(build: OsDepsImageBuild, platform: str) -> str | None:
-    """
-    Return an already built OS-dependencies image of a build, for a build of another type to start from.
-
-    The merged image if it is published, the image of the platform otherwise - the one this job has just
-    built, or an earlier run that failed before publishing it.
-    """
-    for tag in (build.content_tag, get_platform_tag(build.content_tag, platform)):
-        image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}"
-        if get_image_digest(image):
-            return image
-    return None
-
-
 option_os_deps_image_type = click.option(
     "--image-type",
     "image_types",
@@ -5663,11 +5651,6 @@ def build_os_deps_images(
     python: str | None, image_types: tuple[str, ...], base_image_digests: dict[str, str], platform: str
 ):
     failed: list[str] = []
-    # The dev images built - now or before - for each base image, which the runtime builds start from.
-    dev_builds = {
-        build.build_args["BASE_IMAGE"]: build
-        for build in get_os_deps_image_builds(python, ("dev",), base_image_digests)
-    }
     for build in get_os_deps_image_builds(python, image_types, base_image_digests):
         image = f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{build.content_tag}"
         platform_image = (
@@ -5677,14 +5660,6 @@ def build_os_deps_images(
             console_print(f"[info]{platform_image} is already built[/]")
             continue
         console_print(f"[info]Building {platform_image}[/]")
-        # Not part of the content tag: the runtime stage only copies the legacy flavor's Python from the
-        # dev stage, which is empty for the hardened flavor, so the runtime image does not change.
-        extra_build_args = {}
-        dev_build = dev_builds.get(build.build_args["BASE_IMAGE"])
-        if build.image_type.name == "runtime" and dev_build:
-            dev_image = find_built_os_deps_image(dev_build, platform)
-            if dev_image:
-                extra_build_args["DEV_OS_DEPS_IMAGE"] = dev_image
         result = run_command(
             [
                 "docker",
@@ -5696,17 +5671,13 @@ def build_os_deps_images(
                 build.image_type.target,
                 "--platform",
                 platform,
-                # The point of the image is a fresh installation from the apt repositories - but only of
-                # the target stage: the runtime stage copies from one built on the dev OS dependencies,
-                # which starts from the dev image built before, so it does not install them a second time.
+                # The point of the image is a fresh installation from the apt repositories.
                 "--no-cache-filter",
                 build.image_type.target,
                 "--pull",
                 # A plain image manifest per platform, for publish-os-deps-images to merge.
                 "--provenance=false",
-                *convert_build_args_dict_to_array_of_args(
-                    build_args={**build.build_args, **extra_build_args}
-                ),
+                *convert_build_args_dict_to_array_of_args(build_args=build.build_args),
                 "--tag",
                 platform_image,
                 "--push",

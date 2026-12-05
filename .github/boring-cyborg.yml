@@ -564,6 +564,7 @@ labelPRBasedOnFilePath:
 
   area:production-image:
     - Dockerfile
+    - Dockerfile.PROD
     - docker-stack-docs/**/*
     - docker-tests/**/*
 

@@ -227,6 +227,7 @@ def is_core_commit(files: list[str]) -> bool:
         "tests/",
         "dev/",
         "Dockerfile",
+        "Dockerfile.PROD",
         "Dockerfile.ci",
         ".hadolint.yaml",
         "scripts/",
