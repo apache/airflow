@@ -62,7 +62,7 @@ your own ``requirements`` or custom dependencies), place them in a folder and pa
     The ``Dockerfile`` is generated from ``Dockerfile.PROD``, the file Airflow's CI and release process
     build the published images from. The ``Dockerfile`` covers everything described in this documentation;
     ``Dockerfile.PROD`` additionally covers the cases only Airflow's CI and development need - such as
-    installing Airflow from its sources or building the ``legacy`` image flavor. See the
+    installing Airflow from its sources or starting from pinned OS-dependencies images. See the
     `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_ if you need those.
 
 Customizing the image is an optimized way of adding your own dependencies to the image - better

@@ -56,8 +56,8 @@ What do you want to do?
   a second Python, C extensions failing to compile, or renamed Debian packages - see
   :ref:`image-hardened-base` and :ref:`image-debian-trixie`.
 
-* **Keep using the Debian "bookworm" based images with python.org Python** - build the deprecated
-  ``legacy`` flavor, see :doc:`legacy-images`.
+* **Keep using the Debian "bookworm" based images with python.org Python** - not possible since
+  Airflow 3.5.0, see :doc:`legacy-images`.
 
 * **Add tools such as the Google Cloud SDK, the Hadoop stack or Go** - see :ref:`build:recipes`.
 
@@ -280,8 +280,7 @@ Together with the hardened base, the default images moved from Debian 12 "bookwo
   ``mysql`` named commands are provided by ``mariadb-client-compat``.
 
 The images built before Airflow 3.4.0 - on ``debian:bookworm-slim``, with Python compiled from
-python.org sources - can still be built as the deprecated ``legacy`` flavor. Those images are not
-published; see :doc:`legacy-images` for how to build one.
+python.org sources - are not built since Airflow 3.5.0; see :doc:`legacy-images`.
 
 .. _build:recipes:
 

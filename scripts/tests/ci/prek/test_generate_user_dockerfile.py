@@ -351,8 +351,6 @@ class TestRepositoryDockerfiles:
             "RUNTIME_OS_DEPS_IMAGE",
             "AIRFLOW_SOURCES_FROM",
             "ARG UPGRADE_RANDOM_INDICATOR_STRING",
-            "python-dist",
-            "function install_python",
             "function install_nodejs",
             "function install_from_sources",
             "OS_DEPENDENCIES_MARKER",

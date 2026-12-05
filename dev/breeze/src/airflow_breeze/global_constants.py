@@ -180,9 +180,9 @@ OTHER_PROVIDERS_INTEGRATIONS = [OPENLINEAGE_INTEGRATION]
 # The first one is the default. Only the PROD image can be built on the others - the CI image is
 # always built on the default one.
 ALLOWED_DEBIAN_VERSIONS = ["trixie", "bookworm"]
-# "hardened" images get Python from a Docker Hardened Image base, "legacy" ones compile it from
-# source on a plain debian-slim base - the way all images were built before.
-ALLOWED_IMAGE_FLAVORS = ["hardened", "legacy"]
+# "hardened" images get Python from a Docker Hardened Image base. The "legacy" flavor - Python
+# compiled from sources on Debian bookworm - is only built on the v3-4 branches.
+ALLOWED_IMAGE_FLAVORS = ["hardened"]
 ALL_CORE_INTEGRATIONS = sorted(
     [
         *TESTABLE_CORE_INTEGRATIONS,
@@ -1086,19 +1086,6 @@ def get_pinned_os_deps_image(image_type: str, python: str) -> str | None:
     tag = get_os_deps_image_tag(image_type, python)
     digest = HARDENED_OS_DEPS_IMAGE_DIGESTS.get(tag)
     return f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}@{digest}" if digest else None
-
-
-def get_legacy_base_image(debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]) -> str:
-    return f"debian:{debian_version}-slim"
-
-
-# The legacy flavor compiles Python from python.org sources, which get a patch release days before the
-# hardened images do, so it has patchlevels of its own. "breeze ci upgrade" moves them, which changes
-# the AIRFLOW_PYTHON_VERSION build arg and so rebuilds the legacy images on the new patch release.
-LEGACY_PYTHON_VERSIONS_PATH = (
-    AIRFLOW_ROOT_PATH / "dev" / "breeze" / "src" / "airflow_breeze" / "files" / "legacy_python_versions.json"
-)
-LEGACY_PYTHON_VERSIONS: dict[str, str] = json.loads(LEGACY_PYTHON_VERSIONS_PATH.read_text())
 
 
 # Number of slices for low dep tests

@@ -389,46 +389,11 @@ def test_python_image_digests_are_written_to_the_pins_file(monkeypatch, tmp_path
     assert json.loads(pins_file.read_text()) == {"3.13.17-debian13-dev": NEW_DIGEST}
 
 
-@pytest.mark.parametrize(
-    "path_name", ["PYTHON_IMAGE_DIGESTS_PATH", "LEGACY_PYTHON_VERSIONS_PATH", "OS_DEPS_IMAGE_DIGESTS_PATH"]
-)
+@pytest.mark.parametrize("path_name", ["PYTHON_IMAGE_DIGESTS_PATH", "OS_DEPS_IMAGE_DIGESTS_PATH"])
 def test_pins_file_is_the_one_breeze_reads(path_name):
     from ci.prek import upgrade_important_versions as uiv
 
     assert getattr(uiv, path_name).is_file()
-
-
-FTP_LISTING = (
-    '<a href="3.13.9/">3.13.9/</a>\n<a href="3.13.10/">3.13.10/</a>\n'
-    '<a href="3.13.11/">3.13.11/</a>\n<a href="3.14.2/">3.14.2/</a>\n'
-)
-
-
-@pytest.mark.parametrize(
-    ("released", "expected"),
-    [
-        pytest.param({"3.13.9", "3.13.10", "3.13.11"}, "3.13.11", id="newest-release"),
-        pytest.param({"3.13.9", "3.13.10"}, "3.13.10", id="skips-pre-release-only-directory"),
-    ],
-)
-def test_legacy_python_version_is_the_newest_python_org_release(released, expected):
-    from ci.prek import upgrade_important_versions as uiv
-
-    def head(url, **kwargs):
-        response = mock.MagicMock(spec=uiv.requests.Response)
-        version = url.split("/")[-2]
-        response.status_code = 200 if version in released else 404
-        return response
-
-    with mock.patch.object(uiv.requests, "head", autospec=True, side_effect=head):
-        assert uiv.get_latest_released_python_version("3.13", FTP_LISTING) == expected
-
-
-def test_legacy_python_version_exits_without_a_release():
-    from ci.prek import upgrade_important_versions as uiv
-
-    with pytest.raises(SystemExit):
-        uiv.get_latest_released_python_version("3.15", FTP_LISTING)
 
 
 def test_python_patchlevel_upgrade_also_repins_the_base_image(monkeypatch):
@@ -580,14 +545,3 @@ def test_ghcr_image_digest_is_none_for_a_missing_tag(monkeypatch):
     monkeypatch.setattr(uiv.requests, "head", head)
 
     assert uiv.get_ghcr_image_digest("apache/airflow/base/os-deps", "ci-3.13.17-debian13-dev") is None
-
-
-def test_legacy_python_version_fails_on_a_server_error_instead_of_picking_an_older_release():
-    from ci.prek import upgrade_important_versions as uiv
-
-    response = mock.MagicMock(spec=uiv.requests.Response)
-    response.status_code = 503
-    response.raise_for_status.side_effect = uiv.requests.HTTPError("503")
-    with mock.patch.object(uiv.requests, "head", autospec=True, return_value=response):
-        with pytest.raises(uiv.requests.HTTPError):
-            uiv.get_latest_released_python_version("3.13", FTP_LISTING)

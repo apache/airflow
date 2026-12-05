@@ -27,9 +27,7 @@ from airflow_breeze.global_constants import (
     AIRFLOW_SOURCES_TO,
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     ALLOWED_IMAGE_FLAVORS,
-    LEGACY_PYTHON_VERSIONS,
     get_airflow_extras,
-    get_legacy_base_image,
 )
 from airflow_breeze.params.common_build_params import CommonBuildParams
 from airflow_breeze.utils.console import console_print
@@ -62,13 +60,6 @@ class BuildProdParams(CommonBuildParams):
     use_constraints_for_context_distributions: bool = False
     use_uv: bool = True
 
-    @property
-    def python_base_image(self):
-        """The legacy flavor compiles Python itself, so it starts from plain Debian."""
-        if self.python_image is None and self.image_flavor == "legacy":
-            return get_legacy_base_image(self.debian_version)
-        return super().python_base_image
-
     def _has_custom_database_clients(self) -> bool:
         return super()._has_custom_database_clients() or any(
             [
@@ -92,8 +83,6 @@ class BuildProdParams(CommonBuildParams):
 
     @property
     def python_patchlevel_version(self) -> str:
-        if self.image_flavor == "legacy":
-            return LEGACY_PYTHON_VERSIONS.get(self.python, self.python)
         return ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(self.python, self.python)
 
     @property
