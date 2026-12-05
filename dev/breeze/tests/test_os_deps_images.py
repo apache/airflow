@@ -354,7 +354,7 @@ def test_build_os_deps_images_builds_and_pushes_the_platform_image(registry):
     assert command[command.index("--file") + 1] == "Dockerfile"
     assert command[command.index("--platform") + 1] == "linux/arm64"
     assert command[command.index("--tag") + 1] == f"{REPOSITORY}:{build.content_tag}-arm64"
-    assert "--push" in command
+    assert command[command.index("--output") + 1] == "type=image,push=true,oci-mediatypes=true"
     assert command[command.index("--no-cache-filter") + 1] == "runtime-os-deps"
     assert "--no-cache" not in command
 
