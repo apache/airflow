@@ -48,7 +48,8 @@ import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from
 import { getDefaultTaskInstanceTabPath, getTaskInstanceLink } from "src/utils/links";
 import { isLoopTaskInstance } from "src/utils/loopTaskInstance";
 
-import { Header, HeaderError, HistoryHeader, TASK_INSTANCE_STAT_SKELETON } from "./Header";
+import { Header, HeaderError, HistoryHeader } from "./Header";
+import { TASK_INSTANCE_STAT_SKELETON } from "./headerSkeleton";
 
 export const TaskInstance = () => {
   const { t: translate } = useTranslation(["dag", "common", "hitl"]);
