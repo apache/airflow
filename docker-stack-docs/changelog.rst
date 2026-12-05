@@ -41,8 +41,16 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+Airflow 3.4.1
+~~~~~~~~~~~~~
+
   * ``prek`` is not installed in the image anymore. It is only used to run Airflow's static checks, and
     its tool environment carried a second copy of ``uv``, together 44 MB of the image.
+
+  * Image scanners do not report the versions of OS packages that the image build upgraded anymore. The
+    hardened base image records its packages in ``/var/lib/dpkg/status.d``, which apt does not update,
+    so scanners listed the replaced version next to the installed one. The image now removes those
+    records once dpkg tracks the package, also when images extending it install packages with apt.
 
 Airflow 3.4.0
 ~~~~~~~~~~~~~
