@@ -90,7 +90,7 @@ Google services including:
   - `Google Workspace <https://workspace.google.com/>`__ (formerly Google Suite)
 
 
-Release: 23.0.0
+Release: 23.1.0
 
 Provider package
 ----------------
@@ -250,7 +250,7 @@ Install them when installing from PyPI. For example:
 Extra                 Dependencies
 ====================  ===============================================================================
 ``apache.beam``       ``apache-airflow-providers-apache-beam>=6.2.2``
-``cncf.kubernetes``   ``apache-airflow-providers-cncf-kubernetes>=10.25.0``
+``cncf.kubernetes``   ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
 ``fab``               ``apache-airflow-providers-fab>=2.0.0``
 ``leveldb``           ``plyvel>=1.5.1; python_version < '3.13'``
 ``oracle``            ``apache-airflow-providers-oracle>=3.1.0``
@@ -281,5 +281,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-google 23.0.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-google 23.0.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.0.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-google 23.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-google 23.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl.sha512>`__)

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import textwrap
@@ -184,6 +185,34 @@ class TestCloudWatchRemoteLogIOFromConfig:
         assert remote_task_log.log_group_arn == "arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
         assert conn_id == "aws_default"
         legacy_discover.assert_not_called()
+
+
+TASKS_ARN = "arn:aws:logs:us-west-2:11111111:log-group:tasks"
+TRIGGER_STREAM = "triggers/trigger_id=7/triggerer_job_id=3/trigger.log"
+
+
+def _subject(**kwargs):
+    return CloudWatchRemoteLogIO(base_log_folder="/tmp", log_group_arn=TASKS_ARN, **kwargs)
+
+
+def _put_events(group, streams):
+    conn = boto3.client("logs", region_name="us-west-2")
+    conn.create_log_group(logGroupName=group)
+    now = int(time.time() * 1000)
+    for name, events in streams.items():
+        conn.create_log_stream(logGroupName=group, logStreamName=name)
+        conn.put_log_events(
+            logGroupName=group,
+            logStreamName=name,
+            logEvents=[
+                {"timestamp": now - len(events) + i, "message": json.dumps({"event": event})}
+                for i, event in enumerate(events)
+            ],
+        )
+
+
+def _events(logs):
+    return [json.loads(line)["event"] for stream in logs for line in stream]
 
 
 # We only test this directly on Airflow 3
@@ -400,6 +429,94 @@ class TestCloudRemoteLogIO:
 
             assert self.subject.handler is original
             assert self.subject.handler.shutting_down is True
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            pytest.param("triggers/trigger_id=7/", ["7/3 rotated", "7/3", "7/30", "7/4"], id="watcher"),
+            pytest.param("triggers/trigger_id=7/triggerer_job_id=3/", ["7/3 rotated", "7/3"], id="one-job"),
+            pytest.param("triggers/trigger_id=8/", [], id="without-streams"),
+        ],
+    )
+    def test_stream_of_a_directory_reads_the_streams_under_it(self, path, expected):
+        _put_events(
+            "tasks",
+            {
+                "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.log": ["7/3 rotated"],
+                "triggers/trigger_id=7/triggerer_job_id=3/trigger.log": ["7/3"],
+                "triggers/trigger_id=7/triggerer_job_id=30/trigger.log": ["7/30"],
+                "triggers/trigger_id=7/triggerer_job_id=4/trigger.log": ["7/4"],
+                "triggers/trigger_id=70/triggerer_job_id=3/trigger.log": ["70/3"],
+            },
+        )
+
+        _, logs = _subject().stream(path, None)
+
+        assert sorted(_events(logs)) == sorted(expected)
+
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_of_a_directory_raises_when_listing_fails(self, mock_list):
+        mock_list.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "DescribeLogStreams")
+
+        with pytest.raises(ClientError, match="AccessDenied"):
+            _subject().stream("triggers/7/3/", None)
+
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_of_a_file_does_not_list_log_streams(self, mock_list):
+        _put_events("tasks", {"dag_id=a/attempt=1.log": ["task line"]})
+
+        messages, logs = _subject().stream("dag_id=a/attempt=1.log", None)
+
+        mock_list.assert_not_called()
+        assert messages == [
+            "Reading remote log from Cloudwatch log_group: tasks log_stream: dag_id=a/attempt=1.log"
+        ]
+        assert _events(logs) == ["task line"]
+
+    @pytest.mark.parametrize(
+        ("tail_lines", "page_limit", "expected_calls"),
+        [
+            pytest.param(5, 10_000, 1, id="one-page"),
+            pytest.param(9, 4, 3, id="paged-backwards"),
+            pytest.param(50, 10_000, 2, id="more-than-the-stream"),
+        ],
+    )
+    def test_stream_with_tail_lines_reads_the_end_of_the_stream(self, tail_lines, page_limit, expected_calls):
+        _put_events("tasks", {TRIGGER_STREAM: [f"line {i}" for i in range(30)]})
+        subject = _subject()
+        conn = subject.hook.conn
+
+        with (
+            mock.patch.object(
+                conn, "get_log_events", autospec=True, side_effect=conn.get_log_events
+            ) as get_events,
+            mock.patch(
+                "airflow.providers.amazon.aws.log.cloudwatch_task_handler._GET_LOG_EVENTS_MAX_LIMIT",
+                page_limit,
+            ),
+        ):
+            _, logs = subject.stream("triggers/trigger_id=7/triggerer_job_id=3/", None, tail_lines=tail_lines)
+            events = _events(logs)
+
+        assert events == [f"line {i}" for i in range(max(0, 30 - tail_lines), 30)]
+        assert get_events.call_count == expected_calls
+        assert all(c.kwargs["startFromHead"] is False for c in get_events.call_args_list)
+
+    def test_get_cloudwatch_logs_tail_of_a_missing_stream_yields_hint(self):
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+
+        (event,) = _subject().get_cloudwatch_logs_tail("triggers/trigger_id=7/x.log", None, tail_lines=10)
+
+        assert event["message"].startswith("No log stream found in CloudWatch (log_group=tasks, ")
+
+    def test_get_cloudwatch_logs_tail_other_client_error_propagates(self):
+        subject = _subject()
+        error = ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetLogEvents")
+
+        with mock.patch.object(subject.hook.conn, "get_log_events", autospec=True, side_effect=error):
+            events = subject.get_cloudwatch_logs_tail("triggers/trigger_id=7/x.log", None, tail_lines=10)
+            with pytest.raises(ClientError, match="AccessDeniedException"):
+                list(events)
 
 
 @pytest.mark.db_test
