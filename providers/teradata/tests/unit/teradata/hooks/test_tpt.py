@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import shlex
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -405,6 +406,138 @@ class TestTptHook:
         # Should not contain extra options
         assert "-v" not in call_args
         assert "-u" not in call_args
+
+    @patch("airflow.providers.teradata.hooks.tpt.get_remote_os", return_value="unix")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    def test_transfer_to_and_execute_tdload_on_remote_keeps_option_quoting(
+        self,
+        mock_verify_tpt,
+        mock_gen_password,
+        mock_encrypt_file,
+        mock_transfer_file,
+        mock_decrypt_file,
+        mock_set_permissions,
+        mock_secure_delete,
+        mock_remote_secure_delete,
+        mock_execute_remote_command,
+        mock_ssh_hook,
+        mock_get_remote_os,
+    ):
+        """Quoted tdload options stay single arguments in the remote shell command."""
+        hook = TptHook(ssh_conn_id="ssh_default")
+        hook.ssh_hook = MagicMock()
+        hook.ssh_hook.get_conn.return_value.__enter__.return_value = MagicMock()
+        mock_execute_remote_command.return_value = (0, "Job executed successfully", "")
+        mock_gen_password.return_value = "test_password"
+
+        hook._transfer_to_and_execute_tdload_on_remote(
+            "/tmp/job_var_file.txt",
+            "/remote/tmp",
+            "--SourceTextDelimiter '|' --TargetFilename 'my file; $(echo x).csv'",
+            "test_job",
+        )
+
+        remote_command = mock_execute_remote_command.call_args[0][1]
+        assert shlex.split(remote_command) == [
+            "tdload",
+            "-j",
+            "/remote/tmp/job_var_file.txt",
+            "--SourceTextDelimiter",
+            "|",
+            "--TargetFilename",
+            "my file; $(echo x).csv",
+            "test_job",
+        ]
+
+    @patch("airflow.providers.teradata.hooks.tpt.get_remote_os", return_value="windows")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
+    @patch("airflow.providers.teradata.hooks.tpt.remote_secure_delete")
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
+    @patch("airflow.providers.teradata.hooks.tpt.set_remote_file_permissions")
+    @patch("airflow.providers.teradata.hooks.tpt.decrypt_remote_file")
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
+    @patch("airflow.providers.teradata.hooks.tpt.generate_random_password")
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    def test_transfer_to_and_execute_tdload_on_windows_remote_uses_double_quotes(
+        self,
+        mock_verify_tpt,
+        mock_gen_password,
+        mock_encrypt_file,
+        mock_transfer_file,
+        mock_decrypt_file,
+        mock_set_permissions,
+        mock_secure_delete,
+        mock_remote_secure_delete,
+        mock_execute_remote_command,
+        mock_ssh_hook,
+        mock_get_remote_os,
+    ):
+        """On a Windows remote, a Windows temp path is passed unquoted and options use cmd.exe quoting."""
+        hook = TptHook(ssh_conn_id="ssh_default")
+        hook.ssh_hook = MagicMock()
+        hook.ssh_hook.get_conn.return_value.__enter__.return_value = MagicMock()
+        mock_execute_remote_command.return_value = (0, "Job executed successfully", "")
+        mock_gen_password.return_value = "test_password"
+
+        with patch("os.path.join", side_effect=lambda *parts: "\\".join(parts)):
+            hook._transfer_to_and_execute_tdload_on_remote(
+                "job_var_file.txt",
+                "C:\\Windows\\Temp",
+                "--SourceTextDelimiter '|' --TargetFilename 'my file.csv'",
+                "test_job",
+            )
+
+        remote_command = mock_execute_remote_command.call_args[0][1]
+        assert remote_command == (
+            'tdload -j C:\\Windows\\Temp\\job_var_file.txt --SourceTextDelimiter "|" '
+            '--TargetFilename "my file.csv" test_job'
+        )
+        assert "'" not in remote_command
+
+    @patch("airflow.providers.teradata.hooks.tpt.get_remote_os", return_value="windows")
+    @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
+    @patch("airflow.providers.teradata.hooks.tpt.execute_remote_command")
+    @patch("airflow.providers.teradata.hooks.tpt.secure_delete")
+    @patch("airflow.providers.teradata.hooks.tpt.transfer_file_sftp")
+    @patch("airflow.providers.teradata.hooks.tpt.generate_encrypted_file_with_openssl")
+    @patch("airflow.providers.teradata.hooks.tpt.verify_tpt_utility_on_remote_host")
+    def test_transfer_to_and_execute_tdload_on_windows_remote_refuses_percent(
+        self,
+        mock_verify_tpt,
+        mock_encrypt_file,
+        mock_transfer_file,
+        mock_secure_delete,
+        mock_execute_remote_command,
+        mock_ssh_hook,
+        mock_get_remote_os,
+    ):
+        """On a Windows remote, an option containing '%' fails the task before any file is sent."""
+        hook = TptHook(ssh_conn_id="ssh_default")
+        hook.ssh_hook = MagicMock()
+        hook.ssh_hook.get_conn.return_value.__enter__.return_value = MagicMock()
+
+        with pytest.raises(RuntimeError, match="contains '%'"):
+            hook._transfer_to_and_execute_tdload_on_remote(
+                "job_var_file.txt",
+                "C:\\Windows\\Temp",
+                "--TargetFilename 'out_%USERNAME%.csv'",
+                "test_job",
+            )
+
+        mock_encrypt_file.assert_not_called()
+        mock_transfer_file.assert_not_called()
+        mock_execute_remote_command.assert_not_called()
 
     @patch("airflow.providers.teradata.hooks.tpt.SSHHook")
     def test_transfer_to_and_execute_tdload_on_remote_no_ssh_hook(self, mock_ssh_hook):
