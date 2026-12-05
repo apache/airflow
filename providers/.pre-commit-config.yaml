@@ -100,10 +100,7 @@ repos:
           ^[^\/]*/src/airflow/providers/[^\/]*/__init__\.py$|
           ^[^\/]*/[^\/]*/src/airflow/providers/[^\/]*/[^\/]*/__init__\.py$|
           ^.*/pyproject\.toml$|
-          ^.*/provider\.yaml$|
-          ^../dev/breeze/src/airflow_breeze/templates/PROVIDER__INIT__PY_TEMPLATE\.py\.jinja2$|
-          ^../dev/breeze/src/airflow_breeze/templates/get_provider_info_TEMPLATE\.py\.jinja2$|
-          ^../dev/breeze/src/airflow_breeze/templates/PROVIDER_README_TEMPLATE\.rst\.jinja2$
+          ^.*/provider\.yaml$
         require_serial: true
       - id: check-airflow-v-imports-in-tests
         name: Check AIRFLOW_V imports in tests
