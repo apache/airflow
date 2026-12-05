@@ -24,7 +24,6 @@ import { useConfig } from "src/queries/useConfig";
 
 import { searchParamsToState, stateToSearchParams } from "./searchParams";
 import type { TableState } from "./types";
-import { clampPageSize } from "./usePageSize";
 
 export const useTableURLState = (defaultState?: Partial<TableState>) => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -34,17 +33,11 @@ export const useTableURLState = (defaultState?: Partial<TableState>) => {
   const [sorting, setSorting] = useLocalStorage<TableState["sorting"]>(tableSortKey(pageName), []);
 
   const pageSize = useConfig("fallback_page_limit") as number;
-  const maximumPageSize = useConfig("maximum_page_limit") as number | undefined;
-
-  // The backend silently clamps the `limit` parameter to maximum_page_limit.
-  // A larger page size would break pagination and hide entries, so the page
-  // size must never exceed the maximum the backend can return.
-  const effectivePageSize = clampPageSize(pageSize, maximumPageSize);
 
   const defaultTableState = {
     pagination: {
       pageIndex: 0,
-      pageSize: effectivePageSize,
+      pageSize,
     },
     sorting,
   } as const satisfies TableState;
@@ -56,17 +49,10 @@ export const useTableURLState = (defaultState?: Partial<TableState>) => {
     setSorting(state.sorting);
   };
 
-  const parsedState = searchParamsToState(searchParams, {
+  const tableURLState = searchParamsToState(searchParams, {
     ...defaultTableState,
     ...defaultState,
   });
-
-  const clampedPageSize = clampPageSize(parsedState.pagination.pageSize, maximumPageSize);
-
-  const tableURLState =
-    clampedPageSize === parsedState.pagination.pageSize
-      ? parsedState
-      : { ...parsedState, pagination: { ...parsedState.pagination, pageSize: clampedPageSize } };
 
   return {
     setTableURLState: handleStateChange,
