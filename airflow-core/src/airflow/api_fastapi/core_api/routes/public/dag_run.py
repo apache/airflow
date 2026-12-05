@@ -452,13 +452,28 @@ def clear_dag_runs(
             total_entries=len(affected),
         )
 
-    cleared_runs: list[DagRun] = []
-    for run_dag_id, run_id in runs_to_clear:
-        dag_run, dag = get_dag_run_and_dag_for_clear(
-            session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
+    # Runs are committed one at a time below, so resolve every run and its Dag before clearing any. A missing
+    # run or Dag then fails the request without changing anything.
+    resolved_runs = [
+        (
+            run_dag_id,
+            run_id,
+            *get_dag_run_and_dag_for_clear(
+                session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
+            ),
         )
-        cleared_runs.append(
-            perform_clear_dag_run(
+        for run_dag_id, run_id in runs_to_clear
+    ]
+
+    cleared_runs: list[DagRun] = []
+    # Kept as plain strings: a rollback expires the cleared DagRun objects.
+    cleared_run_keys: list[str] = []
+    for run_dag_id, run_id, dag_run, dag in resolved_runs:
+        try:
+            # Earlier runs were committed, and the scheduler may have moved this one since it was resolved. The
+            # session doesn't expire on commit, so drop the stale copy and let the clear read the current row.
+            session.expire(dag_run)
+            cleared_run = perform_clear_dag_run(
                 session=session,
                 dag=dag,
                 dag_run=dag_run,
@@ -470,7 +485,19 @@ def clear_dag_runs(
                 note=body.note,
                 user=user,
             )
-        )
+            # Clearing locks the run's rows until commit. Committing per run releases them in seconds instead
+            # of holding every run's locks, which block the scheduler and running tasks, for the whole request.
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            # The runs before this one are committed and stay cleared. Name them, so a client can retry the
+            # rest instead of clearing those runs again after the scheduler may have restarted them.
+            detail = f"Failed to clear Dag run {run_dag_id}.{run_id}; already cleared: {cleared_run_keys}"
+            if isinstance(e, HTTPException):
+                raise HTTPException(e.status_code, detail) from e
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail) from e
+        cleared_runs.append(cleared_run)
+        cleared_run_keys.append(f"{run_dag_id}.{run_id}")
     attach_dag_versions_to_runs(cleared_runs, session=session)
     return DAGRunCollectionResponse(
         dag_runs=[DAGRunResponse.model_validate(cleared_run) for cleared_run in cleared_runs],
