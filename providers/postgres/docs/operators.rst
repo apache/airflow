@@ -207,3 +207,52 @@ This will make your code more elegant and more maintainable.
 And finally, we looked at the different ways you can dynamically pass parameters into our PostgresOperator
 tasks using ``parameters`` or ``params`` attribute and how you can control the session parameters by passing
 options in the ``hook_params`` attribute.
+
+
+Streaming data between PostgreSQL databases
+-------------------------------------------
+
+The ``PostgresHook.copy_to`` method streams the result of a PostgreSQL
+query directly into a destination PostgreSQL table using the COPY
+protocol, without materializing the complete result in Python or
+creating an intermediate file.
+
+This method requires psycopg 3 and SQLAlchemy 2.x.
+
+.. code-block:: python
+
+    from airflow.providers.postgres.hooks.postgres import PostgresHook
+
+    source = PostgresHook(postgres_conn_id="source_postgres")
+    destination = PostgresHook(postgres_conn_id="destination_postgres")
+
+    source.copy_to(
+        destination,
+        "SELECT id, payload FROM events",
+        "public.events_staging",
+    )
+
+The destination table must already exist, and its column order and
+data types must be compatible with the source query.
+
+The destination COPY is transactional. The caller is responsible for
+staging, retry idempotency, and finalization. This method does not
+provide a distributed transaction. Only trusted, read-only source
+queries should be supplied.
+
+
+PostgreSQL hook streaming COPY
+------------------------------
+
+The PostgreSQL provider also supports native streaming transfers through
+:class:`~airflow.providers.postgres.hooks.postgres.PostgresHook`.
+
+The ``PostgresHook.copy_to()`` method streams query results between PostgreSQL
+connections using psycopg 3 without creating intermediate files or loading
+the full result into memory.
+
+Use ``target_fields`` to specify destination columns when the destination
+table contains additional columns populated by defaults.
+
+For a usage example and transaction limitations, see
+`Streaming data between PostgreSQL databases`_.
