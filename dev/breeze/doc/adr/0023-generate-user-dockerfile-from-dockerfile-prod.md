@@ -159,6 +159,21 @@ for the 3.4.x line, alongside the hardened default images.
    `AIRFLOW_IMAGE_FLAVOR` only accepts `hardened` and fails with a clear error for `legacy`. ADR 0021
    still mentions the legacy flavor (point 4); on `main` that no longer applies.
 
+8. **The Docker Official Image `python` is a supported alternative base**, so Airflow does not depend
+   entirely on Docker Hardened Images. `AIRFLOW_IMAGE_FLAVOR` (already recorded in the
+   `org.apache.airflow.image.flavor` label) takes `hardened` (default) or `official`; the flavor is passed
+   explicitly rather than guessed from the image name, and `install_os_dependencies.sh` checks it against
+   the base image (a Docker Hardened Image names itself in `/etc/os-release` and configures `dhi.io`), and
+   that an official image has its Python in `/usr/local`, failing with a hint on a mismatch. With the
+   official flavor the hardened-only steps are skipped - the `dhi.io` apt preference and package
+   alignment, keeping the image's conffiles, the `ldconfig` hook, restoring the stripped `/etc`, holding
+   the image's Python packages and restoring the 8 MiB thread stack - while `/usr/python` still points to
+   the base Python, the standard library is still compiled, and the check that apt pulled in no other
+   Python stays. Both flavors use the same stages, so the standalone and multi-stage invariants hold for
+   both. Breeze builds it with `--image-flavor official` from `python:<major.minor>-slim-<debian>`, and the
+   canary job builds the user `Dockerfile` on it. Unlike the hardened base, the official image is not
+   mirrored and pinned by digest through the ADR 0021 mechanism; doing that is a follow-up.
+
 ### Alternatives considered
 
 * **Keep one `Dockerfile` and remove the CI cases from it.** Every removed case has to be handled
@@ -187,7 +202,7 @@ for the 3.4.x line, alongside the hardened default images.
   runners, for a short list of option combinations taken from the documented examples - the default
   build, additional extras and Python packages, a package compiled against dev apt packages, the slim
   build with the constraints without providers, `docker-context-files` passed with `--build-context`,
-  and the floating tag of the base image (`USER_DOCKERFILE_BUILDS` in
+  the floating tag of the base image and the official `python` base image (`USER_DOCKERFILE_BUILDS` in
   `docker-tests/tests/docker_tests/test_examples_of_prod_image_building.py`). Each is a full image
   build, so they do not run on every PR.
 * `docker-context-files` is passed with `--build-context` to the user `Dockerfile` - a change users of
