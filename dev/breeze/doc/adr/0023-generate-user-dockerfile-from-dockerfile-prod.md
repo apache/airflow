@@ -180,10 +180,14 @@ for the 3.4.x line, alongside the hardened default images.
   that breaks the user `Dockerfile` - a skipped script still referenced, invalid bash after a skip, a
   build tool in the final stage - fails the hook rather than a user's build.
 * CI builds and tests the published images exactly as before. The user `Dockerfile` is checked
-  statically on every change. The docker-tests that build it - the documented customizing examples and
-  `test_user_dockerfile_builds_in_an_empty_directory` - are skipped in CI like the other example
-  builds, as each is a full image build; running one of them in CI, for example in the scheduled
-  "Test examples of PROD image building" job, is a follow-up.
+  statically on every change, and canary runs build it: the "Build the user Dockerfile" job of
+  `additional-prod-image-tests.yml` builds it from an empty context, in parallel on the larger RunsOn
+  runners, for a short list of option combinations taken from the documented examples - the default
+  build, additional extras and Python packages, a package compiled against dev apt packages, the slim
+  build with the constraints without providers, `docker-context-files` passed with `--build-context`,
+  and the floating tag of the base image (`USER_DOCKERFILE_BUILDS` in
+  `docker-tests/tests/docker_tests/test_examples_of_prod_image_building.py`). Each is a full image
+  build, so they do not run on every PR.
 * `docker-context-files` is passed with `--build-context` to the user `Dockerfile` - a change users of
   that feature have to make, noted in the image changelog.
 * Adding the markers changes `install_os_dependencies.sh` and the OS-dependencies stages, so the PR
