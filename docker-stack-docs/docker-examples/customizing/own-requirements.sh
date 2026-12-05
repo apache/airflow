@@ -33,7 +33,7 @@ EOF
 
 export DOCKER_BUILDKIT=1
 docker build . \
-    --build-arg DOCKER_CONTEXT_FILES=./docker-context-files \
+    --build-context docker-context-files=./docker-context-files \
     --tag "my-beautifulsoup4-airflow:0.0.1"
 docker run -it my-beautifulsoup4-airflow:0.0.1 python -c 'import bs4; import sys; sys.exit(0)' && \
     echo "Success! Beautifulsoup4 installed" && echo

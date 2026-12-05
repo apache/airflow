@@ -308,7 +308,7 @@ def test_build_os_deps_images_builds_and_pushes_the_platform_image(registry):
     (build,) = get_os_deps_image_builds("3.12", ("runtime",))
     (command,) = registry.builds
     assert command[command.index("--target") + 1] == "runtime-os-deps"
-    assert command[command.index("--file") + 1] == "Dockerfile"
+    assert command[command.index("--file") + 1] == "Dockerfile.PROD"
     assert command[command.index("--platform") + 1] == "linux/arm64"
     assert command[command.index("--tag") + 1] == f"{REPOSITORY}:{build.content_tag}-arm64"
     assert "--push" in command
@@ -432,6 +432,7 @@ def test_release_prod_images_start_from_the_pinned_os_deps_images(
     command = mock_run_command.call_args.args[0]
     build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
     assert {name: build_args[name] for name in build_args if name.endswith("_OS_DEPS_IMAGE")} == expected
+    assert command[command.index("--file") + 1] == "Dockerfile.PROD"
     mock_console_print.assert_any_call("[info]Building regular 3.2.0 image for Python 3.12[/]")
 
 
@@ -508,7 +509,7 @@ def test_ci_dependencies_epoch_is_a_marker_input():
 
 
 def test_legacy_python_is_in_place_before_the_runtime_os_dependencies_install():
-    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile").read_text()
+    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text()
     runtime_stage = extract_dockerfile_stage(dockerfile, "runtime-os-deps")
     python_dist_stage = extract_dockerfile_stage(dockerfile, "python-dist")
     main_stage = extract_dockerfile_stage(dockerfile, "main")
@@ -653,14 +654,14 @@ def test_database_clients_are_installed_in_the_os_deps_stages(image_type):
 
 
 def test_prod_dockerfile_builds_without_files_from_the_build_context():
-    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile").read_text()
+    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text()
     context_copies = [
         line
         for line in dockerfile.splitlines()
         if line.startswith("COPY ") and "--from=" not in line and "<<" not in line
     ]
 
-    # Both of those default to the Dockerfile itself, which is always in the build context.
+    # Both of those default to Dockerfile.PROD itself, which is always in the build context.
     assert context_copies == [
         "COPY --chown=${AIRFLOW_UID}:0 ${DOCKER_CONTEXT_FILES} /docker-context-files",
         "COPY --chown=airflow:0 ${AIRFLOW_SOURCES_FROM} ${AIRFLOW_SOURCES_TO}",
@@ -668,7 +669,7 @@ def test_prod_dockerfile_builds_without_files_from_the_build_context():
 
 
 def test_prod_dockerfile_inlines_every_key_verbatim():
-    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile").read_text()
+    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text()
     keys = sorted((AIRFLOW_ROOT_PATH / "scripts" / "docker" / "keys").glob("*.asc"))
 
     assert keys

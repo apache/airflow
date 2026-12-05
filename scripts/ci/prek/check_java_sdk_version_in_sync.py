@@ -32,7 +32,7 @@ The authoritative version lives in five places that must stay in sync:
   -> kotlin.compilerOptions.jvmTarget = JvmTarget.JVM_<n>
 - scripts/docker/install_os_dependencies.sh
   -> TEMURIN_VERSION=${TEMURIN_VERSION:-<n>}
-- Dockerfile
+- Dockerfile.PROD
   -> TEMURIN_VERSION=${TEMURIN_VERSION:-<n>}
 - Dockerfile.ci
   -> TEMURIN_VERSION=${TEMURIN_VERSION:-<n>}
@@ -104,8 +104,8 @@ SITES = [
         pattern=re.compile(r"^TEMURIN_VERSION=\$\{TEMURIN_VERSION:-(\d+)\}", re.MULTILINE),
     ),
     VersionSite(
-        label="Dockerfile  (TEMURIN_VERSION heredoc default)",
-        path=REPO_ROOT.joinpath("Dockerfile"),
+        label="Dockerfile.PROD  (TEMURIN_VERSION heredoc default)",
+        path=REPO_ROOT.joinpath("Dockerfile.PROD"),
         pattern=re.compile(r"^TEMURIN_VERSION=\$\{TEMURIN_VERSION:-(\d+)\}", re.MULTILINE),
     ),
     VersionSite(
