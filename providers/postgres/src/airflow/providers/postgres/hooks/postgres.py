@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from copy import deepcopy
@@ -64,6 +65,27 @@ DictCursor: type | None = _psycopg2_extras.DictCursor if _psycopg2_extras else N
 NamedTupleCursor: type | None = _psycopg2_extras.NamedTupleCursor if _psycopg2_extras else None
 RealDictCursor: type | None = _psycopg2_extras.RealDictCursor if _psycopg2_extras else None
 execute_values: Callable[..., Any] | None = _psycopg2_extras.execute_values if _psycopg2_extras else None
+
+
+_IDENTIFIER_PART = r'"(?:[^"]|"")+"|[^".]+'
+_TABLE_NAME_RE = re.compile(rf"(?:{_IDENTIFIER_PART})(?:\.(?:{_IDENTIFIER_PART}))*")
+_PLAIN_IDENTIFIER_RE = re.compile(r"[^\W\d][\w$]*")
+
+
+def _quote_table_name(table: str) -> str:
+    """
+    Return ``table`` as a (possibly schema-qualified) identifier usable in a SQL statement.
+
+    Parts that are plain identifiers or already double-quoted are kept as they are, so case
+    folding is unchanged; any other part is wrapped in double quotes.
+    """
+    if not _TABLE_NAME_RE.fullmatch(table):
+        raise ValueError(f"Invalid table name: {table!r}")
+    parts = re.findall(_IDENTIFIER_PART, table)
+    return ".".join(
+        part if part.startswith('"') or _PLAIN_IDENTIFIER_RE.fullmatch(part) else f'"{part}"'
+        for part in parts
+    )
 
 
 def _require_psycopg2() -> NoReturn:
@@ -447,11 +469,11 @@ class PostgresHook(DbApiHook):
 
     def bulk_load(self, table: str, tmp_file: str) -> None:
         """Load a tab-delimited file into a database table."""
-        self.copy_expert(f"COPY {table} FROM STDIN", tmp_file)
+        self.copy_expert(f"COPY {_quote_table_name(table)} FROM STDIN", tmp_file)
 
     def bulk_dump(self, table: str, tmp_file: str) -> None:
         """Dump a database table into a tab-delimited file."""
-        self.copy_expert(f"COPY {table} TO STDOUT", tmp_file)
+        self.copy_expert(f"COPY {_quote_table_name(table)} TO STDOUT", tmp_file)
 
     @staticmethod
     def _serialize_cell_ppg2(cell: object, conn: CompatConnection | None = None) -> Any:
