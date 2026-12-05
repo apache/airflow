@@ -49,6 +49,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: System :: Monitoring",
 ]
 requires-python = ">=3.11"
@@ -65,7 +66,8 @@ dependencies = [
     # skip it on Linux ARM (mirrors provider.yaml excluded-platforms). macOS Apple Silicon
     # is unaffected — IBM does ship macosx arm64 wheels. `ibm-db-sa` is pure Python but
     # depends on `ibm-db`, so it carries the same marker or it drags `ibm-db` back in.
-    "ibm-db>=3.2.0; platform_machine != \"aarch64\"",
+    "ibm-db>=3.2.0; python_version < '3.15' and platform_machine != 'aarch64'",
+    "ibm-db>=3.4.0; python_version >= '3.15' and platform_machine != 'aarch64'",
     "ibm-db-sa>=0.4.0; platform_machine != \"aarch64\"",
     "methodtools>=0.4.7",
 ]

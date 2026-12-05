@@ -76,7 +76,7 @@ def get_provider_info():
                         "label": "Query Timeout (seconds)",
                         "schema": {"type": ["integer", "null"]},
                     },
-                    "compress": {"label": "Enable LZ4 Compression", "schema": {"type": ["boolean", "null"]}},
+                    "compress": {"label": "Enable Compression", "schema": {"type": ["boolean", "null"]}},
                     "client_name": {"label": "Client Name", "schema": {"type": ["string", "null"]}},
                     "session_settings": {
                         "label": "Session Settings (JSON)",
