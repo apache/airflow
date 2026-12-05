@@ -81,6 +81,7 @@ connection-types:
           type:
             - boolean
             - "null"
+          default: true
         description: Verify the server SSL certificate when TLS is enabled
       connect_timeout:
         label: Connection Timeout (seconds)

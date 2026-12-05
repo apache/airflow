@@ -327,6 +327,24 @@ class TestClickHouseHookGetUri:
         assert "secure=true" in uri
         assert "verify=false" in uri
 
+    @pytest.mark.parametrize("verify", [None, ""])
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    def test_get_uri_null_or_empty_verify_keeps_default(self, mock_get_connection, verify):
+        """A null or empty verify (as stored by the connection form) must not add verify=false."""
+        conn = Connection(
+            conn_id="ch_verify_null",
+            conn_type="clickhouse",
+            host="host",
+            port=8443,
+            login="user",
+            password="pass",
+            schema="db",
+            extra=json.dumps({"secure": True, "verify": verify}),
+        )
+        mock_get_connection.return_value = conn
+        uri = ClickHouseHook(clickhouse_conn_id="ch_verify_null").get_uri()
+        assert uri == "clickhousedb://user:pass@host:8443/db?secure=true"
+
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     def test_get_uri_tuning_params_forwarded(self, mock_get_connection):
         """connect_timeout, send_receive_timeout and compress must appear in the URI query string."""
@@ -501,6 +519,26 @@ class TestClickHouseHookClientKwargs:
         assert "send_receive_timeout" not in kwargs
         assert "connect_timeout" not in kwargs
         assert "compress" not in kwargs
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({"secure": True}, True, id="missing"),
+            pytest.param({"secure": True, "verify": None}, True, id="null"),
+            pytest.param({"secure": True, "verify": ""}, True, id="empty"),
+            pytest.param({"secure": True, "verify": True}, True, id="true"),
+            pytest.param({"secure": True, "verify": False}, False, id="false"),
+        ],
+    )
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    def test_verify_defaults_to_true_when_missing_null_or_empty(self, mock_get_connection, extra, expected):
+        """Only an explicit false verify turns certificate verification off."""
+        mock_get_connection.return_value = Connection(
+            conn_id="ch_verify", conn_type="clickhouse", host="host", extra=json.dumps(extra)
+        )
+        kwargs = ClickHouseHook(clickhouse_conn_id="ch_verify")._get_client_kwargs()
+
+        assert kwargs["verify"] is expected
 
 
 # ---------------------------------------------------------------------------
