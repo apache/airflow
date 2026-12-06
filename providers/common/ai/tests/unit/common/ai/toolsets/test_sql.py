@@ -3458,11 +3458,17 @@ class TestSQLToolsetAllowedColumnsOnSQLite:
 
         assert f"no such column: main.customers.id\n{_NARROWED_HINT}" in exc_info.value.message
 
-    def test_a_system_column_is_refused_by_the_database(self, warehouse):
-        with pytest.raises(ModelRetry) as exc_info:
-            _run_query(_make_warehouse_toolset(), "SELECT rowid FROM customers")
-
-        assert f"no such column: rowid\n{_NARROWED_HINT}" in exc_info.value.message
+    @pytest.mark.parametrize("column", ["rowid", "_rowid_", "oid"])
+    def test_a_system_column_is_refused_or_read_as_null(self, warehouse, column):
+        """Some SQLite versions read a system column on the narrowed subquery as NULL, others refuse it."""
+        try:
+            result = json.loads(_run_query(_make_warehouse_toolset(), f"SELECT {column} FROM customers"))
+        except ModelRetry as e:
+            result = e.message
+        if isinstance(result, str):
+            assert f"no such column: {column}" in result
+        else:
+            assert result["rows"] == [[None], [None], [None]]
 
     def test_a_column_renamed_after_it_was_read_is_refused_by_the_database(self, warehouse):
         ts = _make_warehouse_toolset()
