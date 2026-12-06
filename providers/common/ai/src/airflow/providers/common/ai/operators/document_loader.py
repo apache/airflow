@@ -214,6 +214,10 @@ class DocumentLoaderOperator(BaseOperator):
         when it is a single dict, or to each JSON Lines record. When ``None``
         (default), the operator flattens dicts into ``"k: v, k: v"`` text
         (same shape as the CSV parser).
+    :param on_empty_page: What to do with a PDF page that has no text layer, such as a
+        scanned page. ``"skip"`` (default) leaves it out; ``"keep"`` returns it with empty
+        ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
+        ``"fail"`` fails the task. A warning lists such pages unless the task fails.
     """
 
     template_fields: Sequence[str] = (
@@ -248,9 +252,12 @@ class DocumentLoaderOperator(BaseOperator):
         encoding: str = "utf-8",
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
+        on_empty_page: str = "skip",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if on_empty_page not in ("skip", "keep", "fail"):
+            raise ValueError(f"on_empty_page must be 'skip', 'keep' or 'fail', got {on_empty_page!r}.")
         if source_path is not None and source_bytes is not None:
             raise ValueError("Provide exactly one of 'source_path' or 'source_bytes', not both.")
         if source_path is None and source_bytes is None:
@@ -267,6 +274,7 @@ class DocumentLoaderOperator(BaseOperator):
         self.encoding = encoding
         self.encoding_errors = encoding_errors
         self.json_text_field = json_text_field
+        self.on_empty_page = on_empty_page
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         # Provision -- whether an argument was supplied at all -- is settled in __init__.
@@ -405,7 +413,7 @@ class DocumentLoaderOperator(BaseOperator):
         source_hint = f"<bytes:{ext}>"
 
         if backend == "pypdf":
-            return self._parse_pdf_stream(io.BytesIO(raw))
+            return self._parse_pdf_stream(io.BytesIO(raw), source_hint=source_hint)
         if backend == "python-docx":
             return self._parse_docx_stream(io.BytesIO(raw), source_hint=source_hint)
 
@@ -431,7 +439,7 @@ class DocumentLoaderOperator(BaseOperator):
             return self._parse_json_lines(file_path)
         if backend == "pypdf":
             with file_path.open("rb") as fh:
-                return self._parse_pdf_stream(fh)
+                return self._parse_pdf_stream(fh, source_hint=str(file_path))
         if backend == "python-docx":
             with file_path.open("rb") as fh:
                 return self._parse_docx_stream(fh, source_hint=str(file_path))
@@ -541,7 +549,7 @@ class DocumentLoaderOperator(BaseOperator):
 
         return {"text": text, "metadata": metadata}
 
-    def _parse_pdf_stream(self, stream: BinaryIO) -> list[dict[str, Any]]:
+    def _parse_pdf_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:
         try:
             from pypdf import PdfReader
         except ImportError as e:
@@ -549,10 +557,22 @@ class DocumentLoaderOperator(BaseOperator):
 
         reader = PdfReader(stream)
         documents = []
-        for page_num, page in enumerate(reader.pages):
+        empty_pages = []
+        for page_num, page in enumerate(reader.pages, start=1):
             text = page.extract_text() or ""
             if text.strip():
-                documents.append({"text": text, "metadata": {"page_number": page_num + 1}})
+                documents.append({"text": text, "metadata": {"page_number": page_num}})
+                continue
+            empty_pages.append(page_num)
+            if self.on_empty_page == "keep":
+                documents.append({"text": "", "metadata": {"page_number": page_num, "has_text": False}})
+        if empty_pages:
+            message = f"{source_hint}: pages {empty_pages} have no text layer, for example scanned pages"
+            if self.on_empty_page == "fail":
+                raise ValueError(f"{message}. Set on_empty_page='keep' to pass them on for OCR.")
+            self.log.warning(
+                "%s; %s.", message, "kept with has_text=False" if self.on_empty_page == "keep" else "skipped"
+            )
         return documents
 
     def _parse_docx_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:

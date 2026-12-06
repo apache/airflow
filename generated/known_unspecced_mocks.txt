@@ -618,7 +618,7 @@ providers/common/ai/tests/unit/common/ai/mixins/test_cancellable_run.py::2
 providers/common/ai/tests/unit/common/ai/mixins/test_hitl_review.py::9
 providers/common/ai/tests/unit/common/ai/mixins/test_usage_budget.py::14
 providers/common/ai/tests/unit/common/ai/operators/test_agent.py::35
-providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::69
+providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_embedding.py::22
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_retrieval.py::23
 providers/common/ai/tests/unit/common/ai/operators/test_llm.py::30

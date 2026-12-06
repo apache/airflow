@@ -384,21 +384,40 @@ class TestPdfParser:
 
         assert isinstance(call_arg, _io.BytesIO)
 
-    def test_pdf_skips_empty_pages(self, tmp_path):
-        mock_page = MagicMock()
-        mock_page.extract_text.return_value = "   "
-        mock_reader = MagicMock()
-        mock_reader.pages = [mock_page]
-
-        f = tmp_path / "empty.pdf"
+    @pytest.mark.parametrize(
+        ("on_empty_page", "expected"),
+        [
+            ("skip", [("Page one", {"page_number": 1})]),
+            ("keep", [("Page one", {"page_number": 1}), ("", {"page_number": 2, "has_text": False})]),
+            ("fail", None),
+        ],
+    )
+    def test_pdf_page_without_text(self, tmp_path, caplog, on_empty_page, expected):
+        pages = [MagicMock(spec=["extract_text"]), MagicMock(spec=["extract_text"])]
+        pages[0].extract_text.return_value = "Page one"
+        pages[1].extract_text.return_value = "   "
+        f = tmp_path / "scanned.pdf"
         f.write_bytes(b"fake pdf")
 
-        mock_pypdf = _make_mock_pypdf_module(mock_reader)
-        with patch.dict("sys.modules", {"pypdf": mock_pypdf}):
-            op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-            result = op.execute(context=MagicMock())
+        with patch.dict(
+            "sys.modules", {"pypdf": _make_mock_pypdf_module(MagicMock(spec=["pages"], pages=pages))}
+        ):
+            op = DocumentLoaderOperator(task_id="test", source_path=str(f), on_empty_page=on_empty_page)
+            if expected is None:
+                with pytest.raises(ValueError, match=r"pages \[2\] have no text layer"):
+                    op.execute(context={})
+                return
+            result = op.execute(context={})
 
-        assert len(result) == 0
+        assert [
+            (d["text"], {k: v for k, v in d["metadata"].items() if k not in ("file_name", "file_path")})
+            for d in result
+        ] == expected
+        assert "pages [2] have no text layer" in caplog.text
+
+    def test_invalid_on_empty_page(self):
+        with pytest.raises(ValueError, match="on_empty_page must be"):
+            DocumentLoaderOperator(task_id="test", source_path="/x.pdf", on_empty_page="ocr")
 
     def test_pdf_missing_raises_optional_feature_exception(self, tmp_path):
         from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
