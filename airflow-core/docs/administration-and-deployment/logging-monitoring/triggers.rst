@@ -162,8 +162,9 @@ Limits:
   ending in ``/`` as a prefix. S3, GCS, Azure Blob Storage, OSS and HDFS do; on OSS this needs
   ``oss:ListObjects``. A handler that streams each line (CloudWatch) keeps one stream per triggerer, read by its
   name; while no triggerer holds the watcher it also lists the trigger's streams, which needs
-  ``logs:DescribeLogStreams``, and without it reads them only by name. Elasticsearch, OpenSearch and Cloud
-  Logging key logs by task instance and don't return watcher logs.
+  ``logs:DescribeLogStreams``, and without it reads them only by name. Elasticsearch stores and reads them by
+  trigger id (see :ref:`apache-airflow-providers-elasticsearch:elasticsearch-asset-watcher-logs`). OpenSearch
+  and Cloud Logging key logs by task instance and don't return watcher logs.
 * With CloudWatch, a read makes one or two calls per triggerer that ran while the trigger existed (at most 50).
   While the trigger's triggerer is live, the Logs tab refreshes with only the lines it logged since, read from it
   alone. Otherwise every refresh reads again, and while the lines don't change it refreshes 10 times less often.
