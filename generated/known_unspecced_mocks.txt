@@ -9,7 +9,7 @@ airflow-core/tests/unit/api_fastapi/auth/managers/simple/services/test_login.py:
 airflow-core/tests/unit/api_fastapi/auth/managers/simple/test_simple_auth_manager.py::6
 airflow-core/tests/unit/api_fastapi/auth/managers/test_base_auth_manager.py::35
 airflow-core/tests/unit/api_fastapi/auth/middlewares/test_refresh_token.py::5
-airflow-core/tests/unit/api_fastapi/auth/middlewares/test_team_authorization.py::26
+airflow-core/tests/unit/api_fastapi/auth/middlewares/test_team_authorization.py::29
 airflow-core/tests/unit/api_fastapi/auth/test_tokens.py::5
 airflow-core/tests/unit/api_fastapi/common/test_dagbag.py::1
 airflow-core/tests/unit/api_fastapi/common/test_exceptions.py::14
@@ -19,9 +19,9 @@ airflow-core/tests/unit/api_fastapi/common/test_partition_helpers.py::2
 airflow-core/tests/unit/api_fastapi/conftest.py::4
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_asset_state_store.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_assets.py::18
-airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_auth.py::16
+airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_auth.py::18
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_backfills.py::3
-airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_connections.py::5
+airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_connections.py::4
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_dag_run.py::6
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_dag_sources.py::2
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_dag_versions.py::15
@@ -36,10 +36,11 @@ airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_pools.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_providers.py::4
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_task_instances.py::13
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_task_state_store.py::1
+airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_triggers.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_variables.py::3
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_version.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_assets.py::7
-airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_auth.py::4
+airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_auth.py::6
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_backfills.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_connections.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_dags.py::3
@@ -65,7 +66,7 @@ airflow-core/tests/unit/cli/commands/test_backfill_command.py::6
 airflow-core/tests/unit/cli/commands/test_config_command.py::14
 airflow-core/tests/unit/cli/commands/test_connection_command.py::17
 airflow-core/tests/unit/cli/commands/test_dag_command.py::28
-airflow-core/tests/unit/cli/commands/test_dag_processor_command.py::12
+airflow-core/tests/unit/cli/commands/test_dag_processor_command.py::11
 airflow-core/tests/unit/cli/commands/test_db_command.py::44
 airflow-core/tests/unit/cli/commands/test_db_manager_command.py::19
 airflow-core/tests/unit/cli/commands/test_gunicorn_monitor.py::44
@@ -89,17 +90,17 @@ airflow-core/tests/unit/dag_processing/fake_lang_sdk.py::1
 airflow-core/tests/unit/dag_processing/test_collection.py::14
 airflow-core/tests/unit/dag_processing/test_dagbag.py::35
 airflow-core/tests/unit/dag_processing/test_lang_sdk_processor.py::11
-airflow-core/tests/unit/dag_processing/test_manager.py::204
-airflow-core/tests/unit/dag_processing/test_processor.py::30
+airflow-core/tests/unit/dag_processing/test_manager.py::181
+airflow-core/tests/unit/dag_processing/test_processor.py::25
 airflow-core/tests/unit/executors/test_base_executor.py::18
 airflow-core/tests/unit/executors/test_executor_loader.py::16
-airflow-core/tests/unit/executors/test_local_executor.py::24
+airflow-core/tests/unit/executors/test_local_executor.py::25
 airflow-core/tests/unit/executors/test_local_executor_check_workers.py::12
 airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
-airflow-core/tests/unit/jobs/test_scheduler_job.py::188
-airflow-core/tests/unit/jobs/test_triggerer_job.py::212
+airflow-core/tests/unit/jobs/test_scheduler_job.py::189
+airflow-core/tests/unit/jobs/test_triggerer_job.py::213
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
 airflow-core/tests/unit/models/test_connection.py::15
@@ -107,14 +108,14 @@ airflow-core/tests/unit/models/test_dag.py::11
 airflow-core/tests/unit/models/test_dag_version.py::4
 airflow-core/tests/unit/models/test_dagbag.py::34
 airflow-core/tests/unit/models/test_dagcode.py::3
-airflow-core/tests/unit/models/test_dagrun.py::46
+airflow-core/tests/unit/models/test_dagrun.py::41
 airflow-core/tests/unit/models/test_deadline.py::14
 airflow-core/tests/unit/models/test_deadline_alert.py::1
 airflow-core/tests/unit/models/test_mappedoperator.py::2
 airflow-core/tests/unit/models/test_renderedtifields.py::1
 airflow-core/tests/unit/models/test_revoked_token.py::9
 airflow-core/tests/unit/models/test_serialized_dag.py::8
-airflow-core/tests/unit/models/test_taskinstance.py::27
+airflow-core/tests/unit/models/test_taskinstance.py::28
 airflow-core/tests/unit/models/test_trigger.py::12
 airflow-core/tests/unit/models/test_variable.py::17
 airflow-core/tests/unit/models/test_xcom.py::6
@@ -187,7 +188,7 @@ dev/breeze/tests/test_ci_group.py::1
 dev/breeze/tests/test_ci_image_commands.py::24
 dev/breeze/tests/test_ci_minutes_estimate.py::2
 dev/breeze/tests/test_constraints_version_check.py::26
-dev/breeze/tests/test_developer_commands.py::2
+dev/breeze/tests/test_developer_commands.py::4
 dev/breeze/tests/test_docker_command_utils.py::61
 dev/breeze/tests/test_docs_version_validation.py::4
 dev/breeze/tests/test_environment_check.py::12
@@ -229,7 +230,7 @@ providers/alibaba/tests/unit/alibaba/cloud/hooks/test_base_alibaba.py::2
 providers/alibaba/tests/unit/alibaba/cloud/hooks/test_maxcompute.py::10
 providers/alibaba/tests/unit/alibaba/cloud/hooks/test_oss.py::20
 providers/alibaba/tests/unit/alibaba/cloud/links/test_maxcompute.py::4
-providers/alibaba/tests/unit/alibaba/cloud/log/test_oss_task_handler.py::17
+providers/alibaba/tests/unit/alibaba/cloud/log/test_oss_task_handler.py::18
 providers/alibaba/tests/unit/alibaba/cloud/operators/test_analyticdb_spark.py::7
 providers/alibaba/tests/unit/alibaba/cloud/operators/test_maxcompute.py::7
 providers/alibaba/tests/unit/alibaba/cloud/operators/test_oss.py::6
@@ -304,7 +305,7 @@ providers/amazon/tests/unit/amazon/aws/notifications/test_sns.py::4
 providers/amazon/tests/unit/amazon/aws/notifications/test_sqs.py::4
 providers/amazon/tests/unit/amazon/aws/operators/test_appflow.py::4
 providers/amazon/tests/unit/amazon/aws/operators/test_athena.py::33
-providers/amazon/tests/unit/amazon/aws/operators/test_athena_spark.py::50
+providers/amazon/tests/unit/amazon/aws/operators/test_athena_spark.py::55
 providers/amazon/tests/unit/amazon/aws/operators/test_batch.py::67
 providers/amazon/tests/unit/amazon/aws/operators/test_bedrock.py::84
 providers/amazon/tests/unit/amazon/aws/operators/test_cloud_formation.py::3
@@ -391,7 +392,7 @@ providers/amazon/tests/unit/amazon/aws/sensors/test_opensearch_serverless.py::3
 providers/amazon/tests/unit/amazon/aws/sensors/test_quicksight.py::3
 providers/amazon/tests/unit/amazon/aws/sensors/test_rds.py::1
 providers/amazon/tests/unit/amazon/aws/sensors/test_redshift_cluster.py::4
-providers/amazon/tests/unit/amazon/aws/sensors/test_s3.py::17
+providers/amazon/tests/unit/amazon/aws/sensors/test_s3.py::18
 providers/amazon/tests/unit/amazon/aws/sensors/test_sagemaker_automl.py::2
 providers/amazon/tests/unit/amazon/aws/sensors/test_sagemaker_endpoint.py::5
 providers/amazon/tests/unit/amazon/aws/sensors/test_sagemaker_pipeline.py::4
@@ -498,7 +499,7 @@ providers/apache/druid/tests/unit/apache/druid/operators/test_druid.py::2
 providers/apache/flink/tests/unit/apache/flink/operators/test_flink_kubernetes.py::6
 providers/apache/flink/tests/unit/apache/flink/sensors/test_flink_kubernetes.py::29
 providers/apache/hdfs/tests/unit/apache/hdfs/hooks/test_webhdfs.py::48
-providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::11
+providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::13
 providers/apache/hdfs/tests/unit/apache/hdfs/sensors/test_web_hdfs.py::4
 providers/apache/hive/tests/integration/apache/hive/transfers/test_mssql_to_hive.py::4
 providers/apache/hive/tests/unit/apache/hive/__init__.py::19
@@ -543,7 +544,7 @@ providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_jdbc.py::1
 providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_jdbc_script.py::5
 providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_pipelines.py::23
 providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_sql.py::6
-providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_submit.py::91
+providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_submit.py::117
 providers/apache/spark/tests/unit/apache/spark/hooks/test_spark_submit_post_commands.py::20
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_pipelines.py::8
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::35
@@ -610,7 +611,7 @@ providers/common/ai/tests/unit/common/ai/durable/test_fingerprint.py::1
 providers/common/ai/tests/unit/common/ai/durable/test_strands.py::1
 providers/common/ai/tests/unit/common/ai/hooks/test_langchain.py::39
 providers/common/ai/tests/unit/common/ai/hooks/test_llamaindex.py::22
-providers/common/ai/tests/unit/common/ai/hooks/test_mcp.py::46
+providers/common/ai/tests/unit/common/ai/hooks/test_mcp.py::51
 providers/common/ai/tests/unit/common/ai/hooks/test_pydantic_ai.py::77
 providers/common/ai/tests/unit/common/ai/mixins/test_approval.py::32
 providers/common/ai/tests/unit/common/ai/mixins/test_cancellable_run.py::2
@@ -625,6 +626,7 @@ providers/common/ai/tests/unit/common/ai/operators/test_llm_branch.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llm_file_analysis.py::3
 providers/common/ai/tests/unit/common/ai/operators/test_llm_schema_compare.py::53
 providers/common/ai/tests/unit/common/ai/operators/test_llm_sql.py::24
+providers/common/ai/tests/unit/common/ai/operators/test_mcp.py::9
 providers/common/ai/tests/unit/common/ai/policies/test_retry.py::1
 providers/common/ai/tests/unit/common/ai/sandbox/test_boat.py::1
 providers/common/ai/tests/unit/common/ai/sandbox/test_islo.py::1
@@ -662,7 +664,7 @@ providers/common/sql/tests/unit/common/sql/hooks/test_lineage.py::28
 providers/common/sql/tests/unit/common/sql/hooks/test_sql.py::23
 providers/common/sql/tests/unit/common/sql/operators/test_analytics.py::1
 providers/common/sql/tests/unit/common/sql/operators/test_generic_transfer.py::14
-providers/common/sql/tests/unit/common/sql/operators/test_sql.py::142
+providers/common/sql/tests/unit/common/sql/operators/test_sql.py::143
 providers/common/sql/tests/unit/common/sql/operators/test_sql_execute.py::5
 providers/common/sql/tests/unit/common/sql/sensors/test_sql.py::11
 providers/common/sql/tests/unit/common/sql/triggers/test_sql.py::5
@@ -709,7 +711,7 @@ providers/edge3/tests/unit/edge3/cli/test_edge_command.py::3
 providers/edge3/tests/unit/edge3/cli/test_example_extended_sysinfo.py::7
 providers/edge3/tests/unit/edge3/cli/test_signalling.py::2
 providers/edge3/tests/unit/edge3/cli/test_worker.py::82
-providers/edge3/tests/unit/edge3/executors/test_edge_executor.py::13
+providers/edge3/tests/unit/edge3/executors/test_edge_executor.py::14
 providers/edge3/tests/unit/edge3/models/test_db.py::31
 providers/edge3/tests/unit/edge3/models/test_edge_worker.py::3
 providers/edge3/tests/unit/edge3/plugins/test_edge_executor_plugin.py::2
@@ -744,7 +746,7 @@ providers/fab/tests/unit/fab/auth_manager/cli_commands/test_user_command.py::1
 providers/fab/tests/unit/fab/auth_manager/models/test_db.py::30
 providers/fab/tests/unit/fab/auth_manager/security_manager/test_fab_alignment.py::13
 providers/fab/tests/unit/fab/auth_manager/security_manager/test_override.py::76
-providers/fab/tests/unit/fab/auth_manager/test_fab_auth_manager.py::65
+providers/fab/tests/unit/fab/auth_manager/test_fab_auth_manager.py::57
 providers/fab/tests/unit/fab/auth_manager/test_middleware.py::26
 providers/fab/tests/unit/fab/auth_manager/test_models.py::2
 providers/fab/tests/unit/fab/auth_manager/test_security.py::21
@@ -850,7 +852,7 @@ providers/google/tests/unit/google/cloud/openlineage/test_utils.py::42
 providers/google/tests/unit/google/cloud/operators/test_alloy_db.py::249
 providers/google/tests/unit/google/cloud/operators/test_bigquery.py::229
 providers/google/tests/unit/google/cloud/operators/test_bigquery_dts.py::30
-providers/google/tests/unit/google/cloud/operators/test_bigtable.py::58
+providers/google/tests/unit/google/cloud/operators/test_bigtable.py::59
 providers/google/tests/unit/google/cloud/operators/test_cloud_batch.py::18
 providers/google/tests/unit/google/cloud/operators/test_cloud_build.py::32
 providers/google/tests/unit/google/cloud/operators/test_cloud_composer.py::50
@@ -894,7 +896,7 @@ providers/google/tests/unit/google/cloud/operators/vertex_ai/test_experiment_ser
 providers/google/tests/unit/google/cloud/operators/vertex_ai/test_feature_store.py::30
 providers/google/tests/unit/google/cloud/operators/vertex_ai/test_generative_model.py::2
 providers/google/tests/unit/google/cloud/operators/vertex_ai/test_ray.py::6
-providers/google/tests/unit/google/cloud/secrets/test_secret_manager.py::70
+providers/google/tests/unit/google/cloud/secrets/test_secret_manager.py::77
 providers/google/tests/unit/google/cloud/sensors/test_bigquery.py::57
 providers/google/tests/unit/google/cloud/sensors/test_bigquery_dts.py::4
 providers/google/tests/unit/google/cloud/sensors/test_bigtable.py::7
@@ -956,7 +958,7 @@ providers/google/tests/unit/google/cloud/triggers/test_dataplex.py::6
 providers/google/tests/unit/google/cloud/triggers/test_dataproc.py::106
 providers/google/tests/unit/google/cloud/triggers/test_gcs.py::21
 providers/google/tests/unit/google/cloud/triggers/test_gen_ai.py::16
-providers/google/tests/unit/google/cloud/triggers/test_kubernetes_engine.py::51
+providers/google/tests/unit/google/cloud/triggers/test_kubernetes_engine.py::53
 providers/google/tests/unit/google/cloud/triggers/test_pubsub.py::6
 providers/google/tests/unit/google/cloud/triggers/test_vertex_ai.py::63
 providers/google/tests/unit/google/cloud/utils/test_credentials_provider.py::37
@@ -1010,7 +1012,7 @@ providers/grpc/tests/unit/grpc/operators/test_grpc.py::9
 providers/hashicorp/tests/unit/hashicorp/_internal_client/test_vault_client.py::184
 providers/hashicorp/tests/unit/hashicorp/hooks/test_vault.py::176
 providers/hashicorp/tests/unit/hashicorp/secrets/test_vault.py::58
-providers/http/tests/unit/http/hooks/test_http.py::60
+providers/http/tests/unit/http/hooks/test_http.py::65
 providers/http/tests/unit/http/notifications/test_http.py::5
 providers/http/tests/unit/http/operators/test_http.py::4
 providers/http/tests/unit/http/sensors/test_http.py::13
@@ -1069,7 +1071,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_powerbi.py::8
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_synapse.py::7
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_synapse_pipeline.py::24
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::38
-providers/microsoft/azure/tests/unit/microsoft/azure/log/test_wasb_task_handler.py::15
+providers/microsoft/azure/tests/unit/microsoft/azure/log/test_wasb_task_handler.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_create.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_delete.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_list.py::1
@@ -1143,7 +1145,7 @@ providers/openlineage/tests/unit/openlineage/plugins/test_utils.py::24
 providers/openlineage/tests/unit/openlineage/test_sqlparser.py::25
 providers/openlineage/tests/unit/openlineage/test_token_provider.py::8
 providers/openlineage/tests/unit/openlineage/utils/test_emission_policy.py::42
-providers/openlineage/tests/unit/openlineage/utils/test_spark.py::32
+providers/openlineage/tests/unit/openlineage/utils/test_spark.py::34
 providers/openlineage/tests/unit/openlineage/utils/test_sql.py::6
 providers/openlineage/tests/unit/openlineage/utils/test_sql_hook_lineage.py::36
 providers/openlineage/tests/unit/openlineage/utils/test_utils.py::197
@@ -1314,6 +1316,7 @@ shared/observability/tests/observability/metrics/test_stats.py::14
 shared/plugins_manager/tests/plugins_manager/test_plugins_manager.py::4
 shared/providers_discovery/tests/providers_discovery/test_providers_discovery.py::6
 shared/secrets_masker/tests/secrets_masker/test_secrets_masker.py::14
+task-sdk/tests/task_sdk/api/test_client.py::4
 task-sdk/tests/task_sdk/bases/test_hook.py::1
 task-sdk/tests/task_sdk/bases/test_notifier.py::3
 task-sdk/tests/task_sdk/bases/test_operator.py::1
@@ -1337,7 +1340,7 @@ task-sdk/tests/task_sdk/definitions/test_variables.py::5
 task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::5
 task-sdk/tests/task_sdk/execution_time/schema/test_integration.py::3
 task-sdk/tests/task_sdk/execution_time/test_bundles.py::6
-task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::56
+task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::61
 task-sdk/tests/task_sdk/execution_time/test_connection_test_supervisor.py::9
 task-sdk/tests/task_sdk/execution_time/test_context.py::59
 task-sdk/tests/task_sdk/execution_time/test_context_cache.py::15

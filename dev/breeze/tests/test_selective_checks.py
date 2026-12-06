@@ -55,8 +55,10 @@ from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
 from airflow_breeze.utils.selective_checks import (
     ALL_CI_SELECTIVE_TEST_TYPES,
+    CANARY_LABEL,
     CI_FILE_GROUP_MATCHES,
     COMPONENT_BRANCH_OUTPUTS,
+    FULL_TESTS_NEEDED_LABEL,
     IMPORT_GRAPH_NARROWING_LABEL,
     LONG_RUNNING_TEST_PROVIDERS,
     PROVIDERS_WITH_PROCESS_GLOBAL_TEST_SIDE_EFFECTS,
@@ -2674,13 +2676,7 @@ def test_excluded_providers():
     )
     assert_outputs_are_printed(
         {
-            "excluded-providers-as-string": json.dumps(
-                {
-                    "3.14": [
-                        "apache.tinkerpop",
-                    ],
-                }
-            ),
+            "excluded-providers-as-string": json.dumps({}),
         },
         str(stderr),
     )
@@ -5655,8 +5651,8 @@ def _pull_request_context(
             _pull_request_context("apache/airflow", author_type="Bot"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="bot PR from an apache/airflow branch uses public runners",
+            RUNS_ON_AMD,
+            id="bot PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -5686,17 +5682,17 @@ def _pull_request_context(
             _pull_request_context("apache/airflow", "Bot", "github-actions[bot]", "ci-upgrade-v3-4-test"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="github-actions bot ci-upgrade PR uses public runners",
+            RUNS_ON_AMD,
+            id="github-actions bot ci-upgrade PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
             "apache/airflow",
-            _pull_request_context("apache/airflow", "Bot", "dependabot[bot]", "backport-d340be0-v3-4-test"),
+            _pull_request_context("apache/airflow", "Bot", "dependabot[bot]", "dependabot/uv/foo"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="other bot on a backport branch uses public runners",
+            RUNS_ON_AMD,
+            id="Dependabot PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -5712,8 +5708,8 @@ def _pull_request_context(
             },
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="user PR from a Dependabot branch uses public runners",
+            RUNS_ON_AMD,
+            id="user PR from a Dependabot branch of apache/airflow uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -6612,3 +6608,132 @@ def test_provider_compatibility_tests_skip_only_changes_hidden_from_them(
     )
     assert checks.skip_providers_tests is False
     assert checks.run_providers_compatibility_tests is expected
+
+
+@pytest.mark.parametrize(
+    ("files", "github_event", "pr_labels", "expected"),
+    [
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            False,
+            id="markdown-only-skips-generic-basic-tests",
+        ),
+        pytest.param(
+            ("docs/apache-airflow/index.rst",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            False,
+            id="docs-only-skips-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (FULL_TESTS_NEEDED_LABEL,),
+            True,
+            id="full-tests-needed-label-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (CANARY_LABEL,),
+            True,
+            id="canary-label-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.SCHEDULE,
+            (),
+            True,
+            id="scheduled-canary-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/pyproject.toml",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="airflow-core-pyproject-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/hatch_build.py",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="airflow-core-hatch-build-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("uv.lock",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="uv-lock-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="core-code-runs-generic-basic-tests",
+        ),
+    ],
+)
+def test_run_generic_basic_tests_gating(
+    files: tuple[str, ...], github_event: GithubEvents, pr_labels: tuple[str, ...], expected: bool
+):
+    checks = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=github_event,
+        pr_labels=pr_labels,
+        default_branch="main",
+    )
+    assert checks.run_generic_basic_tests is expected
+
+
+@pytest.mark.parametrize(
+    ("commit_ref", "returncode", "stdout", "fork_push", "fork_merge_base", "expected", "expected_base"),
+    [
+        pytest.param(None, 0, "", False, None, True, None, id="commit-ref-none-returns-true"),
+        pytest.param(
+            "head-sha", 0, "added_file.py\n", False, None, True, "head-sha^", id="added-file-returns-true"
+        ),
+        pytest.param("head-sha", 0, "", False, None, False, "head-sha^", id="modified-only-returns-false"),
+        pytest.param("head-sha", 1, "", False, None, True, "head-sha^", id="nonzero-exit-returns-true"),
+        pytest.param(
+            "head-sha",
+            0,
+            "new.py\n",
+            True,
+            "merge-base-sha",
+            True,
+            "merge-base-sha",
+            id="fork-push-uses-merge-base",
+        ),
+    ],
+)
+@patch("airflow_breeze.utils.selective_checks.run_command", autospec=True)
+def test_has_added_or_renamed_files(
+    mock_run_command, commit_ref, returncode, stdout, fork_push, fork_merge_base, expected, expected_base
+):
+    mock_run_command.return_value = subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=""
+    )
+    checks = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref=commit_ref,
+        fork_push=fork_push,
+        fork_merge_base=fork_merge_base,
+        default_branch="main",
+    )
+    assert checks.has_added_or_renamed_files is expected
+    if commit_ref is not None:
+        mock_run_command.assert_called_once_with(
+            ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", expected_base, commit_ref],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+    else:
+        mock_run_command.assert_not_called()

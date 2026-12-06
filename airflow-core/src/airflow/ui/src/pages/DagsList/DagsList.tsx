@@ -408,6 +408,7 @@ export const DagsList = () => {
                   modelName="common:dag"
                   onDisplayToggleChange={handleDisplayToggleChange}
                   onStateChange={setTableURLState}
+                  prefixSearch={dagDisplayNamePattern !== "" && !advancedSearch.enabled}
                   presentationActions={
                     display === "card" ? (
                       <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />

@@ -76,8 +76,11 @@ from airflow_breeze.utils.fork_ci_messages import (
     FailedJob,
     JobCounts,
     Marker,
+    TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
+    find_status_state,
+    find_turn_case,
     fork_actions_url,
     gate_modified_close_comment,
     inactivity_close_comment,
@@ -86,13 +89,11 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
-    released_comment,
     split_job_counts,
     state_comment,
     status_description,
     strip_failed_job_list,
     tamper_close_comment,
-    ungated_comment,
     workflow_disabled_comment,
 )
 
@@ -648,36 +649,31 @@ def status_state(status: tuple[str, str, str] | None) -> str | None:
     if status is None:
         return None
     description, job_counts = split_job_counts(status[2])
-    return next(
-        (
-            state
-            for state, github_state in STATUS_STATES.items()
-            if (github_state, status_description(state)) == (status[0], description)
-            and (job_counts is None or state in STATES_WITH_JOB_COUNTS)
-        ),
-        None,
-    )
+    state = find_status_state(status[0], description)
+    if job_counts is not None and state not in STATES_WITH_JOB_COUNTS:
+        return None
+    return state
 
 
 def _set_status(
     plan: Plan,
     pr: PullRequestSnapshot,
-    state: str,
+    case: TurnCase,
     target_url: str,
     *,
     force: bool = False,
     job_counts: JobCounts | None = None,
 ) -> None:
     """:param job_counts: the fork run's job counts; None keeps the counts the status already shows."""
-    if job_counts is None and pr.current_status is not None and status_state(pr.current_status) == state:
+    if job_counts is None and pr.current_status is not None and status_state(pr.current_status) == case.state:
         job_counts = split_job_counts(pr.current_status[2])[1]
-    desired = (STATUS_STATES[state], target_url, status_description(state, job_counts))
+    desired = (STATUS_STATES[case.state], target_url, status_description(case, job_counts))
     if force or desired != pr.current_status:
         plan.status = desired
 
 
 def _set_ci_passed(
-    plan: Plan, pr: PullRequestSnapshot, state: ForkState, base: BaseCheck | None, *, target_url: str
+    plan: Plan, pr: PullRequestSnapshot, case: TurnCase, base: BaseCheck | None, *, target_url: str
 ) -> None:
     """
     Report fork CI to the `CI passed` check the merge ruleset requires.
@@ -687,12 +683,13 @@ def _set_ci_passed(
     says to rebase. A success that no longer holds for the head commit, such as a failed re-run in
     the fork, is overwritten so the pull request cannot merge on it.
     """
-    if state == ForkState.GREEN and base is not None and base.is_current:
-        if pr.ci_passed_state != "success":
+    if case.state == ForkState.GREEN.value and base is not None:
+        if case.rebase:
+            description = rebase_needed_description(base)
+            if (pr.ci_passed_state, pr.ci_passed_description) != ("pending", description):
+                plan.ci_passed = ("pending", target_url, description)
+        elif pr.ci_passed_state != "success":
             plan.ci_passed = ("success", target_url, ci_passed_description(base, base_ref=pr.base_ref))
-    elif state == ForkState.GREEN and base is not None:
-        if pr.ci_passed_state != "pending":
-            plan.ci_passed = ("pending", target_url, rebase_needed_description(base, base_ref=pr.base_ref))
     elif pr.ci_passed_state == "success":
         plan.ci_passed = ("pending", target_url, CI_PASSED_REVOKED_DESCRIPTION)
 
@@ -759,13 +756,17 @@ def classify(
         plan.unknown.append(pr.marker_error)
         marker = None
 
-    def release(state: ForkState, comment: Callable[[Marker], str]) -> Plan:
+    def release(state: ForkState) -> Plan:
         plan.remove_labels.append(LABEL_FORK_CI_REQUIRED)
         _enter_state(plan, pr, labels, state)
         since = marker.since if marker and marker.state == state.value else now
-        _set_marker_comment(plan, pr, comment(Marker(state.value, pr.head_sha, since)))
+        _set_marker_comment(
+            plan,
+            pr,
+            state_comment(Marker(state.value, pr.head_sha, since), run_url=None, base_ref=pr.base_ref),
+        )
         checks_url = f"https://github.com/{repo}/pull/{pr.number}/checks"
-        _set_status(plan, pr, state.value, checks_url)
+        _set_status(plan, pr, find_turn_case(state.value), checks_url)
         # The pull request must not merge on the fork result once a maintainer moves it to project
         # CI. Revoked here, in the run that sees the label, rather than only by
         # ``report_project_ci_passed``, whose search lags behind a new label by minutes. A success
@@ -781,10 +782,10 @@ def classify(
     if LABEL_USE_PROJECT_CI in labels:
         if LABEL_USE_FORK_CI in labels:
             plan.attention.append("carries both `use project ci` and `use fork ci`; project CI wins")
-        return release(ForkState.RELEASED, released_comment)
+        return release(ForkState.RELEASED)
 
     if config is None:
-        return release(ForkState.UNGATED, functools.partial(ungated_comment, base_ref=pr.base_ref))
+        return release(ForkState.UNGATED)
 
     if pr.head_repo is None:
         if not verify_head_repo_unavailable():
@@ -798,7 +799,7 @@ def classify(
         bypass_run = find_bypass_run()
         if bypass_run is not None:
             _enter_state(plan, pr, labels, ForkState.GATE_BYPASSED)
-            _set_status(plan, pr, ForkState.GATE_BYPASSED.value, bypass_run)
+            _set_status(plan, pr, find_turn_case(ForkState.GATE_BYPASSED.value), bypass_run)
             _set_marker_comment(
                 plan,
                 pr,
@@ -862,7 +863,10 @@ def classify(
         if change is not None:
             _enter_state(plan, pr, labels, ForkState.GATE_MODIFIED)
             _set_status(
-                plan, pr, ForkState.GATE_MODIFIED.value, f"https://github.com/{repo}/pull/{pr.number}/files"
+                plan,
+                pr,
+                find_turn_case(ForkState.GATE_MODIFIED.value),
+                f"https://github.com/{repo}/pull/{pr.number}/files",
             )
             _set_marker_comment(
                 plan,
@@ -966,15 +970,17 @@ def classify(
 
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
     startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
+    author_draft = _is_author_draft(pr)
+    case = find_turn_case(state.value, author_draft=author_draft, startup_failure=startup_failure, base=base)
     _set_status(
         plan,
         pr,
-        "startup_failure" if startup_failure else state.value,
+        case,
         target_url,
         force=refresh_status,
         job_counts=job_counts,
     )
-    _set_ci_passed(plan, pr, state, base, target_url=target_url)
+    _set_ci_passed(plan, pr, case, base, target_url=target_url)
     _set_ci_run_started(plan, pr, fork)
     green = state in (ForkState.GREEN, ForkState.GREEN_UNVERIFIED)
     lists_failed_jobs = state == ForkState.FAILED and not startup_failure and fork.run_id is not None
@@ -994,7 +1000,7 @@ def classify(
             fork=pr.head_repo,
             run_url=fork.run_url,
             base_ref=pr.base_ref,
-            author_draft=_is_author_draft(pr),
+            author_draft=author_draft,
             startup_failure=startup_failure,
             failed_jobs=failed_jobs,
         )

@@ -24,7 +24,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 # Supporting new Python releases typically takes 4-7 months due to all our provider dependencies.
 # We proactively limit the version to allow time for all dependencies to update.
-requires-python = ">=3.11,!=3.15"
+requires-python = ">=3.11,!=3.15.*"
 
 authors = [
     {name="Apache Software Foundation", email="dev@airflow.apache.org"},
@@ -126,10 +126,10 @@ YouTube = "https://www.youtube.com/channel/UCSXwxpWZQ7XZ1WL3wqevChA/"
 [build-system]
 requires = [
     "hatchling==1.33.0",
-    "packaging==26.3",
+    "packaging==26.4",
     "pathspec==1.1.1",
     "pluggy==1.7.0",
-    "tomlkit==0.15.2",
+    "tomlkit==0.15.3",
     "trove-classifiers==2026.9.21.13",
 ]
 build-backend = "hatchling.build"
