@@ -25,6 +25,14 @@
 Changelog
 ---------
 
+.. note::
+   When ``TptHook`` runs ``tdload`` or ``tbuild`` over SSH, each command argument is now quoted
+   for the remote shell, so options containing spaces or quotes reach the program unchanged. On
+   Windows hosts an argument containing ``%`` (for example in ``tdload_options`` or a job name) is
+   now refused with a ``ValueError`` before anything is sent, because ``cmd.exe`` expands
+   ``%NAME%`` even inside double quotes. Remove ``%`` from such values, or run the job on a Unix
+   host.
+
 3.7.2
 .....
 
