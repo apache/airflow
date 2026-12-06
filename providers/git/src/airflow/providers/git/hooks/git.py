@@ -78,6 +78,8 @@ class GitHook(BaseHook):
       private key to be provided as a PEM-encoded key via either ``private_key`` (inline) or
       ``key_file`` (path to key file).
     * ``github_installation_id`` — GitHub App installation ID used for GitHub App authentication.
+    * ``git_config`` — dictionary of git configuration key/value pairs passed to git via
+      ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_*`` / ``GIT_CONFIG_VALUE_*``.
 
     Token authentication over http(s) configures a credential helper through ``GIT_CONFIG_COUNT``
     and needs git version 2.31 or higher.
@@ -110,6 +112,7 @@ class GitHook(BaseHook):
                         "ssh_port": "",
                         "github_app_id": "",
                         "github_installation_id": "",
+                        "git_config": {},
                     }
                 )
             },
@@ -147,6 +150,8 @@ class GitHook(BaseHook):
         self.github_app_id = extra.get("github_app_id")
         self.github_installation_id = extra.get("github_installation_id")
         self.github_app_token_exp: datetime | None = None
+
+        self.git_config: dict[str, str] = self._parse_git_config(extra.get("git_config"))
 
         self.env: dict[str, str] = {}
 
@@ -292,6 +297,85 @@ class GitHook(BaseHook):
         host = rest.partition("/")[0].rpartition("@")[2]
         return f"{scheme}://{host}" if host else ""
 
+    @staticmethod
+    def _parse_git_config(raw_git_config: Any) -> dict[str, str]:
+        """Validate and normalize the ``git_config`` connection extra into string pairs."""
+        if raw_git_config is None:
+            return {}
+        if not isinstance(raw_git_config, dict):
+            raise ValueError(
+                f"'git_config' extra must be a JSON object/dict, got {type(raw_git_config).__name__}"
+            )
+        parsed: dict[str, str] = {}
+        for key, value in raw_git_config.items():
+            if not isinstance(key, str) or "\n" in key or "\x00" in key:
+                raise ValueError(
+                    "Invalid key in 'git_config' extra: keys must be non-empty git config names "
+                    "(e.g. 'http.proactiveAuth')"
+                )
+            section, dot, _ = key.partition(".")
+            _, _, var = key.rpartition(".")
+            if not dot or not section.strip() or not var.strip():
+                raise ValueError(
+                    "Invalid key in 'git_config' extra: keys must be non-empty git config names "
+                    "(e.g. 'http.proactiveAuth')"
+                )
+            if isinstance(value, bool):
+                parsed[key] = "true" if value else "false"
+            elif isinstance(value, (int, float)):
+                parsed[key] = str(value)
+            elif isinstance(value, str):
+                if "\x00" in value:
+                    raise ValueError(f"Invalid null byte in 'git_config' value for key {key!r}")
+                parsed[key] = value
+            else:
+                raise ValueError(
+                    f"Invalid value type for 'git_config' key {key!r}: "
+                    f"expected str, int, float, or bool, got {type(value).__name__}"
+                )
+        return parsed
+
+    @staticmethod
+    def _git_config_index() -> int:
+        # Append to any GIT_CONFIG_* the deployment already exports rather than replacing it.
+        try:
+            return max(0, int(os.environ.get("GIT_CONFIG_COUNT", "0")))
+        except ValueError:
+            return 0
+
+    @contextlib.contextmanager
+    def _temporary_env(self, values: dict[str, str]) -> Generator[None]:
+        # ``self.env`` alone is not enough: callers only forward it on the initial clone,
+        # so fetches would run without the configured vars and hang or fall back to defaults.
+        envs = (os.environ, self.env)
+        saved = [(env, var, env.get(var)) for env in envs for var in values]
+        try:
+            for env in envs:
+                env.update(values)
+            yield
+        finally:
+            for env, var, old_val in saved:
+                if old_val is None:
+                    env.pop(var, None)
+                else:
+                    env[var] = old_val
+
+    @contextlib.contextmanager
+    def _git_config_env(self) -> Generator[None]:
+        """Apply user-supplied ``git_config`` connection extras via ``GIT_CONFIG_*`` env vars."""
+        if not self.git_config:
+            yield
+            return
+
+        index = self._git_config_index()
+        values: dict[str, str] = {"GIT_CONFIG_COUNT": str(index + len(self.git_config))}
+        for offset, (key, value) in enumerate(self.git_config.items()):
+            values[f"GIT_CONFIG_KEY_{index + offset}"] = key
+            values[f"GIT_CONFIG_VALUE_{index + offset}"] = value
+
+        with self._temporary_env(values):
+            yield
+
     @contextlib.contextmanager
     def _token_credential_env(self) -> Generator[None]:
         """Hand the token to git through a credential helper scoped to the repository's host."""
@@ -323,11 +407,7 @@ printf 'username=%s\npassword=%s\n' "$AIRFLOW_GIT_USER" "$AIRFLOW_GIT_TOKEN"
                 )
             os.chmod(helper_path, stat.S_IRWXU)
 
-            # Append to any GIT_CONFIG_* the deployment already exports rather than replacing it.
-            try:
-                index = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
-            except ValueError:
-                index = 0
+            index = self._git_config_index()
             # System/global config loads before env-supplied config, so a deployment-wide
             # `credential.helper` would otherwise answer `get` first and our token would never
             # be used. git also invokes every helper on `approve`, so a `store` helper would
@@ -344,20 +424,8 @@ printf 'username=%s\npassword=%s\n' "$AIRFLOW_GIT_USER" "$AIRFLOW_GIT_TOKEN"
                 "AIRFLOW_GIT_USER": self.user_name,
                 "AIRFLOW_GIT_TOKEN": self.auth_token,
             }
-            # ``self.env`` alone is not enough: callers only forward it on the initial clone,
-            # so fetches would run without the credential and hang on the terminal prompt.
-            envs = (os.environ, self.env)
-            saved = [(env, var, env.get(var)) for env in envs for var in values]
-            try:
-                for env in envs:
-                    env.update(values)
+            with self._temporary_env(values):
                 yield
-            finally:
-                for env, var, old_val in saved:
-                    if old_val is None:
-                        env.pop(var, None)
-                    else:
-                        env[var] = old_val
 
     def set_git_env(self, key: str | None = None) -> None:
         self.env["GIT_SSH_COMMAND"] = self._build_ssh_command(key)
@@ -397,30 +465,31 @@ printf 'username=%s\npassword=%s\n' "$AIRFLOW_GIT_USER" "$AIRFLOW_GIT_TOKEN"
 
     @contextlib.contextmanager
     def configure_hook_env(self):
-        if self.uses_github_app_auth:
-            self._ensure_github_app_token()
-            with self._token_credential_env():
-                yield
-            return
+        with self._git_config_env():
+            if self.uses_github_app_auth:
+                self._ensure_github_app_token()
+                with self._token_credential_env():
+                    yield
+                return
 
-        # Wraps every branch, not just the token-only one: an http(s) connection may also carry
-        # SSH options, and the token used to reach git through the URL whichever branch ran.
-        with self._token_credential_env():
-            if self.private_key:
-                with tempfile.NamedTemporaryFile(mode="w", delete=True) as tmp_keyfile:
-                    tmp_keyfile.write(self.private_key)
-                    tmp_keyfile.flush()
-                    os.chmod(tmp_keyfile.name, 0o600)
-                    self.set_git_env(tmp_keyfile.name)
+            # Wraps every branch, not just the token-only one: an http(s) connection may also carry
+            # SSH options, and the token used to reach git through the URL whichever branch ran.
+            with self._token_credential_env():
+                if self.private_key:
+                    with tempfile.NamedTemporaryFile(mode="w", delete=True) as tmp_keyfile:
+                        tmp_keyfile.write(self.private_key)
+                        tmp_keyfile.flush()
+                        os.chmod(tmp_keyfile.name, 0o600)
+                        self.set_git_env(tmp_keyfile.name)
+                        with self._passphrase_askpass_env():
+                            yield
+                elif self.key_file:
+                    self.set_git_env(self.key_file)
                     with self._passphrase_askpass_env():
                         yield
-            elif self.key_file:
-                self.set_git_env(self.key_file)
-                with self._passphrase_askpass_env():
+                elif self.host_proxy_cmd or self.ssh_port or self.ssh_config_file or self.known_hosts_file:
+                    self.set_git_env()
                     yield
-            elif self.host_proxy_cmd or self.ssh_port or self.ssh_config_file or self.known_hosts_file:
-                self.set_git_env()
-                yield
-            else:
-                self.set_git_env(self.key_file)
-                yield
+                else:
+                    self.set_git_env(self.key_file)
+                    yield
