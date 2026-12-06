@@ -143,6 +143,10 @@
       "previousMatch": "이전 일치 항목"
     },
     "settings": "로그 설정",
+    "trigger": {
+      "forbidden": "이 트리거의 로그를 읽을 권한이 없습니다. 로그를 읽으려면 이 트리거가 속한 태스크, 콜백 또는 Dag의 로그에 접근할 권한이 필요합니다.",
+      "openOwnerLog": "전체 로그 열기"
+    },
     "tryNotStarted": "이 시도는 아직 시작되지 않았습니다.",
     "viewFailedTry": "실패한 {{tryNumber}}번째 시도의 로그 보기",
     "viewInExternal": "{{name}}에서 로그 보기 (시도 {{attempt}})",

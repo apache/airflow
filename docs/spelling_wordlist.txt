@@ -1291,6 +1291,7 @@ os
 OSS
 oss
 ot
+Otari
 OTel
 otel
 OTLP
@@ -1734,6 +1735,7 @@ StatefulSets
 statics
 StatsD
 statsd
+Stav
 stderr
 stdin
 stdlib
