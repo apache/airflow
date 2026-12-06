@@ -487,6 +487,7 @@ def get_provider_info():
                     "airflow.providers.common.ai.operators.llm_batch",
                     "airflow.providers.common.ai.operators.llm_file_analysis",
                     "airflow.providers.common.ai.operators.llm_branch",
+                    "airflow.providers.common.ai.operators.llm_rerank",
                     "airflow.providers.common.ai.operators.llm_sql",
                     "airflow.providers.common.ai.operators.llm_schema_compare",
                     "airflow.providers.common.ai.operators.document_loader",
