@@ -426,7 +426,7 @@ class TestJobsApiRoutes:
             assert [job.task_id for job in fetched if job] == [callbacks[1][0], callbacks[0][0], "high"]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_returns_connection_tests_after_callbacks_and_before_tasks(
         self, mock_stats_incr, session: Session
     ):

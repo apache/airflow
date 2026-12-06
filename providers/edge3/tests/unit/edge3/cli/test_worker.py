@@ -593,11 +593,11 @@ class TestEdgeWorker:
         mock_logs_push.assert_not_called()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
     @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @patch.object(Job, "is_running", property(lambda _: False))
     @patch.object(Job, "is_success", property(lambda _: True))
     @pytest.mark.asyncio
@@ -629,6 +629,7 @@ class TestEdgeWorker:
 
         assert isinstance(edge_job.command, ConnectionTestWorkload)
         mock_launch_job.assert_called_once_with(
+            worker_with_job,
             edge_job,
             edge_job.command,
             Path(worker_with_job.base_log_folder, f"{TEST_CONNECTION_TAG}/{connection_test_id}.log"),
@@ -640,11 +641,11 @@ class TestEdgeWorker:
         mock_logs_push.assert_not_called()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
-    @patch("airflow.providers.edge3.cli.worker.jobs_fetch")
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job")
+    @patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._launch_job", autospec=True)
     @patch("airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True)
-    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks")
-    @patch("airflow.providers.edge3.cli.worker.logs_push")
+    @patch("airflow.providers.edge3.cli.worker.EdgeWorker._push_logs_in_chunks", autospec=True)
+    @patch("airflow.providers.edge3.cli.worker.logs_push", autospec=True)
     @patch.object(Job, "is_running", property(lambda _: False))
     @patch.object(Job, "is_success", property(lambda _: False))
     @pytest.mark.asyncio
