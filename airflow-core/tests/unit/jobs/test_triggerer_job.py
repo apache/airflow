@@ -1997,6 +1997,8 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
     def _rotate_due(supervisor, trigger_id=42, age=301):
         """Age the watcher's file by ``age`` seconds, rotate what is due, and wait for the upload."""
         supervisor.logger_cache[trigger_id].bound_logger._logger._rotated_at -= age
+        if trigger_id in (resend_at := supervisor.watcher_logs._unstored_resend_at):
+            resend_at[trigger_id] -= age
         supervisor.watcher_logs.rotate_watcher_logs_due_for_upload()
         if (upload := supervisor.watcher_logs._pending_rotated_uploads.get(trigger_id)) is not None:
             upload.result()
@@ -2032,6 +2034,35 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             f"{job_dir}/rotated/trigger.000001.log",
             f"{job_dir}/rotated/trigger.000002.log",
         ]
+
+    def test_with_an_upload_interval_a_store_outage_loses_no_lines(
+        self, jobless_supervisor, mocker, tmp_path
+    ):
+        # A rotated file whose upload and retry failed is removed by the next rotation: rotating on time
+        # during an outage would lose one each interval.
+        store = self.S3RemoteLogIO(tmp_path)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): str(tmp_path),
+                ("triggerer", "watcher_log_upload_interval"): "300",
+            }
+        ):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log(jobless_supervisor, 42, range(5))
+            self._rotate_due(jobless_supervisor)
+            store.down = True
+            for start in range(5, 50, 5):  # 9 intervals of outage
+                self._log(jobless_supervisor, 42, range(start, start + 5))
+                self._rotate_due(jobless_supervisor)
+            attempts_while_down = store.attempts - 1
+            store.down = False
+            self._rotate_due(jobless_supervisor)  # sends the unstored rotated file again
+            self._rotate_due(jobless_supervisor)  # then rotates the lines that waited in the live file
+            jobless_supervisor.watcher_logs.upload_and_close(42, jobless_supervisor.logger_cache.pop(42))
+
+        assert store.lines() == list(range(50))
+        assert attempts_while_down == 9  # one upload attempt per interval, not one per loop
 
     @pytest.mark.parametrize(
         ("interval", "handler"),

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import shutil
 import tempfile
@@ -150,20 +151,21 @@ class CappedBytesLogger(structlog.BytesLogger):
                     self._file.close()
                 raise
 
-    def rotate_if_due(self, interval: float) -> bool:
+    def rotate_if_due(self, interval: float, may_rotate: Callable[[], bool] | None = None) -> bool:
         """
         Rotate the file if it has lines and was last rotated ``interval`` seconds ago or more.
 
-        This gets a watcher's newest lines uploaded while it stays on one triggerer. A closed file is rotated
-        without being opened again, so it does not count against ``watcher_log_max_open_files``. Return
-        whether the file was rotated.
+        This gets a watcher's newest lines uploaded while it stays on one triggerer. ``may_rotate``, if given,
+        is asked instead of the one a size rotation asks. A closed file is rotated without being opened again,
+        so it does not count against ``watcher_log_max_open_files``. Return whether the file was rotated.
         """
+        may_rotate = may_rotate or self._may_rotate
         with self._lock:
             if time.monotonic() - self._rotated_at < interval or self._torn_at is not None:
                 return False  # The next line cuts a torn one first, and the following check rotates.
             if not self._size or not _has_lines(self._path):
                 return False
-            if self._may_rotate is not None and not self._may_rotate():
+            if may_rotate is not None and not may_rotate():
                 return False
             self._rotate(reopen=not self._file.closed)
             return True
@@ -387,6 +389,8 @@ class WatcherLogs:
     _rotated_parts: dict[int, int] = attrs.field(factory=dict, init=False)
     # Each watcher's last rotated file whose upload was not confirmed, resent before a rotation replaces it.
     _rotated_unconfirmed: dict[int, str] = attrs.field(factory=dict, init=False)
+    # When a timed rotation waiting for a watcher's unstored rotated files may next send them again.
+    _unstored_resend_at: dict[int, float] = attrs.field(factory=dict, init=False)
     # Guards the held file while a released watcher's lines are added to it or it is moved for upload.
     _held_lock: threading.Lock = attrs.field(factory=threading.Lock, init=False)
 
@@ -597,10 +601,43 @@ class WatcherLogs:
         for trigger_id, factory in list(self.logger_cache.items()):
             if not isinstance(factory, WatcherLoggingFactory) or not hasattr(factory, "bound_logger"):
                 continue
+            may_rotate = functools.partial(
+                self._may_rotate_on_time, trigger_id, factory.log_path, handler, interval
+            )
             try:
-                factory.bound_logger._logger.rotate_if_due(interval)
+                factory.bound_logger._logger.rotate_if_due(interval, may_rotate)
             except Exception:
                 log.exception("Failed to rotate a trigger log for upload", trigger_id=trigger_id)
+
+    def _may_rotate_on_time(self, trigger_id: int, log_path: str, handler, interval: float) -> bool:
+        """
+        Return whether the file may rotate on time: as ``prepare_rotation``, once its rotated files are stored.
+
+        A rotated file whose upload and retry failed is removed by the next rotation, so rotating on time while
+        the store is down would lose a file each interval. Its lines wait in the live file instead, and the
+        rotated files left unstored are sent again once an interval.
+        """
+        if not self.prepare_rotation(trigger_id):
+            return False
+        base = Path(conf.get("logging", "base_log_folder"))
+        rotated_dir = (base / log_path).parent / TRIGGER_LOG_ROTATED_DIR
+        unstored = sorted(
+            path.relative_to(base).as_posix()
+            for path in rotated_dir.glob("*.log")
+            if path.name != TRIGGER_LOG_FILE_NAME and _is_left_unstored(handler, path, raised=False)
+        )
+        if not unstored:
+            self._unstored_resend_at.pop(trigger_id, None)
+            return True
+        if (now := time.monotonic()) >= self._unstored_resend_at.get(trigger_id, 0.0):
+            self._unstored_resend_at[trigger_id] = now + interval
+
+            def resend() -> None:
+                for path in unstored:  # Numbered, so oldest first, as remote handlers append in upload order.
+                    self._upload_rotated_again(trigger_id, path)
+
+            self._pending_rotated_uploads[trigger_id] = self._get_rotated_pool().submit(resend)
+        return False
 
     def upload_and_close(self, trigger_id: int, factory: TriggerLoggingFactory) -> None:
         if (release := self._releases.get(trigger_id)) is not None:
@@ -618,6 +655,7 @@ class WatcherLogs:
         if (rotated_upload := self._pending_rotated_uploads.pop(trigger_id, None)) is not None:
             rotated_upload.result()  # Else the rotated file could be uploaded again before it is emptied.
         self._rotated_unconfirmed.pop(trigger_id, None)  # The upload below sends it again.
+        self._unstored_resend_at.pop(trigger_id, None)
         base = Path(conf.get("logging", "base_log_folder"))
         failed, held = False, None
         try:
