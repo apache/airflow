@@ -1025,6 +1025,41 @@ def test_load_triggers_passes_team_name(supervisor_builder, mocker):
     ids_for_triggerer.assert_called_once_with(proc.job.id, queues=proc.queues, team_name="team_x")
 
 
+def test_load_triggers_leaves_room_for_draining_triggers(supervisor_builder, mocker):
+    """Triggers still cancelling or releasing run here until they finish, so they use up capacity."""
+    proc = supervisor_builder()
+    proc.running_triggers = {1, 2, 3, 4}
+    proc.cancelling_triggers = {1, 2}
+    proc.releasing_triggers = {3}
+
+    assign_unassigned = mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned")
+    mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", return_value=[4])
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers")
+
+    proc.load_triggers()
+
+    assign_unassigned.assert_called_once_with(
+        proc.job.id,
+        proc.capacity - 3,
+        proc.health_check_threshold,
+        queues=proc.queues,
+        team_name=proc.team_name,
+    )
+
+
+def test_load_triggers_does_not_assign_past_capacity_while_draining(session, supervisor_builder):
+    """A triggerer still cancelling a full capacity of old triggers is not handed new ones."""
+    _, _, trigger_orm, _ = create_trigger_in_db(session, TimeDeltaTrigger(datetime.timedelta(days=7)))
+    supervisor = supervisor_builder()
+    draining = set(range(10_000, 10_000 + supervisor.capacity))
+    supervisor.running_triggers = set(draining)
+    supervisor.cancelling_triggers = set(draining)
+
+    supervisor.load_triggers()
+
+    assert session.scalar(select(Trigger.triggerer_id).where(Trigger.id == trigger_orm.id)) is None
+
+
 def test_create_workload_uses_supervisor_id_without_job(jobless_supervisor, mocker):
     """_create_workload() should fall back to self.id for the log filename when job is None."""
     trigger = mocker.Mock()

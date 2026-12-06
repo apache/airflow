@@ -1063,9 +1063,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "TriggerRunnerSupervisor.load_triggers() requires a Job; "
                 "subclasses without a metadata-DB Job must override this method."
             )
+        # Cancelling and releasing triggers still run here until the runner reports them finished, but
+        # their rows no longer count toward this triggerer, so assign_unassigned would refill on top of them.
+        draining = len(self.cancelling_triggers | self.releasing_triggers)
         Trigger.assign_unassigned(
             self.job.id,
-            self.capacity,
+            max(self.capacity - draining, 0),
             self.health_check_threshold,
             queues=self.queues,
             team_name=self.team_name,
