@@ -396,6 +396,24 @@ class TestDeadline:
         mock_stats.incr.assert_any_call(stat="deadline_alerts.callback_failed", tags=mock.ANY)
 
     @pytest.mark.db_test
+    def test_constructor_persists_triggerer_callback_dagrun_id(self, dagrun, session):
+        deadline = Deadline(
+            deadline_time=DEFAULT_DATE,
+            callback=AsyncCallback(TEST_CALLBACK_PATH, TEST_CALLBACK_KWARGS),
+            dagrun_id=dagrun.id,
+            dag_id=dagrun.dag_id,
+            deadline_alert_id=None,
+        )
+        session.add(deadline)
+        session.flush()
+        deadline_id = deadline.id
+        dagrun_id = dagrun.id
+        session.expunge_all()
+
+        callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
+        assert callback.dagrun_id == dagrun_id
+
+    @pytest.mark.db_test
     def test_constructor_persists_executor_callback_routing_data(self, dagrun, session):
         deadline_orm = Deadline(
             deadline_time=DEFAULT_DATE,
