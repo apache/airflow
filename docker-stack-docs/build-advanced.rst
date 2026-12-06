@@ -196,7 +196,7 @@ Choose it when:
 * you cannot or do not want to depend on Docker Hardened Images - for example when your policies only
   allow Docker Official Images, or when the hardened images or their ``dhi.io`` apt repository are
   unavailable to you;
-* you need a stock Debian userland: the official images use Debian's own apt repositories only, with
+* you need stock Debian packages: the official images use Debian's own apt repositories only, with
   none of the hardened-image adjustments described in :ref:`image-hardened-base`.
 
 Trade-offs compared to the default:
