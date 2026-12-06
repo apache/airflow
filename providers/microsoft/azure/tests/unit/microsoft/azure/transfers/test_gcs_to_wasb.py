@@ -182,6 +182,7 @@ class TestGCSToAzureBlobStorageOperator:
             ("data/./a.txt", False, True),
             ("/data/a.txt", False, True),
             ("data/..", True, True),
+            ("data\\..\\..\\other-container\\a.txt", False, True),
         ],
     )
     @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")

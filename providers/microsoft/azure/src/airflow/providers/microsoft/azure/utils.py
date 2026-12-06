@@ -231,7 +231,8 @@ def validate_blob_name(blob_name: str, blob_prefix: str | None) -> None:
     In multi-file transfers the blob name is ``blob_prefix`` joined with an object name listed from the
     source bucket. The blob name ends up in the request URL, where ``.`` and ``..`` segments are
     resolved before the request is sent, so such segments or an absolute name would place the blob
-    outside ``blob_prefix``.
+    outside ``blob_prefix``. A backslash is treated as a segment separator as well, since some tools
+    that read blob names as paths use it as one.
 
     :param blob_name: The full destination blob name.
     :param blob_prefix: The configured destination prefix.
@@ -242,7 +243,7 @@ def validate_blob_name(blob_name: str, blob_prefix: str | None) -> None:
     if (
         not blob_name.startswith(base)
         or (not base and blob_name.startswith("/"))
-        or not {".", ".."}.isdisjoint(blob_name[len(base) :].split("/"))
+        or not {".", ".."}.isdisjoint(blob_name[len(base) :].replace("\\", "/").split("/"))
     ):
         raise ValueError(
             f"Refusing to upload to blob {blob_name!r}: the name is outside the configured "

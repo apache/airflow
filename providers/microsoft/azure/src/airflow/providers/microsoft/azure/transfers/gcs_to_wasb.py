@@ -52,8 +52,8 @@ class GCSToAzureBlobStorageOperator(BaseOperator):
 
         Objects whose names end with ``/`` (GCS console folder markers) and keys that become an
         empty destination path after ``flatten_structure`` are skipped. An object whose name would
-        place the blob outside ``blob_prefix`` (a ``.`` or ``..`` path segment, a leading ``/``)
-        fails the task with a ``ValueError`` before anything is copied.
+        place the blob outside ``blob_prefix`` (a ``.`` or ``..`` path segment, separated by ``/`` or
+        a backslash, or a leading ``/``) fails the task with a ``ValueError`` before anything is copied.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
