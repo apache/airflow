@@ -910,6 +910,8 @@ class TestShouldHideValueForKey:
             ("app_key", True),
             ("certificate", True),
             ("credential", True),
+            ("extra_credential", True),
+            ("extra__trino__extra_credential", True),
             ("keytab", True),
             ("kube_config", True),
             ("KUBE_CONFIG", True),
