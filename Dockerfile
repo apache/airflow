@@ -1454,6 +1454,7 @@ ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}"
 # lxml and xmlsec are built from sources: the lxml wheels bundle their own libxml2, which must be the
 # system one that xmlsec links to (https://bugs.launchpad.net/lxml/+bug/2110068). pip and uv are
 # installed again at the end, as an extra can pull in other versions of them.
+# hadolint ignore=DL3042
 RUN --mount=type=cache,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
     /usr/python/bin/python -m venv "${VIRTUAL_ENV}" \
     && pip install --disable-pip-version-check "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \

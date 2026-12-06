@@ -1112,6 +1112,7 @@ if [[ ${INSTALL_MYSQL_CLIENT:="true"} == "true" ]]; then
     install_mariadb_client "${@}"
 fi
 EOF
+
 # [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/install_mssql.sh
@@ -1266,6 +1267,7 @@ if [[ ${INSTALL_POSTGRES_CLIENT:="true"} == "true" ]]; then
     install_postgres_client "${@}"
 fi
 EOF
+
 # [END user-dockerfile-skip]
 
 # [START user-dockerfile-skip]
@@ -1279,6 +1281,7 @@ common::get_packaging_tool
 common::show_packaging_tool_version_and_location
 common::install_packaging_tools
 EOF
+
 # [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/common.sh
@@ -1534,6 +1537,7 @@ def print_package_specs(extras: str = "") -> None:
 if __name__ == "__main__":
     print_package_specs(extras=os.environ.get("EXTRAS", ""))
 EOF
+
 # [END user-dockerfile-skip]
 
 
@@ -2270,6 +2274,7 @@ def main(argv: Sequence[str], environ: MutableMapping[str, str]) -> int:
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:], os.environ))
 EOF
+
 # [END user-dockerfile-skip]
 
 # [START user-dockerfile-skip]
@@ -2439,6 +2444,7 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     sys.exit(main())
 EOF
+
 # [END user-dockerfile-skip]
 
 # [START user-dockerfile-skip]
@@ -2461,6 +2467,7 @@ common::show_packaging_tool_version_and_location
 create_prod_venv
 common::install_packaging_tools
 EOF
+
 # [END user-dockerfile-skip]
 
 
@@ -2967,6 +2974,7 @@ ukhXRwJXH8RVVEUS
 =ihRo
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
+
 # [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/keys/microsoft-2025.asc
@@ -3098,6 +3106,7 @@ R910qvwYfd/46rh46g1Frr9SFMKYE9uvIJIgDsQB3QBp71houU4H55M5GD8XURYs
 =XSRU
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
+
 # [END user-dockerfile-skip]
 
 ##############################################################################################
@@ -3409,6 +3418,7 @@ RUN --mount=type=cache,id=prod-$TARGETARCH-$DEPENDENCY_CACHE_EPOCH,target=/tmp/.
 # # lxml and xmlsec are built from sources: the lxml wheels bundle their own libxml2, which must be the
 # # system one that xmlsec links to (https://bugs.launchpad.net/lxml/+bug/2110068). pip and uv are
 # # installed again at the end, as an extra can pull in other versions of them.
+# # hadolint ignore=DL3042
 # RUN --mount=type=cache,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
 #     /usr/python/bin/python -m venv "${VIRTUAL_ENV}" \
 #     && pip install --disable-pip-version-check "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \
