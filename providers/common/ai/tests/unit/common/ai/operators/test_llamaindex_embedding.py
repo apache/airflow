@@ -392,7 +392,7 @@ class TestEmbeddingOperatorDurable:
         embedding = _embedding_by_text()
 
         self._operator(embedding, durable=durable, retries=retries).execute(
-            context={"task_state_store": MagicMock()}
+            context={"task_state_store": object()}
         )
 
         assert embedding.get_text_embedding_batch.call_count == batches
