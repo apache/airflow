@@ -177,7 +177,15 @@ Where it differs from ``AgentSkillsToolset``:
   validate every value. A script that starts with a shebang runs under the interpreter it
   names, and if the worker does not have that interpreter the tool refuses the script with an error
   that says so, even for a ``.py`` file. A ``.py`` file without a shebang runs under the worker's own
-  Python.
+  Python. A shebang that goes through ``env`` is read by the tool rather than run by ``env``,
+  and the tool splits it on spaces and tabs only. ``env -S`` (or ``--split-string``) with its
+  interpreter flags, a ``#`` comment at the end of a ``-S`` shebang, and ``NAME=value``
+  assignments, which are added to the script's environment on top of the variables the worker
+  passes on, are supported. A ``#`` starts a comment only after ``-S`` and at the start of a
+  word. Quotes or a backslash outside that comment, a ``#`` anywhere else, ``$`` in a ``-S``
+  shebang, any other ``env`` option such as ``-i``, ``-u`` or ``-C``, an option after a
+  ``NAME=value``, a relative or empty directory in an assigned ``PATH``, or no interpreter after
+  ``env`` makes the tool refuse the script with an error that says so.
 - After the history is compacted, the model has to load a skill again before the tools accept it.
 
 Parameters

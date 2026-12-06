@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fnmatch
+import itertools
 import json
 import os
 import re
@@ -36,7 +37,7 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.toolsets import FunctionToolset
@@ -149,7 +150,78 @@ def _parse_resource(path: Path, text: str) -> Any:
     return text
 
 
-def _resolve_shebang_command(script: Path) -> list[str] | None:
+class _ScriptCommand(NamedTuple):
+    argv: list[str]
+    env: Mapping[str, str] = {}
+
+
+_ENV_ASSIGNMENT = re.compile(r"[^=]+=")
+
+
+def _unsupported_env_shebang(script: Path, reason: str) -> ModelRetry:
+    return ModelRetry(
+        f"{script.name!r} starts with an env shebang that this tool cannot run the way env would: {reason}. "
+        "Only -S, --split-string and NAME=value are supported before the interpreter. "
+        "The skill needs a fix; do not retry this script."
+    )
+
+
+def _is_split_string_option(token: str) -> bool:
+    return token == "--split-string" or token.startswith(("-S", "--split-string="))
+
+
+def _locate_interpreter(script: Path, interpreter: str, search_path: str | None = None) -> str:
+    resolved = interpreter if Path(interpreter).is_absolute() else shutil.which(interpreter, path=search_path)
+    if not resolved or not Path(resolved).exists():
+        raise ModelRetry(
+            f"{script.name!r} names the interpreter {interpreter!r} in its shebang, and the worker does not "
+            "have it. The skill needs a fix; do not retry this script."
+        )
+    return resolved
+
+
+def _parse_env_shebang(script: Path, rest: str) -> _ScriptCommand:
+    tokens = re.split(r"[ \t]+", rest) if rest else []
+    has_split_string = bool(tokens) and _is_split_string_option(tokens[0])
+    if has_split_string:
+        tokens = list(itertools.takewhile(lambda token: not token.startswith("#"), tokens))
+    text = " ".join(tokens)
+    # The macOS kernel cuts the line at any "#" and passes quotes through untouched, while Linux
+    # hands env the whole tail as one argument, so reading any of these disagrees with one of them.
+    if any(char in text for char in "'\"\\"):
+        raise _unsupported_env_shebang(script, "quotes or a backslash in an env shebang")
+    if "#" in text:
+        raise _unsupported_env_shebang(script, '"#" outside a -S comment')
+    if has_split_string and "$" in text:
+        raise _unsupported_env_shebang(script, "$ in the -S string")
+    assignments: dict[str, str] = {}
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if _is_split_string_option(token):
+            if assignments:
+                raise _unsupported_env_shebang(script, f"option {token!r} after NAME=value")
+            split_string = token[2:] if token.startswith("-S") else token.partition("=")[2]
+            tokens[index : index + 1] = [split_string] if split_string else []
+        elif token.startswith("-"):
+            raise _unsupported_env_shebang(script, f"option {token!r}")
+        elif _ENV_ASSIGNMENT.match(token):
+            name, _, value = token.partition("=")
+            if name == "PATH" and any(
+                not Path(directory).is_absolute() for directory in value.split(os.pathsep)
+            ):
+                raise _unsupported_env_shebang(script, "a relative or empty directory in PATH")
+            assignments[name] = value
+            index += 1
+        else:
+            break
+    if index >= len(tokens):
+        raise _unsupported_env_shebang(script, "no interpreter after env")
+    resolved = _locate_interpreter(script, tokens[index], assignments.get("PATH"))
+    return _ScriptCommand([resolved, *tokens[index + 1 :]], assignments)
+
+
+def _resolve_shebang_command(script: Path) -> _ScriptCommand | None:
     try:
         with script.open("rb") as handle:
             first_line = handle.readline()
@@ -157,37 +229,29 @@ def _resolve_shebang_command(script: Path) -> list[str] | None:
         return None
     if not first_line.startswith(b"#!"):
         return None
+    line = first_line[2:].decode("utf-8", errors="ignore").strip()
+    words = re.split(r"[ \t]+", line, maxsplit=1)
+    if words and Path(words[0]).name == "env":
+        return _parse_env_shebang(script, words[1] if len(words) > 1 else "")
     try:
-        parts = shlex.split(first_line[2:].decode("utf-8", errors="ignore").strip())
+        parts = shlex.split(line)
     except ValueError:
         return None
-    if parts and Path(parts[0]).name == "env":
-        rest = parts[1:]
-        while rest and (rest[0].startswith("-") or "=" in rest[0]):
-            rest = rest[1:]
-        parts = rest
     if not parts:
         return None
-    interpreter = parts[0]
-    resolved = interpreter if Path(interpreter).is_absolute() else shutil.which(interpreter)
-    if not resolved or not Path(resolved).exists():
-        raise ModelRetry(
-            f"{script.name!r} names the interpreter {interpreter!r} in its shebang, and the worker does not "
-            "have it. The skill needs a fix; do not retry this script."
-        )
-    return [resolved, *parts[1:]]
+    return _ScriptCommand([_locate_interpreter(script, parts[0]), *parts[1:]])
 
 
-def _build_script_command(script: Path) -> list[str]:
+def _build_script_command(script: Path) -> _ScriptCommand:
     shebang = _resolve_shebang_command(script)
-    if shebang:
-        return [*shebang, str(script)]
+    if shebang is not None:
+        return _ScriptCommand([*shebang.argv, str(script)], shebang.env)
     suffix = script.suffix.lower()
     if suffix == ".py":
-        return [sys.executable, str(script)]
+        return _ScriptCommand([sys.executable, str(script)])
     if suffix in _SHELL_INTERPRETERS:
-        return [*_SHELL_INTERPRETERS[suffix], str(script)]
-    return [str(script)]
+        return _ScriptCommand([*_SHELL_INTERPRETERS[suffix], str(script)])
+    return _ScriptCommand([str(script)])
 
 
 def _build_script_args(args: Mapping[str, Any] | None) -> list[str]:
@@ -298,12 +362,13 @@ class _SkillFilesToolset(FunctionToolset[Any]):
 
 
 async def _run_script(script: Path, cwd: Path, argv: list[str], env: Mapping[str, str]) -> str:
+    command = _build_script_command(script)
     try:
         process = await asyncio.create_subprocess_exec(
-            *_build_script_command(script),
+            *command.argv,
             *argv,
             cwd=cwd,
-            env=env,
+            env={**env, **command.env},
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
