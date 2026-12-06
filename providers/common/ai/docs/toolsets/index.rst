@@ -26,6 +26,9 @@ A toolset is a group of tools an agent may call. Pass toolsets to
 and arguments, and what each call returns. The connection a toolset authenticates
 with is resolved in the worker and is not part of any of that.
 
+``AirflowSkills`` is listed below with the toolsets, but it is a capability: pass it in
+``capabilities=[...]``.
+
 .. list-table::
    :widths: 22 40 38
    :header-rows: 1
@@ -55,7 +58,8 @@ with is resolved in the worker and is not part of any of that.
      - ``.filtered()`` to offer only some of them
    * - :doc:`AirflowSkills <skills>`
      - ``SKILL.md`` instruction bundles that the model loads when it needs one, plus tools
-       to read a skill's files and run its scripts
+       to read a skill's files and run its scripts. A capability: pass it in
+       ``capabilities=[...]``
      - ``scripts=None`` to stop skill scripts running on the worker; ``resources=False``;
        ``inherit_env``; ``exclude_resources``; ``include`` / ``exclude`` to choose the skills
    * - :doc:`AgentSkillsToolset <skills>` (deprecated)
@@ -182,7 +186,7 @@ Start with what you have
      - ``MCPToolset``
    * - Procedural knowledge (how to carry out a task) rather than an endpoint
        to call
-     - ``AirflowSkills`` (:doc:`skills`)
+     - ``AirflowSkills`` (:doc:`skills`), a capability passed in ``capabilities=[...]``
    * - Work that means running code the model wrote, not calling a tool you chose
      - ``SandboxToolset``
    * - Reasoning that should happen on the vendor's own infrastructure
@@ -226,7 +230,7 @@ making on purpose rather than inheriting.
      - ``mcp_conn_id``, unless ``token_provider`` or ``env_provider`` supplies
        one from elsewhere
      - Remote server, or a child process on the worker host for ``stdio``
-   * - ``AirflowSkills``
+   * - ``AirflowSkills`` (a capability)
      - ``GitSkills.conn_id`` for private repositories; none for local directories
      - Worker process; a skill script runs as a subprocess of the worker, with only ``PATH``,
        ``HOME``, locale variables and those named in ``inherit_env``
@@ -302,8 +306,8 @@ the call. What counts differs by toolset:
 
 These toolsets allow as many corrections as the agent's tool retry budget, pydantic-ai's
 ``retries`` (one by default), the same way pydantic-ai's own toolsets do. Pass
-``max_retries`` to a toolset to give its tools a budget of their own. Once the budget is
-used up the run fails, and Airflow's task retries take over.
+``max_retries`` to a toolset, or to ``AirflowSkills``, to give its tools a budget of their
+own. Once the budget is used up the run fails, and Airflow's task retries take over.
 
 .. code-block:: python
 
