@@ -26,6 +26,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import modal
+from packaging.version import Version
 
 from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, BaseHook
@@ -34,7 +35,12 @@ from airflow.providers.modal.exceptions import ModalConnectionError
 if TYPE_CHECKING:
     from airflow.sdk import Connection
 
-_OAUTH_EXTRA_FIELDS = ("oauth_refresh_token", "oauth_client_id", "oauth_client_secret")
+_OAUTH_REQUIRED_FIELDS = ("oauth_refresh_token", "oauth_client_id")
+# Not Modal's own name ``oauth_jwt_key`` for the key: Airflow redacts extra values by key name,
+# and ``private_key`` is on its sensitive list while ``jwt_key`` is not.
+_OAUTH_CLIENT_AUTH_FIELDS = ("oauth_client_secret", "oauth_private_key")
+_MODAL_WITH_OAUTH_JWT_KEY = Version("1.6.3")
+_MODAL_WITHOUT_OAUTH_CLIENT_SECRET = Version("1.7.0")
 
 
 @dataclass(frozen=True)
@@ -42,14 +48,27 @@ class ModalOAuthCredentials:
     """
     Modal OAuth client credentials, as ``modal.Client.from_oauth_credentials`` takes them.
 
+    The client authenticates with exactly one of ``client_secret`` and ``private_key``.
+
     :param refresh_token: OAuth refresh token issued by Modal's token endpoint.
     :param client_id: Modal-issued OAuth client id (``oc-...``).
-    :param client_secret: Modal-issued OAuth client secret (``ov-...``).
+    :param client_secret: Modal-issued OAuth client secret (``ov-...``); modal < 1.7.0 only.
+    :param private_key: PEM-encoded RSA private key of the OAuth client, which Modal takes as
+        ``oauth_jwt_key``; modal >= 1.6.3 only.
     """
 
     refresh_token: str = field(repr=False)
     client_id: str
-    client_secret: str = field(repr=False)
+    client_secret: str | None = field(default=None, repr=False)
+    private_key: str | None = field(default=None, repr=False)
+
+    def get_client_kwargs(self) -> dict[str, str]:
+        """Return the keyword arguments of ``modal.Client.from_oauth_credentials`` after the refresh token."""
+        # A dict rather than literal keywords: modal >= 1.7.0 no longer declares
+        # ``oauth_client_secret``, and modal < 1.6.3 does not declare ``oauth_jwt_key``.
+        if self.private_key:
+            return {"oauth_client_id": self.client_id, "oauth_jwt_key": self.private_key}
+        return {"oauth_client_id": self.client_id, "oauth_client_secret": self.client_secret or ""}
 
 
 # Async clients shared across hook instances in this process, keyed on (pid, credentials).
@@ -75,21 +94,23 @@ class ModalHook(BaseHook):
     - **Extra** ``environment`` (optional): Modal environment name to scope app lookups and
       sandboxes to. When unset, the Modal SDK resolves it from ``MODAL_ENVIRONMENT`` or the
       active profile in ``~/.modal.toml``.
-    - **Extra** ``oauth_refresh_token``, ``oauth_client_id``, ``oauth_client_secret``
+    - **Extra** ``oauth_refresh_token``, ``oauth_client_id`` and one of
+      ``oauth_client_secret`` (modal < 1.7.0) or ``oauth_private_key`` (modal >= 1.6.3)
       (optional): Modal OAuth client credentials, used instead of an API token.
 
     Credential precedence:
 
     1. Token id and secret on the connection: the client is built from exactly those.
-    2. All three OAuth fields in the extra, with login and password empty: the client is built
+    2. The three OAuth fields in the extra, with login and password empty: the client is built
        with ``modal.Client.from_oauth_credentials``.
     3. A connection with **no** credential field set, or no connection at all for the default
        connection id: the Modal SDK's own resolution applies (``MODAL_TOKEN_ID`` /
        ``MODAL_TOKEN_SECRET`` or the ``MODAL_OAUTH_*`` variables, then ``~/.modal.toml``).
        This keeps a worker that already has ``modal token new`` run on it working without
        any Airflow configuration.
-    4. Anything in between is an error: one of the two token fields, one or two of the three
-       OAuth fields, or a token field together with an OAuth field. A half-filled connection
+    4. Anything in between is an error: one of the two token fields, an incomplete set of
+       OAuth fields, both a client secret and a private key, or a token field together with an
+       OAuth field. A half-filled connection
        is a misconfiguration, and silently falling back to ambient credentials would hide it.
 
     Workspace is not a connection field because Modal derives it from the credentials.
@@ -160,7 +181,9 @@ class ModalHook(BaseHook):
         loop: ``Connection.extra_dejson`` masks secrets with a synchronous supervisor call.
         """
         token_id, token_secret = conn.login or "", conn.password or ""
-        oauth = {name: extra.get(name) or "" for name in _OAUTH_EXTRA_FIELDS}
+        oauth = {
+            name: extra.get(name) or "" for name in (*_OAUTH_REQUIRED_FIELDS, *_OAUTH_CLIENT_AUTH_FIELDS)
+        }
         if any(oauth.values()):
             if token_id or token_secret:
                 raise ModalConnectionError(
@@ -168,16 +191,30 @@ class ModalHook(BaseHook):
                     "and OAuth client credentials (oauth_* in the extra). Modal accepts one or the "
                     "other: clear the one this connection should not use."
                 )
-            if missing_oauth := [name for name, value in oauth.items() if not value]:
+            if oauth["oauth_client_secret"] and oauth["oauth_private_key"]:
+                raise ModalConnectionError(
+                    f"Connection {self.modal_conn_id!r} sets both oauth_client_secret and "
+                    "oauth_private_key. A Modal OAuth client authenticates with one of them: clear "
+                    "the one this connection should not use."
+                )
+            missing_oauth = [name for name in _OAUTH_REQUIRED_FIELDS if not oauth[name]]
+            if not (oauth["oauth_client_secret"] or oauth["oauth_private_key"]):
+                missing_oauth.append("oauth_client_secret or oauth_private_key")
+            if missing_oauth:
                 raise ModalConnectionError(
                     f"Connection {self.modal_conn_id!r} sets some Modal OAuth fields but not all: "
-                    f"{', '.join(missing_oauth)} missing from the extra. Set all three, or clear them all."
+                    f"{', '.join(missing_oauth)} missing from the extra. Set oauth_refresh_token, "
+                    "oauth_client_id and one of oauth_client_secret or oauth_private_key, or clear "
+                    "them all."
                 )
-            return ModalOAuthCredentials(
+            credentials = ModalOAuthCredentials(
                 refresh_token=oauth["oauth_refresh_token"],
                 client_id=oauth["oauth_client_id"],
-                client_secret=oauth["oauth_client_secret"],
+                client_secret=oauth["oauth_client_secret"] or None,
+                private_key=oauth["oauth_private_key"] or None,
             )
+            self._check_modal_supports_oauth_client_auth(credentials)
+            return credentials
         if bool(token_id) != bool(token_secret):
             missing = "Token Secret (password)" if token_id else "Token ID (login)"
             raise ModalConnectionError(
@@ -187,6 +224,22 @@ class ModalHook(BaseHook):
         if not token_id:
             return None
         return token_id, token_secret
+
+    def _check_modal_supports_oauth_client_auth(self, credentials: ModalOAuthCredentials) -> None:
+        modal_version = Version(modal.__version__)
+        if credentials.client_secret and modal_version >= _MODAL_WITHOUT_OAUTH_CLIENT_SECRET:
+            raise ModalConnectionError(
+                f"Connection {self.modal_conn_id!r} authenticates its Modal OAuth client with "
+                f"oauth_client_secret, which modal {modal_version} no longer accepts: client-secret "
+                f"OAuth needs modal < {_MODAL_WITHOUT_OAUTH_CLIENT_SECRET}. Set oauth_private_key "
+                "(the OAuth client's RSA private key) instead."
+            )
+        if credentials.private_key and modal_version < _MODAL_WITH_OAUTH_JWT_KEY:
+            raise ModalConnectionError(
+                f"Connection {self.modal_conn_id!r} authenticates its Modal OAuth client with "
+                f"oauth_private_key, which needs modal >= {_MODAL_WITH_OAUTH_JWT_KEY} (installed: "
+                f"{modal_version}). Upgrade modal, or set oauth_client_secret instead."
+            )
 
     @cached_property
     def environment_name(self) -> str | None:
@@ -204,8 +257,7 @@ class ModalHook(BaseHook):
         if isinstance(credentials, ModalOAuthCredentials):
             return modal.Client.from_oauth_credentials(
                 credentials.refresh_token,
-                oauth_client_id=credentials.client_id,
-                oauth_client_secret=credentials.client_secret,
+                **credentials.get_client_kwargs(),
             )
         return modal.Client.from_credentials(*credentials)
 
@@ -266,8 +318,7 @@ class ModalHook(BaseHook):
                 if isinstance(credentials, ModalOAuthCredentials):
                     client = await modal.Client.from_oauth_credentials.aio(
                         credentials.refresh_token,
-                        oauth_client_id=credentials.client_id,
-                        oauth_client_secret=credentials.client_secret,
+                        **credentials.get_client_kwargs(),
                     )
                 else:
                     client = await modal.Client.from_credentials.aio(*credentials)

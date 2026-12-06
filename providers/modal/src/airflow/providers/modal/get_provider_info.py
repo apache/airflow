@@ -55,7 +55,7 @@ def get_provider_info():
                     "oauth_refresh_token": {
                         "label": "OAuth Refresh Token",
                         "schema": {"type": ["string", "null"], "format": "password"},
-                        "description": "OAuth refresh token issued by Modal's token endpoint. Set together with the OAuth client id and secret, and leave Token ID and Token Secret empty.",
+                        "description": "OAuth refresh token issued by Modal's token endpoint. Set together with the OAuth client id and either the client secret or the private key, and leave Token ID and Token Secret empty.",
                     },
                     "oauth_client_id": {
                         "label": "OAuth Client ID",
@@ -65,7 +65,12 @@ def get_provider_info():
                     "oauth_client_secret": {
                         "label": "OAuth Client Secret",
                         "schema": {"type": ["string", "null"], "format": "password"},
-                        "description": "Modal-issued OAuth client secret (ov-...).",
+                        "description": "Modal-issued OAuth client secret (ov-...). Needs modal < 1.7.0; leave empty when the OAuth Private Key is set.",
+                    },
+                    "oauth_private_key": {
+                        "label": "OAuth Private Key",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                        "description": "PEM-encoded RSA private key (at least 2048 bits, unencrypted) whose public key is registered with the Modal OAuth client. Needs modal >= 1.6.3; leave empty when the OAuth Client Secret is set.",
                     },
                 },
                 "ui-field-behaviour": {
