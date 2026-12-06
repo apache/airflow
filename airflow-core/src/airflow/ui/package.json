@@ -79,7 +79,7 @@
     "@7nohe/openapi-react-query-codegen": "^1.6.2",
     "@playwright/test": "^1.65.1",
     "@rolldown/plugin-babel": "^0.3.1",
-    "@stylistic/eslint-plugin": "^5.10.0",
+    "@stylistic/eslint-plugin": "^6.0.1",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
     "@types/culori": "^4.0.1",
