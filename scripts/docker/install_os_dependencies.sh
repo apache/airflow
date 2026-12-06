@@ -463,6 +463,7 @@ function install_debian_dev_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_DEV_APT_ENV?}
     if [[ ${DEV_APT_COMMAND} != "" ]]; then
@@ -472,6 +473,7 @@ function install_debian_dev_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_DEV_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     local debian_version
     local debian_version_apt_deps
     # Get debian version without installing lsb_release
@@ -641,6 +643,7 @@ function install_debian_runtime_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_RUNTIME_APT_ENV?}
     if [[ "${RUNTIME_APT_COMMAND}" != "" ]]; then
@@ -650,8 +653,9 @@ function install_debian_runtime_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_RUNTIME_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS}
+    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS=}
     apt-get autoremove -yqq --purge
     apt-get clean
     check_no_system_python
@@ -758,21 +762,42 @@ function install_database_clients() {
     # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
     # image built on one does not install them from the live apt repositories. They run in the same
     # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
+    # [START user-dockerfile-replace]
     if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
         return
     fi
-# [START user-dockerfile-skip]
     # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
     if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
     fi
-# [END user-dockerfile-skip]
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
+    # [WITH user-dockerfile]
+    # # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories.
+    # # Microsoft's ODBC driver for MSSQL is in none of them, so install_mssql.sh adds Microsoft's.
+    # local -a packages
+    # if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    #     packages=(libmariadb3 mariadb-client postgresql-client)
+    # else
+    #     packages=(libmariadb-dev-compat mariadb-client libpq-dev postgresql-client)
+    # fi
+    # apt-get update
+    # # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+    # if apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+    #     packages+=(mariadb-client-compat)
+    # fi
+    # apt-get install -y --no-install-recommends "${packages[@]}"
+    # # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+    # if ! command -v psql >/dev/null; then
+    #     ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+    # fi
+    # apt_clean
+    # INSTALL_MSSQL_CLIENT="true" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
+    # [END user-dockerfile-replace]
 }
 
 function remove_dropped_dev_packages() {

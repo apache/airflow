@@ -119,39 +119,38 @@ class TestGetReplacedContent:
         assert result == content
 
 
-BUILD_ARGS_REF_TABLE = """\
-+--------------------------+--------------+-------------------+
-| ``OTHER_ARG``            | ``"0"``      | Other.            |
-+--------------------------+--------------+-------------------+
-| ``DEPENDENCY_CACHE_EPOCH`` | ``"0"``    | Cache id.         |
-|                          |              | More.             |
-+--------------------------+--------------+-------------------+
+IMAGES_DOC_TABLE = """\
+| Build argument             | Default | Description |
+|----------------------------|---------|-------------|
+| `OTHER_ARG`                | `0`     | Other.      |
+| `DEPENDENCY_CACHE_EPOCH`   | `0`     | Cache id.   |
 """
 
 
 class TestGetSyncedCacheEpochContent:
     def test_replaces_value_keeping_column_width(self):
-        result = get_synced_cache_epoch_content('ARG DEPENDENCY_CACHE_EPOCH="11"\n', BUILD_ARGS_REF_TABLE)
-        assert result == BUILD_ARGS_REF_TABLE.replace(
-            '| ``DEPENDENCY_CACHE_EPOCH`` | ``"0"``    |', '| ``DEPENDENCY_CACHE_EPOCH`` | ``"11"``   |'
+        result = get_synced_cache_epoch_content('ARG DEPENDENCY_CACHE_EPOCH="11"\n', IMAGES_DOC_TABLE)
+        assert result == IMAGES_DOC_TABLE.replace(
+            "| `DEPENDENCY_CACHE_EPOCH`   | `0`     |", "| `DEPENDENCY_CACHE_EPOCH`   | `11`    |"
         )
+
+    def test_widens_the_cell_for_a_longer_value(self):
+        result = get_synced_cache_epoch_content('ARG DEPENDENCY_CACHE_EPOCH="1234567"\n', IMAGES_DOC_TABLE)
+        assert "| `DEPENDENCY_CACHE_EPOCH`   | `1234567` |" in result
 
     def test_keeps_content_when_value_matches(self):
         assert (
-            get_synced_cache_epoch_content('ARG DEPENDENCY_CACHE_EPOCH="0"\n', BUILD_ARGS_REF_TABLE)
-            == BUILD_ARGS_REF_TABLE
+            get_synced_cache_epoch_content('ARG DEPENDENCY_CACHE_EPOCH="0"\n', IMAGES_DOC_TABLE)
+            == IMAGES_DOC_TABLE
         )
 
     @pytest.mark.parametrize(
-        ("dockerfile_content", "build_args_ref_content", "error"),
+        ("dockerfile_content", "images_doc_content", "error"),
         [
-            pytest.param("ARG OTHER=1\n", BUILD_ARGS_REF_TABLE, "Dockerfile does not contain", id="no-arg"),
+            pytest.param("ARG OTHER=1\n", IMAGES_DOC_TABLE, "Dockerfile does not contain", id="no-arg"),
             pytest.param('ARG DEPENDENCY_CACHE_EPOCH="1"\n', "no table\n", "has no", id="no-row"),
-            pytest.param(
-                'ARG DEPENDENCY_CACHE_EPOCH="1234567"\n', BUILD_ARGS_REF_TABLE, "does not fit", id="too-long"
-            ),
         ],
     )
-    def test_raises_on_invalid_input(self, dockerfile_content, build_args_ref_content, error):
+    def test_raises_on_invalid_input(self, dockerfile_content, images_doc_content, error):
         with pytest.raises(ValueError, match=error):
-            get_synced_cache_epoch_content(dockerfile_content, build_args_ref_content)
+            get_synced_cache_epoch_content(dockerfile_content, images_doc_content)

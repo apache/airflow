@@ -39,16 +39,15 @@ What do you want to do?
 * **Choose the extras, the Airflow version or the Python version the image is built with** - customize
   the image, see :ref:`image-build-pypi` and :doc:`build-arg-ref`.
 
-* **Install from your own PyPI index or apt repositories, or authenticate to them** - customize the image
-  with ``pip.conf`` or custom installation sources, see :ref:`using-docker-context-files` and
-  :ref:`image-build-custom`.
+* **Install from your own PyPI index or apt repositories, or authenticate to them** - edit the
+  ``Dockerfile`` or extend the image, see :ref:`image-build-custom`.
 
 * **Build Airflow from a fork, a branch or a commit** - build the image from the Airflow sources with
   ``Dockerfile.PROD``, the way Airflow's CI does it, see the
   `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 
-* **Build in an air-gapped environment or from packages vetted by your security team** - see
-  :ref:`image-build-secure-environments`.
+* **Build in an air-gapped environment or from packages vetted by your security team** - build the
+  image with ``Dockerfile.PROD`` from the Airflow sources, see :ref:`image-build-secure-environments`.
 
 * **Build an image that has to run in a FIPS-compliant environment** - see :ref:`image-build-fips`.
 
@@ -64,8 +63,9 @@ What do you want to do?
 
 * **Add tools such as the Google Cloud SDK, the Hadoop stack or Go** - see :ref:`build:recipes`.
 
-* **Change something that no build argument covers** - modify the ``Dockerfile``, see
-  :ref:`build:modifying-dockerfile`.
+* **Change something that no build argument covers** - for example a different constraints file, other
+  ``pip`` / ``uv`` flags, ``apt`` sources or commands, or leaving out the database clients - modify the
+  ``Dockerfile``, see :ref:`build:modifying-dockerfile`.
 
 Restricted environments
 -----------------------
@@ -75,76 +75,24 @@ Restricted environments
 Build images in security restricted environments
 ................................................
 
-You can also make sure your image is only built using local constraint file and locally downloaded
-wheel files. This is often useful in Enterprise environments where the binary files are verified and
-vetted by the security teams. It is also the most complex way of building the image. You should be an
-expert of building and using Dockerfiles in order to use it and have to have specific needs of security if
-you want to follow that route.
+.. warning::
+  CHANGED in Airflow 3.5.0: the ``Dockerfile`` no longer installs Airflow from locally downloaded ``.whl``
+  and ``.tar.gz`` packages or a local constraints file passed with
+  ``--build-context docker-context-files=<folder>``, and the ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT``,
+  ``AIRFLOW_CONSTRAINTS_LOCATION``, ``AIRFLOW_INSTALLATION_METHOD``, ``AIRFLOW_VERSION_SPECIFICATION`` and
+  ``INSTALL_*_CLIENT`` build arguments are gone. A build that passes
+  ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` fails with an error.
 
-The example below builds the production image with packages and constraints used from the local
-``docker-context-files`` rather than installed from PyPI or GitHub. It also disables MySQL client
-installation as it is using external installation method.
+Building the image only from packages vetted by your security team, or on an air-gapped system, is still
+possible with ``Dockerfile.PROD`` from the Airflow sources, which keeps all those build arguments. The
+`images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md#build-arguments-only-in-dockerfileprod>`_
+describes how to pass the folder with the packages and the constraints file to it.
 
-Note that as a prerequisite - you need to have downloaded wheel files. In the example below we
-first download such constraint file locally and then use ``pip download`` to get the ``.whl`` files needed
-but in most likely scenario, those wheel files should be copied from an internal repository of such .whl
-files. Note that ``AIRFLOW_VERSION_SPECIFICATION`` is only there for reference, the Apache Airflow ``.whl`` file
-in the right version is part of the ``.whl`` files downloaded.
-
-Note that 'pip download' will only works on Linux host as some of the packages need to be compiled from
-sources and you cannot install them providing ``--platform`` switch. They also need to be downloaded using
-the same python version as the target image.
-
-The ``pip download`` might happen in a separate environment. The files can be committed to a separate
-binary repository and vetted/verified by the security team and used subsequently to build images
-of Airflow when needed on an air-gapped system.
-
-Example of preparing the constraint files and wheel files. Note that ``mysql`` dependency is removed
-as ``mysqlclient`` is installed from Oracle's ``apt`` repository and if you want to add it, you need
-to provide this library from your repository if you want to build Airflow image in an "air-gapped" system.
-
-.. exampleinclude:: docker-examples/restricted/restricted_environments.sh
-    :language: bash
-    :start-after: [START download]
-    :end-before: [END download]
-
-After this step is finished, your ``docker-context-files`` folder will contain all the packages that
-are needed to install Airflow from.
-
-Those downloaded packages and constraint file can be pre-vetted by your security team before you attempt
-to install the image. You can also store those downloaded binary packages in your private artifact registry
-which allows for the flow where you will download the packages on one machine, submit only new packages for
-security vetting and only use the new packages when they were vetted.
-
-On a separate (air-gapped) system, all the PyPI packages can be copied to ``docker-context-files``
-where you can build the image using the packages downloaded by passing the folder with
-``--build-context docker-context-files=./docker-context-files`` and those build args:
-
-* ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"``  - to use packages present in ``docker-context-files``
-* ``AIRFLOW_CONSTRAINTS_LOCATION=/docker-context-files/YOUR_CONSTRAINT_FILE.txt`` - to downloaded constraint files
-* (Optional) ``INSTALL_MYSQL_CLIENT="false"`` if you do not want to install ``MySQL``
-  client from the Oracle repositories.
-* (Optional) ``INSTALL_MSSQL_CLIENT="false"`` if you do not want to install ``MsSQL``
-  client from the Microsoft repositories.
-* (Optional) ``INSTALL_POSTGRES_CLIENT="false"`` if you do not want to install ``Postgres``
-  client from the Postgres repositories.
-
-Note, that the solution we have for installing python packages from local packages, only solves the problem
-of "air-gapped" python installation. The Docker image also downloads ``apt`` dependencies and ``node-modules``.
-Those types of dependencies are more likely to be available in your "air-gapped" system via transparent
-proxies and it should automatically reach out to your private registries. However, in the future the
-solution might be applied to both of those installation steps.
-
-You can also use techniques described in the previous chapter to make ``docker build`` use your private
-apt sources or private PyPI repositories (via ``.pypirc``) available which can be security-vetted.
-
-If you fulfill all the criteria, you can build the image on an air-gapped system by running command similar
-to the below:
-
-.. exampleinclude:: docker-examples/restricted/restricted_environments.sh
-    :language: bash
-    :start-after: [START build]
-    :end-before: [END build]
+Alternatively, edit the ``Dockerfile`` to install from the sources you trust - for example point the
+``uv pip install`` commands and the constraints URL at your private package index and file server, or
+``COPY`` the packages from a build context of your own and install them with ``--no-index`` and
+``--find-links``. The ``apt`` packages also have to come from repositories reachable from the build -
+typically a mirror or a transparent proxy of the Debian, ``dhi.io`` and Microsoft repositories.
 
 .. _image-build-fips:
 
@@ -322,8 +270,8 @@ Together with the hardened base, the default images moved from Debian 12 "bookwo
 "trixie". Besides the newer system libraries, this shows up in two places when you extend the image:
 
 * Several library packages were renamed in trixie's 64-bit ``time_t`` transition - for example
-  ``libssl3`` is ``libssl3t64`` and ``libldap-2.5-0`` is ``libldap2`` - so ``RUNTIME_APT_DEPS`` or
-  ``ADDITIONAL_RUNTIME_APT_DEPS`` that name the bookworm packages have to be updated.
+  ``libssl3`` is ``libssl3t64`` and ``libldap-2.5-0`` is ``libldap2`` - so ``ADDITIONAL_RUNTIME_APT_DEPS``
+  that name the bookworm packages have to be updated.
 * The MySQL-compatible client comes from MariaDB 11.8, the first MariaDB LTS published for trixie. The
   ``mysql`` named commands are provided by ``mariadb-client-compat``.
 
@@ -412,31 +360,37 @@ Then build a new image.
 Modifying the Dockerfile
 ------------------------
 
-The build arg approach is a convenience method if you do not want to manually modify the ``Dockerfile``.
-Our approach is flexible enough to be able to accommodate most requirements and
-customizations out-of-the-box. When you use it, you do not need to worry about adapting the image every
-time a new version of Airflow is released. However, sometimes it is not enough if you have very
-specific needs and want to build a very custom image. In such case you can simply modify the
-``Dockerfile`` manually as you see fit and store it in your forked repository. However, you will have to
-make sure to rebase your changes whenever new version of Airflow is released, because we might modify
-the approach of our Dockerfile builds in the future and you might need to resolve conflicts
-and rebase your changes.
+The build arguments cover the common changes - the Airflow version, the extras, additional Python and
+``apt`` packages. For anything else, modify the ``Dockerfile``: it is a single file meant to be read and
+changed, and the steps you are most likely to change are spelled out in it - the constraints URL, the
+``uv pip install`` commands and the installation of the ``apt`` packages, including the database clients.
+For example, you can:
+
+* use a different constraints file - your own, or the constraints without providers;
+* add flags to the ``uv pip install`` commands, such as a private ``--index-url``;
+* add ``RUN`` steps that configure extra ``apt`` sources or keys before the OS dependencies are installed;
+* leave out a database client, or install it from another repository.
+
+If you would rather not maintain a modified copy, extend the published image instead (see
+:doc:`build-extending`).
 
 There are a few things to remember when you modify the ``Dockerfile``:
 
 * The ``Dockerfile`` is generated from ``Dockerfile.PROD`` in the Airflow sources. Keep your modified copy
-  in your own repository, and compare it with the ``Dockerfile`` of each new Airflow release.
+  in your own repository, and compare it with the ``Dockerfile`` of each new Airflow release - the
+  ``Dockerfile`` can change between releases, and you may have to resolve conflicts with your changes.
 
-* The ``Dockerfile`` is standalone - its default build reads no file from the build context - and a
+* The ``Dockerfile`` is standalone - its build reads no file from the build context - and a
   multi-stage build: compilers and development headers are only installed in the ``airflow-build-image``
   stage, and the final ``main`` stage only copies the installed packages from it. Keep it that way to keep
   your image small.
 
-* The folder passed with ``--build-context docker-context-files=<folder>`` is copied to the
-  ``/docker-context-files`` folder of the build stage of the image, so it is not present in the final
-  image - which makes the final image smaller in case you want to use those files only in the build
-  stage. You must copy any files from the directory manually, using COPY command if you want to get the
-  files in your final image (in the ``main`` stage).
+* Files you add in the ``airflow-build-image`` stage - for example a ``pip.conf`` with credentials - are not
+  present in the final image unless you copy them to the ``main`` stage with a ``COPY --from`` command.
+
+* ``Dockerfile.PROD`` itself needs the Airflow sources and is meant for Airflow's CI and maintainers; its
+  build arguments are described in the
+  `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 
 .. _build:dependency-caching:
 
@@ -450,19 +404,22 @@ next build faster: even when a change invalidates the layer that installs Python
 that did not change are taken from the cache instead of being downloaded or compiled again.
 
 This matters when you build the image repeatedly - for example while you try out different
-``ADDITIONAL_PYTHON_DEPS``, extras or a ``requirements.txt`` in ``docker-context-files``, or when the
-dependencies you add have to be compiled. It does not help on CI runners that start with an empty builder
-every time, unless you keep the builder's cache between runs.
+``ADDITIONAL_PYTHON_DEPS`` or extras, or when the dependencies you add have to be compiled. It does not
+help on CI runners that start with an empty builder every time, unless you keep the builder's cache
+between runs.
 
-The cache is identified by two values:
+.. warning::
+  CHANGED in Airflow 3.5.0: the ``DEPENDENCY_CACHE_EPOCH`` build argument is gone from the ``Dockerfile``,
+  and its cache mount (``--mount=type=cache,target=/tmp/.cache/``) has no ``id``, so it is shared by all
+  builds in your builder that mount a cache at the same path.
 
-1. ``TARGETARCH`` - set by Docker to the architecture you build for, so packages built for one architecture
-   are never used for another.
-2. ``DEPENDENCY_CACHE_EPOCH`` - a build argument. Pass a new value to start with an empty cache, for example
-   when you suspect a broken or stale package in it, after changing the system libraries your packages are
-   compiled against, or when you want to check that the image still builds from scratch.
+To start with an empty cache - for example when you suspect a broken or stale package in it, after changing
+the system libraries your packages are compiled against, or when you want to check that the image still
+builds from scratch - remove the cache mounts of your builder:
 
-You can also remove all cache mounts of your builder with ``docker builder prune --filter type=exec.cachemount``.
+.. code-block:: bash
+
+    docker builder prune --filter type=exec.cachemount
 
 More details
 ------------

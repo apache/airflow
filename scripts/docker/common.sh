@@ -31,6 +31,7 @@ function common::get_colors() {
     export COLOR_YELLOW
 }
 
+# [START user-dockerfile-skip]
 function common::get_packaging_tool() {
     : "${AIRFLOW_USE_UV:?Should be set}"
 
@@ -163,6 +164,7 @@ function common::install_packaging_tools() {
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
     fi
 }
+# [END user-dockerfile-skip]
 
 function common::debian_codename() {
     # shellcheck disable=SC1091

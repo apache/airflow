@@ -395,8 +395,8 @@ The hook checks both Dockerfiles for two properties and fails when one of them i
   `Dockerfile.PROD`). Every `COPY` copies from a stage defined earlier in the file or from a heredoc -
   the scripts the build needs are inlined. The only exception are the two `COPY` instructions of
   `Dockerfile.PROD` that copy `DOCKER_CONTEXT_FILES` and `AIRFLOW_SOURCES_FROM`: both default to
-  `Dockerfile.PROD` itself. The user `Dockerfile` takes the files of `docker-context-files` from an empty
-  stage of that name, which users replace with `--build-context docker-context-files=<folder>`.
+  `Dockerfile.PROD` itself. The user `Dockerfile` does not install from `docker-context-files` at all,
+  and fails when `DOCKER_CONTEXT_FILES` or `INSTALL_DISTRIBUTIONS_FROM_CONTEXT` is passed.
 - **Multi-stage.** The build tools - compilers, Rust, development headers - are only installed in the
   `airflow-build-image` stage. The final `main` stage is not built on top of it, installs no build tools
   and copies only the installed packages (`~/.local`) and the constraints from it (plus, in
@@ -423,13 +423,24 @@ When you add a combination, add its id to the job's matrix as well.
 - The CI-only build arguments `UPGRADE_RANDOM_INDICATOR_STRING`, `INCLUDE_PRE_RELEASE`,
   `USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS`, `VERSION_SUFFIX`, `AIRFLOW_REPO` and `AIRFLOW_BRANCH`.
 - The CI image tools in `install_os_dependencies.sh` (Go, JDK and Node.js).
-- `DOCKER_CONTEXT_FILES` - replaced by the `docker-context-files` stage, see above.
+- Since Airflow 3.5.0, everything but the common changes, so that users can read and edit the file:
+  - installing from `docker-context-files` - local packages, `requirements.txt`, `pip.conf` - and with it
+    `install_airflow.py`, `get_distribution_specs.py`, `filter_ci_install_set.py`,
+    `install_packaging_tools.sh`, `create_prod_venv.sh` and the packaging-tool functions of `common.sh`.
+    The user `Dockerfile` installs Airflow with a single `uv pip install` in the build stage instead;
+  - the MariaDB and PostgreSQL repositories (`install_mysql.sh`, `install_postgres.sh` and their keys):
+    the user `Dockerfile` takes both clients from the base image's apt repositories. The MSSQL driver
+    still comes from Microsoft's repository;
+  - every build argument but the ones in the
+    [build arguments reference](../../../../docker-stack-docs/build-arg-ref.rst) - they are listed
+    [below](#build-arguments-only-in-dockerfileprod).
 
-Everything else - all build arguments documented in the
-[build arguments reference](../../../../docker-stack-docs/build-arg-ref.rst) - stays, so the default
-build of the user `Dockerfile` produces the same image as the default build of `Dockerfile.PROD`. The two
-differ only in diagnostic files: the user build has no `/Dockerfile` copy, no `AIRFLOW_OS_DEPS_IMAGE`
-variable and no `/usr/share/airflow/os-dependencies.*` files.
+The default build of the user `Dockerfile` therefore installs the same Airflow, extras and constraints as
+the default build of `Dockerfile.PROD`, but it is not the same image: its MariaDB and PostgreSQL clients
+are Debian's (or the hardened image repository's), it records fewer labels and environment variables
+(no `AIRFLOW_PYTHON_VERSION`, `AIRFLOW_USE_UV`, `AIRFLOW_IMAGE_TYPE`, build id or commit), and it has none
+of the diagnostic files - no `/Dockerfile` copy, no `AIRFLOW_OS_DEPS_IMAGE` variable and no
+`/usr/share/airflow/os-dependencies.*` files.
 
 ## Build arguments only in Dockerfile.PROD
 
@@ -445,6 +456,28 @@ variable and no `/usr/share/airflow/os-dependencies.*` files.
 | `UPGRADE_RANDOM_INDICATOR_STRING`            |                   | A random, non-empty value upgrades the dependencies to the newest versions. CI sets it to the build id, so that subsequent builds do not reuse cached layers.                   |
 | `INCLUDE_PRE_RELEASE`                        | `false`           | Allow pre-release versions of the dependencies.                                                                                                                               |
 | `VERSION_SUFFIX`, `AIRFLOW_REPO`, `AIRFLOW_BRANCH` |             | Not used by the scripts of the build.                                                                                                                                        |
+| `INSTALL_DISTRIBUTIONS_FROM_CONTEXT`         | `false`           | Install Airflow, the providers and other packages from the `.whl`/`.tar.gz` files in `DOCKER_CONTEXT_FILES` - for example in air-gapped environments. A `requirements.txt`, `pip.conf` or `.piprc` there is used too. |
+| `AIRFLOW_CONSTRAINTS_MODE`                   | `constraints`     | `constraints`, `constraints-no-providers` or `constraints-source-providers`.                                                                                                  |
+| `AIRFLOW_CONSTRAINTS_REFERENCE`              |                   | The branch or tag of the constraints - auto-detected from `AIRFLOW_VERSION` if empty.                                                                                         |
+| `AIRFLOW_CONSTRAINTS_LOCATION`               |                   | A URL or a file (in `DOCKER_CONTEXT_FILES`) to take the constraints from instead.                                                                                             |
+| `CONSTRAINTS_GITHUB_REPOSITORY`, `DEFAULT_CONSTRAINTS_BRANCH` | `apache/airflow`, `constraints-main` | Where the constraints are downloaded from.                                                                                              |
+| `AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION` | `false`         | Install without constraints when installing with them fails.                                                                                                                  |
+| `AIRFLOW_VERSION_SPECIFICATION`              |                   | A version specifier for Airflow instead of `==AIRFLOW_VERSION`, for example `<3.6.0`.                                                                                         |
+| `AIRFLOW_USE_UV`                             | `false`           | Install with `uv` instead of `pip`. The user `Dockerfile` always uses `uv`.                                                                                                   |
+| `ADDITIONAL_PIP_INSTALL_FLAGS`, `PIP_PROGRESS_BAR` |   | Extra flags for the installation commands; the `pip` progress bar.                                                                                                              |
+| `AIRFLOW_PYTHON_VERSION`                     |                   | Checked against the Python of `BASE_IMAGE` and recorded in the labels - Breeze passes the patch release.                                                                       |
+| `AIRFLOW_IMAGE_TYPE`, `AIRFLOW_IMAGE_REPOSITORY`, `AIRFLOW_IMAGE_README_URL`, `AIRFLOW_IMAGE_DATE_CREATED`, `BUILD_ID`, `COMMIT_SHA` | | Recorded in the environment and the labels of the published images. |
+| `DEV_APT_DEPS`, `RUNTIME_APT_DEPS`           | (the defaults in `install_os_dependencies.sh`) | Replace the apt dependencies of the build stage and the final image.                                                                             |
+| `DEV_APT_COMMAND`, `ADDITIONAL_DEV_APT_COMMAND`, `RUNTIME_APT_COMMAND`, `ADDITIONAL_RUNTIME_APT_COMMAND` | | Commands run before the apt dependencies are installed - for example to add an apt repository.                         |
+| `ADDITIONAL_DEV_APT_ENV`, `ADDITIONAL_RUNTIME_APT_ENV` |         | Environment variables set when the apt dependencies are installed.                                                                                                            |
+| `INSTALL_MYSQL_CLIENT`, `INSTALL_MSSQL_CLIENT`, `INSTALL_POSTGRES_CLIENT` | `true` | Install the database clients. Without the MySQL or Postgres client, the `mysql` or `postgres` extra is dropped.                                                |
+| `INSTALL_MYSQL_CLIENT_TYPE`                  | `mariadb`         | Only `mariadb` is supported.                                                                                                                                                  |
+| `INSTALL_POSTGRES_CLIENT_SOURCE`             | `hardened`        | `hardened` takes the newest client of the hardened image's repository and falls back to PGDG; `pgdg` always installs from PGDG.                                              |
+| `DEPENDENCY_CACHE_EPOCH`                     | `11`              | Part of the id of the dependency cache - a new value starts with an empty cache.                                                                                              |
+
+Air-gapped builds - installing from packages downloaded beforehand - need `Dockerfile.PROD` with
+`--build-arg DOCKER_CONTEXT_FILES=<folder>` and `--build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"`,
+and usually `--build-arg AIRFLOW_CONSTRAINTS_LOCATION=/docker-context-files/<constraints file>`.
 
 To build the PROD image from local sources without Breeze (Breeze passes these arguments for you):
 

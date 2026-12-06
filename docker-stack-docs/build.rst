@@ -152,8 +152,7 @@ The saving can be large: for the ``mpi4py`` package used here, the customized im
 smaller than the same packages added by extending the regular image, and it grows with every package
 that needs compiling.
 
-An image equivalent to the published slim image is built the same way, with no extras at all and the
-constraints without providers:
+An image like the published slim image is built the same way, with no extras at all:
 
 .. code-block:: shell
    :substitutions:
@@ -161,13 +160,18 @@ constraints without providers:
    docker build . \
      --build-arg AIRFLOW_VERSION="|airflow-version|" \
      --build-arg AIRFLOW_EXTRAS="" \
-     --build-arg AIRFLOW_CONSTRAINTS_MODE="constraints-no-providers" \
      --tag my-company/airflow:slim-|airflow-version|
+
+The published slim image is installed with the constraints without providers
+(``constraints-no-providers-<PYTHON_VERSION>.txt``), while the ``Dockerfile`` uses the regular constraints, so
+a few dependency versions can differ. To match the published slim image exactly, change the constraints URL
+in the ``Dockerfile``.
 
 This method needs `BuildKit <https://docs.docker.com/build/buildkit/>`_ (the default in Docker Desktop
 and Docker Engine 23.0 and later) and takes longer to build, because it installs Airflow from scratch.
 All the build arguments are listed in :doc:`build-arg-ref`, and :doc:`build-customizing` shows what else
-you can do with them.
+you can do with them. For anything they do not cover, edit the ``Dockerfile`` - it is meant to be read and
+changed - see :ref:`build:modifying-dockerfile`.
 
 Extending vs. customizing the image
 ...................................
@@ -185,10 +189,10 @@ Extending vs. customizing the image
 +----------------------------------------------------+-----------+-------------+
 | Small image with dependencies that need compiling  | No        | Yes         |
 +----------------------------------------------------+-----------+-------------+
-| Can build from custom Airflow sources (forks)      | No        | Yes         |
-+----------------------------------------------------+-----------+-------------+
-| Can build on air-gapped system                     | No        | Yes         |
-+----------------------------------------------------+-----------+-------------+
+
+Building from custom Airflow sources (forks) or on an air-gapped system needs ``Dockerfile.PROD`` and the
+Airflow sources, see the
+`images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
 
 You can also combine both: a platform team customizes an optimized base image and publishes it in the
 company registry, and Dag authors extend it with ``FROM``.

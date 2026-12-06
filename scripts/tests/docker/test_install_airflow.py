@@ -747,39 +747,12 @@ def context_files(tmp_path, monkeypatch):
     return folder
 
 
-def test_user_dockerfile_creates_the_placeholder_the_installer_checks():
-    user_dockerfile = (SCRIPT_PATH.parents[2] / "Dockerfile").read_text()
-
-    assert f'COPY <<"EOF" /{install_airflow.DOCKER_CONTEXT_FILES_PLACEHOLDER}\n' in user_dockerfile
-
-
 class TestInstallFromDockerContextFiles:
     def test_requires_the_folder(self, commands, tmp_path, monkeypatch):
         monkeypatch.setattr(install_airflow, "DOCKER_CONTEXT_FILES", tmp_path / "missing")
 
         with pytest.raises(install_airflow.InstallationError, match="docker-context-files folder"):
             install_airflow.install_from_docker_context_files({}, UV, tmp_path)
-
-    def test_placeholder_without_a_passed_folder_fails_when_installing_from_context(
-        self, context_files, commands
-    ):
-        (context_files / install_airflow.DOCKER_CONTEXT_FILES_PLACEHOLDER).write_text("placeholder")
-
-        with pytest.raises(install_airflow.InstallationError, match="--build-context docker-context-files="):
-            install_airflow.install_from_docker_context_files(
-                {"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "true"}, UV, context_files
-            )
-
-        assert commands.calls == []
-
-    def test_placeholder_is_fine_when_not_installing_from_context(self, context_files, commands):
-        (context_files / install_airflow.DOCKER_CONTEXT_FILES_PLACEHOLDER).write_text("placeholder")
-
-        install_airflow.install_from_docker_context_files(
-            {"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "false"}, UV, context_files
-        )
-
-        assert commands.calls == []
 
     def test_repository_docker_context_files_folder_is_not_a_placeholder(self, context_files, commands):
         # The folder in the Airflow sources, which Dockerfile.PROD copies, holds a .README.md.

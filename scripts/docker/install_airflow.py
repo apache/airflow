@@ -49,8 +49,6 @@ COLOR_YELLOW = "\033[33m"
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 DOCKER_CONTEXT_FILES = Path("/docker-context-files")
-# The user Dockerfile's empty docker-context-files stage holds only this file; "--build-context" replaces it.
-DOCKER_CONTEXT_FILES_PLACEHOLDER = ".airflow-docker-context-files-placeholder"
 
 
 class InstallationError(Exception):
@@ -97,11 +95,9 @@ def get_packaging_tool(environ: Mapping[str, str]) -> PackagingTool:
     if use_uv == "true":
         announce("Using 'uv' to install Airflow")
         extra_install_flags = ["--no-binary", "lxml", "--no-binary", "xmlsec"]
-        # [START user-dockerfile-skip]
         if environ.get("AIRFLOW_INSTALLATION_METHOD") == "." and Path("pyproject.toml").is_file():
             # for uv only install dev group when we install from sources
             extra_install_flags.insert(0, "--group=dev")
-        # [END user-dockerfile-skip]
         if environ.get("INCLUDE_PRE_RELEASE") == "true":
             extra_install_flags += ["--prerelease", "if-necessary"]
         return PackagingTool(
@@ -142,7 +138,6 @@ def get_python_major_minor() -> str:
 def get_constraints_location(environ: Mapping[str, str], home: Path) -> str:
     """Write the constraints to ~/constraints.txt and return where they came from ("" without them)."""
     constraints_file = home / "constraints.txt"
-    # [START user-dockerfile-skip]
     if environ.get("AIRFLOW_INSTALLATION_METHOD") == "." and not environ.get(
         "UPGRADE_RANDOM_INDICATOR_STRING"
     ):
@@ -164,7 +159,6 @@ def get_constraints_location(environ: Mapping[str, str], home: Path) -> str:
                 check=False,
             )
         return environ.get("AIRFLOW_CONSTRAINTS_LOCATION", "")
-    # [END user-dockerfile-skip]
     airflow_version = environ.get("AIRFLOW_VERSION", "")
     reference = environ.get("AIRFLOW_CONSTRAINTS_REFERENCE", "")
     if not reference:
@@ -245,7 +239,6 @@ def get_airflow_extras_without_disabled_clients(environ: Mapping[str, str], *, v
     return ",".join(extras)
 
 
-# [START user-dockerfile-skip]
 FILTER_CI_INSTALL_SET = SCRIPTS_DIR / "filter_ci_install_set.py"
 # The two answers of the helper's --probe.
 EXIT_HAS_EXCLUDED_MEMBERS = 0
@@ -486,7 +479,6 @@ def install_from_sources(environ: Mapping[str, str], tool: PackagingTool) -> Non
     run(["uv", "sync", "--all-packages", "--group", "ci-image", *common_sync_flags])
 
 
-# [END user-dockerfile-skip]
 def install_from_external_spec(
     environ: Mapping[str, str], tool: PackagingTool, extras: str, version_specification: str, home: Path
 ) -> None:
@@ -553,18 +545,14 @@ def install_airflow(
 ) -> None:
     extras = get_airflow_extras_without_disabled_clients(environ, verbose=True)
     installed_from_sources = False
-    # [START user-dockerfile-skip]
     if environ.get("AIRFLOW_INSTALLATION_METHOD") == ".":
         install_from_sources(environ, tool)
         installed_from_sources = True
-    # [END user-dockerfile-skip]
     if not installed_from_sources:
         install_from_external_spec(environ, tool, extras, version_specification, home)
-    # [START user-dockerfile-skip]
     if environ.get("INSTALL_LOCKED_THIRD_PARTY_ONLY") == "true":
         # Packaging tools and 'pip check' are handled by the installation that adds the workspace packages
         return
-    # [END user-dockerfile-skip]
     install_packaging_tools()
     run_pip_check()
 
@@ -594,16 +582,9 @@ def install_from_docker_context_files(environ: Mapping[str, str], tool: Packagin
     extras = get_airflow_extras_without_disabled_clients(environ, verbose=False)
     if not DOCKER_CONTEXT_FILES.is_dir():
         raise InstallationError(
-            "You must provide the docker-context-files folder (--build-context docker-context-files=<FOLDER>, "
-            "or --build-arg DOCKER_CONTEXT_FILES=<FOLDER> for Dockerfile.PROD) and you missed it!"
+            "You must provide the docker-context-files folder (--build-arg DOCKER_CONTEXT_FILES=<FOLDER>) "
+            "and you missed it!"
         )
-    if (DOCKER_CONTEXT_FILES / DOCKER_CONTEXT_FILES_PLACEHOLDER).exists():
-        if environ.get("INSTALL_DISTRIBUTIONS_FROM_CONTEXT") == "true":
-            raise InstallationError(
-                "INSTALL_DISTRIBUTIONS_FROM_CONTEXT is 'true', but no docker-context-files folder was passed - "
-                "pass the folder with your packages with --build-context docker-context-files=<folder>."
-            )
-        return
     additional_flags = split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS"))
     constraints_file = home / "constraints.txt"
     # This is needed to get distribution names for local context distributions

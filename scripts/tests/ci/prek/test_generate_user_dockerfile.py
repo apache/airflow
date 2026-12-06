@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import re
 import subprocess
 import textwrap
 
@@ -26,9 +27,9 @@ from ci.prek.generate_user_dockerfile import (
     USER_DOCKERFILE_PATH,
     InvariantError,
     MarkerError,
+    check_docker_context_files_args_fail,
     check_dockerfiles,
     check_multi_stage,
-    check_old_docker_context_files_arg_fails,
     check_shell_scripts,
     check_standalone,
     extract_user_dockerfile,
@@ -309,7 +310,6 @@ class TestRepositoryDockerfiles:
 
         assert [stage.name for stage in stages] == [
             "scripts",
-            "docker-context-files",
             "dev-os-deps",
             "airflow-build-image",
             "runtime-os-deps",
@@ -319,21 +319,29 @@ class TestRepositoryDockerfiles:
         assert all("<<" in copy or "--from=" in copy for copy in copies)
 
     @pytest.mark.parametrize(
-        ("value", "fails"),
-        [pytest.param("", False, id="not-passed"), pytest.param("./docker-context-files", True, id="passed")],
+        ("env", "fails"),
+        [
+            pytest.param({}, False, id="not-passed"),
+            pytest.param({"DOCKER_CONTEXT_FILES": "./docker-context-files"}, True, id="docker-context-files"),
+            pytest.param({"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "true"}, True, id="install-from-context"),
+        ],
     )
-    def test_user_dockerfile_fails_on_the_old_docker_context_files_arg(self, value, fails):
+    def test_user_dockerfile_fails_on_the_docker_context_files_args(self, env, fails):
         stage = next(
             stage
             for stage in parse_dockerfile(USER_DOCKERFILE_PATH.read_text()).stages
             if stage.name == "dev-os-deps"
         )
-        assert 'ARG DOCKER_CONTEXT_FILES=""' in stage.instructions
         check = next(i for i in stage.instructions if i.startswith("RUN ") and "DOCKER_CONTEXT_FILES" in i)
 
         result = subprocess.run(
             ["sh", "-c", check.removeprefix("RUN ")],
-            env={"DOCKER_CONTEXT_FILES": value, "PATH": "/usr/bin:/bin"},
+            env={
+                "DOCKER_CONTEXT_FILES": "",
+                "INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "",
+                **env,
+                "PATH": "/usr/bin:/bin",
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -341,14 +349,14 @@ class TestRepositoryDockerfiles:
 
         assert (result.returncode != 0) is fails
         if fails:
-            assert "--build-context docker-context-files=./docker-context-files" in result.stderr
+            assert "not supported by this Dockerfile since Airflow 3.5.0" in result.stderr
 
-    def test_dockerfile_prod_keeps_the_docker_context_files_arg(self):
+    def test_dockerfile_prod_keeps_installing_from_docker_context_files(self):
         prod = DOCKERFILE_PROD_PATH.read_text()
 
         assert 'ARG DOCKER_CONTEXT_FILES="Dockerfile.PROD"' in prod
         with pytest.raises(InvariantError, match="DOCKER_CONTEXT_FILES"):
-            check_old_docker_context_files_arg_fails(prod)
+            check_docker_context_files_args_fail(prod)
 
     def test_user_dockerfile_leaves_out_ci_and_legacy_only_parts(self):
         user_dockerfile = USER_DOCKERFILE_PATH.read_text()
@@ -359,7 +367,44 @@ class TestRepositoryDockerfiles:
             "AIRFLOW_SOURCES_FROM",
             "ARG UPGRADE_RANDOM_INDICATOR_STRING",
             "function install_nodejs",
-            "function install_from_sources",
             "OS_DEPENDENCIES_MARKER",
+            "/filter_ci_install_set.py",
+            "/install_airflow.py",
         ):
             assert ci_only not in user_dockerfile, ci_only
+
+    def test_user_dockerfile_takes_mariadb_and_postgres_clients_from_the_base_image_repositories(self):
+        user_dockerfile = USER_DOCKERFILE_PATH.read_text()
+
+        for third_party_repository in (
+            "/install_mysql.sh",
+            "/install_postgres.sh",
+            "/keys/mariadb.asc",
+            "/keys/postgres.asc",
+        ):
+            assert third_party_repository not in user_dockerfile, third_party_repository
+        assert "/install_mssql.sh" in user_dockerfile
+
+    def test_user_dockerfile_keeps_only_the_documented_build_args(self):
+        build_args = {
+            match.group(1)
+            for match in re.finditer(r"^ARG (\w+)", USER_DOCKERFILE_PATH.read_text(), re.MULTILINE)
+        }
+
+        assert build_args == {
+            "ADDITIONAL_AIRFLOW_EXTRAS",
+            "ADDITIONAL_DEV_APT_DEPS",
+            "ADDITIONAL_PYTHON_DEPS",
+            "ADDITIONAL_RUNTIME_APT_DEPS",
+            "AIRFLOW_EXTRAS",
+            "AIRFLOW_HOME",
+            "AIRFLOW_IMAGE_FLAVOR",
+            "AIRFLOW_PIP_VERSION",
+            "AIRFLOW_UID",
+            "AIRFLOW_USER_HOME_DIR",
+            "AIRFLOW_UV_VERSION",
+            "AIRFLOW_VERSION",
+            "BASE_IMAGE",
+            "DOCKER_CONTEXT_FILES",
+            "INSTALL_DISTRIBUTIONS_FROM_CONTEXT",
+        }

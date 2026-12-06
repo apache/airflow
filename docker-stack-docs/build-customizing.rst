@@ -46,155 +46,86 @@ Prerequisites for building customized docker image:
   Docker version ``23.0.0`` and above are known to work.
 
 
-Before attempting to customize the image, you need to download flexible and customizable ``Dockerfile``.
+Before attempting to customize the image, you need to download the ``Dockerfile``.
 You can extract the officially released version of the Dockerfile from the
 `released sources <https://airflow.apache.org/docs/apache-airflow/stable/installation/installing-from-sources.html>`_.
 You can also conveniently download the latest released version
 `from GitHub <https://raw.githubusercontent.com/apache/airflow/|airflow-version|/Dockerfile>`_. You can save it
 in any directory - there is no need for any other files to be present there: the build reads no file
-from the build context. If you wish to use your own files (for example custom configuration of ``pip`` or
-your own ``requirements`` or custom dependencies), place them in a folder and pass it with
-``--build-context docker-context-files=<folder>`` (see
-:ref:`Using docker context files <using-docker-context-files>` for details).
+from the build context.
+
+The ``Dockerfile`` covers the common changes with a handful of build arguments - the Airflow version, the
+extras, additional Python packages and additional ``apt`` packages (see :doc:`build-arg-ref`). For
+anything else, there are two ways:
+
+* **Edit the** ``Dockerfile``. It is a single file meant to be read and changed - the constraints URL, the
+  ``uv pip install`` commands and the ``apt`` installation are spelled out in it. See
+  :ref:`build:modifying-dockerfile`.
+* **Extend the published image** with your own ``Dockerfile`` starting ``FROM apache/airflow`` - see
+  :doc:`build-extending`.
 
 .. note::
 
     The ``Dockerfile`` is generated from ``Dockerfile.PROD``, the file Airflow's CI and release process
-    build the published images from. The ``Dockerfile`` covers everything described in this documentation;
-    ``Dockerfile.PROD`` additionally covers the cases only Airflow's CI and development need - such as
-    installing Airflow from its sources or starting from pinned OS-dependencies images. See the
+    build the published images from. ``Dockerfile.PROD`` needs the Airflow sources and keeps the build
+    arguments removed from the ``Dockerfile`` in Airflow 3.5.0 (see :ref:`build-args-removed-in-3-5-0`) -
+    for example installing Airflow from its sources, from local packages in an air-gapped environment, or
+    with a different constraints file. See the
     `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_ if you need those.
 
 Customizing the image is an optimized way of adding your own dependencies to the image - better
 suited to prepare highly optimized (for size) production images, especially when you have dependencies
 that require to be compiled before installing (such as ``mpi4py``).
 
-It also allows more sophisticated usages, needed by "Power-users" - for example using forked version
-of Airflow, or building the images from security-vetted sources.
-
 The big advantage of this method is that it produces optimized image even if you need some compile-time
 dependencies that are not needed in the final image.
 
-The disadvantage it that building the image takes longer and it requires you to use
-the Dockerfile that is released as part of Apache Airflow sources.
+The disadvantage is that building the image takes longer, because instead of extending the layers that
+are already coming from the published image, it installs Airflow and all its dependencies from scratch.
+The pattern of building Docker images with ``--build-arg`` is also less familiar to developers of such
+images than the ``FROM`` pattern of extending them.
 
-The disadvantage is that the pattern of building Docker images with ``--build-arg`` is less familiar
-to developers of such images. However, it is quite well-known to "power-users". That's why the
-customizing flow is better suited for those users who have more familiarity and have more custom
-requirements.
+When customizing the image you can choose:
 
-The image also usually builds much longer than the equivalent "Extended" image because instead of
-extending the layers that are already coming from the base image, it rebuilds the layers needed
-to add extra dependencies needed at early stages of image building.
+* the base image - and so the Python version - you use for Airflow
+* the version of Airflow to install
+* the extras to install for Airflow (or even removing some default extras)
+* additional Python packages to install
+* additional ``apt`` packages needed only while building Airflow and the Python packages (DEV dependencies)
+* additional ``apt`` packages needed by the final image (RUNTIME dependencies)
 
-When customizing the image you can choose a number of options how you install Airflow:
-
-* From the PyPI releases (default)
-* From the custom installation sources - using additional/replacing the original apt or PyPI repositories
-* From local sources of Airflow - for example of a fork or a branch that you do not want to release to
-  PyPI. This needs ``Dockerfile.PROD`` and the Airflow sources, as Airflow's CI does it - see the
-  `images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.
-* From locally stored binary packages for Airflow, Airflow Providers and other dependencies. This is
-  particularly useful if you want to build Airflow in a highly-secure environment where all such packages
-  must be vetted by your security team and stored in your private artifact registry. This also
-  allows to build Airflow image in an air-gapped environment.
-* Side note. Building ``Airflow`` in an ``air-gapped`` environment sounds pretty funny, doesn't it?
-
-You can also add a range of customizations while building the image:
-
-* base python image you use for Airflow
-* version of Airflow to install
-* extras to install for Airflow (or even removing some default extras)
-* additional apt/python dependencies to use while building Airflow (DEV dependencies)
-* add ``requirements.txt`` file to ``docker-context-files`` directory to add extra requirements
-* additional apt/python dependencies to install for runtime version of Airflow (RUNTIME dependencies)
-* additional commands and variables to set if needed during building or preparing Airflow runtime
-* choosing constraint file to use when installing Airflow
-
-Additional explanation is needed for the last point. Airflow uses constraints to make sure
-that it can be predictably installed, even if some new versions of Airflow dependencies are
-released (or even dependencies of our dependencies!). The docker image and accompanying scripts
-usually determine automatically the right versions of constraints to be used based on the Airflow
-version installed and Python version. For example 2.0.2 version of Airflow installed from PyPI
-uses constraints from ``constraints-2.0.2`` tag). However, in some cases - when installing Airflow from
-GitHub for example - you have to manually specify the version of constraints used, otherwise
-it will default to the latest version of the constraints which might not be compatible with the
-version of Airflow you use.
-
-You can also download any version of Airflow constraints and adapt it with your own set of
-constraints and manually set your own versions of dependencies in your own constraints and use the version
-of constraints that you manually prepared.
+Airflow uses constraints to make sure that it can be predictably installed, even if some new versions of
+Airflow dependencies are released (or even dependencies of our dependencies!). The ``Dockerfile``
+installs Airflow and the extras with the constraints of the Airflow version and the Python version of the
+base image - for example Airflow 3.5.0 uses the constraints from the ``constraints-3.5.0`` tag. The
+packages in ``ADDITIONAL_PYTHON_DEPS`` are installed without the constraints, so they can upgrade a
+constrained package. To use constraints you prepared yourself, edit the constraints URL in the
+``Dockerfile``.
 
 You can read more about constraints in :doc:`apache-airflow:installation/installing-from-pypi`
-
-Note that if you place ``requirements.txt`` in the ``docker-context-files`` folder, it will be
-used to install all requirements declared there. It is recommended that the file
-contains specified version of dependencies to add with ``==`` version specifier, to achieve
-stable set of requirements, independent if someone releases a newer version. However, you have
-to make sure to update those requirements and rebuild the images to account for latest security fixes.
 
 .. _using-docker-context-files:
 
 Using docker-context-files
 --------------------------
 
-When customizing the image, you can optionally make Airflow install custom binaries or provide custom
-configuration for your pip in ``docker-context-files``. In order to enable it, pass the folder with
-``--build-context docker-context-files=docker-context-files`` when you build the image. You can pass any
-folder - it replaces the empty ``docker-context-files`` stage of the ``Dockerfile`` and is always mapped
-to ``/docker-context-files`` of the build stage.
-
-You can use ``docker-context-files`` for the following purposes:
-
-* you can place ``requirements.txt`` and add any ``pip`` packages you want to install in the
-  ``docker-context-file`` folder. Those requirements will be automatically installed during the build.
-
-.. note::
-   In the example below, we also add apache-airflow package to be installed - in the very same version
-   that the image version you used it from. This is not strictly necessary, but it is a good practice
-   to always install the same version of apache-airflow as the one you are using. This way you can
-   be sure that the version you are using is the same as the one you are extending. In some cases where
-   your new packages have conflicting dependencies, ``pip`` might decide to downgrade or upgrade
-   apache-airflow for you, so adding it explicitly is a good practice - this way if you have conflicting
-   requirements, you will get an error message with conflict information, rather than a surprise
-   downgrade or upgrade of airflow. If you upgrade Airflow base image, you should also update the version
-   to match the new version of airflow.
-
-
-.. exampleinclude:: docker-examples/customizing/own-requirements.sh
-    :language: bash
-    :start-after: [START build]
-    :end-before: [END build]
-
-* you can place ``pip.conf`` (and legacy ``.piprc``) in the ``docker-context-files`` folder and they
-  will be used for all ``pip`` commands (for example you can configure your own sources
-  or authentication mechanisms)
-
-.. exampleinclude:: docker-examples/customizing/custom-pip.sh
-    :language: bash
-    :start-after: [START build]
-    :end-before: [END build]
-
-
-* you can place ``.whl`` packages that you downloaded and install them with
-  ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` set to ``true`` . It's useful if you build the image in
-  restricted security environments (see: :ref:`image-build-secure-environments` for details):
-
-.. exampleinclude:: docker-examples/restricted/restricted_environments.sh
-    :language: bash
-    :start-after: [START download]
-    :end-before: [END download]
-
-.. note::
-  Keep the files you pass in a dedicated folder: the whole folder is copied to the ``build`` stage of the
-  image, so passing a folder with unrelated files makes the build slower and invalidates its cache
-  whenever any of them changes.
-
 .. warning::
-  CHANGED in Airflow 3.5.0: the folder is passed with ``--build-context docker-context-files=<folder>``.
-  The ``--build-arg DOCKER_CONTEXT_FILES=<folder>`` build argument of the earlier ``Dockerfile`` versions
-  is gone, so that the default build reads no file from the build context - a build that still passes it
-  fails with an error telling you to use ``--build-context`` instead.
+  CHANGED in Airflow 3.5.0: the ``Dockerfile`` no longer supports the ``docker-context-files`` folder. It
+  does not install a ``requirements.txt``, ``.whl`` or ``.tar.gz`` packages, ``pip.conf`` or ``.piprc``
+  from it, and a build that passes ``--build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` or
+  ``--build-arg DOCKER_CONTEXT_FILES`` fails with an error.
+
+Instead:
+
+* **Python packages from a** ``requirements.txt`` - list them in ``ADDITIONAL_PYTHON_DEPS`` (see
+  :ref:`image-build-pypi`), or extend the image and install the file with ``pip install -r`` (see
+  :doc:`build-extending`).
+* **Your own package index, or authentication to it** (``pip.conf``, ``.piprc``) - edit the ``Dockerfile``
+  to pass the index to the ``uv pip install`` commands, or extend the image and ``COPY`` your
+  ``pip.conf`` into it. See :ref:`image-build-custom`.
+* **Locally downloaded or vetted** ``.whl`` **and** ``.tar.gz`` **packages, or an air-gapped build** -
+  build the image with ``Dockerfile.PROD`` from the Airflow sources, see
+  :ref:`image-build-secure-environments`.
 
 .. _image-build-pypi:
 
@@ -267,13 +198,9 @@ The ``jre-headless`` does not require recompiling so it can be installed as the 
 Building prod images using UV as the package installer
 ------------------------------------------------------
 
-The following example builds the production image in default settings, but uses ``uv`` to build the image.
-This is an experimental feature as ``uv`` is a very fast but also very new tool in the Python ecosystem.
-
-.. exampleinclude:: docker-examples/customizing/use-uv.sh
-    :language: bash
-    :start-after: [START build]
-    :end-before: [END build]
+.. warning::
+  CHANGED in Airflow 3.5.0: the ``Dockerfile`` always installs the Python packages with ``uv``, and the
+  ``AIRFLOW_USE_UV`` build argument is gone. Passing it has no effect. ``Dockerfile.PROD`` still has it.
 
 .. _image-build-mysql:
 
@@ -281,62 +208,48 @@ Building images with MySQL client
 ---------------------------------
 
 .. warning::
+  CHANGED in Airflow 3.5.0: the ``Dockerfile`` always installs the MariaDB client - a drop-in replacement
+  for the MySQL client that works with MySQL servers - from the apt repositories of the base image (Debian's,
+  and the hardened image's ``dhi.io`` repository) instead of MariaDB's own repository. The
+  ``INSTALL_MYSQL_CLIENT`` and ``INSTALL_MYSQL_CLIENT_TYPE`` build arguments are gone. The same applies to
+  the PostgreSQL client, which comes from the base image's repositories instead of PostgreSQL's (PGDG), and
+  to ``INSTALL_POSTGRES_CLIENT`` and ``INSTALL_POSTGRES_CLIENT_SOURCE``. The MSSQL ODBC driver still comes
+  from Microsoft's repository; ``INSTALL_MSSQL_CLIENT`` is gone too.
 
-   As of Airflow 3.2.0 - our images only support installation of "MariaDB" client from default Debian
-   repositories. If you need to use "MySQL" client from Oracle, you need to extend the images and add
-   your own ways of installing the client. The main reason for that is that Oracle's
-   ``MySQL`` client installation is broken due to expiring GPG keys and every 2 years the old
-   packages stop installing unless you manually update the keys (but there is a period of time when the
-   packages are not installable at all). MariaDB client is a drop-in replacement for MySQL client
-   and it works perfectly well with MySQL servers.
+To leave a client out of the image, or install it from another repository, edit the ``Dockerfile``.
+
+Since Airflow 3.2.0 the images do not support the "MySQL" client from Oracle. If you need it, extend the
+image and install it yourself. Oracle's ``MySQL`` client installation is broken due to expiring GPG keys:
+every 2 years the old packages stop installing unless you manually update the keys, and there is a period
+of time when the packages are not installable at all.
 
 .. _image-build-custom:
 
 Using custom installation sources
 ---------------------------------
 
-You can customize more aspects of the image - such as additional commands executed before apt dependencies
-are installed, or adding extra sources to install your dependencies from. You can see all the arguments
-described below but here is an example of rather complex command to customize the image
-based on example in `this comment <https://github.com/apache/airflow/issues/8605#issuecomment-690065621>`_:
+.. warning::
+  CHANGED in Airflow 3.5.0: the build arguments that ran custom commands and set environment variables
+  before the ``apt`` packages were installed (``DEV_APT_COMMAND``, ``ADDITIONAL_DEV_APT_COMMAND``,
+  ``ADDITIONAL_DEV_APT_ENV``, ``RUNTIME_APT_COMMAND``, ``ADDITIONAL_RUNTIME_APT_COMMAND``,
+  ``ADDITIONAL_RUNTIME_APT_ENV``), ``ADDITIONAL_PIP_INSTALL_FLAGS``, and the ``pip.conf`` and ``.piprc``
+  files in ``docker-context-files`` are gone from the ``Dockerfile``.
 
-In case you need to use your custom PyPI package indexes, you can also customize PYPI sources used during
-image build by adding a ``docker-context-files/pip.conf`` file when building the image.
-This ``pip.conf`` will not be committed to the repository (it is added to ``.gitignore``) and it will not be
-present in the final production image. It is added and used only in the build segment of the image.
-Therefore this ``pip.conf`` file can safely contain list of package indexes you want to use,
-usernames and passwords used for authentication. More details about ``pip.conf`` file can be found in the
-`pip configuration <https://pip.pypa.io/en/stable/topics/configuration/>`_.
+To install packages from your own ``apt`` repositories or PyPI indexes:
 
-If you used the ``.piprc`` before (some older versions of ``pip`` used it for customization), you can put it
-in the ``docker-context-files/.piprc`` file and it will be automatically copied to ``HOME`` directory
-of the ``airflow`` user.
+* **apt sources and keys** - edit the ``Dockerfile`` and add a ``RUN`` step that configures the
+  repository before the step installing the OS dependencies, in the build stage, the final stage or both.
+  Alternatively, extend the image: switch to ``root``, add the repository and install the packages (see
+  :doc:`build-extending`).
+* **PyPI indexes** - edit the ``uv pip install`` commands of the ``Dockerfile``, for example adding
+  ``--index-url`` or ``--extra-index-url``, or set ``PIP_INDEX_URL`` and ``UV_INDEX_URL`` in an ``ENV``
+  line of the build stage (``pip`` installs ``pip`` and ``uv`` first, ``uv`` installs the rest). To keep credentials out of the image, pass them with a
+  `build secret <https://docs.docker.com/build/building/secrets/>`_ rather than a build argument. The build
+  stage is not part of the final image, but its layers stay in your builder's cache.
+* **Extending the image** - when you install packages in your own ``Dockerfile`` starting
+  ``FROM apache/airflow``, ``COPY`` a ``pip.conf`` to ``${AIRFLOW_USER_HOME_DIR}/.config/pip/pip.conf`` or
+  pass ``--index-url`` to ``pip install``. A ``pip.conf`` copied into the image stays in the image, so do
+  not put credentials in it.
 
-Note, that those customizations are only available in the ``build`` segment of the Airflow image and they
-are not present in the ``final`` image. If you wish to extend the final image and add custom ``.piprc`` and
-``pip.conf``, you should add them in your own Dockerfile used to extend the Airflow image.
-
-Such customizations are independent of the way how Airflow is installed.
-
-.. note::
-  Similar results could be achieved by modifying the Dockerfile manually (see below) and injecting the
-  commands needed, but by specifying the customizations via build-args, you avoid the need of
-  synchronizing the changes from future Airflow Dockerfiles. Those customizations should work with the
-  future version of Airflow's official ``Dockerfile`` at most with minimal modifications od parameter
-  names (if any), so using the build command for your customizations makes your custom image more
-  future-proof.
-
-The following - rather complex - example shows capabilities of:
-
-* Adding Airflow extras (slack, odbc)
-* Adding PyPI dependencies (``azure-storage-blob, oauth2client, beautifulsoup4, dateparser, rocketchat_API,typeform``)
-* Adding custom environment variables while installing ``apt`` dependencies - both DEV and RUNTIME
-  (``ACCEPT_EULA=Y'``)
-* Adding custom curl command for adding keys and configuring additional apt sources needed to install
-  ``apt`` dependencies (both DEV and RUNTIME)
-* Adding custom ``apt`` dependencies, both DEV (``msodbcsql17 unixodbc-dev g++) and runtime msodbcsql17 unixodbc git procps vim``)
-
-.. exampleinclude:: docker-examples/customizing/custom-sources.sh
-    :language: bash
-    :start-after: [START build]
-    :end-before: [END build]
+``Dockerfile.PROD``, from the Airflow sources, still has the removed build arguments, see the
+`images documentation <https://github.com/apache/airflow/blob/main/dev/breeze/doc/ci/02_images.md>`_.

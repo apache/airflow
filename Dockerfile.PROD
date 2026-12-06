@@ -31,10 +31,16 @@
 #
 # This is a multi-segmented image. It actually contains two images:
 # [WITH user-dockerfile]
-# # This Dockerfile builds the Apache Airflow reference image. Download just this file to an empty
-# # directory and run "docker build ." to get the same image Airflow publishes on Docker Hub - no other
-# # file is needed. Change what goes into the image with "--build-arg NAME=value" - see
+# # This Dockerfile builds the Apache Airflow image. Download just this file to an empty directory and
+# # run "docker build ." - no other file is needed. A handful of build arguments ("--build-arg NAME=value")
+# # cover the common changes - the Airflow version, extras, Python packages and apt packages. For
+# # anything else, edit this file: that is what it is for. See
 # # https://airflow.apache.org/docs/docker-stack/build.html for the build arguments and examples.
+# #
+# # The images Airflow publishes on Docker Hub are built from "Dockerfile.PROD" in the Airflow sources,
+# # which this file is generated from. The one difference in what gets installed: this file takes the
+# # MariaDB and PostgreSQL clients from the base image's apt repositories, while the published images
+# # take them from MariaDB's and PostgreSQL's own.
 # #
 # # This is a multi-stage build. It contains two images:
 # [END user-dockerfile-replace]
@@ -59,7 +65,9 @@ ARG ADDITIONAL_AIRFLOW_EXTRAS=""
 ARG ADDITIONAL_PYTHON_DEPS=""
 
 ARG AIRFLOW_HOME=/opt/airflow
+# [START user-dockerfile-skip]
 ARG AIRFLOW_IMAGE_TYPE="prod"
+# [END user-dockerfile-skip]
 ARG AIRFLOW_UID="50000"
 ARG AIRFLOW_USER_HOME_DIR=/home/airflow
 
@@ -85,10 +93,12 @@ ARG AIRFLOW_VERSION="3.4.0"
 # The build checks that the flavor matches BASE_IMAGE and fails otherwise. The "legacy" flavor - Python
 # compiled from sources on Debian bookworm - is not built since Airflow 3.5.0; use the Dockerfile of
 # Airflow 3.4 if you need it.
+# [START user-dockerfile-skip]
 #
 # AIRFLOW_PYTHON_VERSION is empty by default: Python comes from BASE_IMAGE, and the build fails if a
 # version passed here does not match it. Breeze passes the Python patchlevel of the pinned base image,
 # which the image labels record.
+# [END user-dockerfile-skip]
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
 ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
@@ -100,24 +110,23 @@ ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7
 # not depend on the live dhi.io apt repository. See "breeze release-management build-os-deps-images".
 ARG DEV_OS_DEPS_IMAGE="${BASE_IMAGE}"
 ARG RUNTIME_OS_DEPS_IMAGE="${BASE_IMAGE}"
-# [END user-dockerfile-skip]
 ARG AIRFLOW_PYTHON_VERSION=""
 
-# [START user-dockerfile-skip]
 # You can swap comments between those two args to test pip from the main version
 # When you attempt to test if the version of `pip` from specified branch works for our builds
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 # [END user-dockerfile-skip]
+# The pip and uv versions installed in the image.
 ARG AIRFLOW_PIP_VERSION=26.3
 # [START user-dockerfile-skip]
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
 # [END user-dockerfile-skip]
 ARG AIRFLOW_UV_VERSION=0.13.13
+# [START user-dockerfile-skip]
 ARG AIRFLOW_USE_UV="false"
 ARG AIRFLOW_IMAGE_REPOSITORY="https://github.com/apache/airflow"
 ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/main/docs/docker-stack/README.md"
 
-# [START user-dockerfile-skip]
 # By default we install latest airflow from PyPI so we do not need to copy sources of Airflow
 # from the host - so we are using Dockerfile.PROD and copy it to /Dockerfile in target image
 # because this is the only file we know exists locally. This way you can build the image from PyPI with
@@ -127,7 +136,6 @@ ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/m
 # are used to build the PROD image used in tests.
 ARG AIRFLOW_SOURCES_FROM="Dockerfile.PROD"
 ARG AIRFLOW_SOURCES_TO="/Dockerfile"
-# [END user-dockerfile-skip]
 
 # By default latest released version of airflow is installed (when empty) but this value can be overridden
 # and we can install version according to specification (For example ==2.0.2 or <3.0.0).
@@ -135,6 +143,7 @@ ARG AIRFLOW_VERSION_SPECIFICATION=""
 
 # By default PIP has progress bar but you can disable it.
 ARG PIP_PROGRESS_BAR="on"
+# [END user-dockerfile-skip]
 
 ##############################################################################################
 # This is the script image where we keep all inlined bash scripts needed in other segments
@@ -580,6 +589,7 @@ function install_debian_dev_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_DEV_APT_ENV?}
     if [[ ${DEV_APT_COMMAND} != "" ]]; then
@@ -589,6 +599,7 @@ function install_debian_dev_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_DEV_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     local debian_version
     local debian_version_apt_deps
     # Get debian version without installing lsb_release
@@ -758,6 +769,7 @@ function install_debian_runtime_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_RUNTIME_APT_ENV?}
     if [[ "${RUNTIME_APT_COMMAND}" != "" ]]; then
@@ -767,8 +779,9 @@ function install_debian_runtime_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_RUNTIME_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS}
+    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS=}
     apt-get autoremove -yqq --purge
     apt-get clean
     check_no_system_python
@@ -875,21 +888,42 @@ function install_database_clients() {
     # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
     # image built on one does not install them from the live apt repositories. They run in the same
     # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
+    # [START user-dockerfile-replace]
     if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
         return
     fi
-# [START user-dockerfile-skip]
     # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
     if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
     fi
-# [END user-dockerfile-skip]
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
+    # [WITH user-dockerfile]
+    # # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories.
+    # # Microsoft's ODBC driver for MSSQL is in none of them, so install_mssql.sh adds Microsoft's.
+    # local -a packages
+    # if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    #     packages=(libmariadb3 mariadb-client postgresql-client)
+    # else
+    #     packages=(libmariadb-dev-compat mariadb-client libpq-dev postgresql-client)
+    # fi
+    # apt-get update
+    # # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+    # if apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+    #     packages+=(mariadb-client-compat)
+    # fi
+    # apt-get install -y --no-install-recommends "${packages[@]}"
+    # # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+    # if ! command -v psql >/dev/null; then
+    #     ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+    # fi
+    # apt_clean
+    # INSTALL_MSSQL_CLIENT="true" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
+    # [END user-dockerfile-replace]
 }
 
 function remove_dropped_dev_packages() {
@@ -962,6 +996,7 @@ fi
 # [END user-dockerfile-skip]
 EOF
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/install_mysql.sh
 COPY <<"EOF" /install_mysql.sh
 #!/usr/bin/env bash
@@ -1077,6 +1112,7 @@ if [[ ${INSTALL_MYSQL_CLIENT:="true"} == "true" ]]; then
     install_mariadb_client "${@}"
 fi
 EOF
+# [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/install_mssql.sh
 COPY <<"EOF" /install_mssql.sh
@@ -1124,6 +1160,7 @@ function install_mssql_client() {
 install_mssql_client "${@}"
 EOF
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/install_postgres.sh
 COPY <<"EOF" /install_postgres.sh
 #!/usr/bin/env bash
@@ -1229,7 +1266,9 @@ if [[ ${INSTALL_POSTGRES_CLIENT:="true"} == "true" ]]; then
     install_postgres_client "${@}"
 fi
 EOF
+# [END user-dockerfile-skip]
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/install_packaging_tools.sh
 COPY <<"EOF" /install_packaging_tools.sh
 #!/usr/bin/env bash
@@ -1240,6 +1279,7 @@ common::get_packaging_tool
 common::show_packaging_tool_version_and_location
 common::install_packaging_tools
 EOF
+# [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/common.sh
 COPY <<"EOF" /common.sh
@@ -1259,6 +1299,7 @@ function common::get_colors() {
     export COLOR_YELLOW
 }
 
+# [START user-dockerfile-skip]
 function common::get_packaging_tool() {
     : "${AIRFLOW_USE_UV:?Should be set}"
 
@@ -1391,6 +1432,7 @@ function common::install_packaging_tools() {
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
     fi
 }
+# [END user-dockerfile-skip]
 
 function common::debian_codename() {
     # shellcheck disable=SC1091
@@ -1432,6 +1474,7 @@ fi
 exec "${HOME}"/.local/bin/pip "${@}"
 EOF
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/get_distribution_specs.py
 COPY <<"EOF" /get_distribution_specs.py
 #!/usr/bin/env python
@@ -1491,8 +1534,10 @@ def print_package_specs(extras: str = "") -> None:
 if __name__ == "__main__":
     print_package_specs(extras=os.environ.get("EXTRAS", ""))
 EOF
+# [END user-dockerfile-skip]
 
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/install_airflow.py
 COPY <<"EOF" /install_airflow.py
 #!/usr/bin/env python
@@ -1530,7 +1575,6 @@ COLOR_YELLOW = "\033[33m"
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 DOCKER_CONTEXT_FILES = Path("/docker-context-files")
-DOCKER_CONTEXT_FILES_PLACEHOLDER = ".airflow-docker-context-files-placeholder"
 
 
 class InstallationError(Exception):
@@ -1577,11 +1621,9 @@ def get_packaging_tool(environ: Mapping[str, str]) -> PackagingTool:
     if use_uv == "true":
         announce("Using 'uv' to install Airflow")
         extra_install_flags = ["--no-binary", "lxml", "--no-binary", "xmlsec"]
-        # [START user-dockerfile-skip]
         if environ.get("AIRFLOW_INSTALLATION_METHOD") == "." and Path("pyproject.toml").is_file():
             # for uv only install dev group when we install from sources
             extra_install_flags.insert(0, "--group=dev")
-        # [END user-dockerfile-skip]
         if environ.get("INCLUDE_PRE_RELEASE") == "true":
             extra_install_flags += ["--prerelease", "if-necessary"]
         return PackagingTool(
@@ -1622,7 +1664,6 @@ def get_python_major_minor() -> str:
 def get_constraints_location(environ: Mapping[str, str], home: Path) -> str:
     """Write the constraints to ~/constraints.txt and return where they came from ("" without them)."""
     constraints_file = home / "constraints.txt"
-    # [START user-dockerfile-skip]
     if environ.get("AIRFLOW_INSTALLATION_METHOD") == "." and not environ.get(
         "UPGRADE_RANDOM_INDICATOR_STRING"
     ):
@@ -1644,7 +1685,6 @@ def get_constraints_location(environ: Mapping[str, str], home: Path) -> str:
                 check=False,
             )
         return environ.get("AIRFLOW_CONSTRAINTS_LOCATION", "")
-    # [END user-dockerfile-skip]
     airflow_version = environ.get("AIRFLOW_VERSION", "")
     reference = environ.get("AIRFLOW_CONSTRAINTS_REFERENCE", "")
     if not reference:
@@ -1725,7 +1765,6 @@ def get_airflow_extras_without_disabled_clients(environ: Mapping[str, str], *, v
     return ",".join(extras)
 
 
-# [START user-dockerfile-skip]
 FILTER_CI_INSTALL_SET = SCRIPTS_DIR / "filter_ci_install_set.py"
 EXIT_HAS_EXCLUDED_MEMBERS = 0
 EXIT_NO_EXCLUDED_MEMBERS = 10
@@ -1965,7 +2004,6 @@ def install_from_sources(environ: Mapping[str, str], tool: PackagingTool) -> Non
     run(["uv", "sync", "--all-packages", "--group", "ci-image", *common_sync_flags])
 
 
-# [END user-dockerfile-skip]
 def install_from_external_spec(
     environ: Mapping[str, str], tool: PackagingTool, extras: str, version_specification: str, home: Path
 ) -> None:
@@ -2032,18 +2070,14 @@ def install_airflow(
 ) -> None:
     extras = get_airflow_extras_without_disabled_clients(environ, verbose=True)
     installed_from_sources = False
-    # [START user-dockerfile-skip]
     if environ.get("AIRFLOW_INSTALLATION_METHOD") == ".":
         install_from_sources(environ, tool)
         installed_from_sources = True
-    # [END user-dockerfile-skip]
     if not installed_from_sources:
         install_from_external_spec(environ, tool, extras, version_specification, home)
-    # [START user-dockerfile-skip]
     if environ.get("INSTALL_LOCKED_THIRD_PARTY_ONLY") == "true":
         # Packaging tools and 'pip check' are handled by the installation that adds the workspace packages
         return
-    # [END user-dockerfile-skip]
     install_packaging_tools()
     run_pip_check()
 
@@ -2073,16 +2107,9 @@ def install_from_docker_context_files(environ: Mapping[str, str], tool: Packagin
     extras = get_airflow_extras_without_disabled_clients(environ, verbose=False)
     if not DOCKER_CONTEXT_FILES.is_dir():
         raise InstallationError(
-            "You must provide the docker-context-files folder (--build-context docker-context-files=<FOLDER>, "
-            "or --build-arg DOCKER_CONTEXT_FILES=<FOLDER> for Dockerfile.PROD) and you missed it!"
+            "You must provide the docker-context-files folder (--build-arg DOCKER_CONTEXT_FILES=<FOLDER>) "
+            "and you missed it!"
         )
-    if (DOCKER_CONTEXT_FILES / DOCKER_CONTEXT_FILES_PLACEHOLDER).exists():
-        if environ.get("INSTALL_DISTRIBUTIONS_FROM_CONTEXT") == "true":
-            raise InstallationError(
-                "INSTALL_DISTRIBUTIONS_FROM_CONTEXT is 'true', but no docker-context-files folder was passed - "
-                "pass the folder with your packages with --build-context docker-context-files=<folder>."
-            )
-        return
     additional_flags = split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS"))
     constraints_file = home / "constraints.txt"
     # This is needed to get distribution names for local context distributions
@@ -2243,7 +2270,9 @@ def main(argv: Sequence[str], environ: MutableMapping[str, str]) -> int:
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:], os.environ))
 EOF
+# [END user-dockerfile-skip]
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/filter_ci_install_set.py
 COPY <<"EOF" /filter_ci_install_set.py
 #!/usr/bin/env python
@@ -2410,7 +2439,9 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     sys.exit(main())
 EOF
+# [END user-dockerfile-skip]
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/create_prod_venv.sh
 COPY <<"EOF" /create_prod_venv.sh
 #!/usr/bin/env bash
@@ -2430,6 +2461,7 @@ common::show_packaging_tool_version_and_location
 create_prod_venv
 common::install_packaging_tools
 EOF
+# [END user-dockerfile-skip]
 
 
 # The content below is automatically copied from scripts/docker/entrypoint_prod.py
@@ -2880,6 +2912,7 @@ while echo "Running"; do
 done
 EOF
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/keys/mariadb.asc
 COPY <<"EOF" /keys/mariadb.asc
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -2934,6 +2967,7 @@ ukhXRwJXH8RVVEUS
 =ihRo
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
+# [END user-dockerfile-skip]
 
 # The content below is automatically copied from scripts/docker/keys/microsoft-2025.asc
 COPY <<"EOF" /keys/microsoft-2025.asc
@@ -2996,6 +3030,7 @@ yPpGZ6YWSLGXnk4c0HltYKDFR7q4wtI84cBu4mjZHZbxIO6r8Cci+xxuJkpOTIpr
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
 
+# [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/keys/postgres.asc
 COPY <<"EOF" /keys/postgres.asc
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -3063,22 +3098,8 @@ R910qvwYfd/46rh46g1Frr9SFMKYE9uvIJIgDsQB3QBp71houU4H55M5GD8XURYs
 =XSRU
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
+# [END user-dockerfile-skip]
 
-# [START user-dockerfile-replace]
-# [WITH user-dockerfile]
-# ##############################################################################################
-# # The files you want to use in the build - .whl/.tar.gz packages, requirements.txt, pip.conf.
-# # Empty by default, so the build reads no file from the build context. Pass your own folder with
-# # "--build-context docker-context-files=<folder>" - it replaces this stage.
-# ##############################################################################################
-# FROM scratch as docker-context-files
-#
-# COPY <<"EOF" /.airflow-docker-context-files-placeholder
-# Placeholder - pass "--build-context docker-context-files=<folder>" to use your own files. The build
-# fails when INSTALL_DISTRIBUTIONS_FROM_CONTEXT is "true" and it finds this file instead of them.
-# EOF
-#
-# [END user-dockerfile-replace]
 ##############################################################################################
 # This is the build image where we build all dependencies
 ##############################################################################################
@@ -3087,13 +3108,15 @@ FROM ${DEV_OS_DEPS_IMAGE} as dev-os-deps
 # [WITH user-dockerfile]
 # FROM ${BASE_IMAGE} as dev-os-deps
 #
-# # Since Airflow 3.5.0 the docker-context-files folder is passed with --build-context. A build that
-# # still passes the folder as a build arg fails here, rather than silently installing nothing from it.
+# # Installing from local packages (the docker-context-files folder) is not supported by this
+# # Dockerfile since Airflow 3.5.0. A build that still asks for it fails here, rather than silently
+# # installing Airflow from PyPI.
 # ARG DOCKER_CONTEXT_FILES=""
-# RUN if [ -n "${DOCKER_CONTEXT_FILES}" ]; then \
-#         echo "ERROR! --build-arg DOCKER_CONTEXT_FILES is not supported by this Dockerfile since Airflow 3.5.0." >&2; \
-#         echo "Pass the folder with --build-context docker-context-files=${DOCKER_CONTEXT_FILES} instead -" >&2; \
-#         echo "see the 3.5.0 entry of https://airflow.apache.org/docs/docker-stack/changelog.html" >&2; \
+# ARG INSTALL_DISTRIBUTIONS_FROM_CONTEXT=""
+# RUN if [ -n "${DOCKER_CONTEXT_FILES}${INSTALL_DISTRIBUTIONS_FROM_CONTEXT}" ]; then \
+#         echo "ERROR! Installing from docker-context-files is not supported by this Dockerfile since Airflow 3.5.0." >&2; \
+#         echo "Extend the image or edit this Dockerfile instead - see the 3.5.0 entry of" >&2; \
+#         echo "https://airflow.apache.org/docs/docker-stack/changelog.html" >&2; \
 #         exit 1; \
 #     fi
 # [END user-dockerfile-replace]
@@ -3119,6 +3142,7 @@ ENV BASE_IMAGE=${BASE_IMAGE} \
     PIP_CACHE_DIR=/tmp/.cache/pip \
     UV_CACHE_DIR=/tmp/.cache/uv
 
+# [START user-dockerfile-replace]
 ARG DEV_APT_DEPS=""
 ARG ADDITIONAL_DEV_APT_DEPS=""
 ARG DEV_APT_COMMAND=""
@@ -3134,11 +3158,20 @@ ENV DEV_APT_DEPS=${DEV_APT_DEPS} \
     ADDITIONAL_DEV_APT_ENV=${ADDITIONAL_DEV_APT_ENV} \
     AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
+# [WITH user-dockerfile]
+# # Extra apt packages for the build stage only - for example the headers a Python package compiles against.
+# ARG ADDITIONAL_DEV_APT_DEPS=""
+# ARG AIRFLOW_IMAGE_FLAVOR
+#
+# ENV ADDITIONAL_DEV_APT_DEPS=${ADDITIONAL_DEV_APT_DEPS} \
+#     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
+# [END user-dockerfile-replace]
 
 ENV RUSTUP_HOME="/usr/local/rustup"
 ENV CARGO_HOME="/home/airflow/.cargo"
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
+# [START user-dockerfile-replace]
 ARG INSTALL_MYSQL_CLIENT="true"
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
@@ -3155,6 +3188,9 @@ ENV INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
 COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
     install_postgres.sh /scripts/docker/
+# [WITH user-dockerfile]
+# COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
+# [END user-dockerfile-replace]
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh dev
 
@@ -3166,7 +3202,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-o", "nounset", "-o", "n
 # libraries will be accidentally used before the libraries of the base image's Python.
 ENV LD_LIBRARY_PATH="/usr/python/lib"
 
+# [START user-dockerfile-skip]
 COPY --from=scripts common.sh /scripts/docker/
+# [END user-dockerfile-skip]
 
 ENV PATH=${PATH}:/opt/mssql-tools/bin
 
@@ -3174,8 +3212,8 @@ ENV PATH=${PATH}:/opt/mssql-tools/bin
 # By default we do not install from docker context files but if we decide to install from docker context
 # files, we should override those variables to "docker-context-files"
 ARG DOCKER_CONTEXT_FILES="Dockerfile.PROD"
-# [END user-dockerfile-skip]
 ARG AIRFLOW_IMAGE_TYPE
+# [END user-dockerfile-skip]
 ARG AIRFLOW_HOME
 ARG AIRFLOW_USER_HOME_DIR
 ARG AIRFLOW_UID
@@ -3186,16 +3224,11 @@ RUN adduser --gecos "First Last,RoomNumber,WorkPhone,HomePhone" --disabled-passw
 
 # [START user-dockerfile-replace]
 COPY --chown=${AIRFLOW_UID}:0 ${DOCKER_CONTEXT_FILES} /docker-context-files
-# [WITH user-dockerfile]
-# COPY --from=docker-context-files --chown=${AIRFLOW_UID}:0 / /docker-context-files
-# [END user-dockerfile-replace]
 
 USER airflow
 
-# [START user-dockerfile-skip]
 ARG AIRFLOW_REPO=apache/airflow
 ARG AIRFLOW_BRANCH=main
-# [END user-dockerfile-skip]
 ARG AIRFLOW_EXTRAS
 ARG ADDITIONAL_AIRFLOW_EXTRAS=""
 # Allows to override constraints source
@@ -3214,22 +3247,16 @@ ARG AIRFLOW_VERSION
 # By default latest released version of airflow is installed (when empty) but this value can be overridden
 # and we can install version according to specification (For example ==2.0.2 or <3.0.0).
 ARG AIRFLOW_VERSION_SPECIFICATION
-# [START user-dockerfile-replace]
 # Determines the way airflow is installed. By default we install airflow from PyPI `apache-airflow` package
 # But it also can be `.` from local installation or GitHub URL pointing to specific branch or tag
 # Of Airflow. Note That for local source installation you need to have local sources of
 # Airflow checked out together with the Dockerfile and AIRFLOW_SOURCES_FROM and AIRFLOW_SOURCES_TO
 # set to "." and "/opt/airflow" respectively.
-# [WITH user-dockerfile]
-# # Determines the way airflow is installed. By default we install airflow from PyPI `apache-airflow` package
-# [END user-dockerfile-replace]
 ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
-# [START user-dockerfile-skip]
 # By default we do not upgrade to latest dependencies
 ARG UPGRADE_RANDOM_INDICATOR_STRING=""
 ARG AIRFLOW_SOURCES_FROM
 ARG AIRFLOW_SOURCES_TO
-# [END user-dockerfile-skip]
 
 ENV AIRFLOW_USER_HOME_DIR=${AIRFLOW_USER_HOME_DIR}
 
@@ -3247,9 +3274,7 @@ ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
 ARG AIRFLOW_PIP_VERSION
 ARG AIRFLOW_UV_VERSION
 ARG AIRFLOW_USE_UV
-# [START user-dockerfile-skip]
 ARG INCLUDE_PRE_RELEASE="false"
-# [END user-dockerfile-skip]
 
 ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
     AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION} \
@@ -3257,14 +3282,12 @@ ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
     AIRFLOW_VERSION=${AIRFLOW_VERSION} \
     AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
     AIRFLOW_VERSION_SPECIFICATION=${AIRFLOW_VERSION_SPECIFICATION} \
-# [START user-dockerfile-skip]
     AIRFLOW_SOURCES_FROM=${AIRFLOW_SOURCES_FROM} \
     AIRFLOW_SOURCES_TO=${AIRFLOW_SOURCES_TO} \
     AIRFLOW_REPO=${AIRFLOW_REPO} \
     AIRFLOW_BRANCH=${AIRFLOW_BRANCH} \
     INCLUDE_PRE_RELEASE=${INCLUDE_PRE_RELEASE} \
     UPGRADE_RANDOM_INDICATOR_STRING=${UPGRADE_RANDOM_INDICATOR_STRING} \
-# [END user-dockerfile-skip]
     AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
     CONSTRAINTS_GITHUB_REPOSITORY=${CONSTRAINTS_GITHUB_REPOSITORY} \
     AIRFLOW_CONSTRAINTS_MODE=${AIRFLOW_CONSTRAINTS_MODE} \
@@ -3290,7 +3313,6 @@ COPY --from=scripts common.sh install_packaging_tools.sh create_prod_venv.sh /sc
 # is installed from docker-context files rather than from PyPI)
 ARG INSTALL_DISTRIBUTIONS_FROM_CONTEXT="false"
 
-# [START user-dockerfile-skip]
 # Normally constraints are not used when context packages are build - because we might have packages
 # that are conflicting with Airflow constraints, however there are cases when we want to use constraints
 # for example in CI builds when we already have source-package constraints - either from github branch or
@@ -3303,7 +3325,6 @@ ARG USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS="false"
 # the cache is only used when "upgrade to newer dependencies" is not set to automatically
 # account for removed dependencies (we do not install them in the first place) and in case
 # INSTALL_DISTRIBUTIONS_FROM_CONTEXT is not set (because then caching it from main makes no sense).
-# [END user-dockerfile-skip]
 
 # By default PIP installs everything to ~/.local and it's also treated as VIRTUALENV
 ENV VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local"
@@ -3314,22 +3335,16 @@ ENV VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local"
 ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:$PATH"
 RUN bash /scripts/docker/install_packaging_tools.sh; bash /scripts/docker/create_prod_venv.sh
 
-# [START user-dockerfile-skip]
 COPY --chown=airflow:0 ${AIRFLOW_SOURCES_FROM} ${AIRFLOW_SOURCES_TO}
-# [END user-dockerfile-skip]
 
 # Add extra python dependencies
 ARG ADDITIONAL_PYTHON_DEPS=""
 
-# [START user-dockerfile-skip]
 ARG VERSION_SUFFIX=""
-# [END user-dockerfile-skip]
 
 ENV ADDITIONAL_PYTHON_DEPS=${ADDITIONAL_PYTHON_DEPS} \
-# [START user-dockerfile-skip]
     USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS=${USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS} \
     VERSION_SUFFIX=${VERSION_SUFFIX} \
-# [END user-dockerfile-skip]
     INSTALL_DISTRIBUTIONS_FROM_CONTEXT=${INSTALL_DISTRIBUTIONS_FROM_CONTEXT}
 
 WORKDIR ${AIRFLOW_HOME}
@@ -3373,6 +3388,47 @@ RUN --mount=type=cache,id=prod-$TARGETARCH-$DEPENDENCY_CACHE_EPOCH,target=/tmp/.
         find "${AIRFLOW_USER_HOME_DIR}/.local" -executable ! -type l -print0 | xargs --null chmod g+x; \
         find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw; \
     fi
+# [WITH user-dockerfile]
+# USER airflow
+# WORKDIR ${AIRFLOW_HOME}
+#
+# # What to install: the Airflow version, its extras and the Python packages to add on top of them.
+# # Airflow and the extras are installed with the constraints of that Airflow version, and
+# # ADDITIONAL_PYTHON_DEPS without them, so that they can upgrade a constrained package.
+# ARG AIRFLOW_VERSION
+# ARG AIRFLOW_EXTRAS
+# ARG ADDITIONAL_AIRFLOW_EXTRAS
+# ARG ADDITIONAL_PYTHON_DEPS
+# ARG AIRFLOW_PIP_VERSION
+# ARG AIRFLOW_UV_VERSION
+#
+# # Airflow is installed in a virtual environment in ~/.local - the final image copies just that folder.
+# ENV VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local"
+# ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}"
+#
+# # lxml and xmlsec are built from sources: the lxml wheels bundle their own libxml2, which must be the
+# # system one that xmlsec links to (https://bugs.launchpad.net/lxml/+bug/2110068). pip and uv are
+# # installed again at the end, as an extra can pull in other versions of them.
+# RUN --mount=type=cache,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
+#     /usr/python/bin/python -m venv "${VIRTUAL_ENV}" \
+#     && pip install --disable-pip-version-check "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \
+#     && python_version="$(python -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')" \
+#     && curl -fsSL -o "${AIRFLOW_USER_HOME_DIR}/constraints.txt" \
+#         "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${python_version}.txt" \
+#     && extras="${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,${ADDITIONAL_AIRFLOW_EXTRAS}}" \
+#     && uv pip install --no-binary lxml --no-binary xmlsec \
+#         --constraint "${AIRFLOW_USER_HOME_DIR}/constraints.txt" \
+#         "apache-airflow${extras:+[${extras#,}]}==${AIRFLOW_VERSION}" \
+#     && if [[ -n "${ADDITIONAL_PYTHON_DEPS}" ]]; then \
+#         uv pip install --no-binary lxml --no-binary xmlsec --upgrade ${ADDITIONAL_PYTHON_DEPS}; \
+#     fi \
+#     && uv pip install "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \
+#     && pip check \
+#     && find "${AIRFLOW_USER_HOME_DIR}/.local/" -name '*.pyc' -print0 | xargs -0 rm -f \
+#     && find "${AIRFLOW_USER_HOME_DIR}/.local/" -type d -name '__pycache__' -print0 | xargs -0 rm -rf \
+#     && find "${AIRFLOW_USER_HOME_DIR}/.local" -executable ! -type l -print0 | xargs --null chmod g+x \
+#     && find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw
+# [END user-dockerfile-replace]
 
 ##############################################################################################
 # This is the actual Airflow image - much smaller than the build one. We copy
@@ -3405,6 +3461,7 @@ ENV BASE_IMAGE=${BASE_IMAGE} \
     PIP_CACHE_DIR=/tmp/.cache/pip \
     UV_CACHE_DIR=/tmp/.cache/uv
 
+# [START user-dockerfile-replace]
 ARG RUNTIME_APT_DEPS=""
 ARG ADDITIONAL_RUNTIME_APT_DEPS=""
 ARG RUNTIME_APT_COMMAND="echo"
@@ -3435,6 +3492,17 @@ ENV RUNTIME_APT_DEPS=${RUNTIME_APT_DEPS} \
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
 COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
     install_postgres.sh /scripts/docker/
+# [WITH user-dockerfile]
+# # Extra apt packages for the final image - for example the libraries a compiled package needs at runtime.
+# ARG ADDITIONAL_RUNTIME_APT_DEPS=""
+# ARG AIRFLOW_IMAGE_FLAVOR
+#
+# ENV ADDITIONAL_RUNTIME_APT_DEPS=${ADDITIONAL_RUNTIME_APT_DEPS} \
+#     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
+#     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
+#
+# COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
+# [END user-dockerfile-replace]
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh runtime
 
@@ -3450,6 +3518,7 @@ LABEL org.apache.airflow.distro="debian" \
   org.apache.airflow.image="airflow" \
   org.apache.airflow.uid="${AIRFLOW_UID}"
 
+# [START user-dockerfile-replace]
 # Having the variable in final image allows to disable providers manager warnings when
 # production image is prepared from sources rather than from package
 ARG AIRFLOW_IMAGE_REPOSITORY
@@ -3467,6 +3536,17 @@ ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}" \
     AIRFLOW_IMAGE_TYPE=${AIRFLOW_IMAGE_TYPE}
 
 COPY --from=scripts common.sh /scripts/docker/
+# [WITH user-dockerfile]
+# ARG AIRFLOW_USER_HOME_DIR
+# ARG AIRFLOW_HOME
+#
+# # The virtual environment in ~/.local is active for every command
+# ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}" \
+#     VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local" \
+#     AIRFLOW_UID=${AIRFLOW_UID} \
+#     AIRFLOW_USER_HOME_DIR=${AIRFLOW_USER_HOME_DIR} \
+#     AIRFLOW_HOME=${AIRFLOW_HOME}
+# [END user-dockerfile-replace]
 
 RUN adduser --gecos "First Last,RoomNumber,WorkPhone,HomePhone" --disabled-password \
            --quiet "airflow" --uid "${AIRFLOW_UID}" --gid "0" --home "${AIRFLOW_USER_HOME_DIR}" \
@@ -3518,6 +3598,7 @@ RUN sed --in-place=.bak "s/secure_path=\"/secure_path=\"$(echo -n ${AIRFLOW_USER
 ARG AIRFLOW_VERSION
 ARG AIRFLOW_PIP_VERSION
 ARG AIRFLOW_UV_VERSION
+# [START user-dockerfile-replace]
 ARG AIRFLOW_USE_UV
 ARG AIRFLOW_PYTHON_VERSION
 
@@ -3533,6 +3614,19 @@ ENV DUMB_INIT_SETSID="1" \
     AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
     AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION} \
     AIRFLOW_USE_UV=${AIRFLOW_USE_UV}
+# [WITH user-dockerfile]
+#
+# # See https://airflow.apache.org/docs/docker-stack/entrypoint.html#signal-propagation
+# # to learn more about the way how signals are handled by the image
+# # Also set airflow as nice PROMPT message.
+# ENV DUMB_INIT_SETSID="1" \
+#     PS1="(airflow)" \
+#     AIRFLOW_VERSION=${AIRFLOW_VERSION} \
+#     AIRFLOW__CORE__LOAD_EXAMPLES="false" \
+#     PATH="/root/bin:${PATH}" \
+#     AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
+#     AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION}
+# [END user-dockerfile-replace]
 
 # Add protection against running pip as root user
 RUN mkdir -pv /root/bin
@@ -3545,6 +3639,7 @@ EXPOSE 8080
 
 USER ${AIRFLOW_UID}
 
+# [START user-dockerfile-replace]
 # Those should be set and used as late as possible as any change in commit/build otherwise invalidates the
 # layers right after
 ARG BUILD_ID
@@ -3576,6 +3671,20 @@ LABEL org.apache.airflow.distro="debian" \
   org.opencontainers.image.ref.name="airflow" \
   org.opencontainers.image.title="Production Airflow Image" \
   org.opencontainers.image.description="Reference, production-ready Apache Airflow image"
+# [WITH user-dockerfile]
+# LABEL org.apache.airflow.distro="debian" \
+#   org.apache.airflow.module="airflow" \
+#   org.apache.airflow.component="airflow" \
+#   org.apache.airflow.image="airflow" \
+#   org.apache.airflow.version="${AIRFLOW_VERSION}" \
+#   org.apache.airflow.image.flavor="${AIRFLOW_IMAGE_FLAVOR}" \
+#   org.apache.airflow.uid="${AIRFLOW_UID}" \
+#   org.opencontainers.image.url="https://airflow.apache.org" \
+#   org.opencontainers.image.documentation="https://airflow.apache.org/docs/docker-stack/index.html" \
+#   org.opencontainers.image.version="${AIRFLOW_VERSION}" \
+#   org.opencontainers.image.licenses="Apache-2.0" \
+#   org.opencontainers.image.title="Apache Airflow"
+# [END user-dockerfile-replace]
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "/entrypoint"]
 CMD []

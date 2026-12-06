@@ -120,7 +120,7 @@ for the 3.4.x line, alongside the hardened default images.
 
    This first scope removes no documented user feature, so it needs no vote. Narrowing it further -
    for example along the list proposed on dev@ for 3.5 - is then a matter of moving markers, decided
-   feature by feature.
+   feature by feature. Point 10 narrows it.
 
 5. **Two invariants hold for both files, and the hook checks them.**
 
@@ -128,10 +128,8 @@ for the 3.4.x line, alongside the hardened default images.
      an empty directory and `docker build .` (with `-f Dockerfile.PROD` for `Dockerfile.PROD`). The
      scripts the build needs stay inlined as heredocs. Every `COPY` copies from a stage defined earlier
      or from a heredoc; the only exception are the two `COPY` instructions of `Dockerfile.PROD` whose
-     sources (`DOCKER_CONTEXT_FILES`, `AIRFLOW_SOURCES_FROM`) default to `Dockerfile.PROD` itself. In
-     the user `Dockerfile`, `docker-context-files` is an empty stage that users replace with
-     `--build-context docker-context-files=<folder>`, instead of the `DOCKER_CONTEXT_FILES` build
-     argument.
+     sources (`DOCKER_CONTEXT_FILES`, `AIRFLOW_SOURCES_FROM`) default to `Dockerfile.PROD` itself. The
+     user `Dockerfile` does not read `docker-context-files` (point 10).
    * **Multi-stage.** Compilers, Rust and development headers are installed only in the
      `airflow-build-image` stage. The final `main` stage is not built on it, installs no build tools
      (its runtime apt dependencies contain no `-dev` package beyond the explicitly listed
@@ -188,6 +186,31 @@ for the 3.4.x line, alongside the hardened default images.
    image from its first build step - the legacy flavor compiled Python inside the build - so a Python
    script can be the single implementation for every flavor.
 
+10. **On `main` (3.5) the user `Dockerfile` keeps only the common changes; for anything else users edit
+    it.** It is meant to be read and edited, so a build argument for every case only makes it longer.
+    Subject to a lazy consensus on dev@, as it removes documented user features:
+
+    * It keeps the build arguments `AIRFLOW_VERSION`, `AIRFLOW_EXTRAS`, `ADDITIONAL_AIRFLOW_EXTRAS`,
+      `ADDITIONAL_PYTHON_DEPS`, `BASE_IMAGE`, `AIRFLOW_IMAGE_FLAVOR`, `ADDITIONAL_DEV_APT_DEPS`,
+      `ADDITIONAL_RUNTIME_APT_DEPS`, `AIRFLOW_UID`, `AIRFLOW_HOME`, `AIRFLOW_USER_HOME_DIR`,
+      `AIRFLOW_PIP_VERSION` and `AIRFLOW_UV_VERSION`. The others - the constraint sources, `pip`/`uv`
+      selection and flags, the apt commands, environment and base dependency lists, the database client
+      switches, the cache epoch - stay in `Dockerfile.PROD` only.
+    * It does not install from `docker-context-files` - local packages, `requirements.txt`, `pip.conf` -
+      and fails when `DOCKER_CONTEXT_FILES` or `INSTALL_DISTRIBUTIONS_FROM_CONTEXT` is passed, instead of
+      ignoring them. Air-gapped builds use `Dockerfile.PROD`; a `pip.conf` or `requirements.txt` goes
+      into a Dockerfile extending the image, or into the downloaded `Dockerfile`.
+    * Airflow is installed by one `uv pip install` with the constraints of `AIRFLOW_VERSION`, written in
+      the `Dockerfile` itself - `install_airflow.py` and the helpers it needs are not inlined.
+    * The MariaDB and PostgreSQL clients come from the base image's apt repositories, not from MariaDB's
+      and PostgreSQL's, so their scripts and keys are not inlined either. The MSSQL driver is in no
+      Debian repository and still comes from Microsoft's.
+
+    That halves the file (about 1,600 lines, 350 of them the build recipe) and cuts its build arguments
+    from 48 to 13. The default build installs the same Airflow, extras and constraints as
+    `Dockerfile.PROD`, but is no longer the same image: the database clients, labels and environment
+    variables differ (point 4 no longer holds).
+
 ### Alternatives considered
 
 * **Keep one `Dockerfile` and remove the CI cases from it.** Every removed case has to be handled
@@ -215,12 +238,12 @@ for the 3.4.x line, alongside the hardened default images.
   `additional-prod-image-tests.yml` builds it from an empty context, in parallel on the larger RunsOn
   runners, for a short list of option combinations taken from the documented examples - the default
   build, additional extras and Python packages, a package compiled against dev apt packages, the slim
-  build with the constraints without providers, `docker-context-files` passed with `--build-context`,
-  the floating tag of the base image and the official `python` base image (`USER_DOCKERFILE_BUILDS` in
+  build without extras, the floating tag of the base image, the official `python` base image and a build
+  that asks for `docker-context-files` and must fail (`USER_DOCKERFILE_BUILDS` in
   `docker-tests/tests/docker_tests/test_examples_of_prod_image_building.py`). Each is a full image
   build, so they do not run on every PR.
-* `docker-context-files` is passed with `--build-context` to the user `Dockerfile` - a change users of
-  that feature have to make, noted in the image changelog.
+* Users of the build arguments and of `docker-context-files` that point 10 removes have to edit the
+  `Dockerfile`, extend the image or build with `Dockerfile.PROD` - noted in the image changelog.
 * Adding the markers changes `install_os_dependencies.sh` and the OS-dependencies stages, so the PR
   that introduces them builds from `BASE_IMAGE` and the next upgrade pins fresh OS-dependencies images
   ([ADR 0021](0021-pin-os-dependencies-images.md), point 3).
