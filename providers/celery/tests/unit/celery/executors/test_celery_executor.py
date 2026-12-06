@@ -1787,6 +1787,32 @@ class TestAmqpsSslConfig:
                 True,
                 id="read-write-same-host",
             ),
+            pytest.param(
+                '{"broker_read_url": ["amqps://guest:guest@rabbitmq-1:5671//", '
+                '"amqps://guest:guest@rabbitmq-2:5671//"]}',
+                False,
+                id="read-url-list",
+            ),
+            pytest.param(
+                '{"broker_write_url": ["amqps://guest:guest@rabbitmq:5671//"]}',
+                True,
+                id="write-url-single-item-list-same-host",
+            ),
+            pytest.param(
+                '{"broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//"}',
+                False,
+                id="broker-url-overridden-with-failover-list",
+            ),
+            pytest.param(
+                '{"broker_url": ["amqps://guest:guest@rabbitmq-1:5671//", "amqps://guest:guest@rabbitmq-2:5671//"]}',
+                False,
+                id="broker-url-overridden-with-list",
+            ),
+            pytest.param(
+                '{"broker_url": "amqps://guest:guest@localhost:5671//"}',
+                False,
+                id="broker-url-overridden-with-local-host",
+            ),
         ],
     )
     def test_amqp_hostname_check_considers_read_and_write_broker_urls(

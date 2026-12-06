@@ -226,7 +226,7 @@ def get_provider_info():
                         "default": "",
                     },
                     "ssl_check_hostname": {
-                        "description": "Whether to check that the certificate presented by a RabbitMQ (AMQP) broker was issued\nfor the host in ``broker_url`` when SSL_ACTIVE is True. Set to False only if the\nbroker certificate does not contain the host name (or IP address) used to connect to it.\nThe check is not done when ``broker_url`` lists several ``;``-separated brokers or\npoints to ``localhost``, ``127.0.0.1`` or ``::1``, or when ``broker_read_url`` or\n``broker_write_url`` points to a different host.\n",
+                        "description": "Whether to check that the certificate presented by a RabbitMQ (AMQP) broker was issued\nfor the host in ``broker_url`` when SSL_ACTIVE is True. Set to False only if the\nbroker certificate does not contain the host name (or IP address) used to connect to it.\nThe check is not done when the broker points to ``localhost``, ``127.0.0.1`` or ``::1``,\nwhen ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers,\nor when ``broker_read_url`` or ``broker_write_url`` points to a different host.\n",
                         "version_added": "4.1.0",
                         "type": "boolean",
                         "example": None,
