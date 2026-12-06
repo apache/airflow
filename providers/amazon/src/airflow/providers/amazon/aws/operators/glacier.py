@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from airflow.providers.amazon.aws.hooks.glacier import GlacierHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
+from airflow.providers.amazon.aws.utils import trim_none_values
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 
 if TYPE_CHECKING:
@@ -91,9 +92,13 @@ class GlacierUploadArchiveOperator(AwsBaseOperator[GlacierHook]):
 
     def execute(self, context: Context):
         return self.hook.conn.upload_archive(
-            accountId=self.account_id,
-            vaultName=self.vault_name,
-            archiveDescription=self.archive_description,
-            body=self.body,
-            checksum=self.checksum,
+            **trim_none_values(
+                {
+                    "accountId": self.account_id,
+                    "vaultName": self.vault_name,
+                    "archiveDescription": self.archive_description,
+                    "body": self.body,
+                    "checksum": self.checksum,
+                }
+            )
         )
