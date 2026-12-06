@@ -471,9 +471,39 @@ def test_write_step_summary_lists_expected_jobs_and_time(tmp_path, monkeypatch):
     )
 
     text = summary.read_text()
-    assert "| [#10](https://github.com/apache/airflow/pull/10) | `abcdef0123` | approved |" in text
+    assert "| [#10](https://github.com/apache/airflow/pull/10) | `abcdef0123` | 1 | approved |" in text
     assert "~154 job-min, ~35 min wall clock" in text
     assert "| Provider tests (1 providers, 74 test files) | 110 | 16 |" in text
+
+
+def test_write_step_summary_tells_apart_the_run_groups_of_one_pull_request(tmp_path, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    estimate = CiMinutesEstimate([EstimatedJobGroup("CI image, basic tests and static checks", 44, 17)])
+
+    write_step_summary(
+        [
+            PullRequestResult(
+                pr_number=10,
+                head_sha="abcdef0123456789",
+                run_ids=[1],
+                decision=ApprovalDecision(approve=False, reasons=["source code"], estimate=estimate),
+            ),
+            PullRequestResult(
+                pr_number=10,
+                head_sha="abcdef0123456789",
+                run_ids=[2, 3],
+                decision=ApprovalDecision(approve=True, reasons=["gated"], estimate=estimate),
+            ),
+        ],
+        "apache/airflow",
+    )
+
+    text = summary.read_text()
+    assert f"| `abcdef0123` | 1 | `{NEED_WORKFLOW_APPROVAL_LABEL}` |" in text
+    assert "| `abcdef0123` | 2, 3 | approved |" in text
+    assert "### #10 (runs 1): expected jobs" in text
+    assert "### #10 (runs 2, 3): expected jobs" in text
 
 
 def test_write_step_summary_shows_failed_pull_requests_as_failed(tmp_path, monkeypatch):
@@ -494,7 +524,7 @@ def test_write_step_summary_shows_failed_pull_requests_as_failed(tmp_path, monke
     )
 
     text = summary.read_text()
-    assert "| `abcdef0123` | failed |" in text
+    assert "| `abcdef0123` | 1 | failed |" in text
     assert NEED_WORKFLOW_APPROVAL_LABEL not in text
 
 
@@ -515,7 +545,7 @@ def test_write_step_summary_does_not_show_the_label_on_a_pull_request_left_witho
     )
 
     text = summary.read_text()
-    assert "| `abcdef0123` | waits for a maintainer |" in text
+    assert "| `abcdef0123` | 1 | waits for a maintainer |" in text
     assert NEED_WORKFLOW_APPROVAL_LABEL not in text
 
 

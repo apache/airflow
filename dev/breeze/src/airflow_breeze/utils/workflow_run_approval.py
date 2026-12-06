@@ -1044,6 +1044,10 @@ def format_estimate(estimate: CiMinutesEstimate | None) -> str:
     return f"~{estimate.job_minutes} job-min, ~{estimate.wall_clock_minutes} min wall clock"
 
 
+def format_run_ids(run_ids: list[int]) -> str:
+    return ", ".join(str(run_id) for run_id in run_ids) or "none"
+
+
 def write_step_summary(results: list[PullRequestResult], github_repository: str) -> None:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
@@ -1053,8 +1057,8 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
         "",
         "Estimates are for `Tests (AMD)` on public runners.",
         "",
-        "| PR | Head | Decision | Estimated CI time | Reasons |",
-        "|---|---|---|---|---|",
+        "| PR | Head | Runs | Decision | Estimated CI time | Reasons |",
+        "|---|---|---|---|---|---|",
     ]
     for result in results:
         if result.failed:
@@ -1067,7 +1071,8 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
             decision = "waits for a maintainer"
         lines.append(
             f"| [#{result.pr_number}](https://github.com/{github_repository}/pull/{result.pr_number}) "
-            f"| `{result.head_sha[:10]}` | {decision} | {format_estimate(result.decision.estimate)} "
+            f"| `{result.head_sha[:10]}` | {format_run_ids(result.run_ids)} | {decision} "
+            f"| {format_estimate(result.decision.estimate)} "
             f"| {escape_markdown('; '.join(result.decision.reasons))} |"
         )
     for result in results:
@@ -1077,7 +1082,7 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
         lines.extend(
             [
                 "",
-                f"### #{result.pr_number}: expected jobs",
+                f"### #{result.pr_number} (runs {format_run_ids(result.run_ids)}): expected jobs",
                 "",
                 "| Job group | Estimated job-minutes | Critical path (min) |",
                 "|---|---|---|",
