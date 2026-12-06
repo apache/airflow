@@ -312,3 +312,98 @@ class TestEmbeddingOperatorPersist:
         mock_osp_cls.assert_called_once_with("s3://bucket/idx/", conn_id="aws_default")
         target.mkdir.assert_called_once_with(parents=True, exist_ok=True)
         index.storage_context.persist.assert_called_once_with(persist_dir="s3://bucket/idx/", fs=target.fs)
+
+
+class _MemoryStorage:
+    """In-memory stand-in for the durable journal storage."""
+
+    def __init__(self):
+        self.entries: dict[str, dict] = {}
+
+    def save_step(self, key, entry):
+        self.entries[key] = entry
+        return True
+
+    def load_step(self, key):
+        return self.entries.get(key)
+
+    def delete_steps(self, keys):
+        for key in keys:
+            self.entries.pop(key, None)
+
+
+def _embedding_by_text(fail_on_call: int | None = None):
+    """An embedding model whose vector is the chunk number, failing on the given call."""
+    embedding = _byo_embedding()
+    calls = []
+
+    def embed(texts, show_progress=False):
+        calls.append(texts)
+        if len(calls) == fail_on_call:
+            raise ConnectionError("embedding API unavailable")
+        return [[float(text.split()[-1])] for text in texts]
+
+    embedding.get_text_embedding_batch.side_effect = embed
+    return embedding
+
+
+class TestEmbeddingOperatorDurable:
+    @pytest.fixture
+    def storage(self, monkeypatch, _li):
+        _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
+            _node(text=f"chunk {i}") for i in range(5)
+        ]
+        storage = _MemoryStorage()
+        monkeypatch.setattr(
+            "airflow.providers.common.ai.durable.journal.build_task_storage", lambda _: storage
+        )
+        return storage
+
+    def _operator(self, embedding, **kwargs):
+        return LlamaIndexEmbeddingOperator(
+            task_id="test", documents=[{"text": "doc"}], embed_model=embedding, durable_batch_size=2, **kwargs
+        )
+
+    def test_retry_embeds_only_the_batches_an_earlier_attempt_did_not_finish(self, storage):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context={})
+        assert len(storage.entries) == 2
+
+        retry_embedding = _embedding_by_text()
+        result = self._operator(retry_embedding, durable=True).execute(context={})
+
+        retry_embedding.get_text_embedding_batch.assert_called_once_with(["chunk 4"], show_progress=False)
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert storage.entries == {}
+
+    @pytest.mark.parametrize(
+        ("durable", "retries", "airflow_3_3", "batches"),
+        [
+            pytest.param(None, 0, True, 1, id="default-without-retries"),
+            pytest.param(None, 2, True, 3, id="default-with-retries"),
+            pytest.param(None, 2, False, 1, id="default-before-3.3"),
+            pytest.param(True, 0, False, 3, id="on"),
+        ],
+    )
+    def test_when_durable_is_on(self, storage, monkeypatch, durable, retries, airflow_3_3, batches):
+        monkeypatch.setattr(
+            "airflow.providers.common.ai.operators.llamaindex_embedding.AIRFLOW_V_3_3_PLUS", airflow_3_3
+        )
+        embedding = _embedding_by_text()
+
+        self._operator(embedding, durable=durable, retries=retries).execute(
+            context={"task_state_store": MagicMock()}
+        )
+
+        assert embedding.get_text_embedding_batch.call_count == batches
+
+
+def test_kept_batch_is_reused_only_for_the_same_input():
+    from airflow.providers.common.ai.operators.llamaindex_embedding import _decode_batch, _encode_batch
+
+    vectors = [[0.1, -2.5, 1e-300], [3.141592653589793, 0.0, -0.0]]
+    entry = {"fingerprint": "f", **_encode_batch(vectors)}
+
+    assert _decode_batch(entry, "f", 2) == vectors
+    assert _decode_batch(entry, "other input", 2) is None
+    assert _decode_batch(entry, "f", 3) is None

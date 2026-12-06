@@ -77,6 +77,16 @@ point at the Airflow connection that holds the cloud credentials:
     :start-after: [START howto_hook_llamaindex_cloud_persist]
     :end-before: [END howto_hook_llamaindex_cloud_persist]
 
+Resuming after a failure
+------------------------
+
+With ``durable`` on, the operator embeds in batches of ``durable_batch_size`` and
+keeps each finished batch, so a retry embeds only what an earlier attempt did not
+finish. A kept batch is reused only for the same model and the exact same chunk
+texts, and the kept batches are deleted once the task succeeds. On Airflow 3.3+
+they are kept in the task state store; before that, in a file under
+``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`).
+
 Parameters
 ----------
 
@@ -119,6 +129,11 @@ Parameters
      - Local path or storage URI to persist the LlamaIndex index. Templated.
    * - ``persist_conn_id``
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
+   * - ``durable``
+     - ``None`` (default): on for a task that can retry on Airflow 3.3+.
+       ``True``: on everywhere. ``False``: off. See `Resuming after a failure`_.
+   * - ``durable_batch_size``
+     - Chunks embedded and kept per batch when ``durable`` is on (default 100).
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
