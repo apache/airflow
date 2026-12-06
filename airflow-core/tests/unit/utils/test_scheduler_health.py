@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from airflow.jobs.job import Job
 from airflow.utils.scheduler_health import HealthServer
 
 pytestmark = pytest.mark.db_test
@@ -59,6 +60,23 @@ class TestSchedulerHealthServer:
         self.mock_server.do_GET("/health")
         mock_send_response.assert_called_once_with(200)
         mock_end_headers.assert_called_once()
+
+    @mock.patch.object(BaseHTTPRequestHandler, "end_headers", autospec=True)
+    @mock.patch.object(BaseHTTPRequestHandler, "send_response", autospec=True)
+    @mock.patch.object(BaseHTTPRequestHandler, "send_error", autospec=True)
+    @mock.patch("airflow.utils.scheduler_health.create_session", autospec=True)
+    def test_health_endpoint_with_query_string(
+        self, mock_session, mock_send_error, mock_send_response, mock_end_headers
+    ):
+        scheduler_job = mock.Mock(spec=Job)
+        scheduler_job.is_alive.return_value = True
+        mock_session.return_value.__enter__.return_value.scalar.return_value = scheduler_job
+
+        self.mock_server.do_GET("/health?probe=liveness")
+
+        mock_send_error.assert_not_called()
+        mock_send_response.assert_called_once_with(self.mock_server, 200)
+        mock_end_headers.assert_called_once_with(self.mock_server)
 
     # This test is to ensure that if the scheduler is unhealthy, it returns 503 error code.
     @mock.patch.object(BaseHTTPRequestHandler, "send_error")
