@@ -70,7 +70,7 @@ def get_provider_info():
                     "oauth_private_key": {
                         "label": "OAuth Private Key",
                         "schema": {"type": ["string", "null"], "format": "password"},
-                        "description": "PEM-encoded RSA private key (at least 2048 bits, unencrypted) whose public key is registered with the Modal OAuth client. Needs modal >= 1.6.3; leave empty when the OAuth Client Secret is set.",
+                        "description": "PEM-encoded RSA private key (at least 2048 bits, not encrypted) whose public key is registered with the Modal OAuth client. Needs modal >= 1.6.3; leave empty when the OAuth Client Secret is set.",
                     },
                 },
                 "ui-field-behaviour": {
