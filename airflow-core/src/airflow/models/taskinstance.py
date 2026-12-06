@@ -1258,7 +1258,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     is_stub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # True while the TI waits for the scheduler to defer it to the triggerer at start, null otherwise, so the
     # scheduler finds these TIs without loading the serialized Dag. schedule_tis sets it from the task, and
-    # deferring the TI clears it: few rows have it set, which keeps the planner's estimate right for the
+    # deferring the TI clears it. A TI that leaves SCHEDULED another way keeps it, but leaves the
     # ti_start_from_trigger_pending partial index.
     start_from_trigger_pending: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     queued_dttm: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
@@ -1335,14 +1335,19 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             postgresql_where=working_set.is_(True),
             sqlite_where=working_set.is_(True),
         ),
-        # Only the TIs that wait to start from the triggerer are indexed on PostgreSQL and SQLite, so the
-        # scheduler finds them without scanning every SCHEDULED TI, and other TIs pay no index write. The
-        # predicate must stay "= true", the way the scheduler filters, for the planner to match it.
+        # Only the SCHEDULED TIs that wait to start from the triggerer are indexed on PostgreSQL and SQLite, so
+        # the scheduler finds them without scanning every SCHEDULED TI, and other TIs pay no index write. The
+        # scheduler's queries filter on both columns for the planner to match the predicate, which must stay
+        # "= true", the way they filter.
         Index(
             "ti_start_from_trigger_pending",
             start_from_trigger_pending,
-            postgresql_where=start_from_trigger_pending == true(),
-            sqlite_where=start_from_trigger_pending == true(),
+            postgresql_where=and_(
+                start_from_trigger_pending == true(), state == TaskInstanceState.SCHEDULED.value
+            ),
+            sqlite_where=and_(
+                start_from_trigger_pending == true(), state == TaskInstanceState.SCHEDULED.value
+            ),
         ),
         PrimaryKeyConstraint("id", name="task_instance_pkey"),
         UniqueConstraint(

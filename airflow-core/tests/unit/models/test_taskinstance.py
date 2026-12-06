@@ -37,6 +37,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, lazyload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
@@ -4045,6 +4046,33 @@ def test_defer_task_leaves_the_ti_unchanged_when_the_trigger_cannot_be_created(
 
     assert (ti.state, ti.trigger_timeout, ti.next_method) == (TaskInstanceState.SCHEDULED, None, None)
     session.add.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expected_predicate"),
+    [
+        pytest.param(
+            postgresql.dialect(),
+            "task_instance.start_from_trigger_pending = true AND task_instance.state = 'scheduled'",
+            id="postgresql",
+        ),
+        pytest.param(
+            sqlite.dialect(),
+            "task_instance.start_from_trigger_pending = 1 AND task_instance.state = 'scheduled'",
+            id="sqlite",
+        ),
+    ],
+)
+def test_start_from_trigger_pending_index_only_holds_scheduled_tis(dialect, expected_predicate):
+    index = next(
+        index for index in TaskInstance.__table__.indexes if index.name == "ti_start_from_trigger_pending"
+    )
+
+    predicate = index.dialect_options[dialect.name]["where"].compile(
+        dialect=dialect, compile_kwargs={"literal_binds": True}
+    )
+
+    assert str(predicate) == expected_predicate
 
 
 @pytest.mark.parametrize(

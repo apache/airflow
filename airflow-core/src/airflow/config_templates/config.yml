@@ -2781,7 +2781,8 @@ scheduler:
       description: |
         Controls how long the scheduler will sleep between loops, but if there was nothing to do
         in the loop. i.e. if it scheduled something then it will start the next loop
-        iteration straight away.
+        iteration straight away. It is also how long the scheduler waits to look again for tasks
+        with ``start_from_trigger`` to defer when it could defer none of them.
       version_added: 2.2.0
       type: float
       example: ~

@@ -125,7 +125,7 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance, clear_task_instances, has_start_from_trigger
 from airflow.models.team import Team
-from airflow.models.trigger import Trigger
+from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger
 from airflow.partition_mappers.base import (
     PartitionMapper as CorePartitionMapper,
     RollupMapper as CoreRollupMapper,
@@ -2748,6 +2748,41 @@ class TestSchedulerJob:
         )
         assert states["no_slot_1"] == states["no_slot_2"] == TaskInstanceState.SCHEDULED
 
+    @mock.patch("airflow.jobs.scheduler_job_runner.MAX_TI_REFILL_QUERIES_PER_LOOP", 1)
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_build_schedulable_tis_query",
+        autospec=True,
+        side_effect=SchedulerJobRunner._build_schedulable_tis_query,
+    )
+    def test_select_task_instances_to_queue_or_defer_shares_the_refill_budget_between_phases(
+        self, mock_build_schedulable_tis_query, dag_maker, session
+    ):
+        # The pool stats have no "missing" pools, so their TIs are rejected and the query is refilled.
+        with dag_maker(dag_id="test_start_from_trigger_refill_budget", session=session):
+            EmptyOperator(task_id="queued_1", priority_weight=6)
+            EmptyOperator(task_id="blocked", priority_weight=5, pool="missing_1")
+            EmptyOperator(task_id="queued_2", priority_weight=4)
+            make_start_from_trigger_task("deferred", priority_weight=3)
+            make_start_from_trigger_task("deferred_blocked", priority_weight=2, pool="missing_2")
+            make_start_from_trigger_task("not_deferred", priority_weight=1)
+        self.job_runner = SchedulerJobRunner(job=Job())
+        dr = dag_maker.create_dagrun()
+        mark_scheduled(dr)
+        session.flush()
+
+        queued_tis, num_deferred_tis = self.job_runner._select_task_instances_to_queue_or_defer(
+            2, make_pool_stats(), set(), max_start_from_trigger_tis=2, session=session
+        )
+
+        # The query for all TIs takes the only refill, so the one limited to TIs with start_from_trigger stops
+        # after its first query.
+        assert [
+            (call.args[5], call.kwargs["only_start_from_trigger"])
+            for call in mock_build_schedulable_tis_query.call_args_list
+        ] == [(2, False), (2, False), (2, True)]
+        assert ([ti.task_id for ti in queued_tis], num_deferred_tis) == (["queued_1", "queued_2"], 1)
+
     @conf_vars({("scheduler", "use_job_schedule"): "False"})
     def test_do_scheduling_defers_start_from_trigger_when_executors_are_full(
         self, dag_maker, mock_executor, session
@@ -2829,6 +2864,79 @@ class TestSchedulerJob:
             )
 
     @pytest.mark.parametrize(
+        ("max_tis_in_pools", "num_deferred_tis", "expected_skip_until"),
+        [
+            pytest.param(16, 0, 101.5, id="none-deferred"),
+            pytest.param(0, 0, 101.5, id="pools-full"),
+            pytest.param(16, 1, 0.0, id="some-deferred"),
+        ],
+    )
+    @mock.patch("airflow.jobs.scheduler_job_runner.time.monotonic", autospec=True, return_value=100.0)
+    @mock.patch.object(SchedulerJobRunner, "_select_task_instances_to_queue_or_defer", autospec=True)
+    @mock.patch.object(SchedulerJobRunner, "_acquire_pool_capacity", autospec=True)
+    def test_critical_section_stops_looking_for_start_from_trigger_tis_when_it_defers_none(
+        self,
+        mock_acquire_pool_capacity,
+        mock_select_task_instances_to_queue_or_defer,
+        mock_monotonic,
+        mock_executor,
+        session,
+        max_tis_in_pools,
+        num_deferred_tis,
+        expected_skip_until,
+    ):
+        mock_acquire_pool_capacity.return_value = ({}, max_tis_in_pools, set())
+        mock_select_task_instances_to_queue_or_defer.return_value = ([], num_deferred_tis)
+        self.job_runner = SchedulerJobRunner(job=Job(), scheduler_idle_sleep_time=1.5)
+        mock_executor.slots_occupied = self.job_runner._parallelism
+
+        self.job_runner._critical_section_queue_task_instances(
+            session=session, has_start_from_trigger_tis=True
+        )
+
+        assert self.job_runner._skip_start_from_trigger_tis_until == expected_skip_until
+
+    @pytest.mark.parametrize(
+        ("pause_remaining", "free_executor_slots", "expected_has_start_from_trigger_tis"),
+        [
+            pytest.param(3600, 0, None, id="paused-executors-full"),
+            pytest.param(3600, 2, False, id="paused-executors-nearly-full"),
+            pytest.param(-1, 0, True, id="pause-over"),
+        ],
+    )
+    @conf_vars({("scheduler", "use_job_schedule"): "False"})
+    @mock.patch.object(
+        SchedulerJobRunner, "_critical_section_queue_task_instances", autospec=True, return_value=([], 0)
+    )
+    @mock.patch.object(SchedulerJobRunner, "_has_start_from_trigger_tis", autospec=True, return_value=True)
+    def test_do_scheduling_stops_looking_for_start_from_trigger_tis_until_the_pause_ends(
+        self,
+        mock_has_start_from_trigger_tis,
+        mock_critical_section_queue_task_instances,
+        mock_executor,
+        session,
+        pause_remaining,
+        free_executor_slots,
+        expected_has_start_from_trigger_tis,
+    ):
+        self.job_runner = SchedulerJobRunner(job=Job())
+        self.job_runner._skip_start_from_trigger_tis_until = time.monotonic() + pause_remaining
+        for executor in self.job_runner.executors:
+            executor.slots_available = free_executor_slots
+
+        self.job_runner._do_scheduling(session)
+
+        assert mock_has_start_from_trigger_tis.called is (pause_remaining < 0)
+        if expected_has_start_from_trigger_tis is None:
+            mock_critical_section_queue_task_instances.assert_not_called()
+        else:
+            mock_critical_section_queue_task_instances.assert_called_once_with(
+                self.job_runner,
+                session=session,
+                has_start_from_trigger_tis=expected_has_start_from_trigger_tis,
+            )
+
+    @pytest.mark.parametrize(
         ("next_method", "is_paused", "dag_run_state", "expected"),
         [
             pytest.param(None, False, DagRunState.RUNNING, True, id="waits-for-deferral"),
@@ -2852,7 +2960,7 @@ class TestSchedulerJob:
 
         assert SchedulerJobRunner(job=Job())._has_start_from_trigger_tis(session=session) is expected
 
-    def test_defer_start_from_trigger_tis_inserts_the_triggers_at_the_next_flush(self, dag_maker, session):
+    def test_defer_start_from_trigger_tis_inserts_the_triggers_in_one_flush(self, dag_maker, session):
         with dag_maker(dag_id="test_defer_start_from_trigger_tis_batch", session=session):
             make_start_from_trigger_task("task_1")
             make_start_from_trigger_task("task_2")
@@ -2862,17 +2970,19 @@ class TestSchedulerJob:
         mark_scheduled(dr, tis)
         session.flush()
 
-        assert self.job_runner._defer_start_from_trigger_tis(tis, session=session) == 2
+        # Patched on the fixture's session, which the test only gets as an argument.
+        with mock.patch.object(session, "flush", autospec=True, side_effect=session.flush) as mock_flush:
+            assert self.job_runner._defer_start_from_trigger_tis(tis, session=session) == 2
 
-        assert [ti.trigger_id for ti in tis] == [None, None]
-        session.flush()
+        mock_flush.assert_called_once_with()
         assert [(ti.state, ti.start_from_trigger_pending) for ti in tis] == [
             (TaskInstanceState.DEFERRED, None)
         ] * 2
         assert None not in {ti.trigger_id for ti in tis}
 
+    @time_machine.travel(DEFAULT_DATE, tick=False)
     @mock.patch.object(TaskInstance, "defer_task", autospec=True)
-    def test_defer_start_from_trigger_tis_fails_a_ti_that_cannot_be_deferred(
+    def test_defer_start_from_trigger_tis_leaves_a_ti_that_cannot_be_deferred_for_a_worker_to_fail(
         self, mock_defer_task, dag_maker, session
     ):
         def defer_task(ti, *, team_name, session):
@@ -2897,14 +3007,20 @@ class TestSchedulerJob:
 
         tis = {ti.task_id: ti for ti in dr.get_task_instances(session=session)}
         assert {task_id: ti.state for task_id, ti in tis.items()} == {
-            "broken": TaskInstanceState.FAILED,
+            "broken": TaskInstanceState.SCHEDULED,
             "deferred": TaskInstanceState.DEFERRED,
         }
-        assert (tis["broken"].start_from_trigger_pending, tis["broken"].end_date is not None) == (None, True)
+        broken = tis["broken"]
+        reason = "Failed to defer to the triggerer (RuntimeError: Cannot create the trigger)"
+        assert (broken.start_from_trigger_pending, broken.next_method, broken.start_date) == (
+            None,
+            TRIGGER_FAIL_REPR,
+            DEFAULT_DATE,
+        )
+        assert broken.next_kwargs["error"] == reason
+        assert broken.next_kwargs["traceback"][-1] == "RuntimeError: Cannot create the trigger\n"
         logs = session.scalars(select(Log).where(Log.event == "failed to defer")).all()
-        assert [(log.task_id, log.extra) for log in logs] == [
-            ("broken", "Failed to defer to the triggerer: Cannot create the trigger")
-        ]
+        assert [(log.task_id, log.extra) for log in logs] == [("broken", reason)]
 
     @mock.patch.object(
         TaskInstance,

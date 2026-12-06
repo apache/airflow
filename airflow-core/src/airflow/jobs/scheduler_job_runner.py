@@ -34,6 +34,7 @@ from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from itertools import groupby
+from traceback import format_exception
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
@@ -256,8 +257,8 @@ _START_FROM_TRIGGER_FILTERS = (TI.start_from_trigger_pending == true(), TI.next_
 Filters for the SCHEDULED TIs with ``start_from_trigger`` that the scheduler defers instead of queuing.
 
 A TI with ``next_method`` set was resumed by its trigger and runs its next method on an executor.
-``_is_start_from_trigger`` is the same check on a loaded TI. The first filter matches the
-``ti_start_from_trigger_pending`` partial index.
+``_is_start_from_trigger`` is the same check on a loaded TI. With the queries' filter on SCHEDULED, the
+first filter matches the predicate of the ``ti_start_from_trigger_pending`` partial index.
 
 :meta private:
 """
@@ -922,6 +923,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # A gauge keeps the value a previous process reported, so report 0 once if nothing is left.
         self._partition_age_reported = True
         self._dag_id_to_team_name: dict[str, str | None] = {}
+        # A time.monotonic() value: until then, _do_scheduling doesn't look for TIs with start_from_trigger.
+        self._skip_start_from_trigger_tis_until = 0.0
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
@@ -1342,8 +1345,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         Without this check, those TIs would get stuck behind regular TIs whenever the executors are full or
         nearly full. It can't see pool or concurrency limits, which are only read under the lock, so the
-        critical section may run for a TI that turns out to be blocked. The
-        ``ti_start_from_trigger_pending`` partial index keeps the check cheap.
+        critical section may run for a TI that turns out to be blocked: ``_do_scheduling`` then skips this
+        check for ``scheduler_idle_sleep_time``. The ``ti_start_from_trigger_pending`` partial index keeps the
+        check cheap.
         """
         query = (
             select(TI.id)
@@ -1363,8 +1367,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         Defer the selected TIs with ``start_from_trigger`` to the triggerer.
 
-        Their triggers are inserted together at the next flush. A TI that cannot be deferred is failed:
-        left SCHEDULED, it would be selected again and hold its pool slot in every loop.
+        Their triggers are inserted together by one flush at the end, so that
+        ``scheduler.critical_section_duration`` counts these writes. A TI that cannot be deferred does not stay
+        waiting, where it would be selected again and hold its pool slot in every loop: it is failed if its
+        task is missing, and otherwise left for a worker to fail like any task failure.
 
         :return: Number of TIs deferred.
 
@@ -1408,10 +1414,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             except DBAPIError:
                 raise
             except Exception as e:
-                self.log.exception("Failed to defer %s to the triggerer", task_instance)
-                self._fail_ti_not_deferred(
-                    task_instance, f"Failed to defer to the triggerer: {e}", session=session
+                self.log.exception(
+                    "Failed to defer %s to the triggerer, leaving it for a worker to fail", task_instance
                 )
+                self._fail_ti_on_worker(task_instance, e, session=session)
+        session.flush()
         return num_deferred
 
     @staticmethod
@@ -1419,6 +1426,26 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         task_instance.state = TaskInstanceState.FAILED
         task_instance.start_from_trigger_pending = None
         task_instance.end_date = timezone.utcnow()
+        session.add(Log(event="failed to defer", extra=reason, task_instance=task_instance))
+
+    @staticmethod
+    def _fail_ti_on_worker(task_instance: TI, exc: Exception, *, session: Session) -> None:
+        """
+        Leave a TI that failed to defer SCHEDULED for a worker to fail, as if its trigger had failed.
+
+        As with ``Trigger.submit_failure``, ``__fail__`` makes the worker raise the error, so retries,
+        callbacks and emails apply as for any task failure, and the traceback goes to the task log.
+        """
+        reason = f"Failed to defer to the triggerer ({type(exc).__name__}: {exc})"
+        task_instance.start_from_trigger_pending = None
+        task_instance.next_method = TRIGGER_FAIL_REPR
+        task_instance.next_kwargs = {
+            "error": reason,
+            "traceback": format_exception(type(exc), exc, exc.__traceback__),
+        }
+        # Deferring would have set it, and the worker keeps the start_date of a TI with next_kwargs: without
+        # it, the failed try has no duration.
+        task_instance.start_date = timezone.utcnow()
         session.add(Log(event="failed to defer", extra=reason, task_instance=task_instance))
 
     def _task_concurrency_allows_execution(
@@ -1613,7 +1640,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         num_refill_queries = 0
 
         # Each phase is a query with its refills: the one for all TIs, then the one limited to TIs with
-        # start_from_trigger, when max_start_from_trigger_tis allows more of them.
+        # start_from_trigger, when max_start_from_trigger_tis allows more of them. Both phases share the
+        # MAX_TI_REFILL_QUERIES_PER_LOOP budget.
         only_start_from_trigger = max_tis <= 0
         phase_max_tis = max_start_from_trigger_tis if only_start_from_trigger else max_tis
         num_selected_before_phase = 0
@@ -1886,7 +1914,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 only_start_from_trigger = True
                 phase_max_tis = max_start_from_trigger_tis
                 num_selected_before_phase = len(executable_tis) + len(start_from_trigger_tis)
-                num_refill_queries = 0
                 continue
 
             self.log.info(
@@ -2272,7 +2299,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         :param session:
         :param has_start_from_trigger_tis: Whether a TI with ``start_from_trigger`` waits to be deferred to
-            the triggerer, when the caller already checked it; checked here when needed otherwise.
+            the triggerer, when the caller already checked it; checked here when needed otherwise. When the
+            query limited to these TIs defers none of them, ``_do_scheduling`` passes ``False`` for
+            ``scheduler_idle_sleep_time``.
         :return: The task instances moved to QUEUED, and the number of task instances deferred to the
             triggerer.
         """
@@ -2303,15 +2332,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         pools, max_tis_in_pools, starved_pools = self._acquire_pool_capacity(
             max_tis + max_start_from_trigger_tis, session=session
         )
-        if max_tis_in_pools == 0:
-            return [], 0
-        return self._select_task_instances_to_queue_or_defer(
-            min(max_tis, max_tis_in_pools),
-            pools,
-            starved_pools,
-            max_start_from_trigger_tis=min(max_start_from_trigger_tis, max_tis_in_pools),
-            session=session,
-        )
+        queued_tis: list[TI] = []
+        num_deferred_tis = 0
+        if max_tis_in_pools:
+            queued_tis, num_deferred_tis = self._select_task_instances_to_queue_or_defer(
+                min(max_tis, max_tis_in_pools),
+                pools,
+                starved_pools,
+                max_start_from_trigger_tis=min(max_start_from_trigger_tis, max_tis_in_pools),
+                session=session,
+            )
+        if max_start_from_trigger_tis and not num_deferred_tis:
+            # Pool or concurrency limits block them, and the probe can't see these limits: without a pause, every
+            # loop with full executors would take the lock for them again.
+            self._skip_start_from_trigger_tis_until = time.monotonic() + self._scheduler_idle_sleep_time
+        return queued_tis, num_deferred_tis
 
     def _enqueue_workloads(self, queued_tis: list[TI], *, session: Session) -> int:
         """
@@ -3440,9 +3475,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             queued_tis: list[TI] = []
             num_deferred_tis = 0
             # TIs with start_from_trigger need no executor slot, so they still need the critical section.
-            has_start_from_trigger_tis = (
-                self._has_start_from_trigger_tis(session=session) if total_free_executor_slots <= 0 else None
-            )
+            has_start_from_trigger_tis: bool | None = None
+            if time.monotonic() < self._skip_start_from_trigger_tis_until:
+                has_start_from_trigger_tis = False
+            elif total_free_executor_slots <= 0:
+                has_start_from_trigger_tis = self._has_start_from_trigger_tis(session=session)
             if total_free_executor_slots <= 0 and not has_start_from_trigger_tis:
                 # We know we can't do anything here, so don't even try!
                 self.log.debug("All executors are full, skipping critical section")
