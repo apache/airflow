@@ -40,6 +40,23 @@ OAUTH_EXTRA = {
 OAUTH_CREDENTIALS = ModalOAuthCredentials(
     refresh_token="refresh-test", client_id="oc-test-id", client_secret="ov-test-secret"
 )
+OAUTH_KEY_EXTRA = {
+    "oauth_refresh_token": "refresh-test",
+    "oauth_client_id": "oc-test-id",
+    "oauth_private_key": "pem-test-key",
+}
+OAUTH_KEY_CREDENTIALS = ModalOAuthCredentials(
+    refresh_token="refresh-test", client_id="oc-test-id", private_key="pem-test-key"
+)
+SECRET_KWARGS = {"oauth_client_id": "oc-test-id", "oauth_client_secret": "ov-test-secret"}
+KEY_KWARGS = {"oauth_client_id": "oc-test-id", "oauth_jwt_key": "pem-test-key"}
+
+
+@pytest.fixture(autouse=True)
+def _modal_version():
+    """Pin modal to 1.6.3, the one release that takes both an OAuth client secret and a private key."""
+    with mock.patch("airflow.providers.modal.hooks.modal.modal.__version__", "1.6.3"):
+        yield
 
 
 def _missing_connection():
@@ -101,22 +118,25 @@ class TestCredentialResolution:
         modal_client_cls.from_env.assert_not_called()
         modal_client_cls.from_credentials.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("extra", "credentials", "client_kwargs"),
+        [
+            pytest.param(OAUTH_EXTRA, OAUTH_CREDENTIALS, SECRET_KWARGS, id="client-secret"),
+            pytest.param(OAUTH_KEY_EXTRA, OAUTH_KEY_CREDENTIALS, KEY_KWARGS, id="private-key"),
+        ],
+    )
     def test_connection_with_oauth_fields_builds_client_from_oauth_credentials(
-        self, create_connection_without_db, modal_client_cls
+        self, create_connection_without_db, modal_client_cls, extra, credentials, client_kwargs
     ):
         create_connection_without_db(
-            Connection(
-                conn_id="modal_oauth", conn_type="modal", extra={**OAUTH_EXTRA, "environment": "staging"}
-            )
+            Connection(conn_id="modal_oauth", conn_type="modal", extra={**extra, "environment": "staging"})
         )
         hook = ModalHook(modal_conn_id="modal_oauth")
 
         client = hook.get_conn()
 
-        assert hook.credentials == OAUTH_CREDENTIALS
-        modal_client_cls.from_oauth_credentials.assert_called_once_with(
-            "refresh-test", oauth_client_id="oc-test-id", oauth_client_secret="ov-test-secret"
-        )
+        assert hook.credentials == credentials
+        modal_client_cls.from_oauth_credentials.assert_called_once_with("refresh-test", **client_kwargs)
         modal_client_cls.from_credentials.assert_not_called()
         modal_client_cls.from_env.assert_not_called()
         assert client is modal_client_cls.from_oauth_credentials.return_value
@@ -129,15 +149,29 @@ class TestCredentialResolution:
                 None,
                 None,
                 {"oauth_refresh_token": "refresh-test"},
-                "oauth_client_id, oauth_client_secret missing",
+                "oauth_client_id, oauth_client_secret or oauth_private_key missing",
                 id="one-oauth-field",
             ),
             pytest.param(
                 None,
                 None,
                 {**OAUTH_EXTRA, "oauth_client_secret": ""},
-                "oauth_client_secret missing",
-                id="two-oauth-fields",
+                "oauth_client_secret or oauth_private_key missing",
+                id="no-client-secret-or-private-key",
+            ),
+            pytest.param(
+                None,
+                None,
+                {**OAUTH_KEY_EXTRA, "oauth_client_id": ""},
+                "oauth_client_id missing",
+                id="private-key-without-client-id",
+            ),
+            pytest.param(
+                None,
+                None,
+                {**OAUTH_EXTRA, "oauth_private_key": "pem-test-key"},
+                "sets both oauth_client_secret and oauth_private_key",
+                id="client-secret-and-private-key",
             ),
             pytest.param(
                 TOKEN_ID,
@@ -169,8 +203,39 @@ class TestCredentialResolution:
         modal_client_cls.from_credentials.assert_not_called()
         modal_client_cls.from_oauth_credentials.assert_not_called()
 
-    def test_oauth_secrets_stay_out_of_the_credentials_repr(self):
-        assert repr(OAUTH_CREDENTIALS) == "ModalOAuthCredentials(client_id='oc-test-id')"
+    @pytest.mark.parametrize(
+        ("extra", "modal_version", "message"),
+        [
+            pytest.param(
+                OAUTH_EXTRA,
+                "1.7.0",
+                "client-secret OAuth needs modal < 1.7.0. Set oauth_private_key",
+                id="client-secret-on-modal-1.7",
+            ),
+            pytest.param(
+                OAUTH_KEY_EXTRA,
+                "1.6.2",
+                "oauth_private_key, which needs modal >= 1.6.3 (installed: 1.6.2)",
+                id="private-key-before-modal-1.6.3",
+            ),
+        ],
+    )
+    def test_oauth_method_the_installed_modal_lacks_raises(
+        self, create_connection_without_db, modal_client_cls, extra, modal_version, message
+    ):
+        create_connection_without_db(Connection(conn_id="modal_oauth", conn_type="modal", extra=extra))
+
+        with (
+            mock.patch("airflow.providers.modal.hooks.modal.modal.__version__", modal_version),
+            pytest.raises(ModalConnectionError, match=re.escape(message)),
+        ):
+            ModalHook(modal_conn_id="modal_oauth").get_conn()
+
+        modal_client_cls.from_oauth_credentials.assert_not_called()
+
+    @pytest.mark.parametrize("credentials", [OAUTH_CREDENTIALS, OAUTH_KEY_CREDENTIALS])
+    def test_oauth_secrets_stay_out_of_the_credentials_repr(self, credentials):
+        assert repr(credentials) == "ModalOAuthCredentials(client_id='oc-test-id')"
 
     def test_missing_default_connection_falls_back_to_ambient(self, modal_client_cls):
         hook = ModalHook()
@@ -333,9 +398,7 @@ class TestTestConnection:
         ok, message = ModalHook(modal_conn_id="modal_oauth").test_connection()
 
         assert (ok, message) == (True, "Connection established!")
-        modal_client_cls.from_oauth_credentials.assert_called_once_with(
-            "refresh-test", oauth_client_id="oc-test-id", oauth_client_secret="ov-test-secret"
-        )
+        modal_client_cls.from_oauth_credentials.assert_called_once_with("refresh-test", **SECRET_KWARGS)
         modal_client_cls.from_oauth_credentials.return_value.hello.assert_called_once_with()
         # verify() only takes a token pair.
         modal_client_cls.verify.assert_not_called()
@@ -490,14 +553,14 @@ class _AioConstructor:
 
 
 class _OAuthAioConstructor:
-    """``modal.Client.from_oauth_credentials.aio``, with the SDK's keyword-only client id and secret."""
+    """``modal.Client.from_oauth_credentials.aio``, recording the keyword arguments it was called with."""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, dict[str, str]]] = []
 
-    async def aio(self, refresh_token: str, *, oauth_client_id: str, oauth_client_secret: str) -> _FakeClient:
-        self.calls.append((refresh_token, oauth_client_id, oauth_client_secret))
-        return _FakeClient(refresh_token, oauth_client_id, oauth_client_secret)
+    async def aio(self, refresh_token: str, **kwargs: str) -> _FakeClient:
+        self.calls.append((refresh_token, kwargs))
+        return _FakeClient(refresh_token, *kwargs.values())
 
 
 class _FakeClientClass:
@@ -545,17 +608,24 @@ class TestGetAsyncClient:
         assert async_client_cls.from_credentials.calls == [(TOKEN_ID, TOKEN_SECRET)]
         assert async_client_cls.from_env.calls == []
 
-    async def test_oauth_connection_builds_a_client_shared_across_hooks(self, async_client_cls):
-        connection = Connection(conn_id="modal_oauth", conn_type="modal", extra=OAUTH_EXTRA)
+    @pytest.mark.parametrize(
+        ("extra", "client_kwargs"),
+        [
+            pytest.param(OAUTH_EXTRA, SECRET_KWARGS, id="client-secret"),
+            pytest.param(OAUTH_KEY_EXTRA, KEY_KWARGS, id="private-key"),
+        ],
+    )
+    async def test_oauth_connection_builds_a_client_shared_across_hooks(
+        self, async_client_cls, extra, client_kwargs
+    ):
+        connection = Connection(conn_id="modal_oauth", conn_type="modal", extra=extra)
 
         with _async_lookup(returns=connection):
             first = await ModalHook(modal_conn_id="modal_oauth").get_async_client()
             second = await ModalHook(modal_conn_id="modal_oauth").get_async_client()
 
         assert first is second
-        assert async_client_cls.from_oauth_credentials.calls == [
-            ("refresh-test", "oc-test-id", "ov-test-secret")
-        ]
+        assert async_client_cls.from_oauth_credentials.calls == [("refresh-test", client_kwargs)]
         assert async_client_cls.from_credentials.calls == []
         assert async_client_cls.from_env.calls == []
 
@@ -576,9 +646,7 @@ class TestGetAsyncClient:
         with _async_lookup(returns=_TaskSdkConnection()):
             await ModalHook(modal_conn_id="modal_oauth").get_async_client()
 
-        assert async_client_cls.from_oauth_credentials.calls == [
-            ("refresh-test", "oc-test-id", "ov-test-secret")
-        ]
+        assert async_client_cls.from_oauth_credentials.calls == [("refresh-test", SECRET_KWARGS)]
 
     async def test_token_and_oauth_connections_get_separate_clients(self, async_client_cls):
         token_connection = Connection(
