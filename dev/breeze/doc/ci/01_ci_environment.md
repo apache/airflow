@@ -71,13 +71,23 @@ to build images in CI and local docker container.
 This is done to speed up the build process and to ensure that the
 first - time-consuming-to-build layers of the image are
 reused between the builds. The cache is stored in the GitHub Registry
-by the `canary` runs and then used in the subsequent runs.
+by the `canary` runs and then used in the subsequent runs. On `main` it is
+also refreshed right after a merge that changes the base or OS-dependencies
+image pins, the Dockerfiles or `scripts/docker/`, so the lower layers of a
+PR's image are cached even right after the images they start from moved.
 
 The latest GitHub registry cache is kept as `:cache-linux-amd64` and
 `:cache-linux-arm64` tagged cache of our CI images (suitable for
 `--cache-from` directive of buildx). It contains
 metadata and cache for all segments in the image,
 and cache is kept separately for different platforms.
+
+Each cache is also written as `:cache-linux-<arch>-<key>`, where the key hashes
+what the lower layers are built from (`IMAGE_CACHE_KEY_INPUTS` in
+`airflow_breeze/utils/image_cache.py`). Builds read the keyed cache first and
+the plain one as the fallback, so a build of older inputs finishing last
+cannot replace the cache that matches `main`. The refresh workflow keeps the
+newest three keyed tags per image and platform.
 
 The `latest` images of CI and PROD are `amd64` only images for CI,
 because there is no easy way to push multiplatform images without
