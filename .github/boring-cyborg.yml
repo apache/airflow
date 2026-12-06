@@ -99,6 +99,9 @@ labelPRBasedOnFilePath:
   provider:atlassian-jira:
     - providers/atlassian/jira/**
 
+  provider:calendarmanager:
+    - providers/calendarmanager/**
+
   provider:celery:
     - providers/celery/**
 

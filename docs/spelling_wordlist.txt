@@ -230,6 +230,7 @@ busybox
 bytestring
 cacert
 Cadwyn
+calendarmanager
 callables
 callsite
 camelCase
@@ -264,6 +265,7 @@ checksums
 childs
 chmod
 chown
+Chuseok
 ci
 cid
 ciphertext
@@ -1118,6 +1120,7 @@ mb
 MCP
 mcp
 md
+Meeus
 mem
 memcached
 memoizing
@@ -1460,6 +1463,7 @@ pywinrm
 pyyaml
 Qdrant
 qdrant
+Qingming
 Qingping
 quantile
 Quantiles
@@ -1622,6 +1626,7 @@ selectin
 Sendgrid
 sendgrid
 sentimentMax
+Seollal
 ser
 serde
 serialisation
@@ -1865,6 +1870,7 @@ texttospeech
 TextToSpeechClient
 Tez
 tez
+th
 theming
 theService
 thirdparty
@@ -1923,6 +1929,7 @@ txt
 TZ
 tz
 tzinfo
+Tết
 UA
 UI
 ui
@@ -2048,6 +2055,7 @@ webViewLink
 Werkzeug
 werkzeug
 Wheeler
+whit
 whitespace
 whl
 wildcarded
