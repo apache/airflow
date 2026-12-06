@@ -210,12 +210,12 @@ _WINDOWS_CMD_SPECIAL_CHARS = frozenset(' \t"&|<>^()%!,;=')
 
 def _quote_windows_argument(arg: str) -> str:
     """
-    Quote one argument for a cmd.exe command line read by a program using the Microsoft C runtime.
+    Quote one argument for a ``cmd.exe`` command line read by a program using the Microsoft C runtime.
 
     Inside the double quotes, a run of backslashes is doubled when it is followed by a double quote
     (an embedded one or the closing one), and an embedded double quote is written as ``""``. The
     C runtime (Visual C++ 2008 and later, including the Universal CRT) reads ``""`` inside a quoted
-    argument as one literal double quote, and cmd.exe sees an even number of double quotes, so it
+    argument as one literal double quote, and ``cmd.exe`` sees an even number of double quotes, so it
     keeps the whole argument inside its quoted region.
     """
     if "%" in arg:
@@ -246,9 +246,9 @@ def join_remote_command(args: list[str], remote_os: str) -> str:
     Join command arguments into one command line for the remote shell.
 
     On Unix hosts the arguments are quoted with :func:`shlex.join`. On Windows hosts they are
-    quoted for cmd.exe and the Microsoft C runtime argument parser. cmd.exe expands ``%NAME%``
+    quoted for ``cmd.exe`` and the Microsoft C runtime argument parser. ``cmd.exe`` expands ``%NAME%``
     even inside double quotes, so arguments containing ``%`` are refused on Windows hosts.
-    ``!`` is left as is: cmd.exe only expands it when delayed expansion is enabled, which is
+    ``!`` is left as is: ``cmd.exe`` only expands it when delayed expansion is enabled, which is
     off by default.
 
     :param args: Command and its arguments
