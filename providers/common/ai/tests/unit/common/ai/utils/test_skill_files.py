@@ -442,18 +442,234 @@ class TestRunSkillScript:
         assert "CONTINUED AFTER FAILURE" not in output
         assert output.endswith("Script exited with code 1")
 
+    @pytest.mark.parametrize(
+        "shebang",
+        [
+            pytest.param("-Ssh -e", id="attached-S"),
+            pytest.param("--split-string=sh -e", id="long-option-with-equals"),
+            pytest.param("-S sh -e # stop on errors", id="trailing-comment"),
+        ],
+    )
     @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
-    def test_an_env_shebang_keeps_the_flag_and_value_after_the_interpreter(self, skill_dir):
-        script = self.write_script(
-            skill_dir, "scripts/tool", "#!/usr/bin/env -S sh -o errexit\n:\n", executable=True
+    @pytest.mark.asyncio
+    async def test_an_env_shebang_with_the_split_string_flags_stops_at_the_first_failure(
+        self, skill_dir, shebang
+    ):
+        self.write_script(
+            skill_dir,
+            "scripts/tool.sh",
+            f"#!/usr/bin/env {shebang}\nprintf 'STARTED\\n'\nfalse\nprintf 'CONTINUED AFTER FAILURE\\n'\n",
         )
 
-        assert skill_files._build_script_command(script) == [
-            shutil.which("sh"),
-            "-o",
-            "errexit",
-            str(script),
-        ]
+        output = await call(
+            make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/tool.sh"
+        )
+
+        assert output.startswith("STARTED")
+        assert "CONTINUED AFTER FAILURE" not in output
+        assert output.endswith("Script exited with code 1")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    @pytest.mark.asyncio
+    async def test_an_env_assignment_in_the_shebang_reaches_the_script(self, skill_dir):
+        self.write_script(skill_dir, "scripts/tool.sh", "#!/usr/bin/env FOO=1 sh\nprintf '%s' \"$FOO\"\n")
+
+        output = await call(
+            make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/tool.sh"
+        )
+
+        assert output == "1"
+
+    @pytest.mark.parametrize(
+        ("shebang", "expected"),
+        [
+            pytest.param("env FOO=inner sh", "inner", id="assignment-wins"),
+            pytest.param("env sh", "outer", id="no-assignment-keeps-inherited"),
+        ],
+    )
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    @pytest.mark.asyncio
+    async def test_an_env_assignment_wins_over_inherit_env(self, skill_dir, monkeypatch, shebang, expected):
+        monkeypatch.setenv("FOO", "outer")
+        self.write_script(skill_dir, "scripts/tool.sh", f"#!/usr/bin/{shebang}\nprintf '%s' \"$FOO\"\n")
+
+        output = await call(
+            make_toolset(skill_dir, inherit_env=("FOO",)),
+            "run_skill_script",
+            skill_name="demo",
+            script="scripts/tool.sh",
+        )
+
+        assert output == expected
+
+    @pytest.mark.parametrize(
+        ("shebang", "interpreter", "flags", "env"),
+        [
+            pytest.param("/usr/bin/env sh", "sh", [], {}, id="plain"),
+            pytest.param("/usr/bin/env -S sh -e", "sh", ["-e"], {}, id="split-string"),
+            pytest.param("/usr/bin/env -S sh -o errexit", "sh", ["-o", "errexit"], {}, id="flag-and-value"),
+            pytest.param("/usr/bin/env -Ssh -e", "sh", ["-e"], {}, id="attached-S"),
+            pytest.param("/usr/bin/env --split-string=sh -e", "sh", ["-e"], {}, id="long-option-with-equals"),
+            pytest.param("/usr/bin/env --split-string sh -e", "sh", ["-e"], {}, id="long-option-separate"),
+            pytest.param("/usr/bin/env -S sh -e # a comment", "sh", ["-e"], {}, id="trailing-comment"),
+            pytest.param("/usr/bin/env -S sh -e\t# a comment", "sh", ["-e"], {}, id="tab-before-comment"),
+            pytest.param(
+                "/usr/bin/env -S sh -e # it's \\ \"",
+                "sh",
+                ["-e"],
+                {},
+                id="quotes-and-backslash-in-the-comment",
+            ),
+            pytest.param("/usr/bin/env -S sh -e # $HOME", "sh", ["-e"], {}, id="dollar-in-the-comment"),
+            pytest.param(
+                "/usr/bin/env -S sh -c a=1", "sh", ["-c", "a=1"], {}, id="interpreter-flag-with-equals"
+            ),
+            pytest.param("/usr/bin/env FOO=$X sh", "sh", [], {"FOO": "$X"}, id="dollar-without-S-is-literal"),
+            pytest.param("/usr/bin/env FOO=1 sh", "sh", [], {"FOO": "1"}, id="assignment"),
+            pytest.param("/usr/bin/env -S FOO=1 sh -e", "sh", ["-e"], {"FOO": "1"}, id="assignment-in-S"),
+            pytest.param("/usr/bin/env FOO=1 FOO=2 sh", "sh", [], {"FOO": "2"}, id="later-assignment-wins"),
+            pytest.param("/bin/sh -e", "/bin/sh", ["-e"], {}, id="without-env-is-unchanged"),
+        ],
+    )
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    def test_an_env_shebang_is_resolved_like_env(self, skill_dir, shebang, interpreter, flags, env):
+        script = self.write_script(skill_dir, "scripts/tool.sh", f"#!{shebang}\n:\n")
+        resolved = interpreter if Path(interpreter).is_absolute() else shutil.which(interpreter)
+
+        command = skill_files._build_script_command(script)
+
+        assert command.argv == [resolved, *flags, str(script)]
+        assert command.env == env
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    def test_a_path_assignment_in_an_env_shebang_locates_the_interpreter(self, skill_dir, tmp_path):
+        tool_dir = tmp_path / "tools"
+        tool = self.write_script(tool_dir, "mytool", "", executable=True)
+        script = self.write_script(
+            skill_dir, "scripts/tool.sh", f"#!/usr/bin/env PATH={tool_dir} mytool\n:\n"
+        )
+
+        command = skill_files._build_script_command(script)
+
+        assert command.argv == [str(tool), str(script)]
+        assert command.env == {"PATH": str(tool_dir)}
+
+    @pytest.mark.parametrize(
+        ("shebang", "reason"),
+        [
+            pytest.param("-u NAME bash", "option '-u'", id="unset"),
+            pytest.param("-C /tmp bash", "option '-C'", id="chdir"),
+            pytest.param("-i sh", "option '-i'", id="ignore-environment"),
+            pytest.param("--unset=NAME sh", "option '--unset=NAME'", id="long-unset"),
+            pytest.param("--chdir=/tmp sh", "option '--chdir=/tmp'", id="long-chdir"),
+            pytest.param("-v sh", "option '-v'", id="verbose"),
+            pytest.param("-Z sh", "option '-Z'", id="unknown-option"),
+            pytest.param("", "no interpreter after env", id="nothing-after-env"),
+            pytest.param("-S", "no interpreter after env", id="bare-S"),
+            pytest.param("FOO=1", "no interpreter after env", id="only-an-assignment"),
+            pytest.param("-S 'sh -e'", "quotes or a backslash in an env shebang", id="quoted-S-string"),
+            pytest.param(
+                "-S \"sh -c 'echo hi'\"", "quotes or a backslash in an env shebang", id="nested-quotes"
+            ),
+            pytest.param(
+                "-S 'FOO=1 sh'", "quotes or a backslash in an env shebang", id="quoted-assignment-in-S"
+            ),
+            pytest.param(
+                "-S 'FOO=\"a b\" sh'",
+                "quotes or a backslash in an env shebang",
+                id="nested-quoted-assignment",
+            ),
+            pytest.param("-S \"sh '#x'\"", "quotes or a backslash in an env shebang", id="quoted-hash"),
+            pytest.param(
+                "-S 'sh -e # stop on errors'", "quotes or a backslash in an env shebang", id="quoted-comment"
+            ),
+            pytest.param(
+                "-S 'sh # it's' -e '", "quotes or a backslash in an env shebang", id="apostrophe-drops-a-flag"
+            ),
+            pytest.param(
+                "-S 'sh -e # it's' 'x'",
+                "quotes or a backslash in an env shebang",
+                id="apostrophe-drops-an-argument",
+            ),
+            pytest.param(
+                "-S 'sh -e # it's fine'",
+                "quotes or a backslash in an env shebang",
+                id="apostrophe-in-quoted-comment",
+            ),
+            pytest.param("-S sh -e#x", '"#" outside a -S comment', id="hash-inside-a-word"),
+            pytest.param("-S echo a#b c", '"#" outside a -S comment', id="hash-inside-an-argument"),
+            pytest.param("-Secho a#b c", '"#" outside a -S comment', id="hash-inside-an-argument-attached-S"),
+            pytest.param("echo a#b c", '"#" outside a -S comment', id="hash-without-S"),
+            pytest.param("FOO=a#b printenv FOO", '"#" outside a -S comment', id="hash-in-a-value"),
+            pytest.param("-S FOO=a#b sh", '"#" outside a -S comment', id="hash-in-a-value-in-S"),
+            pytest.param("sh # comment", '"#" outside a -S comment', id="comment-without-S"),
+            pytest.param("sh -S # x", '"#" outside a -S comment', id="S-after-the-interpreter"),
+            pytest.param("-S#x echo hi", '"#" outside a -S comment', id="hash-attached-to-S"),
+            pytest.param("-S 'sh -c \"x'", "quotes or a backslash in an env shebang", id="unbalanced-quote"),
+            pytest.param(
+                "-S uv run --script --with 'requests>=2'",
+                "quotes or a backslash in an env shebang",
+                id="quoted-interpreter-argument",
+            ),
+            pytest.param(
+                "-S 'sh -e ${HOME}'", "quotes or a backslash in an env shebang", id="quoted-expansion"
+            ),
+            pytest.param(
+                "-S 'sh -e \\c x'", "quotes or a backslash in an env shebang", id="backslash-in-quotes"
+            ),
+            pytest.param("-S sh -e \\c x", "quotes or a backslash in an env shebang", id="backslash-in-S"),
+            pytest.param(
+                "FOO='x' printenv FOO", "quotes or a backslash in an env shebang", id="quoted-value"
+            ),
+            pytest.param("FOO=a\\b sh", "quotes or a backslash in an env shebang", id="backslash-in-a-value"),
+            pytest.param(
+                "FOO='a b' sh", "quotes or a backslash in an env shebang", id="quoted-value-with-a-space"
+            ),
+            pytest.param("-S sh -e ${X}", "$ in the -S string", id="expansion"),
+            pytest.param("-S sh $HOME", "$ in the -S string", id="bare-dollar"),
+            pytest.param("-Ssh -c $0", "$ in the -S string", id="dollar-with-attached-S"),
+            pytest.param("--split-string=sh $HOME", "$ in the -S string", id="dollar-with-long-option"),
+            pytest.param("-S FOO=$X sh", "$ in the -S string", id="dollar-in-an-assignment-in-S"),
+            pytest.param("FOO=1 -S sh -e", "option '-S' after NAME=value", id="S-after-an-assignment"),
+            pytest.param(
+                "FOO=1 --split-string=sh",
+                "option '--split-string=sh' after NAME=value",
+                id="long-S-after-an-assignment",
+            ),
+            pytest.param("PATH=relbin:/bin sh", "a relative or empty directory in PATH", id="relative-PATH"),
+            pytest.param("PATH= sh", "a relative or empty directory in PATH", id="empty-PATH"),
+            pytest.param("PATH=/bin: sh", "a relative or empty directory in PATH", id="empty-PATH-entry"),
+        ],
+    )
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    def test_an_unsupported_env_shebang_is_refused(self, skill_dir, shebang, reason):
+        script = self.write_script(skill_dir, "scripts/tool.sh", f"#!/usr/bin/env {shebang}\n:\n")
+
+        with pytest.raises(ModelRetry, match="cannot run the way env would") as refused:
+            skill_files._build_script_command(script)
+
+        assert f": {reason}. Only -S" in str(refused.value)
+        assert "do not retry this script" in str(refused.value)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    def test_a_non_ascii_space_does_not_separate_env_from_its_interpreter(self, skill_dir):
+        script = self.write_script(skill_dir, "scripts/tool.sh", "#!/usr/bin/env\xa0sh\n:\n")
+
+        with pytest.raises(ModelRetry, match="names the interpreter"):
+            skill_files._build_script_command(script)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+    @pytest.mark.asyncio
+    async def test_a_refused_env_shebang_does_not_run_the_script(self, skill_dir):
+        marker = skill_dir / "ran"
+        self.write_script(skill_dir, "scripts/tool.sh", f"#!/usr/bin/env -u NAME sh\n: > {marker}\n")
+
+        with pytest.raises(ModelRetry, match="option '-u'"):
+            await call(
+                make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/tool.sh"
+            )
+
+        assert not marker.exists()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
     @pytest.mark.asyncio
