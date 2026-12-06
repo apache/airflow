@@ -415,7 +415,14 @@ class _TaskBuilder:
 
 @attrs.define
 class _LiteralRowContext:
-    """Build each XCom reference of an ``expand_kwargs()`` source to keep its rows' *litkeys* literal."""
+    """
+    Build the XCom references of an ``expand_kwargs()`` source.
+
+    Each reference keeps the values of its rows' *litkeys* literal. Only the
+    source's own references, such as ``$x`` as the source or as a whole row,
+    go through this context. A value inside a literal row is built by the task
+    builder, so an ``$x`` there stays a plain reference.
+    """
 
     builder: _TaskBuilder
     dag: DAG
