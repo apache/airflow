@@ -29,14 +29,7 @@ from airflow.providers.common.ai.utils.skills_xcom import (
     describe_skill_source,
 )
 
-
-def _write_skill(directory, name="demo-skill"):
-    skill_dir = directory / name
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: A {name} skill for tests.\n---\n\n# Demo\n"
-    )
-    return skill_dir
+from unit.common.ai.skills_xcom_parts import write_demo_skill
 
 
 class TestCountSkillCalls:
@@ -188,7 +181,7 @@ class TestDescribeSkillSource:
     )
     def test_git_skill_names_repository_path_and_commit(self, tmp_path, repo_path, expected_path):
         skills_dir = tmp_path / "clone" / repo_path
-        skill_dir = _write_skill(skills_dir, "alpha")
+        skill_dir = write_demo_skill(skills_dir, "alpha")
         source = GitSkills(repo_url="https://github.com/org/repo", path=repo_path, branch="main")
         locations = [_SkillsLocation(str(skills_dir), git=source, commit="0123abc")]
 
@@ -201,7 +194,7 @@ class TestDescribeSkillSource:
 
     @pytest.mark.parametrize("nested_first", [False, True], ids=["containing_first", "nested_first"])
     def test_nested_source_wins_over_the_one_containing_it(self, tmp_path, nested_first):
-        skill_dir = _write_skill(tmp_path / "clone", "alpha")
+        skill_dir = write_demo_skill(tmp_path / "clone", "alpha")
         source = GitSkills(repo_url="https://github.com/org/repo")
         locations = [
             _SkillsLocation(str(tmp_path)),

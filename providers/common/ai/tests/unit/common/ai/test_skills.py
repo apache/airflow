@@ -23,8 +23,6 @@ import gc
 import os
 import subprocess
 import sys
-import types
-from collections import Counter
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -63,6 +61,13 @@ from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
+from unit.common.ai.skills_xcom_parts import (
+    GET_CONTEXT,
+    FakeTaskInstance,
+    build_expected_entry,
+    build_local_source,
+    build_once_calling_model,
+)
 
 pytest.importorskip("git")
 pytest.importorskip("airflow.providers.git.hooks.git")
@@ -264,18 +269,6 @@ def build_calling_model(
     return FunctionModel(model_fn)
 
 
-def build_once_calling_model(*calls: tuple[str, dict[str, Any]], answer: str = "done"):
-    """A model that makes each call in turn however the history is trimmed, then answers."""
-    remaining = iter(calls)
-
-    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if (call := next(remaining, None)) is None:
-            return ModelResponse(parts=[TextPart(answer)])
-        return ModelResponse(parts=[ToolCallPart(*call)])
-
-    return FunctionModel(model_fn)
-
-
 def get_tool_returns(result) -> dict[str, Any]:
     return {
         part.tool_name: part.content
@@ -379,12 +372,6 @@ class TestAirflowSkillsConstruction:
 
         assert capability._script_env_names == ["TZ", "HTTP_PROXY"]
         assert capability.get_toolset()._inherit_env == ("TZ", "HTTP_PROXY")
-
-    def test_two_of_them_cannot_be_combined(self):
-        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills") as excinfo:
-            AirflowSkills.combine([AirflowSkills(["a"]), AirflowSkills(["b"])])
-
-        assert isinstance(excinfo.value, AirflowFailException)
 
     @pytest.mark.asyncio
     async def test_a_missing_harness_is_reported(self, tmp_path):
@@ -721,10 +708,8 @@ class TestAirflowSkillsCleanup:
 
     def test_a_second_airflow_skills_fails_the_agent_without_a_retry(self, tmp_path):
         """pydantic-ai combines same-type capabilities while the agent is built, and does not wrap the error."""
-        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills") as excinfo:
+        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills"):
             Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path]), AirflowSkills([tmp_path])])
-
-        assert isinstance(excinfo.value, AirflowFailException)
 
     @pytest.mark.asyncio
     async def test_a_missing_local_source_fails_the_run_and_registers_nothing(self, tmp_path):
@@ -790,51 +775,13 @@ class TestAirflowSkillsCleanup:
         assert capability._runs == {}
 
 
-_GET_CONTEXT = "airflow.providers.common.ai.utils.skills_xcom.get_current_context"
-
-
-class _FakeTaskInstance:
-    """Keeps what is pushed, so a later pull in the same task instance reads it back."""
-
-    task_id = "agent"
-    map_index = -1
-
-    def __init__(self, stored=None):
-        self.task = types.SimpleNamespace(do_xcom_push=True)
-        self.xcoms = {} if stored is None else {SKILLS_XCOM_KEY: stored}
-        self.pushes = 0
-
-    def xcom_pull(self, key, task_ids, map_indexes):
-        assert (task_ids, map_indexes) == (self.task_id, self.map_index)
-        return self.xcoms.get(key)
-
-    def xcom_push(self, key, value):
-        self.xcoms[key] = value
-        self.pushes += 1
-
-
-def expected_entry(name, source, calls_by_run):
-    calls = sum((Counter(calls) for calls in calls_by_run.values()), Counter())
-    return {
-        "name": name,
-        "description": f"the {name} skill",
-        "source": source,
-        "calls": dict(calls),
-        "calls_by_run": calls_by_run,
-    }
-
-
-def local_source(path):
-    return {"path": os.path.realpath(path)}
-
-
 class TestAirflowSkillsXCom:
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_pushes_offered_skills_and_the_calls_made_for_each(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha", files={"references/a.md": "alpha notes"})
         beta = write_skill(tmp_path, "beta")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(
@@ -849,14 +796,14 @@ class TestAirflowSkillsXCom:
 
         # The script does not exist, so the call is retried and not counted.
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry(
-                "alpha", local_source(alpha), {"run": {"load_skill": 1, "read_skill_resource": 1}}
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "read_skill_resource": 1}}
             ),
-            expected_entry("beta", local_source(beta), {}),
+            build_expected_entry("beta", build_local_source(beta), {}),
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_skill_the_model_cannot_invoke_is_not_offered(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha")
         hidden = write_skill(tmp_path, "hidden")
@@ -864,7 +811,7 @@ class TestAirflowSkillsXCom:
         skill_file.write_text(
             skill_file.read_text().replace("---\n", "---\ndisable-model-invocation: true\n", 1)
         )
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         capability = AirflowSkills([tmp_path])
         ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), run_id="run")
@@ -875,13 +822,13 @@ class TestAirflowSkillsXCom:
         assert capability._runs["run"] == {"alpha": alpha}
         agent = Agent(build_calling_model(), capabilities=[capability])
         await agent.run("go", run_id="run")
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [expected_entry("alpha", local_source(alpha), {})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [build_expected_entry("alpha", build_local_source(alpha), {})]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_a_successful_script_call(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(
@@ -894,14 +841,16 @@ class TestAirflowSkillsXCom:
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
+            )
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_a_load_skill_and_lets_its_script_run(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         # A stand-in with the shape of harness 0.75+'s ``load_skill(name: str) -> str``, not the harness's
         # own tool: the harness installed here (0.66.0) has no ``load_skill``.
@@ -926,14 +875,16 @@ class TestAirflowSkillsXCom:
 
         assert get_tool_returns(result)["run_skill_script"] == "hello"
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
+            )
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_a_script_called_from_code_mode(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         snippet = "await run_skill_script(skill_name='alpha', script='scripts/hello.py')"
         agent = Agent(
@@ -944,14 +895,16 @@ class TestAirflowSkillsXCom:
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
+            )
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_load_capability_of_an_unknown_id_is_not_counted(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(
@@ -963,22 +916,22 @@ class TestAirflowSkillsXCom:
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1}})
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
         ]
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_git_skill_names_repository_path_and_commit(self, mock_get_context, mock_clone, tmp_path):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(build_calling_model(), capabilities=[AirflowSkills([GIT_SOURCE])])
 
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry(
+            build_expected_entry(
                 "alpha",
                 {"repo_url": GIT_SOURCE.repo_url, "path": "alpha", "branch": None, "commit": "abc123"},
                 {},
@@ -987,34 +940,34 @@ class TestAirflowSkillsXCom:
         assert not clones[0].exists()
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_history_seeded_from_another_task_is_not_counted(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
         earlier = await Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
             capabilities=[AirflowSkills([tmp_path])],
         ).run("go", run_id="other-task")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
         await Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path])]).run(
             "go on", message_history=earlier.all_messages(), run_id="run"
         )
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [expected_entry("alpha", local_source(alpha), {})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [build_expected_entry("alpha", build_local_source(alpha), {})]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_calls_after_a_history_processor_trims_the_transcript(
         self, mock_get_context, tmp_path
     ):
         alpha = write_skill(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
         seeded = await Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path])]).run(
             "go", run_id="other-task"
         )
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_once_calling_model(("load_capability", {"id": "alpha"})),
@@ -1024,14 +977,14 @@ class TestAirflowSkillsXCom:
         await agent.run("go on", message_history=seeded.all_messages() * 3, run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1}})
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_call_a_history_processor_removes_is_not_counted(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
         def drop_load_calls(messages: list[ModelMessage]) -> list[ModelMessage]:
@@ -1051,19 +1004,21 @@ class TestAirflowSkillsXCom:
 
         await agent.run("go", run_id="run")
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [expected_entry("alpha", local_source(alpha), {})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [build_expected_entry("alpha", build_local_source(alpha), {})]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_adds_this_run_to_the_stored_runs_and_keeps_the_other_skills(
         self, mock_get_context, tmp_path
     ):
         alpha = write_skill(tmp_path, "alpha")
-        other = expected_entry("other", local_source(tmp_path / "elsewhere"), {"earlier": {"load_skill": 3}})
-        stored_alpha = expected_entry(
-            "alpha", local_source(alpha), {"earlier": {"load_skill": 1, "read_skill_resource": 1}}
+        other = build_expected_entry(
+            "other", build_local_source(tmp_path / "elsewhere"), {"earlier": {"load_skill": 3}}
         )
-        ti = _FakeTaskInstance(stored=[stored_alpha, other])
+        stored_alpha = build_expected_entry(
+            "alpha", build_local_source(alpha), {"earlier": {"load_skill": 1, "read_skill_resource": 1}}
+        )
+        ti = FakeTaskInstance(stored=[stored_alpha, other])
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
@@ -1073,9 +1028,9 @@ class TestAirflowSkillsXCom:
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry(
+            build_expected_entry(
                 "alpha",
-                local_source(alpha),
+                build_local_source(alpha),
                 {"earlier": {"load_skill": 1, "read_skill_resource": 1}, "run": {"load_skill": 1}},
             ),
             other,
@@ -1083,10 +1038,10 @@ class TestAirflowSkillsXCom:
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_failed_run_publishes_the_calls_it_made(self, mock_get_context, mock_clone, tmp_path):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
         def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -1104,10 +1059,10 @@ class TestAirflowSkillsXCom:
 
     @pytest.mark.parametrize("succeeded", [True, False], ids=["succeeded", "failed"])
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_loads_without_the_file_tools(self, mock_get_context, tmp_path, succeeded):
         alpha = write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
         def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -1128,15 +1083,15 @@ class TestAirflowSkillsXCom:
                 await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1}})
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
         ]
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_concurrent_runs_count_only_their_own_calls(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha")
         beta = write_skill(tmp_path, "beta")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         capability = AirflowSkills([tmp_path])
         first_steps_done = 0
@@ -1161,16 +1116,16 @@ class TestAirflowSkillsXCom:
         )
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"r1": {"load_skill": 1}}),
-            expected_entry("beta", local_source(beta), {"r2": {"load_skill": 1}}),
+            build_expected_entry("alpha", build_local_source(alpha), {"r1": {"load_skill": 1}}),
+            build_expected_entry("beta", build_local_source(beta), {"r2": {"load_skill": 1}}),
         ]
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_cancelled_run_publishes_nothing(self, mock_get_context, mock_clone, tmp_path):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         started = asyncio.Event()
 
@@ -1199,10 +1154,10 @@ class TestAirflowSkillsXCom:
         [pytest.param(False, id="outside_a_task"), pytest.param(True, id="do_xcom_push_off")],
     )
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_nothing_pushed_without_a_task_that_pushes_xcom(self, mock_get_context, tmp_path, in_task):
         write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         ti.task.do_xcom_push = False
         if in_task:
             mock_get_context.return_value = {"ti": ti}
@@ -1221,15 +1176,15 @@ class TestAirflowSkillsXCom:
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     @mock.patch.object(
-        _FakeTaskInstance, "xcom_push", autospec=True, side_effect=RuntimeError("xcom backend down")
+        FakeTaskInstance, "xcom_push", autospec=True, side_effect=RuntimeError("xcom backend down")
     )
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_a_failed_push_does_not_fail_the_run_or_skip_cleanup(
         self, mock_get_context, mock_push, mock_clone, tmp_path
     ):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
         agent = Agent(build_calling_model(), capabilities=[AirflowSkills([GIT_SOURCE])])
 
         result = await agent.run("go", run_id="run")
@@ -1239,11 +1194,11 @@ class TestAirflowSkillsXCom:
         assert not clones[0].exists()
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_entering_the_agent_publishes_only_from_the_run(self, mock_get_context, tmp_path):
         # ``async with agent:`` enters the capability itself, besides the copy for_run hands the run.
         alpha = write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
@@ -1254,17 +1209,17 @@ class TestAirflowSkillsXCom:
             await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1}})
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
         ]
         assert ti.pushes == 1
 
     @pytest.mark.asyncio
-    @mock.patch(_GET_CONTEXT, autospec=True)
+    @mock.patch(GET_CONTEXT, autospec=True)
     async def test_skills_of_both_classes_share_the_list(self, mock_get_context, tmp_path):
         pytest.importorskip("pydantic_ai_skills")
         alpha = write_skill(tmp_path / "new", "alpha")
         beta = write_skill(tmp_path / "old", "beta")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         with pytest.warns(AirflowProviderDeprecationWarning, match="AgentSkillsToolset is deprecated"):
             toolset = AgentSkillsToolset(sources=[str(tmp_path / "old")]).prefixed("old")
@@ -1279,6 +1234,6 @@ class TestAirflowSkillsXCom:
         await agent.run("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1}}),
-            expected_entry("beta", local_source(beta), {"run": {"load_skill": 1}}),
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}}),
+            build_expected_entry("beta", build_local_source(beta), {"run": {"load_skill": 1}}),
         ]

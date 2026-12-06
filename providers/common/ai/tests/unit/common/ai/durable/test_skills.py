@@ -27,59 +27,14 @@ from unittest import mock
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import FunctionModel
 
 from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.journal import DurableJournal, journal_scope
 from airflow.providers.common.ai.skills import AirflowSkills, GitSkills
 
-from unit.common.ai.durable.test_capability import Calls, attempt, responses_so_far
-
-COUNT_SCRIPT = """\
-import pathlib
-import sys
-
-counter = pathlib.Path(sys.argv[2])
-with counter.open("a") as handle:
-    handle.write("ran\\n")
-print("counted")
-"""
-
-
-def write_counting_skill(library: Path) -> None:
-    skill = library / "counter"
-    (skill / "scripts").mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        "---\nname: counter\ndescription: counts runs\n---\nRun scripts/count.py\n"
-    )
-    (skill / "scripts" / "count.py").write_text(COUNT_SCRIPT)
-
-
-def load_run_then_answer(calls: Calls, counter: Path, *, fail_final: list[bool]):
-    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        calls.bump("model")
-        match responses_so_far(messages):
-            case 0:
-                return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "counter"})])
-            case 1:
-                return ModelResponse(
-                    parts=[
-                        ToolCallPart(
-                            "run_skill_script",
-                            {
-                                "skill_name": "counter",
-                                "script": "scripts/count.py",
-                                "args": {"counter": str(counter)},
-                            },
-                        )
-                    ]
-                )
-        if fail_final[0]:
-            raise RuntimeError("worker died")
-        return ModelResponse(parts=[TextPart("done")])
-
-    return model_fn
+from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
+from unit.common.ai.durable.test_capability import Calls, attempt
 
 
 class TestWorkerScripts:

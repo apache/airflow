@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import stat
 import sys
@@ -452,7 +453,7 @@ class TestRunSkillScript:
         return path
 
     @staticmethod
-    def escaping_script(skill_dir: Path, *, delay: float) -> str:
+    def build_escaping_script(skill_dir: Path, *, delay: float) -> str:
         """A script that starts a child in a new session, which holds the output pipe and floods it after *delay*."""
         child = (
             "import os, pathlib, signal, sys, time\n"
@@ -508,7 +509,7 @@ class TestRunSkillScript:
             args=args,
         )
 
-        assert output == str(expected).replace("'", '"')
+        assert json.loads(output) == expected
 
     @pytest.mark.parametrize(
         "args",
@@ -1150,7 +1151,7 @@ class TestRunSkillScript:
         monkeypatch.setattr(skill_files, "_SCRIPT_TIMEOUT_SECONDS", 0.6)
         monkeypatch.setattr(skill_files, "_OUTPUT_DRAIN_GRACE_SECONDS", 0.2)
         monkeypatch.setattr(skill_files, "_REAP_TIMEOUT_SECONDS", 1.0)
-        self.write_script(skill_dir, "scripts/spawn.py", self.escaping_script(skill_dir, delay=5))
+        self.write_script(skill_dir, "scripts/spawn.py", self.build_escaping_script(skill_dir, delay=5))
         real_reap = skill_files._reap_process
 
         with mock.patch.object(skill_files, "_reap_process", autospec=True, side_effect=real_reap) as reap:
@@ -1166,7 +1167,7 @@ class TestRunSkillScript:
     async def test_a_process_that_left_the_group_gets_a_closed_pipe(self, skill_dir, monkeypatch):
         monkeypatch.setattr(skill_files, "_OUTPUT_DRAIN_GRACE_SECONDS", 0.2)
         monkeypatch.setattr(skill_files, "_REAP_TIMEOUT_SECONDS", 0.5)
-        self.write_script(skill_dir, "scripts/spawn.py", self.escaping_script(skill_dir, delay=1))
+        self.write_script(skill_dir, "scripts/spawn.py", self.build_escaping_script(skill_dir, delay=1))
 
         output = await call(
             make_toolset(skill_dir), "run_skill_script", skill_name="demo", script="scripts/spawn.py"
@@ -1184,7 +1185,7 @@ class TestRunSkillScript:
     async def test_cancelling_the_call_closes_the_pipe_a_process_that_left_the_group_holds(self, skill_dir):
         ready = skill_dir / "leader-ready"
         # The child floods the pipe after 1.5 s and ends itself on EPIPE (or its 20 s alarm), so none outlives the test.
-        script = self.escaping_script(skill_dir, delay=1.5) + (
+        script = self.build_escaping_script(skill_dir, delay=1.5) + (
             f"import pathlib, time\npathlib.Path({str(ready)!r}).write_text('x')\ntime.sleep(30)\n"
         )
         self.write_script(skill_dir, "scripts/spawn.py", script)
