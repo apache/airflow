@@ -30,9 +30,9 @@ from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
 from airflow.providers.common.compat.sdk import get_current_context
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
-    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.messages import ModelMessage, ModelRequestPart, ModelResponsePart
 
     from airflow.providers.common.ai.skills import _SkillsLocation
 
@@ -67,6 +67,25 @@ def describe_skill_source(skill_dir: str, locations: Sequence[_SkillsLocation]) 
     }
 
 
+def _iter_parts(message: ModelMessage) -> Iterator[ModelRequestPart | ModelResponsePart]:
+    """
+    Yield the parts of ``message``, and the tool calls CodeMode ran inside a ``run_code`` return.
+
+    CodeMode reports those nested calls only in the ``run_code`` return's metadata, calls first so that
+    each return finds its call. A snippet that fails before returning leaves no metadata, so the calls
+    it made are not seen.
+    """
+    for part in message.parts:
+        yield part
+        metadata = part.metadata if isinstance(part, ToolReturnPart) else None
+        # The flag, not the tool name, is how the harness marks these returns.
+        if isinstance(metadata, dict) and metadata.get("code_mode") is True:
+            for key, nested_type in (("tool_calls", ToolCallPart), ("tool_returns", ToolReturnPart)):
+                nested = metadata.get(key)
+                if isinstance(nested, dict):
+                    yield from (value for value in nested.values() if isinstance(value, nested_type))
+
+
 def count_skill_calls(
     messages: Sequence[ModelMessage],
     run_id: str,
@@ -81,7 +100,7 @@ def count_skill_calls(
     calls: dict[str, ToolCallPart] = {}
     counts: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for message in messages:
-        for part in message.parts:
+        for part in _iter_parts(message):
             # A call approved after a pause was made in the paused run, so calls are matched across
             # the whole transcript while only this run's returns are counted.
             if isinstance(part, ToolCallPart):
