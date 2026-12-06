@@ -1307,6 +1307,25 @@ class TestS3CreateObjectOperator:
 
         mock_load_string.assert_called_once_with(data, S3_KEY, BUCKET_NAME, False, False, None, None, None)
 
+    @mock_aws
+    @pytest.mark.parametrize(
+        ("data", "content_type"),
+        [("<h1>report</h1>", "text/html"), (b'{"status": "ok"}', "application/json")],
+    )
+    def test_execute_with_extra_args(self, data, content_type):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=BUCKET_NAME)
+        operator = S3CreateObjectOperator(
+            task_id="test-s3-create-object-operator",
+            s3_bucket=BUCKET_NAME,
+            s3_key=S3_KEY,
+            data=data,
+            extra_args={"ContentType": content_type},
+        )
+        operator.execute(None)
+
+        assert conn.head_object(Bucket=BUCKET_NAME, Key=S3_KEY)["ContentType"] == content_type
+
     @pytest.mark.parametrize(("bucket", "key"), (("bucket", "file.txt"), (None, "s3://bucket/file.txt")))
     def test_get_openlineage_facets_on_start(self, bucket, key):
         expected_output = Dataset(
