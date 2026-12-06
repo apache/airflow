@@ -80,6 +80,96 @@ Below is an example of using this operator to create an item schedule in Fabric.
     :start-after: [START howto_operator_ms_fabric_create_item_schedule]
     :end-before: [END howto_operator_ms_fabric_create_item_schedule]
 
+Durable execution
+~~~~~~~~~~~~~~~~~
+
+Set ``durable=True`` to make the operator :doc:`durable <apache-airflow:core-concepts/resumable-tasks>`.
+It keeps every processed page and the link to the next one in the
+:doc:`task state store <apache-airflow:core-concepts/task-state-store>`, so a retry continues at the page
+it stopped at. For a request that is not a ``GET``, it also keeps the result, so a retry returns it instead
+of sending the request again. The pages and the link are removed from the store once the result is
+returned. A page that is no longer in the store, for instance because it expired under
+``[state_store] default_retention_days``, fails the try and removes the pages and the link, so the next try starts again
+from the first page.
+
+Pages are stored as they are, so pages larger than ``[state_store] max_value_storage_bytes`` need a state
+store backend that offloads large values. Durable execution requires Airflow 3.3 or newer.
+
+.. _howto/operator:MSGraphAsyncOperator:start_from_trigger:
+
+Starting from the triggerer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The operator does all its requests in the triggerer, so the only thing it does on a worker at the start
+is to hand the first request over. With ``start_from_trigger=True`` the scheduler defers the task itself
+and that first worker run is skipped. The worker gets involved once the response is there, to process it
+and to follow the pagination.
+
+.. code-block:: python
+
+    site_task = MSGraphAsyncOperator(
+        task_id="news_site",
+        conn_id="msgraph_api",
+        url="sites/{{ params.site }}",
+        start_from_trigger=True,
+    )
+
+This needs Airflow 3.4 or later, on older versions the task starts on a worker as it does without the
+argument. It also starts on a worker when:
+
+* an argument which is passed on to the trigger is an ``XComArg``, a callable or a file-like object,
+  as the triggerer cannot resolve or receive those;
+* the task is mapped with ``expand``;
+* ``durable=True`` is set, as a retry then resumes from the task state store on a worker.
+
+Keep the following in mind when you enable it:
+
+* The templated fields of the first request are rendered by the triggerer, which does not know the
+  ``user_defined_macros`` and ``user_defined_filters`` of the Dag and always renders strings, also when
+  ``render_template_as_native_obj`` is set.
+* The task goes straight from scheduled to deferred, so the first request does not wait for a pool
+  slot or for a worker.
+
+Throttled requests
+------------------
+
+Microsoft Graph and SharePoint answer throttling with ``429 Too Many Requests`` or
+``503 Service Unavailable`` and a ``Retry-After`` header. Once the HTTP client's own retries are spent,
+:class:`~airflow.providers.microsoft.azure.hooks.msgraph.KiotaRequestAdapterHook` raises
+:class:`~airflow.providers.microsoft.azure.exceptions.ThrottledRequestError`, whose ``retry_after``
+holds the seconds that header asked for, or ``None`` without one. ``MSGraphAsyncOperator`` and
+``MSGraphSensor`` raise the same error when the trigger reports a throttled request; the operator does so
+unless a custom ``event_handler`` handles it.
+
+A :ref:`retry policy <apache-airflow:concepts:retry-policies>` can read it and have the scheduler run the
+task again after that wait, without the task holding a worker slot and without using one of its retries:
+
+.. exampleinclude:: /../tests/system/microsoft/azure/example_msgraph_retry_after.py
+    :language: python
+    :dedent: 0
+    :start-after: [START howto_msgraph_retry_after_policy]
+    :end-before: [END howto_msgraph_retry_after_policy]
+
+Set it on the operator:
+
+.. exampleinclude:: /../tests/system/microsoft/azure/example_msgraph_retry_after.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_graph_retry_after]
+    :end-before: [END howto_operator_graph_retry_after]
+
+Or on a task that calls the hook itself:
+
+.. exampleinclude:: /../tests/system/microsoft/azure/example_msgraph_retry_after.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_msgraph_retry_after_task]
+    :end-before: [END howto_msgraph_retry_after_task]
+
+This needs Airflow 3.3 or later, which added retry policies; async tasks need Airflow 3.2 or later. A
+throttled request without a ``Retry-After`` header falls through to the task's ``retries`` and
+``retry_delay``.
+
 Cross-References
 ----------------
 

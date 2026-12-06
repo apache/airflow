@@ -19,16 +19,35 @@
 
 /** @module Authoring */
 
-export { Bundle, Dag, getClient, getContext, TaskHandler, withArgNames } from "../src/index.js";
+export {
+  Bundle,
+  Dag,
+  getClient,
+  getContext,
+  getLoop,
+  Label,
+  NEVER_EXPIRE,
+  TaskHandler,
+  triggerDagRun,
+  withArgNames,
+} from "../src/index.js";
 export type {
   ArgNameMap,
   DagSpec,
+  LoopContext,
+  LoopDecision,
+  LoopOptions,
+  LoopRef,
   Registerable,
   TaskClient,
   TaskContext,
   TaskFunction,
+  TaskGroupRef,
   TaskInputs,
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TaskStateStore,
+  UntilCallable,
+  XComSequence,
 } from "../src/index.js";

@@ -53,7 +53,13 @@ def on_task_instance_failed(
     task_instance: RuntimeTaskInstance | TaskInstance,
     error: None | str | BaseException,
 ):
-    """Execute when task state changes to FAIL. previous_state can be None."""
+    """
+    Execute when a task instance attempt fails. previous_state can be None.
+
+    This also runs for an attempt that will be retried. ``task_instance.state`` is then
+    ``UP_FOR_RETRY``, and ``FAILED`` when the task instance will not be retried. A listener that
+    should only react to final failures can check ``task_instance.state``.
+    """
 
 
 @hookspec
@@ -78,4 +84,27 @@ def on_task_instance_skipped(
     :param previous_state: Previous state of the task instance (can be None)
     :param task_instance: The task instance object (RuntimeTaskInstance when called
         from task execution context, TaskInstance when called from API server)
+    """
+
+
+@hookspec
+def on_task_instance_awaiting_input(
+    previous_state: TaskInstanceState | None,
+    task_instance: RuntimeTaskInstance,
+):
+    """
+    Execute when a task instance stops to wait for a person, in state ``AWAITING_INPUT``.
+
+    This runs on the worker each time a task parks, for example a Human-in-the-loop operator or
+    ``request_input()`` in a Python task, and once per park for a task that parks more than once.
+    When the answer arrives the task runs again and ``on_task_instance_running`` is called.
+    If the answer arrives before the park is recorded, the task is scheduled again straight
+    away and never shows as ``AWAITING_INPUT``, but this is still called.
+
+    The listener gets the task instance, not the request. The subject, body and assigned users
+    of the request are not passed.
+
+    Nothing limits how long this runs. The park is already reported, so ``task_success_overtime``
+    and ``execution_timeout`` no longer apply, and the worker slot stays held until the listener
+    returns. A listener that calls another system needs its own timeout.
     """

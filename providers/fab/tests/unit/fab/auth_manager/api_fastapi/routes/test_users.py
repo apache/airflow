@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-from contextlib import nullcontext as _noop_cm
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -26,6 +25,9 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.users import (
     UserCollectionResponse,
     UserResponse,
 )
+from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuilder
+
+from unit.fab.auth_manager.test_utils import create_user
 
 
 @pytest.mark.db_test
@@ -33,11 +35,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_create_user_ok(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -72,11 +73,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_create_user_forbidden(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = False
@@ -99,11 +99,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_create_user_validation_422_empty_username(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -126,11 +125,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_create_user_validation_422_missing_username(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -152,11 +150,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_create_user_validation_422_missing_password(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -179,14 +176,13 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
     def test_get_users_success_defaults(
         self,
         conf_mock,
-        mock_get_application_builder,
+        mock_get_flask_app,
         mock_get_auth_manager,
         mock_users,
         test_client,
@@ -219,18 +215,18 @@ class TestUsers:
             assert resp.status_code == 200
             assert resp.json() == dummy.model_dump(by_alias=True)
             mock_users.get_users.assert_called_once_with(order_by="id", limit=100, offset=0)
+        mock_get_flask_app.return_value.app_context.assert_called_once()
 
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     @patch("airflow.providers.fab.auth_manager.api_fastapi.parameters.conf")
     def test_get_users_with_params(
         self,
         conf_mock,
-        mock_get_application_builder,
+        mock_get_flask_app,
         mock_get_auth_manager,
         mock_users,
         test_client,
@@ -258,11 +254,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_users_forbidden(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = False
@@ -276,11 +271,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_users_validation_422_negative_offset(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -294,11 +288,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_user_success(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -321,11 +314,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_user_forbidden(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = False
@@ -339,11 +331,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_user_not_found(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -361,11 +352,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_get_user_empty_username_404(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -379,11 +369,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_update_user_success(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -409,11 +398,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_update_user_with_update_mask(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -441,11 +429,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_update_user_forbidden(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = False
@@ -459,11 +446,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_update_user_not_found(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -481,11 +467,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_update_user_unknown_update_mask(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -507,11 +492,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_delete_user_success(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -526,11 +510,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_delete_user_forbidden(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = False
@@ -544,11 +527,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_delete_user_not_found(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -566,11 +548,10 @@ class TestUsers:
     @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.users.FABAuthManagerUsers")
     @patch("airflow.providers.fab.auth_manager.api_fastapi.security.get_auth_manager")
     @patch(
-        "airflow.providers.fab.auth_manager.api_fastapi.routes.users.get_application_builder",
-        return_value=_noop_cm(),
+        "airflow.providers.fab.auth_manager.api_fastapi.routes.users._get_flask_app",
     )
     def test_delete_user_empty_username_404(
-        self, mock_get_application_builder, mock_get_auth_manager, mock_users, test_client, as_user
+        self, mock_get_flask_app, mock_get_auth_manager, mock_users, test_client, as_user
     ):
         mgr = MagicMock()
         mgr.is_authorized_custom_view.return_value = True
@@ -580,3 +561,103 @@ class TestUsers:
             resp = test_client.delete("/fab/v1/users/")
             assert resp.status_code == 404
             mock_users.delete_user.assert_not_called()
+
+    def test_requests_reuse_the_auth_manager_flask_app(self, real_app_client):
+        auth_manager, client = real_app_client
+        flask_app, appbuilder = auth_manager.flask_app, auth_manager.appbuilder
+
+        with patch.object(
+            AirflowAppBuilder, "init_app", autospec=True, side_effect=AirflowAppBuilder.init_app
+        ) as init_app:
+            responses = [client.get("/fab/v1/users") for _ in range(2)]
+
+        init_app.assert_not_called()
+        assert auth_manager.flask_app is flask_app
+        assert auth_manager.appbuilder is appbuilder
+        assert [response.status_code for response in responses] == [200, 200]
+        assert "users" in responses[1].json()
+
+
+@pytest.mark.db_test
+class TestPatchUserWithDatabase:
+    """
+    Run ``PATCH /users`` against the real ``find_user`` and database.
+
+    The tests above mock the service, and the service tests mock ``find_user``, so neither sees
+    how ``find_user`` actually matches, e.g. usernames ignoring case.
+    """
+
+    ALICE = "patch_db_alice"
+    ALICE_EMAIL = "patch_db_alice@example.com"
+    CAROL = "Patch_DB_Carol"
+    CAROL_EMAIL = "patch_db_carol@example.com"
+    USERS = {ALICE: ALICE_EMAIL, CAROL: CAROL_EMAIL}
+
+    @pytest.fixture
+    def db_client(self, real_app_client):
+        auth_manager, client = real_app_client
+        app = auth_manager.flask_app
+        # Outside an app context, add_user logs an error and returns None instead of raising.
+        with app.app_context():
+            sm = app.appbuilder.sm
+            self._cleanup(sm)
+            for username, email in self.USERS.items():
+                assert create_user(app, username, email=email) is not None
+            yield client, sm
+            sm.session.rollback()
+            self._cleanup(sm)
+
+    def _cleanup(self, sm):
+        # find_user ignores case, so this also finds a user a test renamed to a different case.
+        for username in self.USERS:
+            if user := sm.find_user(username=username):
+                sm.del_register_user(user)
+
+    @pytest.mark.parametrize(
+        ("path_username", "body"),
+        [
+            pytest.param(ALICE, {"username": "Patch_DB_Alice"}, id="case-only-rename"),
+            pytest.param(
+                "patch_db_carol",
+                {"username": CAROL, "first_name": "Caro"},
+                id="path-in-lower-case-keeps-stored-name",
+            ),
+        ],
+    )
+    def test_patch_keeping_own_username_is_not_a_conflict(self, db_client, path_username, body):
+        client, sm = db_client
+
+        response = client.patch(f"/fab/v1/users/{path_username}", json=body)
+
+        assert response.status_code == 200
+        user = sm.find_user(username=path_username)
+        assert {field: getattr(user, field) for field in body} == body
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param({"username": "patch_db_carol"}, id="username-of-another-user-in-other-case"),
+            pytest.param({"email": CAROL_EMAIL}, id="email-of-another-user"),
+        ],
+    )
+    def test_patch_to_another_users_value_is_a_conflict(self, db_client, body):
+        client, sm = db_client
+
+        response = client.patch(f"/fab/v1/users/{self.ALICE}", json=body)
+
+        assert response.status_code == 409
+        users = [sm.find_user(username=username) for username in self.USERS]
+        assert {user.username: user.email for user in users} == self.USERS
+
+    def test_patch_ignores_conflicts_outside_the_update_mask(self, db_client):
+        client, sm = db_client
+
+        response = client.patch(
+            f"/fab/v1/users/{self.ALICE}",
+            params={"update_mask": "first_name"},
+            json={"email": self.CAROL_EMAIL, "first_name": "Alicia"},
+        )
+
+        assert response.status_code == 200
+        user = sm.find_user(username=self.ALICE)
+        assert (user.first_name, user.email) == ("Alicia", self.ALICE_EMAIL)

@@ -29,9 +29,7 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DagRun, TaskInstance
 from airflow.models.dag import DAG
 from airflow.providers.apache.spark.operators.spark_submit import (
-    _DURABLE_UNSET,
     SparkSubmitOperator,
-    _warn_and_disable_durable_pre_3_3,
 )
 from airflow.providers.common.compat.sdk import timezone
 from airflow.utils.types import DagRunType
@@ -339,7 +337,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.timeoutInMillis": "5050000",
             "spark.openlineage.transport.compression": "gzip",
             "spark.openlineage.transport.auth.type": "api_key",
-            "spark.openlineage.transport.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.auth.apiKey": "12345",
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
@@ -414,7 +412,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.transports.test1.endpoint": "api/v2/lineage",
             "spark.openlineage.transport.transports.test1.timeoutInMillis": "5050000",
             "spark.openlineage.transport.transports.test1.auth.type": "api_key",
-            "spark.openlineage.transport.transports.test1.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.transports.test1.auth.apiKey": "12345",
             "spark.openlineage.transport.transports.test1.compression": "gzip",
             "spark.openlineage.transport.transports.test1.headers.X-OpenLineage-Custom-Header": "airflow",
             "spark.openlineage.transport.transports.test2.type": "http",
@@ -927,6 +925,16 @@ class TestSparkSubmitOperatorK8sTracking:
         hook._conf = {}
         return hook
 
+    def test_get_hook_passes_kubernetes_driver_container_name(self):
+        operator = self._make_operator(kubernetes_driver_container_name="custom-driver")
+
+        hook = operator._get_hook()
+
+        assert hook.kubernetes_driver_container_name == "custom-driver"
+
+    def test_kubernetes_driver_container_name_is_templatable(self):
+        assert "kubernetes_driver_container_name" in SparkSubmitOperator.template_fields
+
     def test_execute_calls_submit_then_poll_when_flag_set(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
@@ -956,7 +964,7 @@ class TestSparkSubmitOperatorK8sTracking:
     def test_k8s_submit_job_returns_encoded_external_id(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
 
@@ -969,7 +977,7 @@ class TestSparkSubmitOperatorK8sTracking:
     def test_k8s_submit_job_raises_when_pod_name_missing(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = None
+        hook._kubernetes_driver_pod_name = None
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
 
@@ -1050,7 +1058,7 @@ class TestSparkSubmitOperatorK8sTracking:
 
         operator.poll_until_complete("mynamespace:spark-abc-driver", {})
 
-        assert hook._kubernetes_driver_pod == "spark-abc-driver"
+        assert hook._kubernetes_driver_pod_name == "spark-abc-driver"
         hook._poll_k8s_driver_via_api.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="task_state_store requires Airflow 3.3+")
@@ -1103,7 +1111,7 @@ class TestSparkSubmitOperatorK8sTracking:
         """execute() with durable=True stores the pod ID in task_store before polling."""
         operator = self._make_operator(track_driver_via_k8s_api=True, durable=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
         task_store = FakeTaskStateStore()
@@ -1126,7 +1134,7 @@ class TestSparkSubmitOperatorK8sTracking:
         """execute() with durable=False does not write spark_job_id to task_store."""
         operator = self._make_operator(track_driver_via_k8s_api=True, durable=False)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
         task_store = FakeTaskStateStore()
@@ -1136,18 +1144,3 @@ class TestSparkSubmitOperatorK8sTracking:
         operator.execute(context={"task_state_store": task_store})
 
         assert task_store.get("spark_job_id") is None
-
-
-class TestWarnAndDisableDurableAirflowPre3_3:
-    def test_no_warning_when_unset(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            result = _warn_and_disable_durable_pre_3_3(_DURABLE_UNSET)
-        assert result is False
-        assert caught == []
-
-    @pytest.mark.parametrize("value", [True, False])
-    def test_warns_and_disables_when_explicitly_set(self, value):
-        with pytest.warns(UserWarning, match="durable.*no effect"):
-            result = _warn_and_disable_durable_pre_3_3(value)
-        assert result is False

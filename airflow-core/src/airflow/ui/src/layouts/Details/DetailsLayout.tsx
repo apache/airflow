@@ -16,31 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { PropsWithChildren, ReactNode, RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 
-import { Box, Flex, HStack, useDisclosure } from "@chakra-ui/react";
+import { Box, Flex, HStack } from "@chakra-ui/react";
 import { useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { FaChevronLeft, FaChevronRight } from "react-icons/fa";
-import { LuFileWarning } from "react-icons/lu";
 import { Group, Panel, Separator, useDefaultLayout, useGroupRef } from "react-resizable-panels";
 import { Outlet, useParams, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import {
-  useDagRunServiceGetDagRun,
-  useDagRunServiceGetDagRuns,
-  useDagServiceGetDag,
-  useDagWarningServiceListDagWarnings,
-} from "openapi/queries";
+import { useDagRunServiceGetDagRuns, useDagServiceGetDag } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
-import { IconButton, ProgressBar, Toaster } from "src/system-components";
+import { IconButton, Toaster } from "src/system-components";
 
-import BackfillBanner from "src/components/Banner/BackfillBanner";
-import DrainingBanner from "src/components/Banner/DrainingBanner";
-import { DAGWarningsModal } from "src/components/DAGWarningsModal";
+import { DagStatusChip } from "src/components/DagStatusChip";
+import { DagFailingWatchersChip } from "src/components/FailingWatchersChip";
 import { TogglePause } from "src/components/TogglePause";
 import { TriggerDAGButton } from "src/components/TriggerDag/TriggerDAGButton";
 
@@ -49,16 +42,18 @@ import { DEFAULT_DAG_VIEW_KEY } from "src/constants/localStorage";
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { GroupsProvider } from "src/context/groups";
+import { useDagRunsLimit } from "src/hooks/useDagRunsLimit";
 import { useGridRuns } from "src/queries/useGridRuns.ts";
-import { useAutoRefresh } from "src/utils";
+import { useAutoRefresh, useContainerWidth } from "src/utils";
 
 import { DagBreadcrumb } from "./DagBreadcrumb";
 import { Gantt } from "./Gantt/Gantt";
 import { Graph } from "./Graph";
 import { Grid } from "./Grid";
 import { useGridCrosshairHover } from "./Grid/useGridCrosshairHover";
-import { NavTabs, type NavTab } from "./NavTabs";
 import { PanelButtons } from "./PanelButtons";
+import { getEffectiveLimit } from "./runLimitConfig";
+import { useSelectedRunCeiling } from "./useSelectedRunCeiling";
 
 // Shared scroll container for the grid + gantt in the combined view.
 const SharedScrollBox = ({
@@ -83,19 +78,24 @@ const SharedScrollBox = ({
 );
 
 type Props = {
+  /** The Dag's own load error, for the status chip. A level that fails says so in its own header. */
   readonly error?: unknown;
-  readonly isLoading?: boolean;
-  /** Value exposed to the active tab via ``useOutletContext`` (so tabs can reuse the parent's data). */
-  readonly outletContext?: unknown;
-  readonly tabs: Array<NavTab>;
-} & PropsWithChildren;
+};
 
-export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs }: Props) => {
+/**
+ * Everything a Dag's detail screen keeps across its levels: the breadcrumb, the Grid and the
+ * resizable panel the levels render their own header, tabs and tab content into.
+ *
+ * It sits on the `dags/:dagId` route, so it outlives a click from a run to a task instance — the
+ * Grid's scroll offset, its expanded groups and the panel sizes all belong to this component and
+ * survive because nothing here unmounts. `DetailsPanel` is the other half, one level down.
+ */
+export const DetailsLayout = ({ error }: Props) => {
   const { t: translate } = useTranslation("dags");
   const { dagId = "", runId } = useParams();
   const refetchInterval = useAutoRefresh({ dagId });
   const { data: dag } = useDagServiceGetDag({ dagId }, undefined, {
-    refetchInterval: (query) => (query.state.data?.scheduling_state === "draining" ? refetchInterval : false),
+    refetchInterval: (query) => query.state.data?.scheduling_state === "draining" && refetchInterval,
   });
   // Only asked while the Dag can still be drained; the answer decides whether
   // pausing needs to offer the drain choice at all.
@@ -104,7 +104,11 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
     undefined,
     { enabled: dag?.scheduling_state === "active" },
   );
+  const { limit: storedLimit, setLimit } = useDagRunsLimit(dagId);
   const [dagView, setDagView] = useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
+  const panelButtonsRef = useRef<HTMLDivElement>(null);
+  const panelButtonsWidth = useContainerWidth(panelButtonsRef);
+  const limit = getEffectiveLimit(storedLimit, panelButtonsWidth, dagView === "gantt");
   const panelGroupRef = useGroupRef();
   // Root for the delegated grid/gantt crosshair-hover handler (covers both the
   // grid and the gantt so their shared row highlight stays in sync, with no
@@ -141,7 +145,6 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
   };
 
   // --- Read state from URL ---
-  const limit = Number(searchParams.get(SearchParamsKeys.LIMIT) ?? "10");
   const runAfterGte = searchParams.get(SearchParamsKeys.RUN_AFTER_GTE) ?? undefined;
   const runAfterLte = searchParams.get(SearchParamsKeys.RUN_AFTER_LTE) ?? undefined;
   const runTypeFilter = (searchParams.get(SearchParamsKeys.RUN_TYPE) as DagRunType | null) ?? undefined;
@@ -150,7 +153,6 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
   const dagRunStateFilter = (searchParams.get(SearchParamsKeys.STATE) as DagRunState | null) ?? undefined;
 
   // --- Setters that write back to URL ---
-  const setLimit = (value: number) => setParam(SearchParamsKeys.LIMIT, String(value));
   // Only LTE is needed directly: ceiling logic and jump-to-latest both touch it.
   // GTE and the filter params (state, run_type, triggering_user) are managed by GridFilters/FilterBar.
   const setRunAfterLte = (value: string | undefined) => setParam(SearchParamsKeys.RUN_AFTER_LTE, value);
@@ -166,52 +168,33 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
   // Transient pagination offset — reset whenever the user changes filters
   const [offset, setOffset] = useState(0);
 
-  // Guard so the run_after_lte ceiling is set at most once on initial load —
-  // navigating between runs after the page has loaded should never shift the grid window.
-  const runAfterLteSetRef = useRef(false);
-
   const noDateFilters = runAfterGte === undefined && runAfterLte === undefined;
 
-  // Initial grid page (no date ceiling) — loaded first so we can check whether
-  // the selected run is already visible before fetching it individually.
-  const { data: initialGridRuns } = useGridRuns({
-    dagRunState: dagRunStateFilter,
-    limit,
-    runIdPattern: runIdPatternFilter,
-    runType: runTypeFilter,
-    triggeringUser: triggeringUserFilter,
-  });
+  // Match the Grid's first-page query so React Query shares the request. This observer does not
+  // keep polling after the Grid moves to another page; it only positions a selected older run.
+  const { data: dataGridRuns } = useGridRuns(
+    {
+      dagRunState: dagRunStateFilter,
+      limit: limit + 1,
+      offset: 0,
+      runIdPattern: runIdPatternFilter,
+      runType: runTypeFilter,
+      triggeringUser: triggeringUserFilter,
+    },
+    {
+      autoRefresh: false,
+      enabled: Boolean(runId) && noDateFilters,
+    },
+  );
+  const initialGridRuns = dataGridRuns?.slice(0, limit);
 
-  // Whether the selected run is absent from the initial grid page and we don't
-  // yet have a ceiling set. Only true once initialGridRuns has loaded.
-  const runMissingFromGrid =
-    Boolean(runId) &&
-    noDateFilters &&
-    !runAfterLteSetRef.current &&
-    initialGridRuns !== undefined &&
-    !initialGridRuns.some((dr) => dr.run_id === runId);
+  useSelectedRunCeiling({ dagId, initialGridRuns, noDateFilters, runId, setRunAfterLte });
 
-  // Only fetch the individual dag run once we know it isn't already visible.
-  const { data: selectedDagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId ?? "" }, undefined, {
-    enabled: runMissingFromGrid,
-  });
-
-  // Once we have the run's run_after, write it into the URL as the ceiling.
-  // Both deps are needed: dag_run_id so we react when the fetch resolves,
-  // runMissingFromGrid so we react when initialGridRuns loads and confirms
-  // the run is absent (handles the case where selectedDagRun is already cached).
-  useEffect(() => {
-    if (selectedDagRun && runMissingFromGrid) {
-      runAfterLteSetRef.current = true;
-      setRunAfterLte(selectedDagRun.run_after);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDagRun?.dag_run_id, runMissingFromGrid]);
-
-  // Reset offset whenever URL filters change so we start from the top of the new window.
+  // Reset offset whenever URL filters change so we start from the top of the new window. This
+  // layout outlives a switch to another Dag, so the Dag counts as one of them.
   useEffect(() => {
     setOffset(0);
-  }, [runAfterGte, runAfterLte, runTypeFilter, dagRunStateFilter, triggeringUserFilter, limit]);
+  }, [dagId, runAfterGte, runAfterLte, runTypeFilter, dagRunStateFilter, triggeringUserFilter, limit]);
 
   // Jump to the very latest runs: clear the URL ceiling and reset offset.
   const handleJumpToLatest = () => {
@@ -220,8 +203,6 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
   };
 
   const { fitView, getZoom } = useReactFlow();
-  const { data: warningData } = useDagWarningServiceListDagWarnings({ dagId });
-  const { onClose, onOpen, open } = useDisclosure();
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
   const { i18n } = useTranslation();
   const direction = i18n.dir();
@@ -236,7 +217,14 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
     <GroupsProvider dagId={dagId}>
       <Box display="flex" flex={1} flexDirection="column" minH={0} minW={{ base: "1280px", md: "auto" }}>
         <HStack justifyContent="space-between" mb={3} mx={-3} px={3}>
-          <DagBreadcrumb />
+          <HStack gap={2}>
+            {/* Ahead of the trail rather than inside a level: these speak for the Dag as a whole,
+              and a level is too tight to hold them without crowding what it names. Highest
+              severity first, and together so one glance covers every problem with the Dag. */}
+            <DagStatusChip dagId={dagId} error={error} />
+            <DagFailingWatchersChip dagId={dagId} />
+            <DagBreadcrumb />
+          </HStack>
           <Flex gap={2}>
             {dag === undefined ? undefined : (
               <>
@@ -256,7 +244,6 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
                   allowedRunTypes={dag.allowed_run_types}
                   dagDisplayName={dag.dag_display_name}
                   dagId={dag.dag_id}
-                  isPaused={dag.is_paused}
                   variant="outline"
                   withText
                 />
@@ -265,8 +252,6 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
           </Flex>
         </HStack>
         <Toaster />
-        <DrainingBanner dagId={dagId} />
-        <BackfillBanner dagId={dagId} />
         <Box flex={1} minH={0}>
           {isRightPanelCollapsed ? (
             <IconButton
@@ -313,8 +298,16 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
                 overflow="hidden"
                 position="relative"
               >
-                <Box left={0} p={2} position={dagView === "graph" ? "absolute" : undefined} right={0} top={0}>
+                <Box
+                  left={0}
+                  p={2}
+                  position={dagView === "graph" ? "absolute" : undefined}
+                  ref={panelButtonsRef}
+                  right={0}
+                  top={0}
+                >
                   <PanelButtons
+                    containerWidth={panelButtonsWidth}
                     dagView={dagView}
                     limit={limit}
                     panelGroupRef={panelGroupRef}
@@ -437,34 +430,7 @@ export const DetailsLayout = ({ children, error, isLoading, outletContext, tabs 
                     paddingInlineStart={2} // not 3 because the transparent resize handle is 1 unit wide
                     position="relative"
                   >
-                    {children}
-                    {Boolean(error) || (warningData?.dag_warnings.length ?? 0) > 0 ? (
-                      <>
-                        <IconButton
-                          colorPalette={Boolean(error) ? "red" : "orange"}
-                          label={`${translate("common:dagWarnings")} (${warningData?.total_entries ?? 0 + Number(error)})`}
-                          margin="2"
-                          marginBottom="-1"
-                          onClick={onOpen}
-                          rounded="full"
-                          variant="solid"
-                        >
-                          <LuFileWarning />
-                        </IconButton>
-
-                        <DAGWarningsModal
-                          error={error}
-                          onClose={onClose}
-                          open={open}
-                          warnings={warningData?.dag_warnings}
-                        />
-                      </>
-                    ) : undefined}
-                    <ProgressBar size="xs" visibility={isLoading ? "visible" : "hidden"} />
-                    <NavTabs tabs={tabs} />
-                    <Box flexGrow={1} overflow="auto" pb={3} px={2}>
-                      <Outlet context={outletContext} />
-                    </Box>
+                    <Outlet />
                   </Box>
                 </Panel>
               </>

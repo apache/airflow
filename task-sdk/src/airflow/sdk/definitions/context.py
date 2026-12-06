@@ -18,11 +18,31 @@
 from __future__ import annotations
 
 import copy
+import enum
 import os
 from collections.abc import MutableMapping
-from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
-from typing_extensions import NotRequired
+
+class CallbackSource(enum.StrEnum):
+    """Whether a callback was triggered at the Dag level or the task level."""
+
+    DAG = "dag"
+    TASK = "task"
+
+
+class CallbackMeta(NamedTuple):
+    """
+    Metadata about the callback that is being executed.
+
+    Present in the callback context as ``context["callback"]``.
+
+    ``source`` tells whether the callback was defined on the Dag or on a task.
+    More fields may be added in the future without breaking existing callbacks.
+    """
+
+    source: CallbackSource
+
 
 if TYPE_CHECKING:
     import jinja2
@@ -35,6 +55,7 @@ if TYPE_CHECKING:
         InletEventsAccessors,
         TaskStateStoreAccessor,
     )
+    from airflow.sdk.execution_time.loop import LoopContextAccessor
     from airflow.sdk.types import (
         DagRunProtocol,
         Operator,
@@ -46,6 +67,7 @@ if TYPE_CHECKING:
 class Context(TypedDict, total=False):
     """Jinja2 template context for task rendering."""
 
+    callback: NotRequired[CallbackMeta]
     conn: Any
     dag: DAG
     dag_run: DagRunProtocol
@@ -59,6 +81,7 @@ class Context(TypedDict, total=False):
     inlets: list
     inlet_events: InletEventsAccessors
     logical_date: DateTime
+    loop: LoopContextAccessor
     macros: Any
     map_index_template: NotRequired[str | None]
     outlets: list
@@ -92,7 +115,7 @@ class Context(TypedDict, total=False):
     var: Any
 
 
-KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys())
+KNOWN_CONTEXT_KEYS: set[str] = set(Context.__annotations__.keys()) - {"loop"}
 
 
 def context_merge(context: Context, *args: Any, **kwargs: Any) -> None:
@@ -159,9 +182,16 @@ class AirflowParsingContext(NamedTuple):
     dag_id: str | None
     task_id: str | None
 
+    # A property rather than a field so existing positional unpacking of the tuple keeps working.
+    @property
+    def bundle_name(self) -> str | None:
+        """Name of the Dag bundle the file is being parsed from, or ``None`` outside a bundle."""
+        return os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME)
+
 
 _AIRFLOW_PARSING_CONTEXT_DAG_ID = "_AIRFLOW_PARSING_CONTEXT_DAG_ID"
 _AIRFLOW_PARSING_CONTEXT_TASK_ID = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
+_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME = "_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME"
 
 
 def get_parsing_context() -> AirflowParsingContext:

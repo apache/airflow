@@ -16,14 +16,14 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ReactFlowProvider } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
-import { MdOutlineTask } from "react-icons/md";
+import { MdLoop, MdOutlineTask } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import { DetailsLayout } from "src/layouts/Details/DetailsLayout";
+import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { useIsLoopGroup } from "src/queries/useIsLoopGroup";
 import { useDocumentTitle } from "src/utils";
 
 import { Header } from "./Header";
@@ -38,13 +38,17 @@ export const GroupTaskInstance = () => {
   const gridTISummaries = summariesByRunId.get(runId);
   const taskInstance = gridTISummaries?.task_instances.find((ti) => ti.task_id === groupId);
 
-  const tabs = [{ icon: <MdOutlineTask />, label: translate("tabs.taskInstances"), value: "" }];
+  const isLoopGroup = useIsLoopGroup(groupId);
+
+  const tabs = [
+    { icon: <MdOutlineTask />, label: translate("tabs.taskInstances"), value: "" },
+    // Only a looped group has passes to list.
+    ...(isLoopGroup ? [{ icon: <MdLoop />, label: translate("loop.iterations"), value: "iterations" }] : []),
+  ];
 
   return (
-    <ReactFlowProvider>
-      <DetailsLayout tabs={tabs}>
-        {taskInstance === undefined ? undefined : <Header taskInstance={taskInstance} />}
-      </DetailsLayout>
-    </ReactFlowProvider>
+    <DetailsPanel tabs={tabs}>
+      {taskInstance === undefined ? undefined : <Header taskInstance={taskInstance} />}
+    </DetailsPanel>
   );
 };

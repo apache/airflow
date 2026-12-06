@@ -23,24 +23,32 @@ import multiprocessing
 import time
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Literal, cast
+from uuid import UUID
 
 from kubernetes import client, watch
 from kubernetes.client.rest import ApiException
 from kubernetes_asyncio import client as async_client
 from urllib3.exceptions import ReadTimeoutError
 
+from airflow.executors.base_executor import BaseExecutor
 from airflow.providers.cncf.kubernetes.backcompat import get_logical_date_key
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
     ALL_NAMESPACES,
     POD_EXECUTOR_DONE_KEY,
     POD_REVOKED_KEY,
+    TASK_INSTANCE_ID_ANNOTATION,
+    TASK_INSTANCE_ID_LABEL,
     FailureDetails,
     KubernetesJob,
     KubernetesResults,
     KubernetesWatch,
+    task_instance_id_from_pod,
 )
-from airflow.providers.cncf.kubernetes.kube_client import get_async_kube_client, get_kube_client
+from airflow.providers.cncf.kubernetes.kube_client import (
+    _get_executor_async_kube_client,
+    _get_executor_kube_client,
+)
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     annotations_for_logging_task_metadata,
     annotations_to_key,
@@ -52,10 +60,16 @@ from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.state import TaskInstanceState
 
+if hasattr(BaseExecutor, "get_task_key"):
+    from airflow.executors.workloads.types import TaskInstanceUuid
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from kubernetes.client import Configuration, models as k8s
+    from kubernetes.client import models as k8s
+
+    from airflow.models.taskinstancekey import TaskInstanceKey
+    from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
 
 
 class ResourceVersion:
@@ -79,7 +93,10 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
         watcher_queue: Queue[KubernetesWatch],
         resource_version: str | None,
         scheduler_job_id: str,
-        kube_config: Configuration,
+        kube_config: KubeConfig,
+        supports_task_instance_uuid: bool = False,
+        team_name: str | None = None,
+        client_factory: str | None = None,
     ):
         super().__init__()
         self.namespace = namespace
@@ -87,13 +104,20 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
         self.watcher_queue = watcher_queue
         self.resource_version = resource_version
         self.kube_config = kube_config
+        self.supports_task_instance_uuid = supports_task_instance_uuid
+        # Strings survive the spawn start method, so the watcher can build its team's client in its
+        # own process.
+        self.team_name = team_name
+        self.client_factory = client_factory
 
     def run(self) -> None:
         """Perform watching."""
         if TYPE_CHECKING:
             assert self.scheduler_job_id
 
-        kube_client: client.CoreV1Api = get_kube_client()
+        kube_client: client.CoreV1Api = _get_executor_kube_client(
+            team_name=self.team_name, executor_client_factory=self.client_factory
+        )
         while True:
             try:
                 self.resource_version = self._run(
@@ -125,7 +149,7 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
                     pods = kube_client.list_pod_for_all_namespaces(watch=False)
                 else:
                     pods = kube_client.list_namespaced_pod(namespace=self.namespace, watch=False)
-                resource_version = pods.metadata.resource_version
+                resource_version = cast("client.V1ListMeta", pods.metadata).resource_version
                 query_kwargs["resource_version"] = resource_version
                 return self._pod_events(kube_client=kube_client, query_kwargs=query_kwargs)
             raise
@@ -172,6 +196,13 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
                 "run_id": annotations.get("run_id"),
                 "try_number": annotations["try_number"],
             }
+            if TASK_INSTANCE_ID_ANNOTATION in annotations:
+                task_instance_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = annotations[
+                    TASK_INSTANCE_ID_ANNOTATION
+                ]
+            elif self.supports_task_instance_uuid:
+                if identity := task_instance_id_from_pod(task):
+                    task_instance_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = str(identity)
             map_index = annotations.get("map_index")
             if map_index is not None:
                 task_instance_related_annotations["map_index"] = map_index
@@ -424,6 +455,8 @@ def _analyze_containers(
 
     for cs in container_statuses:
         state_obj = cs.state
+        if state_obj is None:
+            continue
         if state_obj.terminated:
             terminated_reason = getattr(state_obj.terminated, "reason", None)
             exit_code = getattr(state_obj.terminated, "exit_code", 0)
@@ -480,19 +513,26 @@ class AirflowKubernetesScheduler(LoggingMixin):
         kube_client: client.CoreV1Api,
         scheduler_job_id: str,
         team_name: str | None = None,
+        supports_task_instance_uuid: bool = False,
+        client_factory: str | None = None,
+        async_client_factory: str | None = None,
     ):
         super().__init__()
         self.log.debug("Creating Kubernetes executor")
         self.kube_config = kube_config
         self.result_queue = result_queue
+        self.supports_task_instance_uuid = supports_task_instance_uuid
         self.namespace = self.kube_config.kube_namespace
         self.log.debug("Kubernetes using namespace %s", self.namespace)
         self.kube_client = kube_client
         self._manager = multiprocessing.Manager()
         self.watcher_queue = self._manager.Queue()
         self.scheduler_job_id = scheduler_job_id
-        self.kube_watchers = self._make_kube_watchers()
+        # Set before the watchers are built, since they are told which team they are watching for.
         self.team_name = team_name
+        self.client_factory = client_factory
+        self.async_client_factory = async_client_factory
+        self.kube_watchers = self._make_kube_watchers()
         # Async pod-creation state; populated lazily, only used when async_pod_creation is enabled.
         self._async_loop: asyncio.AbstractEventLoop | None = None
         self._async_pod_client: async_client.CoreV1Api | None = None
@@ -502,6 +542,7 @@ class AirflowKubernetesScheduler(LoggingMixin):
 
     def run_pod_async(self, pod: k8s.V1Pod, **kwargs):
         """Run POD asynchronously."""
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         sanitized_pod = self.kube_client.api_client.sanitize_for_serialization(pod)
         json_pod = json.dumps(sanitized_pod, indent=2)
 
@@ -511,7 +552,7 @@ class AirflowKubernetesScheduler(LoggingMixin):
                 "kubernetes_executor.pod_creation", tags=prune_dict({"team_name": self.team_name})
             ):
                 resp = self.kube_client.create_namespaced_pod(
-                    body=sanitized_pod, namespace=pod.metadata.namespace, **kwargs
+                    body=sanitized_pod, namespace=cast("str", metadata.namespace), **kwargs
                 )
             Stats.incr(
                 "kubernetes_executor.pod_creation_status",
@@ -542,6 +583,9 @@ class AirflowKubernetesScheduler(LoggingMixin):
             resource_version=resource_version,
             scheduler_job_id=self.scheduler_job_id,
             kube_config=self.kube_config,
+            supports_task_instance_uuid=self.supports_task_instance_uuid,
+            team_name=self.team_name,
+            client_factory=self.client_factory,
         )
         watcher.start()
         return watcher
@@ -596,12 +640,13 @@ class AirflowKubernetesScheduler(LoggingMixin):
         pod_template_file = next_job.pod_template_file
         kube_image = next_job.kube_image or self.kube_config.kube_image
 
-        dag_id, task_id, run_id, try_number, map_index = key
+        coordinates = cast("TaskInstanceKey", key)
         if len(command) == 1:
             from airflow.executors.workloads import ExecuteTask
 
             if isinstance(command[0], ExecuteTask):
                 workload = command[0]
+                coordinates = workload.ti.key
                 command = workload_to_command_args(workload)
             else:
                 raise ValueError(
@@ -610,6 +655,7 @@ class AirflowKubernetesScheduler(LoggingMixin):
         elif command[0:3] != ["airflow", "tasks", "run"]:
             raise ValueError('The command must start with ["airflow", "tasks", "run"].')
 
+        dag_id, task_id, run_id, try_number, map_index = coordinates
         base_worker_pod = get_base_pod_from_template(pod_template_file, self.kube_config)
 
         if not base_worker_pod:
@@ -633,16 +679,21 @@ class AirflowKubernetesScheduler(LoggingMixin):
             base_worker_pod=base_worker_pod,
             with_mutation_hook=True,
         )
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        annotations = cast("dict[str, str]", metadata.annotations)
+        if self.supports_task_instance_uuid and isinstance(key, TaskInstanceUuid):
+            annotations[TASK_INSTANCE_ID_ANNOTATION] = str(key)
+            cast("dict[str, str]", metadata.labels)[TASK_INSTANCE_ID_LABEL] = str(key)
         # Reconcile the pod generated by the Operator and the Pod
         # generated by the .cfg file
         self.log.info(
             "Creating kubernetes pod for job is %s, with pod name %s, annotations: %s",
             key,
-            pod.metadata.name,
-            annotations_for_logging_task_metadata(pod.metadata.annotations),
+            metadata.name,
+            annotations_for_logging_task_metadata(annotations),
         )
         self.log.debug("Kubernetes running for command %s", command)
-        self.log.debug("Kubernetes launching image %s", pod.spec.containers[0].image)
+        self.log.debug("Kubernetes launching image %s", cast("k8s.V1PodSpec", pod.spec).containers[0].image)
         return pod
 
     def run_next_batch(self, next_jobs: list[KubernetesJob]) -> list[tuple[KubernetesJob, Exception | None]]:
@@ -684,12 +735,15 @@ class AirflowKubernetesScheduler(LoggingMixin):
     ) -> list[Exception | None]:
         """Issue create_namespaced_pod calls concurrently, bounded by a semaphore; one result per pod, in order."""
         if self._async_pod_client is None:
-            self._async_pod_client = await get_async_kube_client()
+            self._async_pod_client = await _get_executor_async_kube_client(
+                team_name=self.team_name, executor_client_factory=self.async_client_factory
+            )
         api = self._async_pod_client
         semaphore = asyncio.Semaphore(self.pod_creation_max_concurrency)
         request_kwargs: dict[str, Any] = self.kube_config.kube_client_request_args or {}
 
         async def _create(pod: k8s.V1Pod) -> None:
+            metadata = cast("k8s.V1ObjectMeta", pod.metadata)
             # Sanitize with the sync client (identical to run_pod_async) to guarantee the
             # request body matches the sequential path exactly.
             sanitized_pod = self.kube_client.api_client.sanitize_for_serialization(pod)
@@ -697,7 +751,7 @@ class AirflowKubernetesScheduler(LoggingMixin):
                 try:
                     with Stats.timer("kubernetes_executor.pod_creation"):
                         await api.create_namespaced_pod(
-                            body=sanitized_pod, namespace=pod.metadata.namespace, **request_kwargs
+                            body=sanitized_pod, namespace=cast("str", metadata.namespace), **request_kwargs
                         )
                     Stats.incr("kubernetes_executor.pod_creation_status", tags={"status": "200"})
                 except async_client.exceptions.ApiException as e:
@@ -833,7 +887,15 @@ class AirflowKubernetesScheduler(LoggingMixin):
             task.state,
             annotations_for_logging_task_metadata(task.annotations),
         )
-        key = annotations_to_key(annotations=task.annotations)
+        key: TaskInstanceUuid | TaskInstanceKey | None
+        if self.supports_task_instance_uuid and TASK_INSTANCE_ID_ANNOTATION in task.annotations:
+            try:
+                key = TaskInstanceUuid(UUID(task.annotations[TASK_INSTANCE_ID_ANNOTATION]))
+            except ValueError:
+                self.log.warning("Ignoring pod %s with invalid task instance UUID", task.pod_name)
+                return
+        else:
+            key = annotations_to_key(annotations=task.annotations)
         if key:
             self.log.debug("finishing job %s - %s (%s)", key, task.state, task.pod_name)
             self.result_queue.put(

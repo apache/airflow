@@ -34,7 +34,7 @@ from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, suppress
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import kubernetes
 import pendulum
@@ -87,7 +87,13 @@ from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     detect_pod_terminate_early_issues,
 )
 from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
-from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, AirflowSkipException, conf
+from airflow.providers.common.compat.sdk import (
+    XCOM_RETURN_KEY,
+    AirflowSkipException,
+    AirflowTaskTimeout,
+    Stats,
+    conf,
+)
 
 if AIRFLOW_V_3_1_PLUS:
     from airflow.sdk import BaseHook, BaseOperator
@@ -104,6 +110,7 @@ from airflow.version import version as airflow_version
 if TYPE_CHECKING:
     import jinja2
     from pendulum import DateTime
+    from urllib3 import HTTPResponse
 
     from airflow.providers.cncf.kubernetes.hooks.kubernetes import PodOperatorHookProtocol
     from airflow.providers.cncf.kubernetes.secret import Secret
@@ -229,6 +236,8 @@ class KubernetesPodOperator(BaseOperator):
     :param full_pod_spec: The complete podSpec
     :param init_containers: init container for the launched Pod
     :param log_events_on_failure: Log the pod's events if a failure occurs
+    :param log_events_on_startup: Log the pod's Kubernetes events while waiting for it to start. Each poll
+        makes the API server read every event in the namespace; disable on very large clusters.
     :param do_xcom_push: If True, the content of the file
         /airflow/xcom/return.json in the container will also be pushed to an
         XCom when the container completes.
@@ -263,7 +272,9 @@ class KubernetesPodOperator(BaseOperator):
     :param on_kill_action: What to do when the task is killed by the user (e.g. manually marked as
         success/failed from the Airflow UI). If "delete_pod" (default), the pod will be deleted.
         If "keep_pod", the pod will not be deleted. In deferrable mode this is forwarded to the
-        trigger which controls cleanup when a deferred task is cancelled.
+        trigger which controls cleanup when a deferred task is cancelled. In sync mode with ``durable``
+        (or ``reattach_on_restart`` below Airflow 3.3), "keep_pod" also keeps the pod when the try is
+        interrupted by ``execution_timeout`` and a retry follows, so the retry can reattach to it.
     :param termination_message_policy: The termination message policy of the base container.
         Default value is "File"
     :param active_deadline_seconds: The active_deadline_seconds which translates to active_deadline_seconds
@@ -375,6 +386,7 @@ class KubernetesPodOperator(BaseOperator):
         full_pod_spec: k8s.V1Pod | None = None,
         init_containers: list[k8s.V1Container] | None = None,
         log_events_on_failure: bool = False,
+        log_events_on_startup: bool = True,
         do_xcom_push: bool = False,
         pod_template_file: str | None = None,
         pod_template_dict: dict | None = None,
@@ -472,7 +484,7 @@ class KubernetesPodOperator(BaseOperator):
         self.runtime_class_name = runtime_class_name
         self.node_selector = node_selector or {}
         self.annotations = annotations or {}
-        self.affinity = convert_affinity(affinity) if affinity else {}
+        self.affinity: k8s.V1Affinity | dict[str, Any] = convert_affinity(affinity) if affinity else {}
         self.container_resources = container_resources
         self.config_file = config_file
         self.image_pull_secrets = convert_image_pull_secrets(image_pull_secrets) if image_pull_secrets else []
@@ -494,6 +506,7 @@ class KubernetesPodOperator(BaseOperator):
         self.full_pod_spec = full_pod_spec
         self.init_containers = init_containers or []
         self.log_events_on_failure = log_events_on_failure
+        self.log_events_on_startup = log_events_on_startup
         self.priority_class_name = priority_class_name
         self.pod_template_file = pod_template_file
         self.pod_template_dict = pod_template_dict
@@ -527,6 +540,7 @@ class KubernetesPodOperator(BaseOperator):
         self._progress_callback = progress_callback
         self.callbacks = [] if not callbacks else callbacks if isinstance(callbacks, list) else [callbacks]
         self._killed: bool = False
+        self._keep_pod_after_timeout: bool = False
         self.container_name_log_prefix_enabled = container_name_log_prefix_enabled
         self.log_formatter = log_formatter
 
@@ -687,9 +701,10 @@ class KubernetesPodOperator(BaseOperator):
         return pod
 
     def log_matching_pod(self, pod: k8s.V1Pod, context: Context) -> None:
-        self.log.info("Found matching pod %s with labels %s", pod.metadata.name, pod.metadata.labels)
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        self.log.info("Found matching pod %s with labels %s", metadata.name, metadata.labels)
         self.log.info("`try_number` of task_instance: %s", context["ti"].try_number)
-        self.log.info("`try_number` of pod: %s", pod.metadata.labels["try_number"])
+        self.log.info("`try_number` of pod: %s", cast("dict[str, str]", metadata.labels)["try_number"])
 
     def _get_pod_from_task_state_store(self, context: Context) -> k8s.V1Pod | None:
         task_state_store = context.get("task_state_store")
@@ -716,7 +731,7 @@ class KubernetesPodOperator(BaseOperator):
                 name,
             )
             return None
-        if (pod.metadata.labels or {}).get(self.POD_CHECKED_KEY) == "True":
+        if (cast("k8s.V1ObjectMeta", pod.metadata).labels or {}).get(self.POD_CHECKED_KEY) == "True":
             # A prior attempt already fully processed this pod, it belongs to a previous
             # try_number, not one to reattach to. Fall through to fresh pod creation.
             self.log.info(
@@ -736,35 +751,55 @@ class KubernetesPodOperator(BaseOperator):
         task_state_store = context.get("task_state_store")
         if task_state_store is None:
             return
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         task_state_store.set(
             POD_IDENTIFIER_STATE_KEY,
-            {"name": pod.metadata.name, "namespace": pod.metadata.namespace},
+            {"name": metadata.name, "namespace": metadata.namespace},
         )
+
+    def _resume_stats_tags(self, context: Context) -> dict[str, str]:
+        ti = context.get("ti")
+        return {**(getattr(ti, "stats_tags", None) or {}), "operator": type(self).__name__}
 
     def get_or_create_pod(self, pod_request_obj: k8s.V1Pod, context: Context) -> k8s.V1Pod:
         if self.reattach_on_restart:
+            stats_tags = self._resume_stats_tags(context)
             pod = self._get_pod_from_task_state_store(context)
             if pod is None:
-                pod = self.find_pod(pod_request_obj.metadata.namespace, context=context)
+                namespace = cast("str", cast("k8s.V1ObjectMeta", pod_request_obj.metadata).namespace)
+                pod = self.find_pod(namespace, context=context)
                 if pod is not None:
                     self._persist_pod_identity_to_task_state_store(context, pod)
             if pod:
+                metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+                Stats.incr("resumable_job.reconnect_attempt", tags=stats_tags)
                 # If pod is terminated then delete the pod an create a new as not possible to get xcom
                 pod_phase = pod.status.phase if pod.status and pod.status.phase else None
                 pod_reason = pod.status.reason.lower() if pod.status and pod.status.reason else ""
                 if pod_phase not in (PodPhase.SUCCEEDED, PodPhase.FAILED) and pod_reason != "evicted":
+                    Stats.incr("resumable_job.reconnect_success", tags=stats_tags)
                     self.log.info(
                         "Reusing existing pod '%s' (phase=%s, reason=%s) since it is not terminated or evicted.",
-                        pod.metadata.name,
+                        metadata.name,
                         pod_phase,
                         pod_reason,
                     )
                     return pod
 
+                if pod_phase == PodPhase.SUCCEEDED:
+                    Stats.incr("resumable_job.already_succeeded", tags=stats_tags)
+                    # Without XCom there is nothing left to read from the pod, so a pod that finished
+                    # after its try was interrupted (e.g. a kept pod after a timeout) is this try's run.
+                    if not self.do_xcom_push:
+                        self.log.info("Reusing pod '%s', which already succeeded.", metadata.name)
+                        return pod
+                else:
+                    Stats.incr("resumable_job.terminal_resubmit", tags=stats_tags)
+
                 self.log.info(
                     "Found terminated old matching pod %s with labels %s",
-                    pod.metadata.name,
-                    pod.metadata.labels,
+                    metadata.name,
+                    metadata.labels,
                 )
 
                 # if not required to delete the pod then keep old logic and not automatically create new pod
@@ -773,6 +808,8 @@ class KubernetesPodOperator(BaseOperator):
                     return pod
 
                 self.log.info("Deleted pod to handle rerun and create new pod!")
+            else:
+                Stats.incr("resumable_job.fresh_submit", tags=stats_tags)
 
         self.log.debug("Starting pod:\n%s", yaml.safe_dump(pod_request_obj.to_dict()))
         created_pod = self.pod_manager.create_pod(pod=pod_request_obj)
@@ -785,8 +822,12 @@ class KubernetesPodOperator(BaseOperator):
 
             async def _await_pod_start():
                 # Start event stream in background
-                events_task = asyncio.create_task(
-                    self.pod_manager.watch_pod_events(pod, self.startup_check_interval_seconds)
+                events_task = (
+                    asyncio.create_task(
+                        self.pod_manager.watch_pod_events(pod, self.startup_check_interval_seconds)
+                    )
+                    if self.log_events_on_startup
+                    else None
                 )
 
                 # Await pod start completion
@@ -799,9 +840,10 @@ class KubernetesPodOperator(BaseOperator):
                     )
                 finally:
                     # Stop watching events
-                    events_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await events_task
+                    if events_task is not None:
+                        events_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await events_task
 
             asyncio.run(_await_pod_start())
         except PodLaunchFailedException:
@@ -854,11 +896,12 @@ class KubernetesPodOperator(BaseOperator):
                 )
             # push to xcom now so that if there is an error we still have the values
             ti = context["ti"]
-            ti.xcom_push(key="pod_name", value=self.pod.metadata.name)
-            ti.xcom_push(key="pod_namespace", value=self.pod.metadata.namespace)
+            metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
+            ti.xcom_push(key="pod_name", value=metadata.name)
+            ti.xcom_push(key="pod_namespace", value=metadata.namespace)
 
             # get remote pod for use in cleanup methods
-            self.remote_pod = self.find_pod(self.pod.metadata.namespace, context=context)
+            self.remote_pod = self.find_pod(cast("str", metadata.namespace), context=context)
             for callback in self.callbacks:
                 callback.on_pod_creation(
                     pod=self.remote_pod,
@@ -872,7 +915,9 @@ class KubernetesPodOperator(BaseOperator):
 
             self.await_init_containers_completion(pod=self.pod)
             if self.callbacks:
-                pod = self.find_pod(self.pod.metadata.namespace, context=context)
+                pod = self.find_pod(
+                    cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+                )
                 for callback in self.callbacks:
                     callback.on_pod_starting(
                         pod=pod,
@@ -884,7 +929,9 @@ class KubernetesPodOperator(BaseOperator):
 
             self.await_pod_completion(pod=self.pod)
             if self.callbacks:
-                pod = self.find_pod(self.pod.metadata.namespace, context=context)
+                pod = self.find_pod(
+                    cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+                )
                 for callback in self.callbacks:
                     callback.on_pod_completion(
                         pod=pod,
@@ -909,6 +956,28 @@ class KubernetesPodOperator(BaseOperator):
             self.remote_pod = self.pod_manager.await_pod_completion(
                 self.pod, istio_enabled, self.base_container_name, self.do_xcom_push
             )
+        except AirflowTaskTimeout:
+            # The task runner calls on_kill only after this propagates, so cleanup has to know now
+            # that the pod must be left running for the next try to reattach. A retry_policy (Airflow
+            # 3.3+) can fail the task with tries left, which would leave the kept pod running forever.
+            ti = context["ti"]
+            if self.on_kill_action == OnKillAction.KEEP_POD:
+                if not self.reattach_on_restart:
+                    keep_declined_because = "durable execution is off"
+                elif ti.try_number > ti.max_tries:
+                    keep_declined_because = "this is the last try"
+                elif getattr(self, "retry_policy", None) is not None:
+                    keep_declined_because = "a retry_policy is set and may not retry"
+                else:
+                    keep_declined_because = None
+                self._keep_pod_after_timeout = keep_declined_because is None
+                if keep_declined_because:
+                    self.log.info(
+                        "on_kill_action is keep_pod, but the pod is cleaned up after execution_timeout "
+                        "because %s.",
+                        keep_declined_because,
+                    )
+            raise
         finally:
             pod_to_clean = self.pod or self.pod_request_obj
             self.post_complete_action(
@@ -1002,7 +1071,9 @@ class KubernetesPodOperator(BaseOperator):
             )
 
         if self.callbacks:
-            pod = self.find_pod(self.pod.metadata.namespace, context=context)
+            pod = self.find_pod(
+                cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+            )
             for callback in self.callbacks:
                 callback.on_pod_creation(
                     pod=pod,
@@ -1012,8 +1083,9 @@ class KubernetesPodOperator(BaseOperator):
                     operator=self,
                 )
         ti = context["ti"]
-        ti.xcom_push(key="pod_name", value=self.pod.metadata.name)
-        ti.xcom_push(key="pod_namespace", value=self.pod.metadata.namespace)
+        metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
+        ti.xcom_push(key="pod_name", value=metadata.name)
+        ti.xcom_push(key="pod_namespace", value=metadata.namespace)
 
         # Check if invoke_defer_method accepts context parameter
         # This might happen if the KPO is extended by for example old Google
@@ -1053,7 +1125,7 @@ class KubernetesPodOperator(BaseOperator):
                 connection_extras = conn.extra_dejson
                 self.log.info("Successfully resolved connection extras for deferral.")
 
-        trigger_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+        trigger_start_time = datetime.datetime.now(tz=datetime.UTC)
 
         # Translate ``execution_timeout`` into an absolute deadline plumbed to
         # the trigger via ``trigger_kwargs["_execution_deadline"]``. Anchoring
@@ -1073,9 +1145,10 @@ class KubernetesPodOperator(BaseOperator):
             poll_buffer = max(60, int(self.poll_interval * 2))
             defer_timeout = datetime.timedelta(seconds=max(remaining, 0) + poll_buffer)
 
+        metadata = cast("k8s.V1ObjectMeta", cast("k8s.V1Pod", self.pod).metadata)
         trigger = KubernetesPodTrigger(
-            pod_name=self.pod.metadata.name,  # type: ignore[union-attr]
-            pod_namespace=self.pod.metadata.namespace,  # type: ignore[union-attr]
+            pod_name=cast("str", metadata.name),
+            pod_namespace=cast("str", metadata.namespace),
             trigger_start_time=trigger_start_time,
             kubernetes_conn_id=self.kubernetes_conn_id,
             connection_extras=connection_extras,
@@ -1086,6 +1159,7 @@ class KubernetesPodOperator(BaseOperator):
             get_logs=self.get_logs,
             startup_timeout=self.startup_timeout_seconds,
             startup_check_interval=self.startup_check_interval_seconds,
+            log_events_on_startup=self.log_events_on_startup,
             schedule_timeout=self.schedule_timeout_seconds,
             base_container_name=self.base_container_name,
             on_finish_action=self.on_finish_action.value,
@@ -1144,10 +1218,13 @@ class KubernetesPodOperator(BaseOperator):
                 pod_namespace,
                 pod_name,
             )
-            if event["status"] == "success":
-                # Trigger already observed the pod completed successfully;
-                # logs/XCom are unrecoverable but the task itself succeeded.
+            if event["status"] == "success" and not self.do_xcom_push:
+                # Trigger already observed the pod completed successfully and no
+                # XCom was expected; logs are unrecoverable but the task itself succeeded.
                 return
+            # The pod (and its XCom sidecar) is gone. When XCom was expected, silently
+            # succeeding would mark the task SUCCESS with no return_value XCom, breaking
+            # downstream tasks. Fail instead so retries recreate the pod and its result.
             raise PodNotFoundException(
                 f"Pod {pod_namespace}/{pod_name} not found after resuming from deferral"
             ) from e
@@ -1156,6 +1233,19 @@ class KubernetesPodOperator(BaseOperator):
             # Defensive: get_pod is documented to raise on missing pods, but
             # keep this for any subclass override that returns None instead.
             raise PodNotFoundException("Could not find pod after resuming from deferral")
+
+        # Must stay ahead of the re-defer branch below so every resume is observable,
+        # including the ones that defer again (``_redefer_count``) -- those carry the
+        # only record of why the trigger reported an error for a still-live pod.
+        for callback in self.callbacks:
+            callback.on_operator_resuming(
+                pod=self.pod,
+                event=event,
+                client=self.client,
+                mode=ExecutionMode.SYNC,
+                context=context,
+                operator=self,
+            )
 
         follow = self.logging_interval is None
         last_log_time = event.get("last_log_time")
@@ -1321,21 +1411,25 @@ class KubernetesPodOperator(BaseOperator):
                 if isinstance(since_time, str):  # against interface spec but accept string as safeguard
                     since_time = pendulum.parse(since_time.replace("Z", "+00:00"))
                 since_seconds = math.ceil(
-                    (datetime.datetime.now(tz=datetime.timezone.utc) - since_time).total_seconds()
+                    (datetime.datetime.now(tz=datetime.UTC) - since_time).total_seconds()
                 )
             except (TypeError, ValueError):
                 self.log.warning(
                     "Error calculating since_seconds with since_time %s. Using None instead.",
                     since_time,
                 )
-        logs = self.client.read_namespaced_pod_log(
-            name=pod.metadata.name,
-            namespace=pod.metadata.namespace,
-            container=self.base_container_name,
-            follow=follow,
-            timestamps=False,
-            since_seconds=since_seconds,
-            _preload_content=False,
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        logs = cast(
+            "HTTPResponse",
+            self.client.read_namespaced_pod_log(
+                name=cast("str", metadata.name),
+                namespace=cast("str", metadata.namespace),
+                container=self.base_container_name,
+                follow=follow,
+                timestamps=False,
+                since_seconds=since_seconds,
+                _preload_content=False,
+            ),
         )
         for raw_line in logs:
             line = raw_line.decode("utf-8", errors="backslashreplace").rstrip("\n")
@@ -1343,7 +1437,13 @@ class KubernetesPodOperator(BaseOperator):
                 self.log.info("[%s] logs: %s", self.base_container_name, line)
 
     def post_complete_action(
-        self, *, pod: k8s.V1Pod, remote_pod: k8s.V1Pod, context: Context, result: dict | None, **kwargs
+        self,
+        *,
+        pod: k8s.V1Pod | None,
+        remote_pod: k8s.V1Pod | None,
+        context: Context,
+        result: dict | None,
+        **kwargs,
     ) -> None:
         """Actions that must be done after operator finishes logic of the deferrable_execution."""
         self.cleanup(
@@ -1352,6 +1452,10 @@ class KubernetesPodOperator(BaseOperator):
             xcom_result=result,
             context=context,
         )
+        # A pod kept after execution_timeout is still running for the retry to reattach to, so the
+        # cleanup callbacks wait for the try that actually cleans it up.
+        if self._keep_pod_after_timeout:
+            return
         for callback in self.callbacks:
             callback.on_pod_cleanup(
                 pod=pod, client=self.client, mode=ExecutionMode.SYNC, operator=self, context=context
@@ -1359,8 +1463,8 @@ class KubernetesPodOperator(BaseOperator):
 
     def cleanup(
         self,
-        pod: k8s.V1Pod,
-        remote_pod: k8s.V1Pod,
+        pod: k8s.V1Pod | None,
+        remote_pod: k8s.V1Pod | None,
         xcom_result: dict | None = None,
         context: Context | None = None,
     ) -> None:
@@ -1371,8 +1475,19 @@ class KubernetesPodOperator(BaseOperator):
         if self._killed or not remote_pod:
             return
 
+        if self._keep_pod_after_timeout:
+            self.log.info(
+                "Task interrupted by execution_timeout and on_kill_action is %r, keeping pod %s "
+                "so the next try can reattach.",
+                self.on_kill_action.value,
+                cast("k8s.V1ObjectMeta", remote_pod.metadata).name,
+            )
+            return
+
         istio_enabled = self.is_istio_enabled(remote_pod)
-        pod_phase = remote_pod.status.phase if hasattr(remote_pod, "status") else None
+        pod_phase = (
+            cast("k8s.V1PodStatus", remote_pod.status).phase if hasattr(remote_pod, "status") else None
+        )
 
         should_keep = self.on_finish_action in {
             OnFinishAction.KEEP_POD,
@@ -1415,7 +1530,7 @@ class KubernetesPodOperator(BaseOperator):
             )
             if exit_code in self.skip_on_exit_code:
                 raise AirflowSkipException(
-                    f"Pod {pod and pod.metadata.name} returned exit code {exit_code}. Skipping."
+                    f"Pod {pod and cast('k8s.V1ObjectMeta', pod.metadata).name} returned exit code {exit_code}. Skipping."
                 )
 
         if failed:
@@ -1425,7 +1540,7 @@ class KubernetesPodOperator(BaseOperator):
                     filter(
                         None,
                         [
-                            f"Pod {pod and pod.metadata.name} returned a failure.",
+                            f"Pod {pod and cast('k8s.V1ObjectMeta', pod.metadata).name} returned a failure.",
                             error_message if isinstance(error_message, str) else None,
                             f"remote_pod: {remote_pod}" if self.log_pod_spec_on_failure else None,
                         ],
@@ -1451,7 +1566,10 @@ class KubernetesPodOperator(BaseOperator):
             pod_reason = getattr(remote_pod.status, "reason", None)
             self.log.info("Pod phase: %s, reason: %s", pod_phase, pod_reason)
 
-            container_statuses = getattr(remote_pod.status, "container_statuses", None) or []
+            container_statuses = [
+                *(getattr(remote_pod.status, "init_container_statuses", None) or []),
+                *(getattr(remote_pod.status, "container_statuses", None) or []),
+            ]
             for status in container_statuses:
                 name = status.name
                 state = status.state
@@ -1488,23 +1606,28 @@ class KubernetesPodOperator(BaseOperator):
         except ApiException as e:
             if e.status == 404:
                 # Pod was likely GC'd between the trigger firing and re-entry
+                metadata = cast("k8s.V1ObjectMeta", pod.metadata)
                 log.warning(
                     "Pod %s/%s not found during istio check.",
-                    pod.metadata.namespace,
-                    pod.metadata.name,
+                    metadata.namespace,
+                    metadata.name,
                 )
                 return False
             raise e
 
-        return any(container.name == self.ISTIO_CONTAINER_NAME for container in remote_pod.spec.containers)
+        return any(
+            container.name == self.ISTIO_CONTAINER_NAME
+            for container in cast("k8s.V1PodSpec", remote_pod.spec).containers
+        )
 
     def kill_istio_sidecar(self, pod: V1Pod) -> None:
         command = "/bin/sh -c 'curl -fsI -X POST http://localhost:15020/quitquitquit'"
         command_to_container = shlex.split(command)
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         resp = stream(
             self.client.connect_get_namespaced_pod_exec,
-            name=pod.metadata.name,
-            namespace=pod.metadata.namespace,
+            name=metadata.name,
+            namespace=metadata.namespace,
             container=self.ISTIO_CONTAINER_NAME,
             command=command_to_container,
             stderr=True,
@@ -1528,26 +1651,27 @@ class KubernetesPodOperator(BaseOperator):
     def process_pod_deletion(self, pod: k8s.V1Pod, *, reraise=True) -> bool:
         with _optionally_suppress(reraise=reraise):
             if pod is not None:
+                status = cast("k8s.V1PodStatus", pod.status)
                 should_delete_pod = (
                     (self.on_finish_action == OnFinishAction.DELETE_POD)
                     or (
                         self.on_finish_action == OnFinishAction.DELETE_SUCCEEDED_POD
                         and (
-                            pod.status.phase == PodPhase.SUCCEEDED
+                            status.phase == PodPhase.SUCCEEDED
                             or container_is_succeeded(pod, self.base_container_name)
                         )
                     )
                     or (
                         self.on_finish_action == OnFinishAction.DELETE_ACTIVE_POD
-                        and (pod.status.phase == PodPhase.RUNNING or pod.status.phase == PodPhase.PENDING)
+                        and (status.phase == PodPhase.RUNNING or status.phase == PodPhase.PENDING)
                     )
                 )
 
                 if should_delete_pod:
-                    self.log.info("Deleting pod: %s", pod.metadata.name)
+                    self.log.info("Deleting pod: %s", cast("k8s.V1ObjectMeta", pod.metadata).name)
                     self.pod_manager.delete_pod(pod)
                     return True
-                self.log.info("Skipping deleting pod: %s", pod.metadata.name)
+                self.log.info("Skipping deleting pod: %s", cast("k8s.V1ObjectMeta", pod.metadata).name)
 
         return False
 
@@ -1577,9 +1701,10 @@ class KubernetesPodOperator(BaseOperator):
 
             @generic_api_retry
             def _patch_with_retry():
+                metadata = cast("k8s.V1ObjectMeta", pod.metadata)
                 self.client.patch_namespaced_pod(
-                    name=pod.metadata.name,
-                    namespace=pod.metadata.namespace,
+                    name=cast("str", metadata.name),
+                    namespace=cast("str", metadata.namespace),
                     body={"metadata": {"labels": {self.POD_CHECKED_KEY: "True"}}},
                 )
 
@@ -1594,9 +1719,10 @@ class KubernetesPodOperator(BaseOperator):
             return
         if self.pod:
             pod = self.pod
-            kwargs = {
-                "name": pod.metadata.name,
-                "namespace": pod.metadata.namespace,
+            metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+            kwargs: dict[str, Any] = {
+                "name": metadata.name,
+                "namespace": metadata.namespace,
             }
             if self.termination_grace_period is not None:
                 kwargs.update(grace_period_seconds=self.termination_grace_period)
@@ -1608,7 +1734,9 @@ class KubernetesPodOperator(BaseOperator):
             try:
                 _delete_with_retry()
             except kubernetes.client.exceptions.ApiException:
-                self.log.exception("Unable to delete pod %s", self.pod.metadata.name)
+                self.log.exception(
+                    "Unable to delete pod %s", cast("k8s.V1ObjectMeta", self.pod.metadata).name
+                )
 
     def build_pod_request_obj(self, context: Context | None = None, *, dry_run: bool = False) -> k8s.V1Pod:
         """
@@ -1657,7 +1785,7 @@ class KubernetesPodOperator(BaseOperator):
             spec=k8s.V1PodSpec(
                 runtime_class_name=self.runtime_class_name,
                 node_selector=self.node_selector,
-                affinity=self.affinity,
+                affinity=k8s.V1Affinity.model_validate(self.affinity) if self.affinity else None,
                 tolerations=self.tolerations,
                 init_containers=self.init_containers,
                 host_aliases=self.host_aliases,
@@ -1673,7 +1801,11 @@ class KubernetesPodOperator(BaseOperator):
                         args=self.arguments,
                         env=self.env_vars,
                         env_from=env_from,
-                        security_context=self.container_security_context,
+                        security_context=(
+                            k8s.V1SecurityContext.model_validate(self.container_security_context)
+                            if self.container_security_context is not None
+                            else None
+                        ),
                         termination_message_policy=self.termination_message_policy,
                     )
                 ],
@@ -1683,7 +1815,11 @@ class KubernetesPodOperator(BaseOperator):
                 host_network=self.hostnetwork,
                 hostname=self.hostname,
                 subdomain=self.subdomain,
-                security_context=self.security_context,
+                security_context=(
+                    k8s.V1PodSecurityContext.model_validate(self.security_context)
+                    if self.security_context
+                    else None
+                ),
                 dns_policy=self.dnspolicy,
                 dns_config=self.dns_config,
                 scheduler_name=self.schedulername,
@@ -1697,18 +1833,19 @@ class KubernetesPodOperator(BaseOperator):
 
         pod = PodGenerator.reconcile_pods(pod_template, pod)
 
-        if not pod.metadata.name:
-            pod.metadata.name = create_unique_id(
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        if not metadata.name:
+            metadata.name = create_unique_id(
                 task_id=self.task_id, unique=self.random_name_suffix, max_length=POD_NAME_MAX_LENGTH
             )
         elif self.random_name_suffix:
             # user has supplied pod name, we're just adding suffix
-            pod.metadata.name = add_unique_suffix(name=pod.metadata.name)
+            metadata.name = add_unique_suffix(name=metadata.name)
 
-        if not pod.metadata.namespace:
+        if not metadata.namespace:
             hook_namespace = self.hook.get_namespace()
             pod_namespace = self.namespace or hook_namespace or self._incluster_namespace or "default"
-            pod.metadata.namespace = pod_namespace
+            metadata.namespace = pod_namespace
 
         for secret in self.secrets:
             self.log.debug("Adding secret to task %s", self.task_id)
@@ -1727,17 +1864,19 @@ class KubernetesPodOperator(BaseOperator):
             )
 
         labels = self._get_ti_pod_labels(context)
-        self.log.info("Building pod %s with labels: %s", pod.metadata.name, labels)
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        self.log.info("Building pod %s with labels: %s", metadata.name, labels)
 
         # Merge Pod Identifying labels with labels passed to operator
-        pod.metadata.labels.update(labels)
+        pod_labels = cast("dict[str, str]", metadata.labels)
+        pod_labels.update(labels)
         # Add Airflow Version to the label
         # And a label to identify that pod is launched by KubernetesPodOperator
-        pod.metadata.labels.update({"airflow_version": airflow_version.replace("+", "-")})
+        pod_labels.update({"airflow_version": airflow_version.replace("+", "-")})
         if not dry_run:
             # self.hook.is_in_cluster instantiates a Kubernetes API client, which requires
             # kube credentials/config to be available and must be skipped during a dry run.
-            pod.metadata.labels["airflow_kpo_in_cluster"] = str(self.hook.is_in_cluster)
+            pod_labels["airflow_kpo_in_cluster"] = str(self.hook.is_in_cluster)
         pod_mutation_hook(pod)
         return pod
 
@@ -1774,20 +1913,20 @@ class KubernetesPodOperator(BaseOperator):
 
     def _get_most_recent_pod_index(self, pod_list: list[k8s.V1Pod]) -> int:
         """Loop through a list of V1Pod objects and get the index of the most recent one."""
-        pod_start_times: list[datetime.datetime] = [
-            pod.to_dict().get("status").get("start_time") for pod in pod_list
+        pod_start_times: list[datetime.datetime | None] = [
+            cast("dict[str, Any]", pod.to_dict().get("status")).get("start_time") for pod in pod_list
         ]
         if not all(pod_start_times):
             self.log.info(
                 "Unable to determine most recent pod using start_time (some pods have not started yet). Falling back to creation_timestamp from pod metadata."
             )
-            pod_start_times: list[datetime.datetime] = [  # type: ignore[no-redef]
+            pod_start_times = [
                 pod.to_dict()
                 .get("metadata", {})
-                .get("creation_timestamp", datetime.datetime.now(tz=datetime.timezone.utc))
+                .get("creation_timestamp", datetime.datetime.now(tz=datetime.UTC))
                 for pod in pod_list
             ]
-        most_recent_start_time = max(pod_start_times)
+        most_recent_start_time = max(cast("list[datetime.datetime]", pod_start_times))
         return pod_start_times.index(most_recent_start_time)
 
 

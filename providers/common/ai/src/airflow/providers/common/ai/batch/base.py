@@ -25,22 +25,30 @@ environment without that SDK installed.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Required
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import TypedDict
 
+from airflow.providers.common.ai.batch import dispatch
 from airflow.providers.common.ai.exceptions import LLMBatchLimitExceededError, LLMBatchModelMismatchError
 
 if TYPE_CHECKING:
     from airflow.providers.common.ai.batch.output_schema import OutputSpec
+    from airflow.sdk import Connection
 
 
 class BatchRequest(TypedDict, total=False):
     """
     One input item for ``@task.llm_batch``.
+
+    .. note::
+
+        Experimental: this can change or be removed in a minor release of this provider.
+        See :ref:`howto/stability`.
 
     A bare string ``"foo"`` is shorthand for ``{"prompt": "foo"}``; the operator
     normalizes to this shape before anything else sees the input.
@@ -48,7 +56,8 @@ class BatchRequest(TypedDict, total=False):
 
     prompt: Required[str]
     #: Per-request model override, written as ``"<provider>:<model>"`` (the same form the
-    #: operator's own ``model_id`` uses). ``None`` inherits the batch-level ``model_id``.
+    #: operator's own ``model_id`` uses, so a bare name takes the connection's Default
+    #: Provider). ``None`` inherits the batch-level ``model_id``.
     #: Anthropic allows a different model per request in the same batch; OpenAI requires
     #: every request in a batch to resolve to the same model.
     model: str | None
@@ -65,6 +74,11 @@ class SubmitResult:
     #: OpenAI's uploaded input file id, kept for cleanup; ``None`` for adapters
     #: (e.g. Anthropic) that submit requests inline without an upload step.
     provider_input_ref: str | None
+    #: Opaque, JSON-serializable state the adapter needs to poll, cancel and collect this batch
+    #: from another process (pydantic-ai's ``Batch`` handle). The operator persists it in the
+    #: state record and hands it back through :meth:`BatchAdapter.from_connection`. ``None`` for
+    #: an adapter that needs only ``batch_id``.
+    handle: str | None = None
 
 
 #: The small status vocabulary every adapter collapses its provider's job statuses into.
@@ -138,6 +152,11 @@ class BatchAdapter(ABC):
     """
     Adapter contract between the common.ai batch surface and one provider's batch API.
 
+    .. note::
+
+        Experimental: this can change or be removed in a minor release of this provider.
+        See :ref:`howto/stability`.
+
     ``batch/dispatch.py`` selects a concrete subclass by the ``model_id`` prefix
     (request shape) and checks the connection type against
     :attr:`conn_types` (auth). Operator, trigger, and the state/results layers
@@ -146,7 +165,7 @@ class BatchAdapter(ABC):
     without touching them.
     """
 
-    #: The ``model_id`` prefix this adapter serves (``"openai"`` in ``"openai:gpt-5"``).
+    #: The ``model_id`` prefix this adapter serves (``"openai"`` in ``"openai:gpt-6.1-sol"``).
     name: ClassVar[str]
     #: Airflow connection types whose ``password``/``host`` this adapter can turn into
     #: credentials. Dispatch rejects any other connection type with a clear error.
@@ -154,6 +173,9 @@ class BatchAdapter(ABC):
     max_requests: ClassVar[int]
     max_payload_bytes: ClassVar[int]
     allows_per_request_model: ClassVar[bool]
+    #: ``False`` when the provider's batch API fixes its completion window, so the operator's
+    #: ``completion_window`` has no effect on it and a non-default value is reported as ignored.
+    supports_completion_window: ClassVar[bool] = True
 
     def __init__(
         self, *, api_key: str | None = None, base_url: str | None = None, client: Any | None = None
@@ -166,6 +188,36 @@ class BatchAdapter(ABC):
         arguments. ``client`` injects a pre-built SDK client or a test double.
         """
         self._client: Any = client
+
+    @classmethod
+    def from_connection(
+        cls,
+        conn: Connection,
+        *,
+        model_id: str | None = None,
+        batch_handle: str | None = None,
+        output_spec: OutputSpec | None = None,
+    ) -> BatchAdapter:
+        """
+        Build the adapter for a fetched connection.
+
+        The default reads ``password`` and ``host`` as ``api_key`` and ``base_url`` and ignores the
+        keyword arguments, which is what an adapter that talks to a vendor SDK directly needs.
+        An adapter that rebuilds a client from the batch's recorded state overrides this.
+
+        :param model_id: The batch's ``"<provider>:<model>"`` id.
+        :param batch_handle: The :attr:`SubmitResult.handle` recorded at submit time, if any.
+        :param output_spec: The task's output spec, for an adapter that decodes results.
+        """
+        return cls(api_key=conn.password or None, base_url=conn.host or None)
+
+    async def aget_batch(self, batch_id: str) -> BatchState:
+        """Async counterpart of :meth:`get_batch`, which the trigger calls. Runs the sync one in a thread by default."""
+        return await asyncio.to_thread(self.get_batch, batch_id)
+
+    async def acancel_batch(self, batch_id: str) -> None:
+        """Async counterpart of :meth:`cancel_batch`, which the trigger calls. Runs the sync one in a thread by default."""
+        await asyncio.to_thread(self.cancel_batch, batch_id)
 
     @abstractmethod
     def validate_requests(
@@ -206,7 +258,7 @@ class BatchAdapter(ABC):
         """
         Upload/submit the batch and return the provider's batch id.
 
-        Where the provider offers batch-level metadata (OpenAI), record both
+        Where the provider offers batch-level metadata, record both
         ``idempotency_key`` and ``input_fingerprint`` there so
         :meth:`find_orphaned_batch` can read them back. The key alone identifies
         the task instance, not this submission of it: it is stable across a
@@ -231,14 +283,15 @@ class BatchAdapter(ABC):
         immediately, instead of only once the caller starts iterating.
         """
 
-    @abstractmethod
     def build_output_directive(self, spec: OutputSpec) -> dict[str, Any]:
         """
         Translate ``spec.json_schema`` into this provider's structured-output request fields.
 
         Returns ``{}`` when ``spec.is_structured`` is ``False``. The result is
-        merged into every request's body/params by the adapter itself.
+        merged into every request's body/params by the adapter itself. An adapter that builds
+        its requests another way does not need it.
         """
+        raise NotImplementedError(f"{type(self).__name__} does not build an output directive.")
 
     @abstractmethod
     def extract_output(self, raw: RawResultItem, spec: OutputSpec) -> ExtractedOutput:
@@ -286,15 +339,15 @@ class BatchAdapter(ABC):
         Resolve a per-request ``model`` override to this adapter's bare model name.
 
         ``request_model`` must be ``None`` (inherit the batch-level default,
-        already bare) or a ``"<provider>:<model>"`` string whose prefix equals
-        :attr:`name`. A request naming a different provider is rejected before
-        any network call rather than sent to the wrong provider's model
-        namespace.
+        already bare) or a ``"<provider>:<model>"`` string whose prefix selects
+        this adapter (:attr:`name`, or an alias such as ``openai-chat``). A
+        request naming a different provider is rejected before any network call
+        rather than sent to the wrong provider's model namespace.
         """
         if request_model is None:
             return default_bare_model
         prefix, sep, bare = request_model.partition(":")
-        if not sep or prefix != self.name or not bare:
+        if not sep or dispatch.adapter_name_for_prefix(prefix) != self.name or not bare:
             raise LLMBatchModelMismatchError(
                 f"Request {request_index} sets model={request_model!r}, which does not resolve "
                 f"to the {self.name!r} adapter this batch is using. Per-request model overrides "

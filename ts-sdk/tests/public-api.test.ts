@@ -24,18 +24,28 @@ import type {
   ConnectionResult,
   DagSpec,
   GetXComOpts,
+  JsonValue,
+  LoopContext,
+  LoopDecision,
+  LoopOptions,
+  LoopRef,
+  Node,
   SetXComOpts,
   TaskClient,
   Registerable,
-  PositionalInputs,
   TaskContext,
   TaskFactory,
   TaskFunction,
+  TaskGroupOptions,
+  TaskGroupRef,
   TaskInput,
   TaskInputs,
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TaskStateStore,
+  TaskStateStoreSetOpts,
+  XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
 import {
@@ -44,6 +54,9 @@ import {
   Dag,
   getClient,
   getContext,
+  getLoop,
+  Label,
+  NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
   TaskHandler,
   VariableNotFoundError,
@@ -60,9 +73,19 @@ describe("public API", () => {
     );
     const upstream = upstreamTask();
     const downstream = downstreamTask({ upstream });
-    expect(upstream).toEqual({ dagId: "public_api_dag", taskId: "public_api_task" });
-    expect(downstream).toEqual({ dagId: "public_api_dag", taskId: "public_api_downstream" });
+    expect(upstream).toMatchObject({ dagId: "public_api_dag", taskId: "public_api_task" });
+    expect(downstream).toMatchObject({
+      dagId: "public_api_dag",
+      taskId: "public_api_downstream",
+    });
     expect(dag.taskIds).toEqual(["public_api_task", "public_api_downstream"]);
+    expect(() => upstream.before(Label.of("rows").on(downstream))).not.toThrow();
+    expectTypeOf<keyof Label>().toEqualTypeOf<"on">();
+    const rejectsLabelWithoutNode = () => {
+      // @ts-expect-error a label needs on() to name the node that its edge connects to.
+      upstream.before(Label.of("rows"));
+    };
+    void rejectsLabelWithoutNode;
     // serve() hands the bundle to the runtime, which needs the supervisor's
     // socket addresses that Airflow puts on argv.
     await expect(new Bundle(dag).serve()).rejects.toThrow("Missing --comm");
@@ -90,7 +113,7 @@ describe("public API", () => {
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Bundle"), { value: true });
     const detached = Bundle.prototype.serve;
     await expect(detached.call(foreign as unknown as Bundle)).rejects.toThrow(
-      /different copy of apache-airflow-ts-sdk/,
+      /different copy of @apache-airflow\/ts-sdk/,
     );
   });
 
@@ -143,6 +166,12 @@ describe("public API", () => {
       expect(name in bundle).toBe(false);
     }
     expectTypeOf<keyof Bundle>().toEqualTypeOf<"register" | "serve" | "getTaskHandler">();
+  });
+
+  it("leaves the human-in-the-loop factories to the hitl subpath", () => {
+    for (const name of ["approval", "hitl", "humanInput"]) {
+      expect(name in sdk).toBe(false);
+    }
   });
 
   it("does not export the removed registerTask surface or the coordinator itself", () => {
@@ -247,13 +276,55 @@ describe("public API", () => {
       expectTypeOf<TaskFunction<{ regionCode: string }, number>>().toEqualTypeOf<
         (args: { regionCode: string }) => number | Promise<number>
       >();
-      expectTypeOf<typeof getContext>().toEqualTypeOf<() => TaskContext>();
+      expectTypeOf<typeof getContext>().toEqualTypeOf<
+        <TConf = Readonly<Record<string, JsonValue>>>() => TaskContext<TConf>
+      >();
       expectTypeOf<typeof getClient>().toEqualTypeOf<() => TaskClient>();
       for (const name of ["TaskHandlerArgs", "runInTaskScope", "TaskScope"]) {
         expect(name in sdk).toBe(false);
       }
       expectTypeOf<typeof sdk>().not.toHaveProperty("runInTaskScope");
     });
+  });
+
+  it("exports the task loop surface of ADR-0003", async () => {
+    await expect(getLoop()).rejects.toThrow(/^getLoop\(\) is only available inside a task handler/);
+    expectTypeOf<typeof getLoop>().toEqualTypeOf<() => Promise<LoopContext>>();
+    expectTypeOf<LoopDecision>().toEqualTypeOf<{
+      readonly stop: boolean;
+      readonly reason?: string;
+    }>();
+    expectTypeOf<LoopOptions>().toMatchTypeOf<TaskSpec>();
+    expectTypeOf<LoopOptions["maxIterations"]>().toEqualTypeOf<number>();
+    expectTypeOf<LoopRef>().toMatchTypeOf<Node>();
+    expectTypeOf<Extract<keyof LoopContext, string>>().toEqualTypeOf<
+      "index" | "maxIterations" | "getPrevious"
+    >();
+    expectTypeOf<Extract<keyof XComSequence<number>, string>>().toEqualTypeOf<
+      "length" | "at" | "slice"
+    >();
+
+    type Metrics = { error: number };
+    const dag = new Dag("public_api_loop");
+    const refine = dag.taskGroup("refine");
+    const evaluated = refine.task("evaluate", async (): Promise<Metrics> => ({ error: 0 }))();
+    const loop = refine.loop(
+      async ({ result }: { result: Metrics }) => ({ stop: result.error < 1 }),
+      { result: evaluated },
+      { maxIterations: 3 },
+    );
+    // Inside the loop the reference reads one iteration's value; outside, the loop's all() reads
+    // every one.
+    expectTypeOf(evaluated).toEqualTypeOf<TaskRef<Metrics>>();
+    expectTypeOf(loop.all(evaluated)).toEqualTypeOf<TaskRef<XComSequence<Metrics>>>();
+    dag.task(
+      "report",
+      async (_: { history: XComSequence<Metrics> }) => undefined,
+    )({
+      history: loop.all(evaluated),
+    });
+    expect(loop).toMatchObject({ dagId: "public_api_loop", groupId: "refine" });
+    expectTypeOf<LoopRef["before"]>().toEqualTypeOf<(...downstream: readonly Node[]) => LoopRef>();
   });
 
   it("exports public error classes", () => {
@@ -281,9 +352,15 @@ describe("public API", () => {
     expectTypeOf<typeof sdk>().not.toHaveProperty("serveDags");
     expectTypeOf<typeof sdk>().not.toHaveProperty("DagRegistry");
     expectTypeOf(SUPERVISOR_API_VERSION).toMatchTypeOf<string>();
+    expectTypeOf(NEVER_EXPIRE).toMatchTypeOf<symbol>();
   });
 
   it("keeps the Dag authoring signatures extensible via trailing specs", () => {
+    // Identity, plus the two order-only edge verbs; the handler and the value
+    // stay hidden.
+    expectTypeOf<Extract<keyof TaskRef, string>>().toEqualTypeOf<
+      "dagId" | "taskId" | "before" | "after"
+    >();
     expectTypeOf<TaskRef["dagId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskRef["taskId"]>().toEqualTypeOf<string>();
     // A reference carries its handler's return type, so a construct that needs
@@ -291,37 +368,72 @@ describe("public API", () => {
     // a wider one is, and not the other way round.
     expectTypeOf<TaskRef<boolean>>().toMatchTypeOf<TaskRef>();
     expectTypeOf<TaskRef>().not.toMatchTypeOf<TaskRef<boolean>>();
-    // Wiring moved to the factory call and the spec is the trailing argument
-    // itself, alongside the argument names the packer fills in.
-    expectTypeOf<TaskOptions>().toEqualTypeOf<
-      TaskSpec & { readonly argBindings?: readonly string[] }
+    // Variadic, and each returns its own receiver rather than its arguments,
+    // return type included.
+    expectTypeOf<TaskRef<boolean>["before"]>().toEqualTypeOf<
+      (...downstream: readonly Node[]) => TaskRef<boolean>
     >();
-    // Each named argument takes any upstream reference or a literal of its own type.
+    expectTypeOf<TaskRef<boolean>["after"]>().toEqualTypeOf<
+      (...upstream: readonly Node[]) => TaskRef<boolean>
+    >();
+    // A group is a scope and an edge endpoint, and nests the same way at
+    // every depth.
+    expectTypeOf<Extract<keyof TaskGroupRef, string>>().toEqualTypeOf<
+      "dagId" | "groupId" | "task" | "taskGroup" | "if" | "switch" | "loop" | "before" | "after"
+    >();
+    expectTypeOf<TaskGroupRef["groupId"]>().toEqualTypeOf<string>();
+    expectTypeOf<TaskGroupRef["taskGroup"]>().toEqualTypeOf<
+      (groupId: string, options?: TaskGroupOptions) => TaskGroupRef
+    >();
+    expectTypeOf<Dag["taskGroup"]>().toEqualTypeOf<
+      (groupId: string, options?: TaskGroupOptions) => TaskGroupRef
+    >();
+    // Python's prefix_group_id, and the only option a group takes so far.
+    expectTypeOf<TaskGroupOptions>().toEqualTypeOf<{ readonly prefixGroupId?: boolean }>();
+    expectTypeOf<TaskGroupRef["before"]>().toEqualTypeOf<
+      (...downstream: readonly Node[]) => TaskGroupRef
+    >();
+    // Both satisfy Node, which is what lets an edge join either kind.
+    expectTypeOf<TaskRef>().toExtend<Node>();
+    expectTypeOf<TaskGroupRef>().toExtend<Node>();
+    // A helper can declare a task in either scope: both task() methods return the same factory.
+    const declareIn = (scope: Dag | TaskGroupRef) => scope.task("t", async () => 1)();
+    expectTypeOf(declareIn).returns.toEqualTypeOf<TaskRef<number>>();
+    // Wiring moved to the factory call, and the spec is the trailing argument
+    // itself.
+    expectTypeOf<TaskOptions>().toEqualTypeOf<TaskSpec>();
+    // Each input takes any upstream reference or a literal of its own type.
     expectTypeOf<TaskInputs<{ rows: number }>>().toEqualTypeOf<{ rows: TaskRef | number }>();
-    // A positional argument takes a literal or a reference of the argument's own
-    // type, which is what tells a one-argument positional call from a named one.
     expectTypeOf<TaskInput<number>>().toEqualTypeOf<TaskRef<number> | number>();
-    expectTypeOf<PositionalInputs<[number, string]>>().toEqualTypeOf<
-      [TaskRef<number> | number, TaskRef<string> | string]
-    >();
-    // A handler with no arguments is called with none; one with several is
-    // called with a value per argument, in order.
-    expectTypeOf<TaskFactory<[]>>().toEqualTypeOf<() => TaskRef>();
-    expectTypeOf<TaskFactory<[], boolean>>().toEqualTypeOf<() => TaskRef<boolean>>();
-    expectTypeOf<TaskFactory<[number, string]>>().toEqualTypeOf<
-      (...inputs: [TaskRef<number> | number, TaskRef<string> | string]) => TaskRef
+    // A handler with no arguments is called with none; one that takes an object
+    // is called with its inputs named.
+    expectTypeOf<TaskFactory>().toEqualTypeOf<() => TaskRef>();
+    expectTypeOf<TaskFactory<void, boolean>>().toEqualTypeOf<() => TaskRef<boolean>>();
+    expectTypeOf<TaskFactory<{ rows: number }>>().toEqualTypeOf<
+      (inputs: { rows: TaskRef | number }) => TaskRef
     >();
     expectTypeOf<ConstructorParameters<typeof Dag>>().toEqualTypeOf<[string, DagSpec?]>();
-    expectTypeOf<Dag["task"]>().toEqualTypeOf<
-      <TParams extends readonly unknown[] = [], TReturn = unknown>(
-        taskId: string,
-        handler: (...args: TParams) => TReturn | Promise<TReturn>,
-        options?: TaskOptions,
-      ) => TaskFactory<TParams, TReturn>
+    // Overloaded, so the two forms are checked by calling them rather than by
+    // matching one signature.
+    const overloadedDag = new Dag("overload_dag");
+    const withId = overloadedDag.task("extract", async (_: { rows: number }) => undefined);
+    const withoutId = overloadedDag.task(async function transform(_: { rows: number }) {});
+    expectTypeOf(withId).toEqualTypeOf<TaskFactory<{ rows: number }, undefined>>();
+    expectTypeOf(withoutId).toEqualTypeOf<TaskFactory<{ rows: number }, void>>();
+    // A handler's return type reaches the reference its factory hands back.
+    expectTypeOf(overloadedDag.task("decide", async () => true)).toEqualTypeOf<
+      TaskFactory<void, boolean>
+    >();
+    expectTypeOf(overloadedDag.task("plain", async () => undefined)).toEqualTypeOf<
+      TaskFactory<void, undefined>
     >();
     expectTypeOf<Dag["taskIds"]>().toEqualTypeOf<readonly string[]>();
     // Both specs are all-optional, so `{}` stays assignable and a field the
     // schema gains later cannot break a call site.
+    // `queue` is the one Dag field Airflow's schema does not have: a native
+    // Dag's tasks all run on the same coordinator, so the queue that routes
+    // them there belongs on the Dag.
+    expectTypeOf<DagSpec["queue"]>().toEqualTypeOf<string | undefined>();
     const emptyDagSpec: DagSpec = {};
     const emptyTaskSpec: TaskSpec = {};
     expect([emptyDagSpec, emptyTaskSpec]).toEqual([{}, {}]);
@@ -333,9 +445,10 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
-    // Identity is positional, so it is not restated in either spec.
+    // Dag identity is positional, so the spec does not restate it. A task's is
+    // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
-    expectTypeOf<TaskSpec>().not.toHaveProperty("taskId");
+    expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {
@@ -345,22 +458,23 @@ describe("public API", () => {
       readonly runId: string;
       readonly tryNumber: number;
       readonly mapIndex: number;
+      readonly conf: Readonly<Record<string, JsonValue>>;
       readonly signal: AbortSignal;
     }>();
     expectTypeOf<GetXComOpts>().toEqualTypeOf<{
-      key: string;
-      dagId?: string;
-      runId?: string;
-      taskId?: string;
+      key?: string;
+      dagId?: string | null;
+      runId?: string | null;
+      taskId: string;
       mapIndex?: number | null;
       includePriorDates?: boolean;
     }>();
     expectTypeOf<SetXComOpts>().toEqualTypeOf<{
-      key: string;
+      key?: string;
       value: SetXComOpts["value"];
-      dagId?: string;
-      runId?: string;
-      taskId?: string;
+      dagId?: string | null;
+      runId?: string | null;
+      taskId?: string | null;
       mapIndex?: number | null;
     }>();
     expectTypeOf<ConnectionResult>().toEqualTypeOf<{
@@ -386,11 +500,24 @@ describe("public API", () => {
       (key: string, value: string, description?: string | null) => Promise<void>
     >();
     expectTypeOf<TaskClient["deleteVariable"]>().toEqualTypeOf<(key: string) => Promise<void>>();
+    expectTypeOf<TaskStateStoreSetOpts>().toEqualTypeOf<{
+      retention?: number | typeof NEVER_EXPIRE;
+    }>();
+    expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
+    expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<
+      <T = unknown>(key: string) => Promise<T | null>
+    >();
+    expectTypeOf<TaskStateStore["set"]>().toEqualTypeOf<
+      (key: string, value: NonNullable<JsonValue>, opts?: TaskStateStoreSetOpts) => Promise<void>
+    >();
+    expectTypeOf<TaskStateStore["delete"]>().toEqualTypeOf<(key: string) => Promise<void>>();
+    expectTypeOf<TaskStateStore["clear"]>().toEqualTypeOf<() => Promise<void>>();
   });
 
   it("rejects wire-format names and non-JSON XCom values", () => {
     function acceptsGetXComOpts(_opts: GetXComOpts): void {}
     function acceptsSetXComOpts(_opts: SetXComOpts): void {}
+    function acceptsTaskStateValue(_value: NonNullable<JsonValue>): void {}
 
     acceptsGetXComOpts({
       key: "result",
@@ -423,7 +550,7 @@ describe("public API", () => {
     const rejectsPositionalMisuse = () => {
       // @ts-expect-error dagId is positional, not an options object.
       new Dag({ dagId: "example" });
-      // @ts-expect-error a task handler is required.
+      // @ts-expect-error a task handler is required alongside an explicit id.
       new Dag("example").task("extract");
       const dag = new Dag("example");
       const extract = dag.task("extract", async () => undefined);
@@ -449,17 +576,22 @@ describe("public API", () => {
       // @ts-expect-error a literal has to match its argument's type.
       transform({ rows: "many" });
       const totals = dag.task("totals", async (): Promise<{ rows: number }> => ({ rows: 1 }));
-      // A single object of named arguments is given by name or by position.
+      // Inputs are named.
       transform({ rows: 1 });
+      transform({ rows: totals() });
+      // @ts-expect-error a bare reference is not an object of named inputs.
       transform(totals());
-      // @ts-expect-error a positional reference has to return the argument's type.
-      transform(extract());
-      const pair = dag.task("pair", async (rows: number, region: string) => `${region}${rows}`);
+      const pair = dag.task(
+        "pair",
+        async ({ rows, region }: { rows: number; region: string }) => `${region}${rows}`,
+      );
+      pair({ rows: 1, region: "us" });
+      // @ts-expect-error inputs are named, not given in order.
       pair(1, "us");
-      // @ts-expect-error a positional argument cannot be skipped.
-      pair(1);
-      // @ts-expect-error each positional literal has to match its own argument.
-      pair("many", "us");
+      // @ts-expect-error an argument cannot be skipped.
+      pair({ rows: 1 });
+      // @ts-expect-error each literal has to match its own argument.
+      pair({ rows: "many", region: "us" });
       const stamp = dag.task("stamp", async (_: { at: Date }) => undefined);
       // @ts-expect-error a Date cannot survive the serialized Dag, so only a reference will do.
       stamp({ at: new Date() });
@@ -475,5 +607,9 @@ describe("public API", () => {
     expectTypeOf<TaskRef>().toHaveProperty("handler");
     // @ts-expect-error XCom values must be JSON-compatible.
     acceptsSetXComOpts({ key: "result", value: new Date() });
+    // @ts-expect-error task-state-store values must be JSON-compatible.
+    acceptsTaskStateValue(new Date());
+    // @ts-expect-error task-state-store values must not be null.
+    acceptsTaskStateValue(null);
   });
 });

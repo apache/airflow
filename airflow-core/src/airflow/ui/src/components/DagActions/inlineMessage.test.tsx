@@ -18,7 +18,7 @@
  */
 import type { ReactNode } from "react";
 
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
@@ -36,7 +36,7 @@ const translate = ((key: string, opts?: { count?: number }) => {
   };
 
   return map[key] ?? key;
-}) as TFunction;
+}) as unknown as TFunction;
 
 const makeBackfills = (partitionKeys: Array<string | null>) =>
   partitionKeys.map((partitionKey) => ({

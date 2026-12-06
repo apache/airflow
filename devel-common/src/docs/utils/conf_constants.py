@@ -74,7 +74,9 @@ def get_rst_epilogue(package_version: str, airflow_core: bool) -> str:
     )
 
 
-SMARTQUOTES_EXCLUDES = {"builders": ["man", "text", "spelling"]}
+# ``llms-markdown`` is sphinx-llm's Markdown build: its files are served without a charset, so
+# curly quotes in them turn into mojibake for clients that default ``text/*`` to Latin-1.
+SMARTQUOTES_EXCLUDES = {"builders": ["man", "text", "spelling", "llms-markdown"]}
 
 BASIC_SPHINX_EXTENSIONS = [
     "sphinx.ext.autodoc",
@@ -86,9 +88,10 @@ BASIC_SPHINX_EXTENSIONS = [
     "removemarktransform",
     "sphinx_copybutton",
     "airflow_intersphinx",
+    "python_builtin_xrefs",
     "common_compat_alias",
-    "sphinxcontrib.mermaid",
-    "sphinxcontrib.spelling",
+    "mermaid_svg",
+    "airflow_spelling",
     "sphinx_airflow_theme",
     "redirects",
     "substitution_extensions",
@@ -295,6 +298,7 @@ def get_intersphinx_mapping() -> dict[str, tuple[str, tuple[str]]]:
         [
             "boto3",
             "celery",
+            "dateutil",
             "docker",
             "hdfs",
             "jinja2",

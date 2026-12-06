@@ -32,6 +32,7 @@ import click
 
 from airflow_breeze.branch_defaults import DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.commands.ci_image_commands import build_ci_image_if_needed
+from airflow_breeze.commands.common_image_options import option_use_pinned_os_deps_images
 from airflow_breeze.commands.common_options import (
     argument_doc_packages,
     option_airflow_extras,
@@ -120,11 +121,12 @@ from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.confirm import Answer, user_confirm
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.docker_command_utils import (
-    bring_all_compose_projects_down,
     bring_compose_project_down,
+    bring_compose_projects_down,
     check_docker_resources,
     enter_shell,
     execute_command_in_shell,
+    find_other_worktree_projects,
     fix_ownership_using_docker,
     perform_environment_checks,
 )
@@ -136,6 +138,7 @@ from airflow_breeze.utils.path_utils import (
     FAB_AUTH_MANAGER_WWW_PREK_HOOK,
     PYCACHE_VOLUME_NAME,
     cleanup_python_generated_files,
+    get_main_git_dir_for_worktree,
 )
 from airflow_breeze.utils.platforms import get_normalized_platform
 from airflow_breeze.utils.run_utils import (
@@ -364,6 +367,7 @@ option_load_default_connections = click.option(
 @option_upgrade_boto
 @option_upgrade_sqlalchemy
 @option_use_airflow_version
+@option_use_pinned_os_deps_images
 @option_allow_pre_releases
 @option_use_distributions_from_dist
 @option_use_uv
@@ -426,6 +430,7 @@ def shell(
     upgrade_boto: bool,
     upgrade_sqlalchemy: bool,
     use_airflow_version: str | None,
+    use_pinned_os_deps_images: bool,
     allow_pre_releases: bool,
     use_distributions_from_dist: bool,
     use_uv: bool,
@@ -502,6 +507,7 @@ def shell(
         upgrade_boto=upgrade_boto,
         upgrade_sqlalchemy=upgrade_sqlalchemy,
         use_airflow_version=use_airflow_version,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_distributions_from_dist=use_distributions_from_dist,
         use_uv=use_uv,
         verbose_commands=verbose_commands,
@@ -891,7 +897,6 @@ def _build_python_docs(
     clean_inventory_cache: bool,
     refresh_airflow_inventories: bool,
     fail_on_missing_third_party_inventories: bool,
-    docs_only: bool,
     github_repository: str,
     include_not_ready_providers: bool,
     include_removed_providers: bool,
@@ -899,8 +904,8 @@ def _build_python_docs(
     one_pass_only: bool,
     package_filter: tuple[str, ...],
     distributions_list: str,
-    spellcheck_only: bool,
     doc_packages: tuple[str, ...],
+    sphinx_airflow_theme_path: str,
 ):
     # Docs are always built on the default Python. The Sphinx configuration mocks third-party
     # modules, and what that mocking does depends on the interpreter - on 3.12 functools copies
@@ -947,8 +952,6 @@ def _build_python_docs(
     doc_packages = docs_list_as_tuple or doc_packages
     doc_builder = DocBuildParams(
         package_filter=package_filter,
-        docs_only=docs_only,
-        spellcheck_only=spellcheck_only,
         one_pass_only=one_pass_only,
         include_commits=include_commits,
         fail_on_missing_third_party_inventories=fail_on_missing_third_party_inventories,
@@ -966,6 +969,7 @@ def _build_python_docs(
         github_repository=github_repository,
         python=DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
         mount_sources=MOUNT_ALL,
+        sphinx_airflow_theme_path=sphinx_airflow_theme_path,
     )
     result = execute_command_in_shell(shell_params, project_name="breeze-docs", command=cmd)
     fix_ownership_using_docker()
@@ -976,6 +980,16 @@ def _build_python_docs(
             "the built docs at http://localhost:8000"
         )
     return sphinx_returncode
+
+
+def _validate_sphinx_airflow_theme_path(ctx: click.Context, param: click.Parameter, value: str | None):
+    if value and not Path(value, "sphinx_airflow_theme/static/_gen").is_dir():
+        raise click.BadParameter(
+            f"{value} has no sphinx_airflow_theme/static/_gen. It must be the `sphinx_airflow_theme` "
+            "sub-folder of an airflow-site checkout (not the repository root), "
+            "after `./site.sh build-landing-pages && ./site.sh prepare-theme`."
+        )
+    return value
 
 
 @main.command(name="build-docs")
@@ -1003,7 +1017,6 @@ def _build_python_docs(
     help="Fail the build if any third-party inventory cannot be downloaded. "
     "By default, missing third-party inventories are warned about but do not fail the build.",
 )
-@click.option("-d", "--docs-only", help="Only build documentation.", is_flag=True)
 @click.option(
     "--include-commits", help="Include commits in the documentation.", is_flag=True, envvar="INCLUDE_COMMITS"
 )
@@ -1032,12 +1045,19 @@ def _build_python_docs(
     "building, and document publishing. It is an easier alternative to adding individual packages as"
     " arguments to every command. This overrides the packages passed as arguments.",
 )
-@click.option("-s", "--spellcheck-only", help="Only run spell checking.", is_flag=True)
 @option_sdk
 @click.option(
     "--sdk-docs-only",
     is_flag=True,
     help="Only build SDK docs. Requires at least one --sdk value to be useful.",
+)
+@click.option(
+    "--sphinx-airflow-theme-path",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    callback=_validate_sphinx_airflow_theme_path,
+    help="Build the docs with the `sphinx_airflow_theme` sub-folder of an airflow-site checkout "
+    "(e.g. `../airflow-site/sphinx_airflow_theme`, not the repository root), after "
+    "`./site.sh build-landing-pages && ./site.sh prepare-theme`, instead of the published theme.",
 )
 @option_verbose
 @option_answer
@@ -1048,7 +1068,6 @@ def build_docs(
     clean_inventory_cache: bool,
     refresh_airflow_inventories: bool,
     fail_on_missing_third_party_inventories: bool,
-    docs_only: bool,
     github_repository: str,
     include_not_ready_providers: bool,
     include_removed_providers: bool,
@@ -1056,14 +1075,19 @@ def build_docs(
     one_pass_only: bool,
     package_filter: tuple[str, ...],
     distributions_list: str,
-    spellcheck_only: bool,
     sdk: tuple[str, ...],
     sdk_docs_only: bool,
+    sphinx_airflow_theme_path: str | None,
     doc_packages: tuple[str, ...],
 ):
     """
     Build documents.
     """
+    if sdk_docs_only and sphinx_airflow_theme_path:
+        raise click.UsageError(
+            "--sphinx-airflow-theme-path cannot be used with --sdk-docs-only: "
+            "the SDK docs do not use the Sphinx theme."
+        )
     perform_environment_checks()
     fix_ownership_using_docker()
     cleanup_python_generated_files()
@@ -1078,7 +1102,6 @@ def build_docs(
             clean_inventory_cache=clean_inventory_cache,
             refresh_airflow_inventories=refresh_airflow_inventories,
             fail_on_missing_third_party_inventories=fail_on_missing_third_party_inventories,
-            docs_only=docs_only,
             github_repository=github_repository,
             include_not_ready_providers=include_not_ready_providers,
             include_removed_providers=include_removed_providers,
@@ -1086,8 +1109,8 @@ def build_docs(
             one_pass_only=one_pass_only,
             package_filter=package_filter,
             distributions_list=distributions_list,
-            spellcheck_only=spellcheck_only,
             doc_packages=doc_packages,
+            sphinx_airflow_theme_path=sphinx_airflow_theme_path or "",
         )
     # Every requested SDK is built even if an earlier one failed, so a single run reports
     # all the broken toolchains rather than only the first.
@@ -1102,18 +1125,16 @@ def build_docs(
 @main.command(
     name="down",
     help=(
-        "Stop every docker compose project breeze knows about. Discovers running "
-        "projects via the `com.docker.compose.project` label and brings each one "
-        "down with `--remove-orphans` (and `--volumes` unless `--preserve-volumes` "
-        "is passed). Covers `breeze shell`, `breeze testing`, `breeze build-docs`, "
-        "`breeze db`, release-management, registry, and prek-hook compose projects "
-        "in a single command."
+        "Stop Breeze projects with no worktree, in this checkout, or belonging to deleted worktrees. "
+        "Removes containers, networks and volumes, except the build cache volume. "
+        "Local files and images are not changed. "
+        "Use --all-worktrees to include other checkouts, or --project-name for one exact project."
     ),
 )
 @click.option(
     "-p",
     "--preserve-volumes",
-    help="Skip removing database volumes when stopping Breeze.",
+    help="Keep all volumes, including those belonging to deleted worktrees.",
     is_flag=True,
 )
 @click.option(
@@ -1130,23 +1151,21 @@ def build_docs(
 @click.option(
     "-b",
     "--cleanup-build-cache",
-    help="Additionally cleanup Build (pip/uv) cache.",
+    help="Also remove the build (pip/uv) cache volumes of the projects being brought down "
+    "(this checkout unless --all-worktrees or --project-name is used).",
     is_flag=True,
 )
 @click.option(
-    "--all-projects",
+    "--all-worktrees",
     help=(
-        "Also bring down docker compose projects whose names do not match any known "
-        "breeze prefix. Off by default to avoid touching unrelated projects on the host."
+        "Remove Breeze-owned resources across all checkouts, including leftover volumes. "
+        "Unrelated Docker projects are left alone."
     ),
     is_flag=True,
 )
 @click.option(
     "--project-name",
-    help=(
-        "Restrict the cleanup to a single docker compose project name and skip "
-        "discovery. Useful in CI steps that want to bring exactly one project down."
-    ),
+    help=("Restrict removal to this exact Compose project, without cleaning up other stale worktrees."),
     default=None,
 )
 @option_verbose
@@ -1156,24 +1175,38 @@ def down(
     cleanup_mypy_cache: bool,
     cleanup_pycache: bool,
     cleanup_build_cache: bool,
-    all_projects: bool,
+    all_worktrees: bool,
     project_name: str | None,
 ):
-    perform_environment_checks()
-    brought_down, skipped = bring_all_compose_projects_down(
+    if all_worktrees and project_name:
+        raise click.UsageError("--all-worktrees and --project-name cannot be used together.")
+    perform_environment_checks(cleanup_stale_worktrees=False)
+    # Resources keep this worktree's label when isolation is disabled later, so select them either way.
+    current_worktree = str(AIRFLOW_ROOT_PATH.resolve()) if get_main_git_dir_for_worktree() else ""
+    brought_down = bring_compose_projects_down(
         preserve_volumes=preserve_volumes,
-        include_unknown=all_projects,
+        cleanup_build_cache=cleanup_build_cache,
+        all_worktrees=all_worktrees,
         only_project=project_name,
+        current_worktree=current_worktree,
     )
-    if not brought_down and not project_name:
-        console_print("[info]No running breeze-managed docker compose projects found.[/]")
-    elif brought_down:
-        console_print(f"[success]Brought down {len(brought_down)} compose project(s): {brought_down}[/]")
-    if skipped:
+    if brought_down:
+        action = "Would remove" if get_dry_run() else "Removed"
         console_print(
-            f"[warning]Left {len(skipped)} unrelated compose project(s) running: {skipped}\n"
-            f"Use `breeze down --all-projects` to also bring those down.[/]"
+            f"[success]{action} resources from {len(brought_down)} compose project(s): {brought_down}[/]"
         )
+    else:
+        console_print("[info]No matching Docker resources to remove.[/]")
+    if not all_worktrees and not project_name:
+        other_worktrees = find_other_worktree_projects(current_worktree)
+        if other_worktrees:
+            console_print("[warning]Other worktrees still have Breeze containers or volumes:[/]")
+            for other_worktree, projects in other_worktrees.items():
+                console_print(f"[warning]  {other_worktree}: {', '.join(projects)}[/]")
+            console_print(
+                "[warning]Run `breeze down` in those worktrees, or `breeze down --all-worktrees` "
+                "to remove them all.[/]"
+            )
     if cleanup_mypy_cache:
         command_to_execute = ["docker", "volume", "rm", "--force", "mypy-cache-volume"]
         run_command(command_to_execute)
@@ -1188,9 +1221,6 @@ def down(
                 shutil.rmtree(hook_dir)
     if cleanup_pycache:
         run_command(["docker", "volume", "rm", "--force", PYCACHE_VOLUME_NAME])
-    if cleanup_build_cache:
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
 
 @main.command(name="exec", help="Joins the interactive shell of running airflow container.")
@@ -1318,12 +1348,15 @@ def doctor(ctx):
     if not get_dry_run() and given_answer == Answer.YES:
         cleanup_python_generated_files()
 
-    # Doctor is the heal-everything command, so it sweeps EVERY compose project
-    # on the host (not only the known-prefix ones that `breeze down` defaults to).
-    bring_all_compose_projects_down(preserve_volumes=False, include_unknown=True)
+    given_answer = user_confirm(
+        "Are you sure with the removal of mypy cache, build cache volumes and build cache dir?"
+    )
+    if given_answer == Answer.QUIT:
+        sys.exit(0)
+    cleanup_caches = given_answer == Answer.YES
+    bring_compose_projects_down(all_worktrees=True, cleanup_build_cache=cleanup_caches)
 
-    given_answer = user_confirm("Are you sure with the removal of mypy cache and build cache dir?")
-    if given_answer == Answer.YES:
+    if cleanup_caches:
         console_print("\n[info]Cleaning mypy cache...\n")
         command_to_execute = ["docker", "volume", "rm", "--force", "mypy-cache-volume"]
         run_command(command_to_execute)
@@ -1331,10 +1364,6 @@ def doctor(ctx):
         if local_mypy_cache.exists():
             console_print(f"\n[info]Removing local mypy cache: {local_mypy_cache}\n")
             shutil.rmtree(local_mypy_cache)
-
-        console_print("\n[info]Cleaning build cache...\n")
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
         console_print("\n[info]Deleting .build cache dir...\n")
         dirpath = Path(".build")

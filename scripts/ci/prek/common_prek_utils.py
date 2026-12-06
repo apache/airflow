@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile, _TemporaryFileWrapper
+from tempfile import NamedTemporaryFile, TemporaryDirectory, _TemporaryFileWrapper
 from typing import Any
 
 AIRFLOW_ROOT_PATH = Path(__file__).parents[3].resolve()
@@ -41,7 +41,7 @@ AIRFLOW_PROVIDERS_ROOT_PATH = AIRFLOW_ROOT_PATH / "providers"
 AIRFLOW_TASK_SDK_ROOT_PATH = AIRFLOW_ROOT_PATH / "task-sdk"
 AIRFLOW_TASK_SDK_SOURCES_PATH = AIRFLOW_TASK_SDK_ROOT_PATH / "src"
 
-DEFAULT_PYTHON_MAJOR_MINOR_VERSION = "3.10"
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION = "3.11"
 
 # Maps a platform string (as declared in ``provider.yaml`` under ``excluded-platforms``)
 # to the ``platform_machine`` values Python reports there. The two ARM spellings are not
@@ -121,7 +121,7 @@ def run_command(*args, **kwargs) -> None:
 
 
 def read_airflow_version() -> str:
-    ast_obj = ast.parse((AIRFLOW_CORE_SOURCES_PATH / "airflow" / "__init__.py").read_text())
+    ast_obj = ast.parse((AIRFLOW_CORE_SOURCES_PATH / "airflow" / "__init__.py").read_text(encoding="utf-8"))
     for node in ast_obj.body:
         if isinstance(node, ast.Assign):
             if node.targets[0].id == "__version__":  # type: ignore[attr-defined]
@@ -142,7 +142,7 @@ def _read_global_constants_assignment(name: str) -> Any:
     (``NAME: type = ...``). The value must be a literal so it can be safely
     evaluated with ``ast.literal_eval``.
     """
-    tree = ast.parse(GLOBAL_CONSTANTS_PATH.read_text())
+    tree = ast.parse(GLOBAL_CONSTANTS_PATH.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
@@ -200,6 +200,18 @@ def read_default_python_major_minor_version_for_images() -> str:
     return value
 
 
+BRANCH_DEFAULTS_PATH = AIRFLOW_BREEZE_SOURCES_PATH / "src" / "airflow_breeze" / "branch_defaults.py"
+
+
+def read_airflow_branch() -> str:
+    """Parse AIRFLOW_BRANCH, the upstream branch of this checkout, from branch_defaults.py."""
+    defaults = BRANCH_DEFAULTS_PATH.read_text(encoding="utf-8")
+    match = re.search(r'^AIRFLOW_BRANCH = "([^"]+)"$', defaults, re.MULTILINE)
+    if match is None:
+        raise RuntimeError(f"No AIRFLOW_BRANCH in {BRANCH_DEFAULTS_PATH}")
+    return match[1]
+
+
 def pre_process_mypy_files(files: list[str]) -> list[str]:
     """Pre-process files passed to mypy.
 
@@ -229,7 +241,7 @@ def insert_documentation(
     extra_information: str | None = None,
 ) -> bool:
     found = False
-    old_content = file_path.read_text()
+    old_content = file_path.read_text(encoding="utf-8")
     lines = old_content.splitlines(keepends=True)
     replacing = False
     result: list[str] = []
@@ -251,7 +263,7 @@ def insert_documentation(
         print(f"Header {header} not found in {file_path}")
         sys.exit(1)
     if new_content != old_content:
-        file_path.write_text(new_content)
+        file_path.write_text(new_content, encoding="utf-8")
         console.print(f"Updated {file_path} with {extra_information or 'generated documentation'}")
         return True
     return False
@@ -277,7 +289,7 @@ def read_uv_required_min_version() -> tuple[str, tuple[int, ...]]:
     Parses ``[tool.uv] required-version = ">=X.Y.Z"`` and returns ``(raw, tuple)``.
     We parse by regex to avoid pulling a TOML dep into every prek script.
     """
-    pyproject = (AIRFLOW_ROOT_PATH / "pyproject.toml").read_text()
+    pyproject = (AIRFLOW_ROOT_PATH / "pyproject.toml").read_text(encoding="utf-8")
     # Narrow to the [tool.uv] section so we don't match a different required-version.
     match = re.search(r"^\[tool\.uv\]\s*$(?P<body>.*?)(?=^\[|\Z)", pyproject, re.MULTILINE | re.DOTALL)
     if not match:
@@ -381,12 +393,14 @@ def describe_breeze_not_running_from_lock() -> str | None:
     if resolved.is_relative_to(BREEZE_LOCKED_VENV_PATH.resolve()):
         return None
     try:
-        text = Path(breeze_bin).read_text()
+        text = Path(breeze_bin).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     if BREEZE_SHIM_MARKER not in text:
         return f"`{breeze_bin}` is a legacy global install, which ignores the lock"
-    expected_version = _read_shim_version(SETUP_BREEZE_PATH.read_text(), SETUP_BREEZE_SHIM_VERSION_PREFIX)
+    expected_version = _read_shim_version(
+        SETUP_BREEZE_PATH.read_text(encoding="utf-8"), SETUP_BREEZE_SHIM_VERSION_PREFIX
+    )
     if expected_version is None:
         return None
     installed_version = _read_shim_version(text, BREEZE_SHIM_VERSION_PREFIX)
@@ -598,24 +612,24 @@ def validate_cmd_result(cmd_result, include_ci_env_check=False):
                     "run this command:[/]\n"
                 )
                 console.print(
-                    "[magenta]breeze ci-image build --python 3.10 --upgrade-to-newer-dependencies[/]\n"
+                    "[magenta]breeze ci-image build --python 3.11 --upgrade-to-newer-dependencies[/]\n"
                 )
             else:
                 print(
                     "\nIf you see strange stacktraces above, especially about missing imports "
-                    "run this command:\nbreeze ci-image build --python 3.10 --upgrade-to-newer-dependencies\n"
+                    "run this command:\nbreeze ci-image build --python 3.11 --upgrade-to-newer-dependencies\n"
                 )
 
     elif cmd_result.returncode != 0:
         if console:
             console.print(
                 "[warning]\nIf you see strange stacktraces above, "
-                "run `breeze ci-image build --python 3.10` and try again."
+                "run `breeze ci-image build --python 3.11` and try again."
             )
         else:
             print(
                 "\nIf you see strange stacktraces above, "
-                "run `breeze ci-image build --python 3.10` and try again."
+                "run `breeze ci-image build --python 3.11` and try again."
             )
     sys.exit(cmd_result.returncode)
 
@@ -693,7 +707,7 @@ def get_all_provider_ids(
         if excluded_states:
             import yaml
 
-            provider_info = yaml.safe_load(provider_file.read_text())
+            provider_info = yaml.safe_load(provider_file.read_text(encoding="utf-8"))
             if provider_info.get("state") in excluded_states:
                 continue
         provider_id = get_provider_id_from_path(provider_file)
@@ -723,7 +737,7 @@ def get_all_provider_info_dicts() -> dict[str, dict]:
         provider_id = str(provider_file.parent.relative_to(AIRFLOW_PROVIDERS_ROOT_PATH)).replace(os.sep, ".")
         import yaml
 
-        provider_info = yaml.safe_load(provider_file.read_text())
+        provider_info = yaml.safe_load(provider_file.read_text(encoding="utf-8"))
         if provider_info["state"] != "suspended":
             providers[provider_id] = provider_info
     return providers
@@ -880,7 +894,7 @@ def get_imports_from_file(file_path: Path, *, only_top_level: bool) -> list[str]
     When only_top_level = False then returns
         ['os', 'collections.defaultdict', 'numpy', 'pandas.DataFrame', 'json', 'pathlib.Path', 'pathlib.PurePath']
     """
-    root = ast.parse(file_path.read_text(), file_path.name)
+    root = ast.parse(file_path.read_text(encoding="utf-8"), file_path.name)
     imports: list[str] = []
 
     nodes = ast.iter_child_nodes(root) if only_top_level else ast.walk(root)
@@ -897,6 +911,27 @@ def get_imports_from_file(file_path: Path, *, only_top_level: bool) -> list[str]
                 imports.append(fullname)
 
     return imports
+
+
+GIT_REPO_OVERRIDE_VARIABLES = (
+    "GIT_INDEX_FILE",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def git_env_without_repo_overrides() -> dict[str, str]:
+    """
+    Return an environment for git commands that must not act on the repo being committed.
+
+    ``git commit`` exports ``GIT_INDEX_FILE`` (and friends) to hooks; a child ``git worktree add``
+    would otherwise check out into the committing repo's index instead of its own.
+    """
+    return {k: v for k, v in os.environ.items() if k not in GIT_REPO_OVERRIDE_VARIABLES}
 
 
 def get_remote_for_main() -> str:
@@ -926,6 +961,78 @@ def get_remote_for_main() -> str:
                 origin_remote = name
 
     return apache_remote or origin_remote or "origin"
+
+
+def get_commit_base_ref(*paths: str) -> str | None:
+    """
+    Return the ref the checked commit is based on, or ``None`` if it is unknown.
+
+    prek passes ``--from-ref`` to hooks as ``PRE_COMMIT_FROM_REF``. Without it,
+    staged changes to *paths* mean a commit is being made on top of ``HEAD``.
+    Otherwise the checked-out tree is already committed (as when CI checks a list
+    of files), so comparing it with ``HEAD`` would always find it unchanged.
+    Without *paths*, no staged change counts.
+    """
+    if from_ref := os.environ.get("PRE_COMMIT_FROM_REF"):
+        return from_ref
+    if not paths:
+        return None
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", *paths], capture_output=True, check=False
+    )
+    return "HEAD" if staged.returncode == 1 else None
+
+
+def changed_since_merge_base(ref: str, *paths: str) -> bool:
+    """
+    Return whether *paths* differ in the work tree from the merge base with *ref*.
+
+    Uncommitted changes count. When the merge base is not available (as in a
+    shallow checkout) or *ref* is unknown, this returns ``False``.
+    """
+    result = subprocess.run(
+        ["git", "diff", "--quiet", "--merge-base", ref, "--", *paths], capture_output=True, check=False
+    )
+    return result.returncode == 1
+
+
+def resolve_commit(ref: str) -> str | None:
+    """Return the commit *ref* points to, or ``None`` if it does not resolve to one."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+@contextmanager
+def temporary_worktree(ref: str) -> Generator[Path, None, None]:
+    """
+    Check *ref* out in a temporary, detached worktree, and remove it afterwards.
+
+    Git runs with :func:`git_env_without_repo_overrides`, so a hook run by
+    ``git commit`` does not check out into the committing repo's index.
+    """
+    git_env = git_env_without_repo_overrides()
+    with TemporaryDirectory() as temp_dir:
+        worktree_path = Path(temp_dir).joinpath("worktree")
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", worktree_path, ref],
+            capture_output=True,
+            check=True,
+            env=git_env,
+        )
+        try:
+            yield worktree_path
+        finally:
+            subprocess.run(
+                ["git", "worktree", "remove", "--force", worktree_path],
+                capture_output=True,
+                check=False,
+                env=git_env,
+            )
 
 
 def env_without_github_tokens(env: dict[str, str] | None = None) -> dict[str, str]:
@@ -1070,11 +1177,11 @@ class AllowlistManager(abc.ABC):
         """Return mapping of ``relative_path -> allowed_count``."""
         if not self.allowlist_file.exists():
             return {}
-        return self.parse(self.allowlist_file.read_text())
+        return self.parse(self.allowlist_file.read_text(encoding="utf-8"))
 
     def save(self, counts: dict[str, int]) -> None:
         lines = [f"{rel}::{count}" for rel, count in sorted(counts.items())]
-        self.allowlist_file.write_text("\n".join(lines) + "\n")
+        self.allowlist_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     @abc.abstractmethod
     def iter_files(self) -> Iterable[Path]:
