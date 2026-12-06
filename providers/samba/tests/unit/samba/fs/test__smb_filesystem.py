@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import gc
 import stat
 from unittest import mock
 
@@ -287,6 +288,16 @@ class TestIsolatedSMBFileSystem:
         mock_smbclient["remove"].assert_not_called()
         assert mock_smbclient["rmdir"].call_args.args == (r"\\testhost\share\dir",)
         assert_sends_session(mock_smbclient["rmdir"].call_args, fs)
+
+    @mock.patch.object(smbclient, "reset_connection_cache", autospec=True)
+    def test_logs_its_sessions_off_when_collected(self, mock_reset):
+        fs = make_fs()
+        connection_cache = fs._connection_cache
+
+        del fs
+        gc.collect()
+
+        mock_reset.assert_called_once_with(fail_on_error=False, connection_cache=connection_cache)
 
     def test_created_and_modified_read_their_own_timestamps(self, mock_smbclient):
         mock_smbclient["stat"].return_value = make_stat(stat.S_IFREG)._replace(st_ctime=1000, st_mtime=2000)

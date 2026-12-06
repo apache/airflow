@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import errno
+import weakref
 from stat import S_ISDIR
 from typing import Any
 
@@ -76,6 +77,14 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     def __init__(self, *args: Any, auth_protocol: str = "negotiate", **kwargs: Any) -> None:
         self.auth_protocol = _get_auth_protocol({}, auth_protocol)
         self._connection_cache: dict[str, Any] = {}
+        # smbclient logs off only its own global pool at exit, so this pool is logged off here, as
+        # SambaHook does in __exit__.
+        weakref.finalize(
+            self,
+            smbclient.reset_connection_cache,
+            fail_on_error=False,
+            connection_cache=self._connection_cache,
+        )
         kwargs.setdefault("auto_mkdir", True)
         super().__init__(*args, **kwargs)
 
