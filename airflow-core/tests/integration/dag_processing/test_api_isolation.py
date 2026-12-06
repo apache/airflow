@@ -238,14 +238,14 @@ def test_processor_without_database_network_or_server_credentials(
             "mkdir -p /tmp/worker-only-dags; cat > /tmp/worker-only-dags/a.py",
             input=source_code,
         )
-        entrypoint = Path(__file__).resolve().parents[4] / "scripts/docker/entrypoint_prod.sh"
+        entrypoint = Path(__file__).resolve().parents[4] / "scripts/docker/entrypoint_prod.py"
         run_docker(
             "exec",
             "-i",
             worker,
             "sh",
             "-c",
-            "cat > /tmp/processor-entrypoint.sh",
+            "cat > /tmp/processor-entrypoint.py",
             input=entrypoint.read_text(),
         )
         assert not Path("/tmp/worker-only-dags/a.py").exists()
@@ -268,8 +268,9 @@ def test_processor_without_database_network_or_server_credentials(
                     "docker",
                     "exec",
                     worker,
-                    "bash",
-                    "/tmp/processor-entrypoint.sh",
+                    "python",
+                    "-I",
+                    "/tmp/processor-entrypoint.py",
                     "airflow",
                     "dag-processor",
                     "--bundle-name",
