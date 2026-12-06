@@ -234,6 +234,9 @@ class TestAttributeAirflowSkillsCall:
             # A prefixed AgentSkillsToolset on the same agent has its own tools, counted by itself.
             pytest.param("x_read_skill_resource", {"skill_name": "alpha"}, None, id="prefixed_tool"),
             pytest.param("load_skill", {"skill_name": "alpha"}, None, id="toolset_load_skill"),
+            # The shape of harness 0.75+'s ``load_skill(name: str)`` (pydantic_ai_harness/skills/_toolset.py).
+            pytest.param("load_skill", {"name": "alpha"}, ("alpha", "load_skill"), id="harness_load_skill"),
+            pytest.param("load_skill", {"name": 1}, None, id="harness_load_skill_name_not_a_string"),
         ],
     )
     def test_maps_each_skill_tool(self, tool_name, args, expected):
@@ -257,3 +260,23 @@ class TestCountSkillCallsOfAirflowSkills:
             "alpha": {"load_skill": 1}
         }
         assert count_skill_calls(messages, "paused", _attribute_airflow_skills_call) == {}
+
+    @pytest.mark.parametrize(
+        ("outcome", "expected"),
+        [
+            pytest.param("success", {"alpha": {"load_skill": 1}}, id="loaded"),
+            pytest.param("retried", {}, id="retried"),
+        ],
+    )
+    def test_counts_a_successful_load_skill(self, outcome, expected):
+        # The shape of harness 0.75+: a plain ``load_skill(name)`` function tool.
+        messages = [
+            ModelResponse(
+                parts=[ToolCallPart("load_skill", {"name": "alpha"}, tool_call_id="c1")], run_id="run"
+            ),
+            ModelRequest(
+                parts=[ToolReturnPart("load_skill", "body", tool_call_id="c1", outcome=outcome)], run_id="run"
+            ),
+        ]
+
+        assert count_skill_calls(messages, "run", _attribute_airflow_skills_call) == expected

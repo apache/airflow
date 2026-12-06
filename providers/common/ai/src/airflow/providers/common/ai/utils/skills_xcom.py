@@ -86,6 +86,28 @@ def _iter_parts(message: ModelMessage) -> Iterator[ModelRequestPart | ModelRespo
                     yield from (value for value in nested.values() if isinstance(value, nested_type))
 
 
+def iter_successful_calls(messages: Sequence[ModelMessage]) -> Iterator[tuple[ModelMessage, ToolCallPart]]:
+    """
+    Yield each tool call that completed successfully, with the message that holds its return.
+
+    A call approved after a pause was made in the paused run, so calls are matched to returns across
+    the whole transcript. A denied, failed or interrupted call never ran its tool to completion, and a
+    call with no return yet is not yielded.
+    """
+    calls: dict[str, ToolCallPart] = {}
+    for message in messages:
+        for part in _iter_parts(message):
+            if isinstance(part, ToolCallPart):
+                calls[part.tool_call_id] = part
+            elif (
+                isinstance(part, ToolReturnPart)
+                and part.outcome == "success"
+                and (call := calls.get(part.tool_call_id))
+                and part.tool_name == call.tool_name
+            ):
+                yield message, call
+
+
 def count_skill_calls(
     messages: Sequence[ModelMessage],
     run_id: str,
@@ -95,26 +117,13 @@ def count_skill_calls(
     Count, per skill, the skill-tool calls that succeeded in the agent run ``run_id``.
 
     ``attribute`` names the skill a call belongs to and the tool it is counted under, or returns ``None``
-    for a call that is not a skill call.
+    for a call that is not a skill call. Only this run's returns are counted.
     """
-    calls: dict[str, ToolCallPart] = {}
     counts: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    for message in messages:
-        for part in _iter_parts(message):
-            # A call approved after a pause was made in the paused run, so calls are matched across
-            # the whole transcript while only this run's returns are counted.
-            if isinstance(part, ToolCallPart):
-                calls[part.tool_call_id] = part
-            elif (
-                isinstance(part, ToolReturnPart)
-                and message.run_id == run_id
-                # A denied, failed or interrupted call never ran the skill tool to completion.
-                and part.outcome == "success"
-                and (call := calls.get(part.tool_call_id))
-                and (attributed := attribute(call)) is not None
-            ):
-                skill_name, tool = attributed
-                counts[skill_name][tool] += 1
+    for message, call in iter_successful_calls(messages):
+        if message.run_id == run_id and (attributed := attribute(call)) is not None:
+            skill_name, tool = attributed
+            counts[skill_name][tool] += 1
     return counts
 
 

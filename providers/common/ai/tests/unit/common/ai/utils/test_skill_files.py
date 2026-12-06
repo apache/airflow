@@ -21,21 +21,33 @@ import shutil
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
 from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.messages import CompactionPart, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.utils import skill_files
 from airflow.providers.common.ai.utils.skill_files import build_skill_files_toolset
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pydantic_ai.messages import ModelMessage
+
 RUN_ID = "run-1"
 
 
-def make_context(*, loaded: set[str] | None = None, run_id: str = RUN_ID, max_retries: int = 3):
+def make_context(
+    *,
+    loaded: set[str] | None = None,
+    run_id: str = RUN_ID,
+    max_retries: int = 3,
+    messages: Sequence[ModelMessage] = (),
+):
     return RunContext(
         deps=None,
         model=TestModel(),
@@ -43,6 +55,7 @@ def make_context(*, loaded: set[str] | None = None, run_id: str = RUN_ID, max_re
         run_id=run_id,
         loaded_capability_ids={"demo"} if loaded is None else loaded,
         max_retries=max_retries,
+        messages=list(messages),
     )
 
 
@@ -75,6 +88,29 @@ def skill_dir(tmp_path: Path) -> Path:
     (directory / "references").mkdir()
     (directory / "SKILL.md").write_text("---\nname: demo\ndescription: demo skill\n---\nBody\n")
     return directory
+
+
+def make_load_skill_history(
+    name: Any = "demo",
+    *,
+    outcome: str = "success",
+    tool_name: str = "load_skill",
+    arg: str = "name",
+    returned: bool = True,
+    run_id: str = RUN_ID,
+):
+    # The shape of harness 0.75+: a plain function tool ``load_skill(name: str) -> str``
+    # (pydantic_ai_harness/skills/_toolset.py), so an ordinary call part and tool return.
+    messages: list[Any] = [
+        ModelResponse(parts=[ToolCallPart(tool_name, {arg: name}, tool_call_id="c1")], run_id=run_id)
+    ]
+    if returned:
+        messages.append(
+            ModelRequest(
+                parts=[ToolReturnPart(tool_name, "body", tool_call_id="c1", outcome=outcome)], run_id=run_id
+            )
+        )
+    return messages
 
 
 class TestToolRegistration:
@@ -140,6 +176,121 @@ class TestSkillLookup:
                 skill_name="demo",
                 **tool_args,
             )
+
+    @pytest.mark.parametrize("tool_name", ["read_skill_resource", "run_skill_script"])
+    @pytest.mark.asyncio
+    async def test_a_successful_load_skill_unlocks_the_file_tools(self, skill_dir, tool_name):
+        (skill_dir / "references" / "a.md").write_text("a")
+        (skill_dir / "scripts" / "a.py").write_text("print('ran')\n")
+        tool_args = (
+            {"resource": "references/a.md"}
+            if tool_name == "read_skill_resource"
+            else {"script": "scripts/a.py"}
+        )
+
+        result = await call(
+            make_toolset(skill_dir),
+            tool_name,
+            make_context(loaded=set(), messages=make_load_skill_history()),
+            skill_name="demo",
+            **tool_args,
+        )
+
+        assert "a" in str(result)
+
+    @pytest.mark.parametrize(
+        "history",
+        [
+            pytest.param(make_load_skill_history(outcome="retried"), id="retried"),
+            pytest.param(make_load_skill_history(outcome="denied"), id="denied"),
+            pytest.param(make_load_skill_history(outcome="failed"), id="failed"),
+            pytest.param(make_load_skill_history(returned=False), id="still-in-progress"),
+            pytest.param(make_load_skill_history("other"), id="another-skill"),
+            pytest.param(make_load_skill_history(arg="skill_name"), id="agent-skills-toolset-arg"),
+            pytest.param(make_load_skill_history(None), id="name-is-none"),
+            pytest.param(make_load_skill_history(1), id="name-not-a-string"),
+            pytest.param(
+                make_load_skill_history(tool_name="load_capability", arg="id"),
+                id="load_capability-of-demo-is-not-this-path",
+            ),
+            pytest.param(make_load_skill_history(tool_name="read_skill_resource"), id="other-tool-name"),
+            pytest.param(
+                [
+                    *make_load_skill_history(),
+                    ModelResponse(parts=[CompactionPart(content="summary")], run_id=RUN_ID),
+                ],
+                id="load-then-compaction",
+            ),
+            pytest.param(
+                [
+                    ModelResponse(parts=[ToolCallPart("load_skill", {"name": "demo"}, tool_call_id="c1")]),
+                    ModelRequest(parts=[ToolReturnPart("list_skills", "ok", tool_call_id="c1")]),
+                ],
+                id="return-of-another-tool-with-the-same-call-id",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_guard_the_evidence_must_be_a_successful_load_skill_of_this_skill(self, skill_dir, history):
+        # Each row must be refused: none is a successful load_skill of demo, and loaded_capability_ids is empty.
+        (skill_dir / "references" / "a.md").write_text("a")
+
+        with pytest.raises(ModelRetry, match="load_capability.*load_skill"):
+            await call(
+                make_toolset(skill_dir),
+                "read_skill_resource",
+                make_context(loaded=set(), messages=history),
+                skill_name="demo",
+                resource="references/a.md",
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_load_skill_from_another_run_counts_like_load_capability(self, skill_dir):
+        # pydantic-ai derives loaded_capability_ids from every run's messages (since the latest compaction),
+        # so a load made before an approval pause stays valid.
+        (skill_dir / "references" / "a.md").write_text("a")
+
+        result = await call(
+            make_toolset(skill_dir),
+            "read_skill_resource",
+            make_context(loaded=set(), messages=make_load_skill_history(run_id="paused")),
+            skill_name="demo",
+            resource="references/a.md",
+        )
+
+        assert result == "a"
+
+    @pytest.mark.asyncio
+    async def test_a_load_skill_made_from_run_code_unlocks_the_file_tools(self, skill_dir):
+        (skill_dir / "references" / "a.md").write_text("a")
+        nested_call, nested_return = make_load_skill_history(run_id="r")
+        messages = [
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        "run_code",
+                        "ok",
+                        tool_call_id="outer",
+                        metadata={
+                            "code_mode": True,
+                            "tool_calls": {"outer__1": nested_call.parts[0]},
+                            "tool_returns": {"outer__1": nested_return.parts[0]},
+                        },
+                    )
+                ],
+                run_id=RUN_ID,
+            )
+        ]
+
+        result = await call(
+            make_toolset(skill_dir),
+            "read_skill_resource",
+            make_context(loaded=set(), messages=messages),
+            skill_name="demo",
+            resource="references/a.md",
+        )
+
+        assert result == "a"
 
     @pytest.mark.asyncio
     async def test_unknown_skill_lists_the_available_ones(self, skill_dir):
