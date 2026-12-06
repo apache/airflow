@@ -50,6 +50,7 @@ from airflow.providers.common.ai.exceptions import SkillsConfigurationError
 from airflow.providers.common.ai.skills import (
     AirflowSkills,
     GitSkills,
+    _import_harness_skills,
     _materialize_skills,
     _SkillsLocation,
     resolve_skills,
@@ -493,6 +494,24 @@ class TestAirflowSkillsRun:
             if line.startswith("- ")
         }
         assert listed == expected
+
+    @pytest.mark.parametrize(
+        "selection", [{"include": ["alpha"]}, {"exclude": ["alpha"]}], ids=["include", "exclude"]
+    )
+    @mock.patch("airflow.providers.common.ai.skills._import_harness_skills", autospec=True)
+    @pytest.mark.asyncio
+    async def test_the_harness_is_told_to_error_on_a_missing_directory(
+        self, mock_import, tmp_path, selection
+    ):
+        skills_class, workspace_class = _import_harness_skills()
+        spy = mock.create_autospec(skills_class, side_effect=skills_class)
+        mock_import.return_value = (spy, workspace_class)
+        write_skill(tmp_path, "alpha")
+        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path], **selection)])
+
+        await agent.run("go")
+
+        assert spy.call_args.kwargs["missing_directories"] == "error"
 
     @pytest.mark.asyncio
     async def test_a_later_source_wins_a_name_clash(self, tmp_path):

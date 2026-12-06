@@ -450,11 +450,19 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
             workspace = workspace_class(Path.cwd())
             if self._include is not None:
                 skills = skills_class(
-                    directories, include=self._include, duplicate_names="keep_first", workspace=workspace
+                    directories,
+                    include=self._include,
+                    duplicate_names="keep_first",
+                    missing_directories="error",
+                    workspace=workspace,
                 )
             else:
                 skills = skills_class(
-                    directories, exclude=self._exclude, duplicate_names="keep_first", workspace=workspace
+                    directories,
+                    exclude=self._exclude,
+                    duplicate_names="keep_first",
+                    missing_directories="error",
+                    workspace=workspace,
                 )
             catalog = await skills.load()
             skill_dirs = {skill.name: Path(skill.directory) for skill in catalog.skills}
