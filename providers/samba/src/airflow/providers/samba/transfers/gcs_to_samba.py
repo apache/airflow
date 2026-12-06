@@ -152,7 +152,9 @@ class GCSToSambaOperator(BaseOperator):
                 )
 
             prefix, delimiter = self.source_object.split(WILDCARD, 1)
-            prefix_dirname = os.path.dirname(prefix)
+            # The GCS listing uses the prefix as given; the relative path is computed from its
+            # directory with "/" separators, so a backslash before the wildcard ends the directory.
+            prefix_dirname = os.path.dirname(prefix.replace("\\", "/"))
             objects = gcs_hook.list(self.source_bucket, prefix=prefix, delimiter=delimiter)
             # TODO: After deprecating delimiter and wildcards in source objects,
             #       remove the previous line and uncomment the following:
@@ -178,6 +180,10 @@ class GCSToSambaOperator(BaseOperator):
         # for both inputs so the checks below split the path into the same components.
         source_object = source_object.replace("\\", "/")
         destination_path = self.destination_path.replace("\\", "/")
+        if destination_path.startswith("/"):
+            # POSIX normpath keeps exactly two leading slashes while commonpath collapses them.
+            # SambaHook strips leading slashes before joining the share path, so use one.
+            destination_path = "/" + destination_path.lstrip("/")
         if not self.keep_directory_structure:
             if prefix:
                 # Normalize the prefix like the object name so the relative path is computed

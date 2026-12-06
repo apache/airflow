@@ -502,3 +502,46 @@ class TestGoogleCloudStorageToSambaOperator:
         )
         with pytest.raises(ValueError, match="outside the configured"):
             operator._resolve_destination_path(source_object)
+
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    def test_execute_wildcard_with_backslash_before_wildcard_keeps_nested_paths(
+        self, samba_hook_mock, gcs_hook_mock
+    ):
+        gcs_hook_mock.return_value.list.return_value = [
+            "folder\\sub\\a\\file.txt",
+            "folder\\sub\\b\\file.txt",
+        ]
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="folder\\sub\\*",
+            destination_path=DESTINATION_SMB,
+            keep_directory_structure=False,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        operator.execute(None)
+        # The GCS listing still uses the prefix as given.
+        gcs_hook_mock.return_value.list.assert_called_once_with(
+            TEST_BUCKET, prefix="folder\\sub\\", delimiter=""
+        )
+        pushed = [c.args[0] for c in samba_hook_mock.return_value.push_from_local.call_args_list]
+        assert pushed == [
+            os.path.join(DESTINATION_SMB, "a/file.txt"),
+            os.path.join(DESTINATION_SMB, "b/file.txt"),
+        ]
+
+    @pytest.mark.parametrize("destination_path", ["//incoming", "\\\\incoming", "///incoming"])
+    def test_resolve_destination_path_collapses_leading_separators(self, destination_path):
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="dir/file.txt",
+            destination_path=destination_path,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        assert operator._resolve_destination_path("dir/file.txt") == "/incoming/dir/file.txt"
+        with pytest.raises(ValueError, match="outside the configured"):
+            operator._resolve_destination_path("../escape")
