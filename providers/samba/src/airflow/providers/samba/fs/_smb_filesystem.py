@@ -35,7 +35,7 @@ from fsspec.implementations.smb import (
 from smbprotocol.exceptions import SMBOSError
 from smbprotocol.header import NtStatus
 
-from airflow.providers.samba.hooks.samba import _get_auth_protocol
+from airflow.providers.samba.hooks.samba import SambaHook
 
 
 def _is_missing(error: SMBOSError) -> bool:
@@ -75,7 +75,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     """
 
     def __init__(self, *args: Any, auth_protocol: str = "negotiate", **kwargs: Any) -> None:
-        self.auth_protocol = _get_auth_protocol({}, auth_protocol)
+        self.auth_protocol = SambaHook.resolve_auth_protocol({}, auth_protocol)
         self._connection_cache: dict[str, Any] = {}
         # smbclient logs off only its own global pool at exit, so this pool is logged off here, as
         # SambaHook does in __exit__.

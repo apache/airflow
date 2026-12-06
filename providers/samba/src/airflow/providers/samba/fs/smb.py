@@ -30,7 +30,7 @@ schemes = ["smb"]
 def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -> AbstractFileSystem:
     # Imported here so that discovering filesystems does not load smbclient in every process.
     from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem
-    from airflow.providers.samba.hooks.samba import _get_auth_protocol
+    from airflow.providers.samba.hooks.samba import SambaHook
 
     if conn_id is None:
         manual_options = storage_options or {}
@@ -46,7 +46,7 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         "port": conn.port or 445,
         "username": conn.login,
         "password": conn.password,
-        "auth_protocol": _get_auth_protocol(conn.extra_dejson),
+        "auth_protocol": SambaHook.resolve_auth_protocol(conn.extra_dejson),
     }
     options.update(storage_options or {})
     if not options["host"]:
