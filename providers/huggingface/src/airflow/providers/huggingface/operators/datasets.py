@@ -28,6 +28,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from datasets import Dataset, DatasetDict
@@ -125,7 +126,7 @@ def _save(
             split_path.parent.mkdir(parents=True, exist_ok=True)
             with split_path.open("wb") as stream:
                 hashing_stream = _HashingWriter(stream)
-                parquet.write_table(part.data.table, hashing_stream)
+                parquet.write_table(part.data.table.replace_schema_metadata(None), hashing_stream)
             written.append(split_path)
             split_manifest[name] = {
                 "uri": split_uri,
@@ -372,11 +373,42 @@ def _get_publication_lineage(operator: Any, task_instance: Any):
     from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
 
     asset = Asset(uri=operator.published_asset.uri, extra=publication)
-    return OperatorLineage(outputs=[convert_asset_to_openlineage(asset, None)])
+    source_dataset = _get_object_storage_lineage(
+        _resolve_artifact_reference(operator.input_uri, task_instance)
+    )
+    return OperatorLineage(
+        inputs=[source_dataset] if source_dataset is not None else [],
+        outputs=[convert_asset_to_openlineage(asset, None)],
+    )
+
+
+def _get_object_storage_lineage(uri: str):
+    from airflow.providers.common.compat.openlineage.facet import Dataset
+    from airflow.providers.openlineage.extractors import ExtractorManager
+
+    parsed_uri = urlsplit(uri)
+    if parsed_uri.scheme == "file":
+        return Dataset(namespace="file", name=parsed_uri.path)
+    return ExtractorManager.convert_to_ol_dataset_from_object_storage_uri(uri)
+
+
+def _resolve_artifact_reference(reference: Any, task_instance: Any = None) -> str:
+    if isinstance(reference, (str, dict)):
+        return _reference(reference)
+    upstream = getattr(reference, "operator", None)
+    upstream_task_id = getattr(upstream, "task_id", None)
+    if task_instance is not None and upstream_task_id:
+        value = task_instance.xcom_pull(
+            task_ids=upstream_task_id,
+            key=getattr(reference, "key", "return_value"),
+        )
+        if value is not None:
+            return _reference(value)
+    return _reference(reference)
 
 
 def _get_load_lineage(operator: Any, task_instance: Any):
-    from airflow.providers.openlineage.extractors import ExtractorManager, OperatorLineage
+    from airflow.providers.openlineage.extractors import OperatorLineage
 
     result = getattr(operator, "_load_result", None)
     if not isinstance(result, dict):
@@ -402,11 +434,29 @@ def _get_load_lineage(operator: Any, task_instance: Any):
     output_uris.extend(
         f"{operator.output_uri}.split-{index:05d}.parquet" for index, _ in enumerate(result.get("splits", {}))
     )
-    outputs = [
-        dataset
-        for uri in output_uris
-        if (dataset := ExtractorManager.convert_to_ol_dataset_from_object_storage_uri(uri)) is not None
-    ]
+    outputs = [dataset for uri in output_uris if (dataset := _get_object_storage_lineage(uri)) is not None]
+    return OperatorLineage(inputs=inputs, outputs=outputs)
+
+
+def _get_map_lineage(operator: Any, task_instance: Any = None, *, include_inputs: bool = True):
+    from airflow.providers.openlineage.extractors import OperatorLineage
+
+    inputs = []
+    if include_inputs:
+        input_dataset = _get_object_storage_lineage(
+            _resolve_artifact_reference(operator.input_uri, task_instance)
+        )
+        if input_dataset is not None:
+            inputs.append(input_dataset)
+    result = getattr(operator, "_map_result", None)
+    if not isinstance(result, dict) and task_instance is not None:
+        result = task_instance.xcom_pull(task_ids=operator.task_id)
+    output_uris = [operator.output_uri]
+    output_uris.extend(
+        f"{operator.output_uri}.split-{index:05d}.parquet"
+        for index, _ in enumerate((result or {}).get("splits", {}))
+    )
+    outputs = [dataset for uri in output_uris if (dataset := _get_object_storage_lineage(uri)) is not None]
     return OperatorLineage(inputs=inputs, outputs=outputs)
 
 
@@ -762,7 +812,15 @@ class MapDatasetOperator(BaseOperator):
                 for key in ("repository_id", "revision", "configuration", "split")
                 if key in source
             }
-            return _save(mapped, self.output_uri, provenance, storage_conn_id=self.storage_conn_id)
+            result = _save(mapped, self.output_uri, provenance, storage_conn_id=self.storage_conn_id)
+            self._map_result = result
+            return result
+
+    def get_openlineage_facets_on_start(self):
+        return _get_map_lineage(self, include_inputs=False)
+
+    def get_openlineage_facets_on_complete(self, task_instance):
+        return _get_map_lineage(self, task_instance)
 
 
 class PushToHubOperator(BaseOperator):
