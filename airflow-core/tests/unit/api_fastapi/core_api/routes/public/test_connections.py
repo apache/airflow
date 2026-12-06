@@ -2226,11 +2226,22 @@ class TestBulkConnections(TestConnectionEndpoint):
 
     @conf_vars({("core", "multi_team"): "True"})
     @pytest.mark.backend("sqlite", "mysql", "postgres")
-    def test_bulk_create_overwrite_preserves_unset_team_name(self, test_client, testing_team, session):
-        """A bulk create+overwrite that omits ``team_name`` must NOT reset an existing connection's
-        ``team_name`` to ``None`` (parity with the pools fix). Overwriting with only ``conn_type``
-        previously clobbered every unset field via ``model_dump(by_alias=True)`` — silently nulling
-        the connection's multi-team ownership. ``exclude_unset=True`` preserves omitted fields.
+    @pytest.mark.parametrize(
+        ("overwrite_fields", "expected_schema", "expects_team_kept"),
+        [
+            pytest.param({}, "original_schema", True, id="omitted"),
+            pytest.param({"schema": "new_schema"}, "new_schema", True, id="schema-supplied"),
+            pytest.param({"schema": None, "team_name": None}, None, False, id="explicit-null"),
+        ],
+    )
+    def test_bulk_create_overwrite_preserves_unset_fields(
+        self, test_client, testing_team, session, overwrite_fields, expected_schema, expects_team_kept
+    ):
+        """A bulk create+overwrite must NOT reset fields it omits (parity with the pools fix).
+
+        Overwriting with only ``conn_type`` previously clobbered every unset field via
+        ``model_dump(by_alias=True)``, silently nulling the connection's multi-team ownership.
+        ``exclude_unset=True`` preserves omitted fields, while a field sent as ``null`` is still cleared.
         """
         self.create_connection(team_name=testing_team.name)
         before = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
@@ -2245,7 +2256,9 @@ class TestBulkConnections(TestConnectionEndpoint):
                     {
                         "action": "create",
                         "action_on_existence": "overwrite",
-                        "entities": [{"connection_id": TEST_CONN_ID, "conn_type": "new_type"}],
+                        "entities": [
+                            {"connection_id": TEST_CONN_ID, "conn_type": "new_type", **overwrite_fields}
+                        ],
                     }
                 ]
             },
@@ -2256,60 +2269,8 @@ class TestBulkConnections(TestConnectionEndpoint):
         session.expire_all()
         after = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
         assert after.conn_type == "new_type"  # provided field is applied
-        assert after.schema == "original_schema"
-        assert after.team_name == testing_team.name, (
-            "bulk overwrite that omitted team_name must preserve existing ownership, "
-            f"got team_name={after.team_name!r}"
-        )
-
-        response = test_client.patch(
-            "/connections",
-            json={
-                "actions": [
-                    {
-                        "action": "create",
-                        "action_on_existence": "overwrite",
-                        "entities": [
-                            {
-                                "connection_id": TEST_CONN_ID,
-                                "conn_type": "new_type",
-                                "schema": "new_schema",
-                            }
-                        ],
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        session.expire_all()
-        after = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
-        assert after.schema == "new_schema"
-        assert after.team_name == testing_team.name
-
-        response = test_client.patch(
-            "/connections",
-            json={
-                "actions": [
-                    {
-                        "action": "create",
-                        "action_on_existence": "overwrite",
-                        "entities": [
-                            {
-                                "connection_id": TEST_CONN_ID,
-                                "conn_type": "new_type",
-                                "schema": None,
-                                "team_name": None,
-                            }
-                        ],
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        session.expire_all()
-        after = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
-        assert after.schema is None
-        assert after.team_name is None
+        assert after.schema == expected_schema
+        assert after.team_name == (testing_team.name if expects_team_kept else None)
 
 
 class TestPostConnectionExtraBackwardCompatibility(TestConnectionEndpoint):
