@@ -22,7 +22,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from unittest import mock
 
 import pytest
@@ -94,7 +94,7 @@ def skill_dir(tmp_path: Path) -> Path:
 def make_load_skill_history(
     name: Any = "demo",
     *,
-    outcome: str = "success",
+    outcome: Literal["success", "failed", "denied", "interrupted", "retried"] = "success",
     tool_name: str = "load_skill",
     arg: str = "name",
     returned: bool = True,
