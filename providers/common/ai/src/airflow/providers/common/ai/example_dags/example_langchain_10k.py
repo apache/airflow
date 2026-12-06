@@ -443,18 +443,18 @@ def example_langchain_10k_analysis():
     # [END 10k_langchain_hitl_entry]
 
     @task
-    def get_question(hitl_response: dict | None, params: dict | None = None) -> str:
+    def get_question(hitl_response: dict | None, **context) -> str:
         if hitl_response:
             return hitl_response["params_input"]["question"]
-        return params["question"]
+        return context["params"]["question"]
 
     question = get_question(analyst_response)
 
     @task
-    def get_tickers(hitl_response: dict | None, params: dict | None = None) -> str:
+    def get_tickers(hitl_response: dict | None, **context) -> str:
         if hitl_response:
             return hitl_response["params_input"]["tickers"]
-        return params["tickers"]
+        return context["params"]["tickers"]
 
     tickers = get_tickers(analyst_response)
 
