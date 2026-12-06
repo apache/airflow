@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def _validate_selectors(args) -> None:
-    """Exit unless exactly one of ``run_id`` and ``--logical-date`` was given; empty values count as missing."""
+    """Exit unless exactly one of ``run_id`` and ``--logical-date`` is not empty."""
     if bool(args.run_id) == bool(args.logical_date):
         rich.print("[red]Provide either run_id or --logical-date, but not both[/red]")
         sys.exit(1)
