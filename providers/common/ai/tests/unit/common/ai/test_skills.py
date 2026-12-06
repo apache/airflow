@@ -31,7 +31,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import (
     ModelMessage,
@@ -893,6 +893,38 @@ class TestAirflowSkillsXCom:
 
         await agent.run("go", run_id="run")
 
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
+        ]
+
+    @pytest.mark.asyncio
+    @mock.patch(_GET_CONTEXT, autospec=True)
+    async def test_counts_a_load_skill_and_lets_its_script_run(self, mock_get_context, tmp_path):
+        alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        ti = _FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        # A stand-in with the shape of harness 0.75+'s ``load_skill(name: str) -> str``, not the harness's
+        # own tool: the harness installed here (0.66.0) has no ``load_skill``.
+        stand_in = FunctionToolset[Any]()
+
+        @stand_in.tool_plain
+        def load_skill(name: str) -> str:
+            if name != "alpha":
+                raise ModelRetry(f"Unknown skill {name!r}.")
+            return "alpha body"
+
+        agent = Agent(
+            build_calling_model(
+                ("load_skill", {"name": "alpha"}),
+                ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
+            ),
+            capabilities=[AirflowSkills([tmp_path])],
+            toolsets=[stand_in],
+        )
+
+        result = await agent.run("go", run_id="run")
+
+        assert get_tool_returns(result)["run_skill_script"] == "hello"
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
             expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
         ]

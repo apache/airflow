@@ -60,7 +60,11 @@ from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
 from pydantic_ai.tools import AgentDepsT
 
 from airflow.providers.common.ai.exceptions import SkillsConfigurationError
-from airflow.providers.common.ai.utils.skill_files import TOOLSET_ID, build_skill_files_toolset
+from airflow.providers.common.ai.utils.skill_files import (
+    TOOLSET_ID,
+    build_skill_files_toolset,
+    get_loaded_skill_name,
+)
 from airflow.providers.common.ai.utils.skills_xcom import OfferedSkill, publish_skills_xcom
 
 if TYPE_CHECKING:
@@ -320,6 +324,9 @@ def _attribute_airflow_skills_call(call: ToolCallPart) -> tuple[str, str] | None
     args = call.args_as_dict()
     if call.tool_name == "load_capability" and isinstance(skill_name := args.get("id"), str):
         # Counted under ``load_skill`` because the AI Model tab shows a skill as loaded by ``calls.load_skill``.
+        return skill_name, "load_skill"
+    # Harness 0.75+ offers a skill below ``operator`` authority through ``load_skill`` instead of ``load_capability``.
+    if (skill_name := get_loaded_skill_name(call)) is not None:
         return skill_name, "load_skill"
     if call.tool_name in {"read_skill_resource", "run_skill_script"} and isinstance(
         skill_name := args.get("skill_name"), str

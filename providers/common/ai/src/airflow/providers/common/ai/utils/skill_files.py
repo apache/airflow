@@ -37,12 +37,17 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.messages import post_compaction_window
 from pydantic_ai.toolsets import FunctionToolset
 
+from airflow.providers.common.ai.utils.skills_xcom import iter_successful_calls
 from airflow.providers.common.ai.utils.toolset_base import validate_max_retries
+
+if TYPE_CHECKING:
+    from pydantic_ai.messages import ToolCallPart
 
 TOOLSET_ID = "airflow_skills"
 
@@ -80,6 +85,19 @@ _SHELL_INTERPRETERS: dict[str, list[str]] = {
 def _build_script_env(inherit_env: Sequence[str]) -> dict[str, str]:
     names = (*_INHERITED_ENV_NAMES, *inherit_env)
     return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def get_loaded_skill_name(call: ToolCallPart) -> str | None:
+    """
+    Return the skill a ``load_skill`` call names, whether or not it succeeded, or ``None`` for any other call.
+
+    Any tool with this exact name counts; pydantic-ai refuses a second tool with the same name, so it can
+    only be another toolset's ``load_skill`` when the harness offers none.
+    """
+    if call.tool_name != "load_skill":
+        return None
+    name = call.args_as_dict().get("name")
+    return name if isinstance(name, str) else None
 
 
 def _strip_skill_dir_prefix(relative: str) -> str:
@@ -312,8 +330,15 @@ class _SkillFilesToolset(FunctionToolset[Any]):
         if skill_dirs is None or skill_name not in skill_dirs:
             available = ", ".join(sorted(skill_dirs)) if skill_dirs is not None else "none"
             raise ModelRetry(f"Unknown skill {skill_name!r}. Available skills: {available}.")
-        if skill_name not in ctx.loaded_capability_ids:
-            raise ModelRetry(f"Load the skill first with load_capability(id={skill_name!r}).")
+        # The window loaded_capability_ids is derived from: every run's messages since the latest compaction.
+        if skill_name not in ctx.loaded_capability_ids and not any(
+            get_loaded_skill_name(call) == skill_name
+            for _, call in iter_successful_calls(post_compaction_window(ctx.messages))
+        ):
+            raise ModelRetry(
+                f"Load the skill first with load_capability(id={skill_name!r}), "
+                f"or with load_skill(name={skill_name!r}) if list_skills offers it."
+            )
         return skill_dirs[skill_name]
 
     async def read_skill_resource(self, ctx: RunContext[Any], skill_name: str, resource: str) -> Any:
@@ -321,7 +346,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
         Read a file bundled with a loaded skill, such as a reference document or a template.
 
         Args:
-            skill_name: The name of a skill already loaded with load_capability.
+            skill_name: The name of a skill already loaded, with load_capability or with load_skill.
             resource: Path of the file relative to the skill directory. A leading ${SKILL_DIR}/
                 names the skill directory itself.
         """
@@ -340,7 +365,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
         Run a script from a loaded skill on the worker and return its combined output.
 
         Args:
-            skill_name: The name of a skill already loaded with load_capability.
+            skill_name: The name of a skill already loaded, with load_capability or with load_skill.
             script: Path of the script relative to the skill directory, for example scripts/run.py.
                 A leading ${SKILL_DIR}/ names the skill directory itself.
             args: Named arguments passed as command-line flags: {"week": 42} becomes --week 42, true
