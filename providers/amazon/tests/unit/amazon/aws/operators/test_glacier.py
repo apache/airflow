@@ -101,6 +101,19 @@ class TestGlacierUploadArchiveOperator(BaseGlacierOperatorsTests):
                 {"archiveDescription": "Test archive"},
                 id="archive-description",
             ),
+            pytest.param(
+                {
+                    "archive_description": "Test archive",
+                    "checksum": "test-checksum",
+                    "account_id": "123456789012",
+                },
+                {
+                    "archiveDescription": "Test archive",
+                    "checksum": "test-checksum",
+                    "accountId": "123456789012",
+                },
+                id="all-optional-arguments",
+            ),
         ],
     )
     @mock.patch.object(GlacierUploadArchiveOperator, "hook", new_callable=mock.PropertyMock)
