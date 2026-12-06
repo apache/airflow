@@ -264,6 +264,41 @@ class TestFtpFilesystem:
         mock_makedirs.assert_called_once_with(fs, "/data/dir", exist_ok=True)
 
     @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            pytest.param("_open", ("/data/day/a.csv", "wb"), id="open"),
+            pytest.param("mv", ("/data/a.csv", "/data/day/a.csv"), id="mv"),
+        ],
+    )
+    @mock.patch.object(FTPFileSystem, "invalidate_cache", autospec=True)
+    @mock.patch.object(FTPFileSystem, "makedirs", autospec=True)
+    @mock.patch.object(FTPFileSystem, "mv", autospec=True)
+    @mock.patch.object(FTPFileSystem, "_open", autospec=True)
+    def test_folder_creation_retries_with_fresh_listings(
+        self, _mock_parent_open, _mock_parent_mv, mock_makedirs, mock_invalidate, mock_connect, method, args
+    ):
+        mock_makedirs.side_effect = [ftplib.error_perm("550 File exists."), None]
+        fs = _LongLivedFTPFileSystem(host="testhost")
+
+        getattr(fs, method)(*args)
+
+        assert mock_makedirs.call_count == 2
+        mock_invalidate.assert_called_once_with(fs)
+
+    @mock.patch.object(FTPFileSystem, "invalidate_cache", autospec=True)
+    @mock.patch.object(FTPFileSystem, "makedirs", autospec=True)
+    @mock.patch.object(FTPFileSystem, "_open", autospec=True)
+    def test_folder_creation_raises_when_the_retry_fails(
+        self, _mock_parent_open, mock_makedirs, _mock_invalidate, mock_connect
+    ):
+        mock_makedirs.side_effect = ftplib.error_perm("550 Not enough privileges.")
+        fs = _LongLivedFTPFileSystem(host="testhost")
+
+        with pytest.raises(ftplib.error_perm, match="Not enough privileges"):
+            fs._open("/data/day/a.csv", "wb")
+        assert mock_makedirs.call_count == 2
+
+    @pytest.mark.parametrize(
         ("path", "mode", "auto_mkdir"),
         [
             pytest.param("/data/dir/a.csv", "rb", True, id="read"),

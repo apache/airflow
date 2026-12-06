@@ -79,7 +79,14 @@ class _LongLivedFTPFileSystem(FTPFileSystem):
     def _create_parent_folders(self, path) -> None:
         parent = self._parent(path)
         # fsspec does not count the root as an existing folder, so makedirs would try to create it.
-        if self.auto_mkdir and parent != self.root_marker:
+        if not self.auto_mkdir or parent == self.root_marker:
+            return
+        try:
+            self.makedirs(parent, exist_ok=True)
+        except ftplib.error_perm:
+            # makedirs trusts the cached listings, so it sends MKD again for a folder that another client
+            # created after they were read. Retry once with fresh listings; a real error fails again.
+            self.invalidate_cache()
             self.makedirs(parent, exist_ok=True)
 
     def _open(self, path, mode="rb", **kwargs):
