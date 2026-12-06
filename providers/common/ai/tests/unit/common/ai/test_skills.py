@@ -44,6 +44,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
+from pydantic_ai_harness.code_mode import CodeMode
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.exceptions import SkillsConfigurationError
@@ -888,6 +889,24 @@ class TestAirflowSkillsXCom:
                 ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
             ),
             capabilities=[AirflowSkills([tmp_path])],
+        )
+
+        await agent.run("go", run_id="run")
+
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            expected_entry("alpha", local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}})
+        ]
+
+    @pytest.mark.asyncio
+    @mock.patch(_GET_CONTEXT, autospec=True)
+    async def test_counts_a_script_called_from_code_mode(self, mock_get_context, tmp_path):
+        alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        ti = _FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        snippet = "await run_skill_script(skill_name='alpha', script='scripts/hello.py')"
+        agent = Agent(
+            build_calling_model(("load_capability", {"id": "alpha"}), ("run_code", {"code": snippet})),
+            capabilities=[CodeMode(), AirflowSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
