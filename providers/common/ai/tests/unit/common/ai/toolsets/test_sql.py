@@ -23,6 +23,7 @@ import re
 import sqlite3
 import traceback
 from contextlib import closing
+from typing import TypedDict
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
@@ -30,11 +31,11 @@ from pydantic_ai._run_context import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import ValidationError
-from sqlalchemy import quoted_name
 from sqlalchemy.dialects import mysql, oracle, postgresql
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.sql.elements import quoted_name
 
 from airflow.providers.common.ai.exceptions import SQLToolsetConnectionError
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
@@ -2250,12 +2251,23 @@ _SENTINEL = "SENTINEL"
 
 # Hidden values of each load. A number is in [7000, 9000), and the rows sort differently by every
 # hidden column of customers in the two loads, so a result that depends on the order changes.
-_WAREHOUSE_LOADS = {"a": {"base": 7000, "rank": (3, 1, 2)}, "b": {"base": 8000, "rank": (2, 3, 1)}}
+
+
+class _WarehouseLoad(TypedDict):
+    base: int
+    rank: tuple[int, int, int]
+
+
+_WAREHOUSE_LOADS: dict[str, _WarehouseLoad] = {
+    "a": {"base": 7000, "rank": (3, 1, 2)},
+    "b": {"base": 8000, "rank": (2, 3, 1)},
+}
 
 
 def _load_warehouse(path, load: str) -> None:
     """(Re)create the SQLite database at ``path`` with the hidden values of ``load``."""
-    base, ranks = _WAREHOUSE_LOADS[load]["base"], _WAREHOUSE_LOADS[load]["rank"]
+    values = _WAREHOUSE_LOADS[load]
+    base, ranks = values["base"], values["rank"]
     customers = ", ".join(
         f"({i}, '{name}', '{_SENTINEL}-{load}-email-{rank}', '{_SENTINEL}-{load}-phone-{rank}', "
         f"{base + rank}, '{_SENTINEL}-{load}-kind-{rank}', '{_SENTINEL}-{load}-ss-{rank}', '{region}')"

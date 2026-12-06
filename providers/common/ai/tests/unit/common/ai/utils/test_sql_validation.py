@@ -19,10 +19,11 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import closing
+from typing import TypedDict
 from unittest import mock
 
 import pytest
-from sqlalchemy import quoted_name
+from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 
 from airflow.providers.common.ai.utils import sql_validation
@@ -1750,12 +1751,20 @@ _SENTINEL = "SENTINEL"
 
 # Hidden values of each load. A number is in [7000, 9000), and the rows sort differently by every
 # hidden column of customers in the two loads, so a result that depends on the order changes.
-_DUCKDB_LOADS = {
+
+
+class _DuckdbLoad(TypedDict):
+    base: int
+    rank: tuple[int, int, int]
+    profile: tuple[tuple[int, int], tuple[int, int]]
+
+
+_DUCKDB_LOADS: dict[str, _DuckdbLoad] = {
     "a": {"base": 7000, "rank": (3, 1, 2), "profile": ((7101, 7102), (7103, 7104))},
     "b": {"base": 8000, "rank": (2, 3, 1), "profile": ((8101, 8102), (8103, 8104))},
 }
 
-_DUCKDB_POLICY = {
+_DUCKDB_POLICY: dict[tuple[str | None, str | None, str], frozenset[str]] = {
     (None, None, "customers"): frozenset({"id", "name", "region"}),
     (None, None, "cust2"): frozenset({"id"}),
     (None, None, "weird"): frozenset({"order", "first name", "id"}),
@@ -1916,7 +1925,8 @@ _DUCKDB_REFUSED_LEAKS = [
 
 
 def _load_duckdb(connection, load: str) -> None:
-    base, ranks, profile = (_DUCKDB_LOADS[load][key] for key in ("base", "rank", "profile"))
+    values = _DUCKDB_LOADS[load]
+    base, ranks, profile = values["base"], values["rank"], values["profile"]
     customers = [
         f"({i}, '{name}', '{_SENTINEL}-{load}-email-{rank}', '{_SENTINEL}-{load}-phone-{rank}', {base + rank}, "
         f"'{_SENTINEL}-{load}-kind-{rank}', '{_SENTINEL}-{load}-ss-{rank}', '{region}')"
