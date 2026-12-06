@@ -205,6 +205,13 @@ class AwsBatchExecutor(BaseExecutor):
             else:
                 raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
 
+    def fail_connection_test(self, key) -> None:
+        self.pending_jobs = deque(batch_job for batch_job in self.pending_jobs if batch_job.key != key)
+        # Forgotten so its non-zero exit, once the Execution API rejects it, is not resubmitted.
+        if (job_id := self.active_workers.key_to_id.get(key)) is not None:
+            self.active_workers.remove_job(job_id)
+        super().fail_connection_test(key)
+
     def check_health(self):
         """Make a test API call to check the health of the Batch Executor."""
         success_status = "succeeded."

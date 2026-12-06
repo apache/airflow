@@ -458,6 +458,53 @@ class TestAwsBatchExecutor:
         assert mock_executor.active_workers.id_to_key[ARN1] == key
         running_state_mock.assert_called_once_with(key, ARN1)
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_drops_pending_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor._process_workloads([workload])
+        assert len(mock_executor.pending_jobs) == 1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.pending_jobs) == 0
+        assert key not in mock_executor.running
+        mock_executor.attempt_submit_jobs()
+        mock_executor.batch.submit_job.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_forgets_submitted_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
+        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor._process_workloads([workload])
+        mock_executor.attempt_submit_jobs()
+        assert mock_executor.active_workers.key_to_id[key] == ARN1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.active_workers) == 0
+        assert mock_executor.active_workers.get_all_jobs() == []
+        assert key not in mock_executor.running
+
     @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
     def test_attempt_all_jobs_when_some_jobs_fail(self, _, mock_executor):
         """

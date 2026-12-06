@@ -2486,6 +2486,47 @@ class TestEcsExecutorConnectionTestSupport:
             connection_test_workload.model_dump_json(),
         ]
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_drops_pending_workload(self, mock_executor, connection_test_workload):
+        key = connection_test_workload.key
+        mock_executor.queue_workload(connection_test_workload, session=None)
+        mock_executor._process_workloads([connection_test_workload])
+        assert len(mock_executor.pending_workloads) == 1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.pending_workloads) == 0
+        assert key not in mock_executor.running
+        mock_executor.attempt_workload_runs()
+        mock_executor.ecs.run_task.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_forgets_launched_task(self, mock_executor, connection_test_workload):
+        key = connection_test_workload.key
+        mock_executor.ecs.run_task.return_value = {
+            "tasks": [
+                {
+                    "taskArn": ARN1,
+                    "lastStatus": "",
+                    "desiredStatus": "",
+                    "containers": [{"name": "some-ecs-container"}],
+                }
+            ],
+            "failures": [],
+        }
+        mock_executor.queue_workload(connection_test_workload, session=None)
+        mock_executor._process_workloads([connection_test_workload])
+        mock_executor.attempt_workload_runs()
+        assert mock_executor.active_workers.key_to_arn[key] == ARN1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.active_workers) == 0
+        assert key not in mock_executor.running
+        mock_executor.sync_running_workloads()
+        mock_executor.ecs.describe_tasks.assert_not_called()
+        assert len(mock_executor.pending_workloads) == 0
+
 
 @pytest.mark.skipif(not hasattr(BaseExecutor, "get_task_key"), reason="Requires executor UUID capability")
 class TestTaskIdentity:

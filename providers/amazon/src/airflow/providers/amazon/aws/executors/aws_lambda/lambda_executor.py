@@ -316,6 +316,12 @@ class AwsLambdaExecutor(BaseExecutor):
 
             raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
 
+    def fail_connection_test(self, key) -> None:
+        # ``running_workloads`` keeps the key: the result message of an already invoked function is
+        # only deleted from the queue when its key is still known.
+        self.pending_workloads = deque(pending for pending in self.pending_workloads if pending.key != key)
+        super().fail_connection_test(key)
+
     def execute_async(
         self,
         key: WorkloadKey,

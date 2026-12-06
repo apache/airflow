@@ -240,6 +240,13 @@ class AwsEcsExecutor(BaseExecutor):
             else:
                 raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
 
+    def fail_connection_test(self, key) -> None:
+        self.pending_workloads = deque(ecs_task for ecs_task in self.pending_workloads if ecs_task.key != key)
+        # Forgotten so its non-zero exit, once the Execution API rejects it, is not retried as a failed launch.
+        if key in self.active_workers.key_to_arn:
+            self.active_workers.pop_by_key(key)
+        super().fail_connection_test(key)
+
     def start(self):
         """Call this when the Executor is run for the first time by the scheduler."""
         check_health = self.conf.getboolean(
