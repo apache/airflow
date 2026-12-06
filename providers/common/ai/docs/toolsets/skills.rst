@@ -121,6 +121,8 @@ credentials from an Airflow connection, a ``read_skill_resource`` tool and a
 
 .. code-block:: python
 
+    from pathlib import Path
+
     from airflow.providers.common.ai.operators.agent import AgentOperator
     from airflow.providers.common.ai.skills import AirflowSkills, GitSkills
 
@@ -131,7 +133,7 @@ credentials from an Airflow connection, a ``read_skill_resource`` tool and a
         capabilities=[
             AirflowSkills(
                 sources=[
-                    "./skills",
+                    Path(__file__).parent / "skills",
                     GitSkills(repo_url="https://github.com/my-org/agent-skills", conn_id="github_skills"),
                 ],
                 exclude=["experimental-skill"],
@@ -142,10 +144,12 @@ credentials from an Airflow connection, a ``read_skill_resource`` tool and a
 
 Sources are resolved when a run starts, on the worker, so a Git token is never baked into the
 serialized Dag, and cloned repositories are removed when the run ends. Each source is a library
-directory holding one sub-directory per skill; a leading ``~`` is expanded. When two sources hold
-a skill of the same name, the one from the later source is used and a warning is emitted, as with
-``AgentSkillsToolset``, unless their ``SKILL.md`` files are byte-identical. The harness then treats
-them as one skill and emits no warning, even when the two skills' other files differ.
+directory holding one sub-directory per skill; a leading ``~`` is expanded. A relative path is
+resolved against the worker process's current directory, not the folder of the Dag file, so build
+a path from ``__file__`` as the example does. When two sources hold a skill of the same name, the
+one from the later source is used and a warning is emitted, as with ``AgentSkillsToolset``, unless
+their ``SKILL.md`` files are byte-identical. The harness then treats them as one skill and emits no
+warning, even when the two skills' other files differ.
 ``include`` and ``exclude`` take skill names, and naming a skill that no source holds fails the
 run.
 
@@ -154,9 +158,9 @@ is not listed in the skills XCom, and its resources and scripts are refused as a
 
 Where it differs from ``AgentSkillsToolset``:
 
-- The model loads a skill with ``load_capability`` instead of ``load_skill``, and the catalog is
-  part of the prompt instead of behind ``list_skills``. Skills are found one level below each
-  source directory; ``AgentSkillsToolset`` also finds skills nested deeper.
+- The model loads a skill with ``load_capability`` instead of ``load_skill``. The catalog is in the
+  prompt with both, and ``AirflowSkills`` has no ``list_skills`` tool. Skills are found one level
+  below each source directory; ``AgentSkillsToolset`` also finds skills nested deeper.
 - A skill's directory is not given to the model as an absolute path, because a cloned directory
   is different on every attempt. A leading ``${SKILL_DIR}/`` or ``${CLAUDE_SKILL_DIR}/`` in the path
   given to ``read_skill_resource`` or ``run_skill_script`` names the skill's own directory, and a
@@ -182,10 +186,11 @@ Where it differs from ``AgentSkillsToolset``:
   interpreter flags, a ``#`` comment at the end of a ``-S`` shebang, and ``NAME=value``
   assignments, which are added to the script's environment on top of the variables the worker
   passes on, are supported. A ``#`` starts a comment only after ``-S`` and at the start of a
-  word. Quotes or a backslash outside that comment, a ``#`` anywhere else, ``$`` in a ``-S``
-  shebang, any other ``env`` option such as ``-i``, ``-u`` or ``-C``, an option after a
-  ``NAME=value``, a relative or empty directory in an assigned ``PATH``, or no interpreter after
-  ``env`` makes the tool refuse the script with an error that says so.
+  word. Quotes or a backslash outside that comment, a ``#`` anywhere else, a ``$`` in a ``-S``
+  shebang, other than in its trailing comment, any other ``env`` option such as ``-i``, ``-u`` or
+  ``-C``, an option after a ``NAME=value``, a relative or empty directory in an assigned
+  ``PATH``, or no interpreter after ``env`` makes the tool refuse the script with an error that
+  says so.
 - After the history is compacted, the model has to load a skill again before the tools accept it.
 
 Parameters
@@ -234,6 +239,21 @@ When the agent is durable, which is the default for a task that can retry on Air
 (:ref:`durable-execution`), a script that has run is replayed from the journal on a retry instead of
 running again.
 
+A replayed call returns the result the journal holds. It does not do again what the call did to
+the disk:
+
+- A script runs with its skill's directory as the working directory. A ``GitSkills`` source is
+  cloned into a new directory for every attempt, so a script that wrote a file next to itself
+  has not written it in the retry's clone. If the first attempt failed after ``run_skill_script``
+  completed but before it called ``read_skill_resource`` for that file, the retry replays the
+  script from the journal, and the read fails because the file does not exist. A local source is
+  read in place, so the file is still there. Have a script that a later call depends on print what
+  that call needs, because the output is what the journal keeps.
+- A retry clones the branch as it is then. If the branch has moved, the replayed results come from
+  the earlier commit, while the skills XCom records the commit the latest attempt cloned. Set
+  ``branch`` to a tag so the retry is less likely to clone different files. ``GitSkills`` cannot pin
+  a commit SHA, and a tag can still be moved by anyone who can push to the repository.
+
 .. _agent-skills-observability:
 
 Seeing which skills a run used
@@ -258,6 +278,9 @@ Only calls the tool answered count: a denied, retried, failed or interrupted cal
 while a script that exits with an error still does, since ``run_skill_script`` returns its
 output. A ``message_history`` seeded from another task does not add that task's calls, and
 calls that a history processor or compaction removes from the transcript are not counted.
+When the agent has ``CodeMode``, the ``read_skill_resource`` and ``run_skill_script`` calls made
+inside ``run_code`` are counted by the same rules once ``run_code`` has returned; the calls of a
+snippet that fails before it returns are not counted.
 ``calls`` totals ``calls_by_run``, which keeps the calls of each agent run that made any
 under its pydantic-ai run id.
 A run that fails still publishes, with the calls it made before it failed. A run that is cancelled
@@ -351,7 +374,7 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
    * - ``exclude_tools={"read_skill_resource"}``
      - ``resources=False``
    * - ``list_skills`` and ``load_skill`` tools
-     - ``load_capability``; the catalog is part of the prompt
+     - ``load_capability``; the catalog was already in the prompt, and there is no ``list_skills``
    * - ``exclude_resources=[...]``, ``max_retries=...``
      - The same parameters
    * - Skills XCom and AI Model tab: a load is a ``load_skill`` call
@@ -371,12 +394,19 @@ tool to hide. To offer fewer skills, use ``include`` or ``exclude``.
 
 .. code-block:: python
 
+    from pathlib import Path
+
     # Before
     AgentOperator(
         task_id="report",
         prompt="Build last week's revenue report.",
         llm_conn_id="pydanticai_default",
-        toolsets=[AgentSkillsToolset(sources=["./skills"], exclude_tools={"run_skill_script"})],
+        toolsets=[
+            AgentSkillsToolset(
+                sources=[Path(__file__).parent / "skills"],
+                exclude_tools={"run_skill_script"},
+            )
+        ],
     )
 
     # After
@@ -384,7 +414,7 @@ tool to hide. To offer fewer skills, use ``include`` or ``exclude``.
         task_id="report",
         prompt="Build last week's revenue report.",
         llm_conn_id="pydanticai_default",
-        capabilities=[AirflowSkills(sources=["./skills"], scripts=None)],
+        capabilities=[AirflowSkills(sources=[Path(__file__).parent / "skills"], scripts=None)],
     )
 
 How ``AirflowSkills`` behaves differently is listed under
@@ -406,6 +436,8 @@ is passed in the operator's ``toolsets=`` list:
 
 .. code-block:: python
 
+    from pathlib import Path
+
     AgentOperator(
         task_id="report",
         prompt="Build last week's revenue report.",
@@ -413,7 +445,7 @@ is passed in the operator's ``toolsets=`` list:
         toolsets=[
             AgentSkillsToolset(
                 sources=[
-                    "./skills",
+                    Path(__file__).parent / "skills",
                     GitSkills(repo_url="https://github.com/my-org/agent-skills", conn_id="github_skills"),
                 ],
                 exclude_tools={"run_skill_script"},
@@ -461,9 +493,14 @@ resolves sources to local ``SKILL.md`` directories that any loader accepts:
 
 .. code-block:: python
 
+    from pathlib import Path
+
     from airflow.providers.common.ai.skills import GitSkills, resolve_skills
 
-    sources = ["./skills", GitSkills(repo_url="https://github.com/org/skills", conn_id="github_skills")]
+    sources = [
+        Path(__file__).parent / "skills",
+        GitSkills(repo_url="https://github.com/org/skills", conn_id="github_skills"),
+    ]
     with resolve_skills(sources) as dirs:
         # LangChain DeepAgents
         agent = create_deep_agent(model="openai:gpt-5.4", skills=dirs)
