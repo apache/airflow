@@ -2002,6 +2002,13 @@ repos:
           ^uv\.lock$
         pass_filenames: false
         require_serial: true
+      - id: ty
+        name: Run type checking via TY
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        language: python
+        entry: ty check --baseline ty-baseline.json
+        files: ^.*\.py$
       - id: mypy-devel-common
         name: Run mypy for devel-common
         env:
