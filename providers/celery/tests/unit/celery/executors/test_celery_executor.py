@@ -1665,6 +1665,145 @@ class TestAmqpsSslConfig:
         assert "keyfile" not in broker_ssl
         assert "certfile" not in broker_ssl
 
+    @pytest.mark.parametrize(
+        "broker_url",
+        ["amqps://guest:guest@rabbitmq:5671//", "amqp://guest:guest@rabbitmq:5672//"],
+    )
+    def test_amqp_checks_broker_hostname_by_default(self, broker_url):
+        """Test that the AMQP broker certificate is checked against the host of broker_url."""
+        from kombu import Connection
+
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        # ``None`` (not a missing key) makes kombu fill in the broker host name
+        assert "server_hostname" in broker_ssl
+        assert broker_ssl["server_hostname"] is None
+
+        with mock.patch("kombu.transport.pyamqp.Transport.Connection") as mock_amqp_connection:
+            Connection(broker_url, ssl=broker_ssl).connect()
+        assert mock_amqp_connection.call_args.kwargs["ssl"]["server_hostname"] == "rabbitmq"
+
+    @conf_vars(
+        {
+            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
+            ("celery", "SSL_ACTIVE"): "True",
+            ("celery", "SSL_MUTUAL_TLS"): "False",
+            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            ("celery", "SSL_CHECK_HOSTNAME"): "False",
+        }
+    )
+    def test_amqp_check_hostname_can_be_disabled(self):
+        """Test that SSL_CHECK_HOSTNAME=False keeps certificate verification without the host name check."""
+        import ssl
+
+        broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert "server_hostname" not in broker_ssl
+        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
+        assert broker_ssl["ca_certs"] == "/path/to/ca.pem"
+
+    @pytest.mark.parametrize(
+        "broker_url",
+        [
+            pytest.param("amqps://guest:guest@rabbitmq.example.com:5671//", id="host-name"),
+            pytest.param("amqps://guest:guest@10.0.0.5:5671//", id="ip-address"),
+            pytest.param("amqps://guest:guest@[2001:db8::1]:5671//", id="ipv6-address"),
+        ],
+    )
+    def test_amqp_checks_hostname_for_single_remote_broker(self, broker_url):
+        """Test that the host name check is enabled for a single broker that is not local."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert "server_hostname" in broker_ssl
+        assert broker_ssl["server_hostname"] is None
+
+    @pytest.mark.parametrize(
+        "broker_url",
+        [
+            pytest.param("amqps://guest:guest@localhost:5671//", id="localhost"),
+            pytest.param("amqps://guest:guest@LocalHost:5671//", id="localhost-mixed-case"),
+            pytest.param("amqps://guest:guest@127.0.0.1:5671//", id="127.0.0.1"),
+            pytest.param("amqps://guest:guest@[::1]:5671//", id="ipv6-loopback"),
+            pytest.param("amqps://guest:guest@:5671//", id="no-host"),
+            pytest.param(
+                "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+                id="failover-list",
+            ),
+        ],
+    )
+    def test_amqp_hostname_not_checked_for_local_or_failover_brokers(self, broker_url):
+        """Test that local brokers and ``;``-separated broker lists keep the SSL options without server_hostname."""
+        import ssl
+
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert broker_ssl == {"cert_reqs": ssl.CERT_REQUIRED, "ca_certs": "/path/to/ca.pem"}
+
+    @pytest.mark.parametrize(
+        ("extra_celery_config", "expect_check"),
+        [
+            pytest.param(
+                '{"broker_read_url": "amqps://guest:guest@rabbitmq-read:5671//"}',
+                False,
+                id="read-url-other-host",
+            ),
+            pytest.param(
+                '{"broker_write_url": "amqps://guest:guest@rabbitmq-write:5671//"}',
+                False,
+                id="write-url-other-host",
+            ),
+            pytest.param(
+                '{"broker_read_url": "amqps://guest:guest@localhost:5671//"}',
+                False,
+                id="read-url-local",
+            ),
+            pytest.param(
+                '{"broker_read_url": "amqps://reader:secret@RabbitMQ:5671//", '
+                '"broker_write_url": "amqps://writer:secret@rabbitmq:5671//"}',
+                True,
+                id="read-write-same-host",
+            ),
+        ],
+    )
+    def test_amqp_hostname_check_considers_read_and_write_broker_urls(self, extra_celery_config, expect_check):
+        """Test that read/write broker URLs on another host leave server_hostname unset, since they share broker_use_ssl."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                ("celery", "EXTRA_CELERY_CONFIG"): extra_celery_config,
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert ("server_hostname" in broker_ssl) is expect_check
+
 
 @pytest.mark.parametrize(
     "get_team_conf",

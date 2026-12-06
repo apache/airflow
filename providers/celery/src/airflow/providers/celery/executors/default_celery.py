@@ -24,6 +24,7 @@ import logging
 import re
 import ssl
 from typing import TYPE_CHECKING, cast
+from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -67,6 +68,33 @@ _BROKER_TRANSPORT_DICT_OPTIONS = [
     "sentinel_kwargs",
     "sqs-creation-attributes",
 ]
+
+
+_LOCAL_HOST_NAMES = frozenset({"", "localhost", "127.0.0.1", "::1"})
+
+
+def _amqp_broker_host_name_can_be_checked(*broker_urls: str) -> bool:
+    """
+    Return whether kombu can check the certificate of an AMQP broker against the broker host.
+
+    kombu fills ``server_hostname`` from the broker host only after rewriting ``localhost`` to
+    ``127.0.0.1``, and it writes the value into the ``broker_use_ssl`` dict shared by all failover
+    brokers and by the read and write connections, so the check is left off for local brokers,
+    for ``;``-separated broker lists, and when ``broker_read_url`` / ``broker_write_url`` point to
+    a different host than ``broker_url``.
+    """
+    hosts = set()
+    for broker_url in broker_urls:
+        if ";" in broker_url:
+            return False
+        try:
+            host = (urlsplit(broker_url).hostname or "").lower()
+        except ValueError:
+            return False
+        if host in _LOCAL_HOST_NAMES:
+            return False
+        hosts.add(host)
+    return len(hosts) == 1
 
 
 def _broker_supports_visibility_timeout(url):
@@ -240,6 +268,7 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
             ssl_key = team_conf.get("celery", "SSL_KEY")
             ssl_cert = team_conf.get("celery", "SSL_CERT")
             ssl_cacert = team_conf.get("celery", "SSL_CACERT")
+            ssl_check_hostname = team_conf.getboolean("celery", "SSL_CHECK_HOSTNAME", fallback=True)
 
             if ssl_mutual_tls and (not ssl_key or not ssl_cert):
                 raise ValueError(
@@ -257,10 +286,32 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     "Set SSL_MUTUAL_TLS=True if you intend to use mutual TLS."
                 )
 
-            broker_use_ssl: dict[str, str | int] = {}
+            broker_use_ssl: dict[str, str | int | None] = {}
 
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
+                if not ssl_check_hostname:
+                    log.warning(
+                        "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked "
+                        "against the broker host name."
+                    )
+                elif _amqp_broker_host_name_can_be_checked(
+                    broker_url,
+                    *(
+                        url
+                        for url in (config.get("broker_read_url"), config.get("broker_write_url"))
+                        if isinstance(url, str) and url
+                    ),
+                ):
+                    # py-amqp only checks the certificate host name when ``server_hostname`` is set;
+                    # ``None`` makes kombu use the host of the broker it connects to.
+                    broker_use_ssl["server_hostname"] = None
+                else:
+                    log.info(
+                        "The broker certificate is not checked against the broker host name because "
+                        "broker_url lists several brokers or points to a local broker, or "
+                        "broker_read_url / broker_write_url use a different broker host."
+                    )
                 if ssl_cacert:
                     broker_use_ssl["ca_certs"] = ssl_cacert
                 if ssl_mutual_tls:
