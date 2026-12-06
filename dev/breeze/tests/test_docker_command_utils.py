@@ -1338,15 +1338,16 @@ def test_is_docker_restricted(monkeypatch, override, docker_host, expected):
     assert is_docker_restricted() is expected
 
 
-@mock.patch("airflow_breeze.utils.docker_command_utils.run_command")
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
 @mock.patch(
     "airflow_breeze.utils.docker_command_utils.get_main_git_dir_for_worktree",
     return_value=Path("/main/.git"),
+    autospec=True,
 )
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_group_id", return_value=1000)
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_user_id", return_value=1000)
-@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_os", return_value="linux")
-@mock.patch("airflow_breeze.utils.docker_command_utils.is_docker_rootless", return_value=False)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_group_id", return_value=1000, autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_user_id", return_value=1000, autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_os", return_value="linux", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.is_docker_rootless", return_value=False, autospec=True)
 @pytest.mark.parametrize(("restricted", "expected_mounted"), [("true", False), ("false", True)])
 def test_fix_ownership_using_docker_mounts_main_git_dir_only_when_unrestricted(
     _mock_is_docker_rootless,

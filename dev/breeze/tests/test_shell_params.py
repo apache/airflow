@@ -526,7 +526,11 @@ def test_keycloak_auth_manager_adds_keycloak_extra_for_released_airflow():
     assert shell_params.airflow_extras == "keycloak"
 
 
-@patch("airflow_breeze.params.shell_params.get_main_git_dir_for_worktree", return_value=Path("/main/.git"))
+@patch(
+    "airflow_breeze.params.shell_params.get_main_git_dir_for_worktree",
+    return_value=Path("/main/.git"),
+    autospec=True,
+)
 @pytest.mark.parametrize("restricted", [True, False])
 def test_restricted_docker_leaves_out_what_the_daemon_refuses(_mock_main_git_dir, monkeypatch, restricted):
     monkeypatch.setenv("BREEZE_RESTRICTED_DOCKER", str(restricted).lower())
