@@ -1813,6 +1813,11 @@ class TestAmqpsSslConfig:
                 False,
                 id="broker-url-overridden-with-local-host",
             ),
+            pytest.param(
+                '{"broker_url": null, "broker_read_url": "amqps://guest:guest@rabbitmq:5671//"}',
+                False,
+                id="broker-url-overridden-with-null",
+            ),
         ],
     )
     def test_amqp_hostname_check_considers_read_and_write_broker_urls(
