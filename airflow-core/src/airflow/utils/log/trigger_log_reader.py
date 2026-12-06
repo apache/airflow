@@ -30,11 +30,12 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Iterable as IterableABC
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import not_, select
+from sqlalchemy import func, not_, select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -103,8 +104,9 @@ LATE_OWNER_TIMEOUT = 2
 # timeout, and the rest are answered at once, without its live lines.
 LATE_OWNER_MAX_READS = 4
 _late_owner_reads: dict[str, threading.BoundedSemaphore] = {}
-# Most triggerer jobs looked at for a watcher: each costs a remote read, and every triggerer start is a job.
+# Most triggerer jobs whose remote files or streams are read for one trigger.
 READ_MAX_JOBS = 50
+_EPOCH = datetime.datetime.min.replace(tzinfo=datetime.UTC)
 # Recent lines remembered to drop copies read from another source.
 _SEEN_MAX = 10_000
 # While set, where each live file read ends (just past its last whole line), and a mark of the line before.
@@ -149,14 +151,12 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         prefix = f"{FileTaskHandler.add_triggerer_suffix(try_log)}."
         live = FileTaskHandler.add_triggerer_suffix(try_log, job_id=owner[0]) if owner else None
-        if _is_remote_handler_streaming() and (
-            job_ids := _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
-        ):
+        if _is_remote_handler_streaming():
             return _read_task_trigger_streams(
+                trigger,
                 str(ti.id),
                 try_log,
                 prefix,
-                job_ids,
                 live=live,
                 owner=owner,
                 live_late=stale,
@@ -296,11 +296,116 @@ def _read_tail(*, tail_lines: int, **read: Any) -> list[StructuredLogMessage]:
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
+def _format_job_range(job_ids: Sequence[int]) -> str:
+    return f"job {job_ids[0]}" if len(job_ids) == 1 else f"jobs {min(job_ids)} to {max(job_ids)}"
+
+
+def _is_list_permission_error(error: Exception) -> bool:
+    return (
+        isinstance(error, PermissionError) or "AccessDenied" in str(error) or "not authorized" in str(error)
+    )
+
+
+def _order_job_ids(job_ids: Iterable[int], *, session: Session) -> list[int]:
+    """Order triggerer job ids newest first using DB heartbeats when available, else descending job id."""
+    ids = list(dict.fromkeys(job_ids))
+    if len(ids) <= 1:
+        return ids
+    heartbeats: dict[int, datetime.datetime] = {}
+    rows = session.execute(select(Job.id, Job.latest_heartbeat).where(Job.id.in_(ids)))
+    if isinstance(rows, IterableABC):
+        for job_id, latest_heartbeat in rows:
+            if latest_heartbeat is not None:
+                heartbeats[job_id] = (
+                    latest_heartbeat
+                    if latest_heartbeat.tzinfo is not None
+                    else latest_heartbeat.replace(tzinfo=datetime.UTC)
+                )
+    return sorted(ids, key=lambda job_id: (heartbeats.get(job_id, _EPOCH), job_id), reverse=True)
+
+
+def _task_job_id_from_source(source: str, prefix: str) -> int | None:
+    _, found, rest = source.partition(prefix)
+    if not found and ":" in prefix:
+        _, found, rest = source.partition(prefix.replace(":", "_"))
+    if not found:
+        return None
+    candidate = rest.partition(".")[0].split("/", 1)[0]
+    return int(candidate) if candidate.isascii() and candidate.isdigit() else None
+
+
+def _partition_task_remote(
+    sources: list[str], streams: list[RawLogStream], prefix: str
+) -> tuple[dict[int, tuple[list[str], list[RawLogStream]]], tuple[list[str], list[RawLogStream]]]:
+    by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_sources: list[str] = []
+    unkeyed_streams: list[RawLogStream] = []
+    for src, stream in zip(sources, streams):
+        job_id = _task_job_id_from_source(src, prefix)
+        if job_id is not None:
+            job_srcs, job_streams = by_job.setdefault(job_id, ([], []))
+            job_srcs.append(src)
+            job_streams.append(stream)
+        else:
+            unkeyed_sources.append(src)
+            unkeyed_streams.append(stream)
+    return by_job, (unkeyed_sources, unkeyed_streams)
+
+
+def _partition_watcher_remote(
+    sources: list[str], streams: list[RawLogStream]
+) -> tuple[
+    dict[int, tuple[list[str], list[RawLogStream]]],
+    dict[str, tuple[list[str], list[RawLogStream]]],
+    tuple[list[str], list[RawLogStream]],
+]:
+    by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    jobless: dict[str, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_sources: list[str] = []
+    unkeyed_streams: list[RawLogStream] = []
+    for index, (src, stream) in enumerate(zip(sources, streams)):
+        _, key, rest = src.partition(f"{TRIGGERER_JOB_ID_KEY}=")
+        if not key:
+            unkeyed_sources.append(src)
+            unkeyed_streams.append(stream)
+            continue
+        producer = rest.split("/", 1)[0]
+        if (job_id := parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, f"{key}{producer}")) is not None:
+            job_srcs, job_streams = by_job.setdefault(job_id, ([], []))
+            job_srcs.append(src)
+            job_streams.append(stream)
+        else:
+            jl_srcs, jl_streams = jobless.setdefault(producer or f"/{index}", ([], []))
+            jl_srcs.append(src)
+            jl_streams.append(stream)
+    return by_job, jobless, (unkeyed_sources, unkeyed_streams)
+
+
+def _append_skipped_job_notices(
+    sources: list[str],
+    *,
+    skipped: Sequence[int],
+    more_jobs: bool,
+    fallback_jobs: Sequence[int],
+    local_only: bool = False,
+    over_cap: bool = False,
+) -> None:
+    if skipped:
+        if local_only:
+            sources.append(f"Local logs of triggerer {_format_job_range(skipped)} were not read.")
+        else:
+            sources.append(f"Older logs, of triggerer {_format_job_range(skipped)}, were not read.")
+    if more_jobs and fallback_jobs:
+        sources.append(f"Logs of triggerer jobs before {min(fallback_jobs)} were not looked for.")
+    if over_cap:
+        sources.append(_NOT_READ_PAST_CAP)
+
+
 def _read_task_trigger_streams(
+    trigger: Trigger,
     ti_id: str,
     try_log: str,
     prefix: str,
-    job_ids: list[int],
     *,
     live: str | None,
     owner: tuple[int, str | None] | None,
@@ -308,54 +413,157 @@ def _read_task_trigger_streams(
     tail_lines: int,
     session: Session,
 ) -> list[StructuredLogMessage]:
-    """Read a task trigger's remote streams by name: a streaming handler keeps one per triggerer job."""
+    """Read a task trigger's remote streams by prefix once, or by job name if listing is not permitted."""
+    listed_sources: list[str] = []
+    listed_streams: list[RawLogStream] = []
+    remote_notes: list[str] = []
+    fallback = False
+    remote = True
+    try:
+        listed_sources, listed_streams = _read_remote_streams(prefix, tail_lines=tail_lines)
+    except Exception as e:
+        if _is_list_permission_error(e):
+            remote_notes.append(f"Could not list remote logs: {e}")
+            fallback = True
+        else:
+            remote_notes.append(f"{_REMOTE_READ_FAILED}: {e}")
+            remote_notes.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+            remote = False
 
-    def read_job(job_id: int, read: int, unreadable: int) -> tuple[list[str], list[list[str]], int]:
+    remote_by_job: dict[int, tuple[list[str], list[RawLogStream]] | None] = {}
+    unkeyed: tuple[list[str], list[RawLogStream]] = ([], [])
+    more_jobs = False
+    skipped_cap_jobs: list[int] = []
+    fallback_jobs: list[int] = []
+
+    if fallback:
+        recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+        fallback_jobs, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
+        candidates = list(dict.fromkeys([*([owner[0]] if owner else []), *fallback_jobs]))
+        if len(candidates) > READ_MAX_JOBS:
+            candidates = candidates[:READ_MAX_JOBS]
+            more_jobs = True
+        job_ids = candidates
+        remote_by_job = {job_id: None for job_id in job_ids}
+    elif remote:
+        if len(listed_sources) != len(listed_streams):
+            unkeyed = (listed_sources, listed_streams)
+            job_ids = []
+        else:
+            partitioned, unkeyed = _partition_task_remote(listed_sources, listed_streams, prefix)
+            other_jobs = _order_job_ids(
+                partitioned.keys() - ({owner[0]} if owner else set()), session=session
+            )
+            all_jobs = [*([owner[0]] if owner and owner[0] in partitioned else []), *other_jobs]
+            job_ids, skipped_cap_jobs = all_jobs[:READ_MAX_JOBS], all_jobs[READ_MAX_JOBS:]
+            remote_by_job = {job_id: partitioned[job_id] for job_id in job_ids}
+    else:
+        job_ids = []
+
+    def read_unkeyed(read: int, unreadable_count: int) -> tuple[list[str], list[list[str]], int]:
+        u_sources, u_lines, u_size = _read_sources(
+            stored=prefix,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=remote,
+            remote_result=unkeyed,
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable_count, 0),
+        )
+        return u_sources, [s for s in u_lines if next(_filter_lines(s, "ti_id", ti_id), None)], u_size
+
+    def read_job(job_id: int, read: int, unreadable_count: int) -> tuple[list[str], list[list[str]], int]:
         job_sources, job_lines, job_size = _read_sources(
             stored=FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id),
             local=[],
             tail_lines=tail_lines,
-            max_bytes=READ_MAX_BYTES - read,
-            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=remote,
+            remote_result=remote_by_job[job_id],
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable_count, 0),
         )
         # A job that never ran the trigger answers with a notice, not a line of the try.
         return job_sources, [s for s in job_lines if next(_filter_lines(s, "ti_id", ti_id), None)], job_size
 
+    unreadable = _count_unreadable(remote_notes)
+    unkeyed_sources: list[str] = []
+    unkeyed_lines: list[list[str]] = []
+    unkeyed_size = 0
+    if remote and (unkeyed[0] or unkeyed[1]):
+        unkeyed_sources, unkeyed_lines, unkeyed_size = read_unkeyed(0, unreadable)
+        unreadable += _count_unreadable(unkeyed_sources)
+
     # The owner's stream is read first, before its live file, as a cursor starts where the live read ends.
-    first = {owner[0]: read_job(owner[0], 0, 0)} if owner and owner[0] in job_ids else {}
-    sources, lines, size = _read_sources(
+    first = (
+        {owner[0]: read_job(owner[0], unkeyed_size, unreadable)}
+        if owner and owner[0] in remote_by_job
+        else {}
+    )
+    pre_read_size = unkeyed_size + sum(job_size for _, _, job_size in first.values())
+    sources, lines, live_size = _read_sources(
         stored=prefix,
         local=[prefix],
         live=live,
         owner=owner,
         live_late=live_late,
         tail_lines=tail_lines,
-        max_bytes=READ_MAX_BYTES - sum(job_size for _, _, job_size in first.values()),
+        max_bytes=max(READ_MAX_BYTES - pre_read_size, 0),
         remote=False,
     )
-    found = unreadable = 0
+    if remote_notes:
+        sources.extend(remote_notes)
+    if unkeyed_lines or any(map(_is_unread, unkeyed_sources)):
+        sources.extend(unkeyed_sources)
+    lines.extend(unkeyed_lines)
+    size = pre_read_size + live_size
+    found = sum(1 for _ in _merge_lines(lines))
     ends: dict[int, datetime.datetime] | None = None
-    for job_id in [*first, *(job_id for job_id in job_ids if job_id not in first)]:
-        if size >= READ_MAX_BYTES:
-            break
-        if found >= tail_lines:
-            # The trigger can be back on a triggerer that ran it before: read on while a job wrote after them.
-            if ends is None:
-                ends = _get_triggerer_job_ends(job_ids, session=session)
-            if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
+
+    for idx, job_id in enumerate(job_ids):
+        is_first = job_id in first
+        if not is_first:
+            if size >= READ_MAX_BYTES:
+                _append_skipped_job_notices(
+                    sources,
+                    skipped=skipped_cap_jobs,
+                    more_jobs=more_jobs,
+                    fallback_jobs=fallback_jobs,
+                    over_cap=True,
+                )
                 break
-        job_sources, job_lines, job_size = first.get(job_id) or read_job(job_id, size, unreadable)
+            if found >= tail_lines:
+                # The trigger can be back on a triggerer that ran it before: read on while a job wrote after them.
+                if ends is None:
+                    ends = _get_triggerer_job_ends(job_ids, session=session)
+                if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
+                    _append_skipped_job_notices(
+                        sources,
+                        skipped=[*job_ids[idx:], *skipped_cap_jobs],
+                        more_jobs=more_jobs,
+                        fallback_jobs=fallback_jobs,
+                    )
+                    break
+        job_sources, job_lines, job_size = first[job_id] if is_first else read_job(job_id, size, unreadable)
         unreadable += _count_unreadable(job_sources)
         failed = _stop_remote_reads(job_sources, unreadable)
         if job_lines or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
         lines.extend(job_lines)
         found += sum(map(len, job_lines))
-        size += job_size
+        if not is_first:
+            size += job_size
         if failed:
+            if more_jobs and fallback_jobs:
+                sources.append(f"Logs of triggerer jobs before {min(fallback_jobs)} were not looked for.")
             break
-    if size > READ_MAX_BYTES:
-        sources.append(_NOT_READ_PAST_CAP)
+    else:
+        _append_skipped_job_notices(
+            sources,
+            skipped=skipped_cap_jobs,
+            more_jobs=more_jobs,
+            fallback_jobs=fallback_jobs,
+            over_cap=size > READ_MAX_BYTES,
+        )
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
@@ -365,71 +573,214 @@ def _read_watcher_tail(
     """
     Read an asset watcher's files newest triggerer first, and stop once enough lines are read.
 
-    With no triggerer known, as after ``airflow db clean``, the trigger's whole directory is read. A triggerer
-    without a ``Job`` names its directory by an id no ``Job`` row has: those local files are always read, and
-    the whole directory remotely while no ``Job`` holds the trigger.
+    Discovers jobs that actually ran the trigger by listing the trigger's own folder once and scanning local
+    directories, falling back to recent TriggererJob rows only when a streaming handler cannot list streams.
+    A triggerer without a ``Job`` names its directory by an id no ``Job`` row has: those local files are
+    always read, and its remote files while no ``Job`` holds the trigger.
     """
     base = Path(os.path.realpath(conf.get("logging", "base_log_folder")))
     local_by_job: dict[int, list[str]] = {}
-    jobless: list[str] = []
+    jobless_local: list[str] = []
     for job_dir in sorted(base.glob(f"{get_trigger_log_dir(trigger.id)}/{TRIGGERER_JOB_ID_KEY}=*")):
         files = [
             path.relative_to(base).as_posix() for path in list_trigger_log_files(job_dir) if path.is_file()
         ]
         if (job_id := parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, job_dir.name)) is None:
-            jobless.extend(files)
+            jobless_local.extend(files)
         elif files:
             local_by_job.setdefault(job_id, []).extend(files)
-    recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
-    newest, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
-    local_only = sorted(local_by_job.keys() - set(newest), reverse=True)
-    # Jobs with files here and no recent row, as on a log folder shared with the triggerers: at most as many again.
-    local_only, not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
-    # The owner first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
-    job_ids = list(dict.fromkeys([*([owner[0]] if owner else []), *newest, *local_only]))
-    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
-    if not job_ids:
-        # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
-        return _read_tail(stored=f"{get_trigger_log_dir(trigger.id)}/", local=jobless, tail_lines=tail_lines)
-    sources: list[str] = (
-        [f"Local logs of triggerer jobs {min(not_read)} to {max(not_read)} were not read."]
-        if not_read
-        else []
-    )
-    lines: list[list[str]] = []
-    found = read = unreadable = 0
+
+    # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
+    trigger_dir = f"{get_trigger_log_dir(trigger.id)}/"
+    listed_sources: list[str] = []
+    listed_streams: list[RawLogStream] = []
+    sources: list[str] = []
     remote = True
-    # Apart from the walk, which goes by job: these lines can be older or newer than any job's.
-    jobless_lines: list[list[str]] = []
+    fallback = False
+    eager = _remote_handler_lacks_stream()
     streaming = _is_remote_handler_streaming()
-    if jobless or trigger.triggerer_id is None:
-        jobless_sources, jobless_lines, _ = _read_sources(
-            stored=f"{get_trigger_log_dir(trigger.id)}/",
-            local=jobless,
+    if not eager:
+        try:
+            listed_sources, listed_streams = _read_remote_streams(trigger_dir, tail_lines=tail_lines)
+        except Exception as e:
+            # A streaming handler reads the jobs' streams by name, which a failed permissioned listing doesn't stop.
+            if streaming and _is_list_permission_error(e):
+                sources.append(f"Could not list remote logs: {e}")
+                fallback = True
+            else:
+                sources.append(f"{_REMOTE_READ_FAILED}: {e}")
+                sources.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+                remote = False
+
+        if remote and any(src.startswith(_STORE_COULD_NOT_LIST) for src in listed_sources):
+            sources.extend(listed_sources)
+            sources.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+            remote = False
+
+    remote_by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    jobless_remote: dict[str, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_remote: tuple[list[str], list[RawLogStream]] = ([], [])
+    unpaired_remote: tuple[list[str], list[RawLogStream]] | None = None
+    if not eager and remote and not fallback:
+        if len(listed_sources) != len(listed_streams):
+            # Stores that read eagerly (e.g. Azure Blob) may omit streams for failed blobs.
+            unpaired_remote = (listed_sources, listed_streams)
+            remote = False
+        else:
+            remote_by_job, jobless_remote, unkeyed_remote = _partition_watcher_remote(
+                listed_sources, listed_streams
+            )
+
+    lines: list[list[str]] = []
+    jobless_lines: list[list[str]] = []
+    found = read = 0
+    unreadable = _count_unreadable(sources)
+
+    if unpaired_remote is not None:
+        up_sources, up_lines, up_size = _read_sources(
+            stored=trigger_dir,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=True,
+            remote_result=unpaired_remote,
+            trigger_id=trigger.id,
+            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            keep_per_stream=True,
+        )
+        unreadable += _count_unreadable(up_sources)
+        _stop_remote_reads(up_sources, unreadable)
+        if up_lines or any(map(_is_unread, up_sources)):
+            sources.extend(up_sources)
+        lines.extend(up_lines)
+        found += sum(1 for _ in _merge_lines(up_lines))
+        read += up_size
+
+    if unkeyed_remote[0] or unkeyed_remote[1]:
+        u_sources, u_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=True,
+            remote_result=unkeyed_remote,
+            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+        )
+        unreadable += _count_unreadable(u_sources)
+        if _stop_remote_reads(u_sources, unreadable):
+            remote = False
+        if any(u_lines) or not remote or any(map(_is_unread, u_sources)):
+            sources.extend(u_sources)
+        jobless_lines.extend(u_lines)
+
+    per_job = eager or fallback
+    since = trigger.created_date if isinstance(trigger.created_date, datetime.datetime) else None
+    more_jobs = False
+    fallback_jobs: list[int] = []
+    skipped_cap_jobs: list[int] = []
+
+    if per_job:
+        recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+        fallback_jobs, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
+        local_only = sorted(local_by_job.keys() - set(fallback_jobs), reverse=True)
+        local_only, local_not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
+        if local_not_read:
+            sources.append(f"Local logs of triggerer {_format_job_range(local_not_read)} were not read.")
+        dead_on_live_host = _get_last_dead_jobs_on_live_hosts(fallback_jobs, session=session)
+        job_ids = list(
+            dict.fromkeys([*([owner[0]] if owner else []), *fallback_jobs, *dead_on_live_host, *local_only])
+        )
+        if eager and not job_ids:
+            return _read_tail(stored=trigger_dir, local=jobless_local, tail_lines=tail_lines)
+    else:
+        dead_on_live_host = _get_last_dead_jobs_on_live_hosts(since=since, session=session)
+        discovered = set(local_by_job) | set(remote_by_job) | set(dead_on_live_host)
+        if owner is not None:
+            discovered.discard(owner[0])
+        ordered_other = _order_job_ids(discovered, session=session)
+        all_jobs = [*([owner[0]] if owner is not None else []), *ordered_other]
+        job_ids, skipped_cap_jobs = all_jobs[:READ_MAX_JOBS], all_jobs[READ_MAX_JOBS:]
+
+    # Apart from the job walk: jobless triggerers' lines can be older or newer than any job's.
+    if eager and (jobless_local or trigger.triggerer_id is None):
+        jobless_sources, jl_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=jobless_local,
             tail_lines=tail_lines,
             max_bytes=READ_MAX_BYTES,
             remote=trigger.triggerer_id is None,
             jobless_only=True,
         )
-        unreadable = _count_unreadable(jobless_sources)
-        # A streaming handler reads the jobs' streams by name, which a failed listing doesn't stop.
-        if not streaming and _stop_remote_reads(jobless_sources, unreadable):
+        unreadable += _count_unreadable(jobless_sources)
+        if _stop_remote_reads(jobless_sources, unreadable):
             remote = False
-        if any(jobless_lines) or not remote or any(map(_is_unread, jobless_sources)):
+        if any(jl_lines) or not remote or any(map(_is_unread, jobless_sources)):
             sources.extend(jobless_sources)
+        jobless_lines.extend(jl_lines)
+    elif not eager and (jobless_local or (remote and trigger.triggerer_id is None and jobless_remote)):
+        jl_sources, jl_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=jobless_local,
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=False,
+        )
+        jobless_lines.extend(jl_lines)
+        remote_jl_sources: list[str] = []
+        if remote and trigger.triggerer_id is None and jobless_remote:
+            notices: list[str] = []
+            try:
+                for p_sources, p_streams in jobless_remote.values():
+                    remote_jl_sources.extend(p_sources)
+                    # Listed by id, not time: an unreadable file stops only the older files of its triggerer.
+                    left = min(_count_unreadable(notices) + 1, max(READ_MAX_UNREADABLE_FILES - unreadable, 0))
+                    note = (
+                        _REMOTE_NOT_READ_AFTER_NOTICE
+                        if left == READ_MAX_UNREADABLE_FILES - unreadable
+                        else _TRIGGERER_NOT_READ
+                    )
+                    streams_of = [
+                        _filter_lines(_divert_notices(stream, notices, left, note), "trigger_id", trigger.id)
+                        for stream in p_streams
+                    ]
+                    kept_jl, _ = _keep_newest_files(
+                        streams_of, tail_lines=tail_lines, max_bytes=READ_MAX_BYTES
+                    )
+                    jobless_lines.append(kept_jl)
+                remote_jl_sources.extend(notices)
+            except Exception as e:
+                remote_jl_sources = [f"{_REMOTE_READ_FAILED}: {e}"]
+            unreadable += _count_unreadable(remote_jl_sources)
+            if _stop_remote_reads(remote_jl_sources, unreadable):
+                remote = False
+        combined_jl_sources = [*remote_jl_sources, *jl_sources]
+        if any(jobless_lines) or not remote or any(map(_is_unread, combined_jl_sources)):
+            sources.extend(combined_jl_sources)
+
     ends: dict[int, datetime.datetime] | None = None
-    for job_id in job_ids:
+    for idx, job_id in enumerate(job_ids):
         if read >= READ_MAX_BYTES:
-            sources.append(_NOT_READ_PAST_CAP)
+            _append_skipped_job_notices(
+                sources,
+                skipped=skipped_cap_jobs,
+                more_jobs=more_jobs,
+                fallback_jobs=fallback_jobs,
+                local_only=bool(skipped_cap_jobs)
+                and all(j not in remote_by_job and j not in dead_on_live_host for j in skipped_cap_jobs),
+                over_cap=True,
+            )
             break
         if found >= tail_lines:
             # A watcher can be back on a triggerer that ran it before: read on while a job wrote after them.
             if ends is None:
                 ends = _get_triggerer_job_ends(job_ids, session=session)
             if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
-                rest = job_ids[job_ids.index(job_id) :]
-                jobs = f"job {job_id}" if len(rest) == 1 else f"jobs {min(rest)} to {max(rest)}"
-                sources.append(f"Older logs, of triggerer {jobs}, were not read.")
+                _append_skipped_job_notices(
+                    sources,
+                    skipped=[*job_ids[idx:], *skipped_cap_jobs],
+                    more_jobs=more_jobs,
+                    fallback_jobs=fallback_jobs,
+                )
                 break
         is_owner = owner is not None and owner[0] == job_id
         if is_owner:
@@ -437,11 +788,20 @@ def _read_watcher_tail(
         else:
             live_on = (job_id, dead_on_live_host[job_id]) if job_id in dead_on_live_host else None
         live = get_trigger_log_relative_path(trigger.id, job_id) if live_on else None
+        if fallback:
+            job_remote = remote
+            job_remote_result = None
+            stored = get_trigger_log_relative_path(trigger.id, job_id)
+        elif eager:
+            job_remote = remote
+            job_remote_result = None
+            stored = f"{get_trigger_log_dir(trigger.id, job_id)}/"
+        else:
+            job_remote_result = remote_by_job.get(job_id)
+            job_remote = remote and job_remote_result is not None
+            stored = f"{get_trigger_log_dir(trigger.id, job_id)}/"
         job_sources, job_lines, size = _read_sources(
-            # A streaming handler keeps one stream per job, named after the live file: read it by name.
-            stored=get_trigger_log_relative_path(trigger.id, job_id)
-            if streaming
-            else f"{get_trigger_log_dir(trigger.id, job_id)}/",
+            stored=stored,
             local=local_by_job.get(job_id, []),
             live=live,
             owner=live_on,
@@ -449,14 +809,15 @@ def _read_watcher_tail(
             live_late=is_owner and not trigger.is_owner_alive(),
             # Up to tail_lines from each: jobs are not read in time order.
             tail_lines=tail_lines,
-            max_bytes=READ_MAX_BYTES - read,
-            remote=remote,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=job_remote,
+            remote_result=job_remote_result,
             trigger_id=trigger.id,
-            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable, 0),
         )
         unreadable += _count_unreadable(job_sources)
         # Each attempt can take minutes: don't ask an unreachable store again for every older job.
-        if remote and _stop_remote_reads(job_sources, unreadable):
+        if job_remote and _stop_remote_reads(job_sources, unreadable):
             remote = False
         if is_owner or any(job_lines) or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
@@ -464,12 +825,15 @@ def _read_watcher_tail(
         found += sum(1 for _ in _merge_lines(job_lines))
         read += size
     else:
-        if read > READ_MAX_BYTES:
-            sources.append(_NOT_READ_PAST_CAP)
-        elif more_jobs:
-            sources.append(
-                f"Logs of triggerer jobs before {min(recent[:READ_MAX_JOBS])} were not looked for."
-            )
+        _append_skipped_job_notices(
+            sources,
+            skipped=skipped_cap_jobs,
+            more_jobs=more_jobs,
+            fallback_jobs=fallback_jobs,
+            local_only=bool(skipped_cap_jobs)
+            and all(j not in remote_by_job and j not in dead_on_live_host for j in skipped_cap_jobs),
+            over_cap=read > READ_MAX_BYTES,
+        )
     return _build_tail(sources, [*jobless_lines, *lines], tail_lines=tail_lines)
 
 
@@ -491,31 +855,46 @@ def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | N
     )
 
 
-def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
+def _get_last_dead_jobs_on_live_hosts(
+    job_ids: Iterable[int] | None = None,
+    *,
+    since: datetime.datetime | None = None,
+    session: Session,
+) -> dict[int, str]:
     """
-    Return the last of these triggerer jobs to stop on each host a live triggerer runs on, with that host.
+    Return the last triggerer job to stop on each host a live triggerer runs on, with that host.
 
     A triggerer restarted in place uploads the killed job's files a health check threshold after it starts;
     until then its log server serves them.
     """
-    if not job_ids:
-        return {}
     alive = Job.is_alive_clause(["TriggererJob"])
-    rows = session.execute(
-        select(Job.id, Job.hostname)
-        .where(
-            Job.id.in_(job_ids),
-            not_(alive),
-            Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
+    live_hosts = select(Job.hostname).where(Job.job_type == "TriggererJob", alive, Job.hostname.is_not(None))
+    where_clauses = [
+        Job.job_type == "TriggererJob",
+        not_(alive),
+        Job.hostname.is_not(None),
+        Job.hostname.in_(live_hosts),
+    ]
+    if since is not None:
+        where_clauses.append(Job.latest_heartbeat >= since)
+    if job_ids is not None:
+        ids = list(job_ids)
+        if not ids:
+            return {}
+        where_clauses.append(Job.id.in_(ids))
+    ranked = (
+        select(
+            Job.id,
+            Job.hostname,
+            func.row_number()
+            .over(partition_by=Job.hostname, order_by=(Job.latest_heartbeat.desc(), Job.id.desc()))
+            .label("rn"),
         )
-        .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
+        .where(*where_clauses)
+        .subquery()
     )
-    last: dict[str, int] = {}
-    for job_id, hostname in rows:
-        if hostname is None:
-            continue
-        last.setdefault(hostname, job_id)
-    return {job_id: hostname for hostname, job_id in last.items()}
+    stmt = select(ranked.c.id, ranked.c.hostname).where(ranked.c.rn == 1)
+    return {job_id: hostname for job_id, hostname in session.execute(stmt) if hostname is not None}
 
 
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
@@ -552,10 +931,12 @@ def _read_sources(
     tail_lines: int,
     max_bytes: int,
     remote: bool = True,
+    remote_result: tuple[list[str], list[RawLogStream]] | None = None,
     trigger_id: int | None = None,
     live_missing_ok: bool = False,
     live_late: bool = False,
     jobless_only: bool = False,
+    keep_per_stream: bool = False,
     unreadable_left: int = READ_MAX_UNREADABLE_FILES,
 ) -> tuple[list[str], list[list[str]], int]:
     """
@@ -575,16 +956,27 @@ def _read_sources(
         local_sources.extend(os.path.relpath(source, base) for source in found_sources)
         local_kept.extend(_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in found_streams)
     try:
-        remote_sources, remote_streams = (
-            _read_remote_streams(stored, tail_lines=tail_lines) if remote else ([], [])
-        )
+        if remote_result is not None:
+            remote_sources, remote_streams = remote_result
+        else:
+            remote_sources, remote_streams = (
+                _read_remote_streams(stored, tail_lines=tail_lines) if remote else ([], [])
+            )
         notices: list[str] = []
         diverted = [_divert_notices(stream, notices, unreadable_left) for stream in remote_streams]
         # Streams can be lazy: read them inside this ``try``, or their errors fail the whole request.
         if jobless_only:
-            remote_sources, by_triggerer = _of_triggerers_without_a_job(remote_sources, remote_streams)
+            _, by_triggerer, unkeyed = _partition_watcher_remote(remote_sources, remote_streams)
+            if len(remote_sources) != len(remote_streams):
+                groups = [[stream] for stream in remote_streams]
+            else:
+                remote_sources = [*unkeyed[0], *(s for srcs, _ in by_triggerer.values() for s in srcs)]
+                groups = [
+                    *([unkeyed[1]] if unkeyed[1] else []),
+                    *(strms for _, strms in by_triggerer.values()),
+                ]
             remote_kept = []
-            for files in by_triggerer:
+            for files in groups:
                 # Listed by id, not time: an unreadable file stops only the older files of its triggerer.
                 left = min(_count_unreadable(notices) + 1, unreadable_left)
                 note = _REMOTE_NOT_READ_AFTER_NOTICE if left == unreadable_left else _TRIGGERER_NOT_READ
@@ -595,7 +987,10 @@ def _read_sources(
         else:
             # A handler can answer a job it has no stream for with a notice stamped now.
             of_trigger = [_filter_lines(stream, "trigger_id", trigger_id) for stream in diverted]
-            remote_kept = [_keep_newest_files(of_trigger, tail_lines=tail_lines, max_bytes=max_bytes)]
+            if keep_per_stream:
+                remote_kept = [_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in of_trigger]
+            else:
+                remote_kept = [_keep_newest_files(of_trigger, tail_lines=tail_lines, max_bytes=max_bytes)]
         remote_sources = [*remote_sources, *notices]
     except Exception as e:
         remote_sources, remote_kept = [f"{_REMOTE_READ_FAILED}: {e}"], []
@@ -625,28 +1020,6 @@ def _read_sources(
     kept = [*remote_kept, *(_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in streams)]
     kept.extend(local_kept)
     return sources, [lines for lines, _ in kept], sum(size for _, size in kept)
-
-
-def _of_triggerers_without_a_job(
-    sources: list[str], streams: list[RawLogStream]
-) -> tuple[list[str], list[list[RawLogStream]]]:
-    """
-    Keep the files of triggerers without a ``Job`` from a watcher's listing, grouped by triggerer, as listed.
-
-    The walk reads the jobs' files: reading them here too would fetch the whole history on every request.
-    """
-    if len(sources) != len(streams):
-        return sources, [[stream] for stream in streams]
-    kept: list[str] = []
-    by_triggerer: dict[str, list[RawLogStream]] = {}
-    for index, (source, stream) in enumerate(zip(sources, streams)):
-        _, key, rest = source.partition(f"{TRIGGERER_JOB_ID_KEY}=")
-        producer = rest.split("/", 1)[0] if key else ""
-        if producer and parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, f"{key}{producer}") is not None:
-            continue
-        kept.append(source)
-        by_triggerer.setdefault(producer or f"/{index}", []).append(stream)
-    return kept, list(by_triggerer.values())
 
 
 def _divert_notices(
@@ -802,6 +1175,12 @@ def _interleave_in_time_order(
         *(keyed(index, stream) for index, stream in enumerate(streams)), key=lambda record: record[0]
     ):
         yield index, message
+
+
+def _remote_handler_lacks_stream() -> bool:
+    """Whether the configured remote log handler lacks lazy ``stream()`` and reads eagerly per call."""
+    remote_io = get_remote_task_log()
+    return remote_io is not None and not callable(getattr(remote_io, "stream", None))
 
 
 def _is_remote_handler_streaming() -> bool:
