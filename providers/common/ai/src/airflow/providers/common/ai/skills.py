@@ -246,7 +246,7 @@ def _materialize_skills(sources: list[SkillSource]) -> tuple[list[_SkillsLocatio
                 locations.append(_SkillsLocation(skills_dir, git=source, commit=commit))
                 temp_dirs.append(temp_dir)
             elif isinstance(source, (str, os.PathLike)):
-                locations.append(_SkillsLocation(os.fspath(source)))
+                locations.append(_SkillsLocation(os.path.expanduser(os.fspath(source))))
             else:
                 raise TypeError(
                     f"Unsupported skill source {type(source).__name__!r}; expected a path or GitSkills."
@@ -352,10 +352,11 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
     Inside an Airflow task, each agent run ends by publishing the skills it offered, and the skill tools
     the agent called for each, to the skills XCom; see :ref:`agent-skills-observability`.
 
-    :param sources: Skill library directories and :class:`GitSkills` descriptors. Each directory
-        holds one sub-directory per skill. When two sources hold a skill of the same name, the one
-        from the later source is used and a warning is emitted, unless their ``SKILL.md`` files are
-        byte-identical: the harness then treats them as one skill and says nothing.
+    :param sources: Skill library directories and :class:`GitSkills` descriptors. A leading ``~``
+        in a directory is expanded. Each directory holds one sub-directory per skill. When two sources
+        hold a skill of the same name, the one from the later source is used and a warning is emitted,
+        unless their ``SKILL.md`` files are byte-identical: the harness then treats them as one skill
+        and says nothing.
     :param include: Names of the skills to offer; all others are left out. Cannot be combined with
         ``exclude``.
     :param exclude: Names of the skills to leave out. Cannot be combined with ``include``.
