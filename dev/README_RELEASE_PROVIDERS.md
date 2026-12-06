@@ -1738,6 +1738,18 @@ downloaded from the SVN).
 
 For values for <provider>==<VERSION>rc<X>, refer to the PR/email from Release Manager. For example, in order to test keycloak provider, [PR-60496](https://github.com/apache/airflow/issues/60496) lists ""Provider keycloak: 0.5.0rc1". Hence use "apache-airflow-providers-keycloak==0.5.0rc1" in below steps.
 
+### Testing with an AI agent
+
+If you work with an AI agent that uses [Apache Magpie](https://github.com/apache/magpie), its
+`release-verify-rc` skill follows the Airflow procedure in
+[`.apache-magpie-overrides/release-verify-rc.md`](../.apache-magpie-overrides/release-verify-rc.md).
+Ask it to check your own changes in the release candidate, or to test the wave: every change in the
+testing issue that can run locally, whoever wrote it. The agent picks the changes it can test, downloads
+the RC distributions from PyPI, writes a check for each change, and hands you one Breeze command to run.
+When the checks pass, it drafts the comment for the testing issue and the ticked boxes. Nothing is posted
+until you approve it. Please test and tick your own changes first. If you also tested someone else's
+change, you can tick their box as well, and your comment says how you tested it.
+
 ### Installing in your local virtualenv
 
 You have to make sure you have Airflow 3* installed in your PIP virtualenv
