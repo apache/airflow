@@ -1804,6 +1804,65 @@ class TestAmqpsSslConfig:
 
         assert ("server_hostname" in broker_ssl) is expect_check
 
+    @pytest.mark.parametrize(
+        "broker_url",
+        [
+            "rediss://redis:6380//",
+            "redis://redis:6379//",
+            "sentinel://sentinel:26379//",
+            # kombu's Redis transport copies the SSL options per connection and keeps ``localhost``,
+            # so the local and failover exceptions for RabbitMQ do not apply here.
+            "rediss://localhost:6380//",
+            "rediss://redis-1:6380//;rediss://redis-2:6380//",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("extra_conf", "expected"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({("celery", "SSL_CHECK_HOSTNAME"): "False"}, False, id="disabled"),
+        ],
+    )
+    def test_redis_check_hostname(self, broker_url, extra_conf, expected):
+        """Test that the Redis host name check is set from SSL_CHECK_HOSTNAME, not left to redis-py."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                **extra_conf,
+            }
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert broker_ssl["ssl_check_hostname"] is expected
+        assert "server_hostname" not in broker_ssl
+
+    @pytest.mark.parametrize(("check_hostname", "expected"), [("True", True), ("False", False)])
+    def test_redis_check_hostname_reaches_redis_connection(self, check_hostname, expected):
+        """Test that kombu passes ssl_check_hostname on to the redis-py SSL connection."""
+        from celery import Celery
+
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): "rediss://redis:6380/0",
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                ("celery", "SSL_CHECK_HOSTNAME"): check_hostname,
+            }
+        ):
+            celery_config = default_celery.get_default_celery_config(conf)
+
+        app = Celery(set_as_current=False)
+        app.config_from_object(celery_config)
+        with mock.patch("redis.Redis.ping"), app.connection_for_write() as connection:
+            pool = connection.default_channel.client.connection_pool
+            redis_connection = pool.connection_class(**pool.connection_kwargs)
+
+        assert redis_connection.check_hostname is expected
+
 
 @pytest.mark.parametrize(
     "get_team_conf",

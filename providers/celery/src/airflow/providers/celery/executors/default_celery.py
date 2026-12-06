@@ -286,16 +286,17 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     "Set SSL_MUTUAL_TLS=True if you intend to use mutual TLS."
                 )
 
-            broker_use_ssl: dict[str, str | int | None] = {}
+            if not ssl_check_hostname:
+                log.warning(
+                    "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked "
+                    "against the broker host name."
+                )
+
+            broker_use_ssl: dict[str, str | int | bool | None] = {}
 
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
-                if not ssl_check_hostname:
-                    log.warning(
-                        "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked "
-                        "against the broker host name."
-                    )
-                elif _amqp_broker_host_name_can_be_checked(
+                if ssl_check_hostname and _amqp_broker_host_name_can_be_checked(
                     broker_url,
                     *(
                         url
@@ -306,7 +307,7 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     # py-amqp only checks the certificate host name when ``server_hostname`` is set;
                     # ``None`` makes kombu use the host of the broker it connects to.
                     broker_use_ssl["server_hostname"] = None
-                else:
+                elif ssl_check_hostname:
                     log.info(
                         "The broker certificate is not checked against the broker host name because "
                         "broker_url lists several brokers or points to a local broker, or "
@@ -319,6 +320,8 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     broker_use_ssl["certfile"] = ssl_cert
             elif broker_url and re.search("rediss?://|sentinel://", broker_url):
                 broker_use_ssl["ssl_cert_reqs"] = ssl.CERT_REQUIRED
+                # Set explicitly: redis-py checks the host name by default only from version 6.0 on.
+                broker_use_ssl["ssl_check_hostname"] = ssl_check_hostname
                 if ssl_cacert:
                     broker_use_ssl["ssl_ca_certs"] = ssl_cacert
                 if ssl_mutual_tls:
