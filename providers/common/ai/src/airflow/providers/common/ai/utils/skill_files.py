@@ -38,7 +38,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -140,6 +139,9 @@ def _parse_resource(path: Path, text: str) -> Any:
         except json.JSONDecodeError:
             return text
     if suffix in (".yaml", ".yml"):
+        # PyYAML is only a transitive dependency; importing it here keeps it off the AgentOperator import path.
+        import yaml
+
         try:
             return yaml.safe_load(text)
         except yaml.YAMLError:
