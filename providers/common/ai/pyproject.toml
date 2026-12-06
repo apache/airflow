@@ -158,7 +158,7 @@ dependencies = [
 ]
 "sql" = [
     "apache-airflow-providers-common-sql>=3.2.0",
-    "sqlglot>=30.0.0",
+    "sqlglot>=30.22.0",
 ]
 "common.sql" = [
     "apache-airflow-providers-common-sql>=3.2.0"
@@ -203,7 +203,7 @@ dev = [
     "apache-airflow-providers-modal",
     "apache-airflow-providers-standard",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
-    "sqlglot>=30.0.0",
+    "sqlglot>=30.22.0",
     "pydantic-ai-slim[mcp]>=2.46.0",
     "pydantic-ai-skills>=1.2.0,<2",
     "apache-airflow-providers-common-sql[datafusion]",
