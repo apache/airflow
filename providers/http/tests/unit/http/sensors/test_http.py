@@ -22,7 +22,6 @@ from unittest.mock import patch
 
 import pytest
 import requests
-from aiohttp import BasicAuth
 from requests.auth import AuthBase
 
 from airflow.models.dag import DAG
@@ -42,15 +41,22 @@ DEFAULT_DATE_ISO = DEFAULT_DATE.isoformat()
 TEST_DAG_ID = "unit_test_dag"
 
 
-class HeaderAuth(AuthBase):
-    """Mark the request it authenticates, built from the login and password or without them."""
+class RecordingAuth(AuthBase):
+    """Mark the request it authenticates and record the response its hook is given."""
+
+    instances: list[RecordingAuth] = []
 
     def __init__(self, login=None, password=None):
-        self.login = login
+        self.responses: list[requests.Response] = []
+        self.instances.append(self)
 
     def __call__(self, request):
         request.headers["X-Test-Auth"] = "applied"
+        request.register_hook("response", self.record_response)
         return request
+
+    def record_response(self, response, **kwargs):
+        self.responses.append(response)
 
 
 class TestHttpSensor:
@@ -271,25 +277,33 @@ class TestHttpSensor:
         with pytest.raises(AirflowException, match="500:Internal Server Error"):
             task.execute(context={})
 
-    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
-    def test_poke_authenticates_the_request_with_auth_type(self, mock_session_send, create_task_of_operator):
-        response = requests.Response()
-        response.status_code = 200
-        mock_session_send.return_value = response
-
+    def test_each_poke_authenticates_with_its_own_auth_type_instance(
+        self, requests_mock, create_task_of_operator, monkeypatch
+    ):
+        monkeypatch.setattr(RecordingAuth, "instances", [])
+        monkeypatch.setenv("AIRFLOW_CONN_HTTP_CONN", "http://www.example.com")
+        polled = requests_mock.get(
+            "http://www.example.com/status",
+            [{"status_code": 404, "reason": "Not Found"}, {"status_code": 200}],
+        )
         task = create_task_of_operator(
             HttpSensor,
             dag_id="http_sensor_auth_type",
             task_id="http_sensor_auth_type",
-            http_conn_id="http_default",
-            endpoint="",
-            auth_type=HeaderAuth,
+            http_conn_id="http_conn",
+            endpoint="status",
+            method="GET",
+            auth_type=RecordingAuth,
             poke_interval=1,
         )
 
+        assert task.poke(context={}) is False
         assert task.poke(context={}) is True
-        _, sent_request = mock_session_send.call_args.args[:2]
-        assert sent_request.headers["X-Test-Auth"] == "applied"
+
+        assert [request.headers["X-Test-Auth"] for request in polled.request_history] == ["applied"] * 2
+        first, second = RecordingAuth.instances
+        assert [response.status_code for response in first.responses] == [404]
+        assert [response.status_code for response in second.responses] == [200]
 
     def test_http_conn_id_is_templated(self):
         sensor = HttpSensor(
@@ -424,32 +438,25 @@ class TestHttpSensorAsync:
 
         assert isinstance(exc.value.trigger, HttpSensorTrigger), "Trigger is not a HttpTrigger"
 
-    @mock.patch(
-        "airflow.providers.http.sensors.http.HttpSensor.poke",
-        autospec=True,
-        return_value=False,
-    )
-    def test_execute_is_deferred_with_auth_type(self, mock_poke):
-        task = HttpSensor(task_id="run_now", endpoint="test-endpoint", auth_type=BasicAuth, deferrable=True)
-
-        with pytest.raises(TaskDeferred) as exc:
-            task.execute({})
-
-        assert exc.value.trigger.auth_type is BasicAuth
-
     @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer")
     @mock.patch(
         "airflow.sdk.bases.sensor.BaseSensorOperator.execute"
         if AIRFLOW_V_3_0_PLUS
         else "airflow.sensors.base.BaseSensorOperator.execute"
     )
-    def test_execute_not_defer_when_response_check_is_not_none(self, mock_execute, mock_defer):
-        task = HttpSensor(
-            task_id="run_now",
-            endpoint="test-endpoint",
-            response_check=lambda response: "httpbin" in response.text,
-            deferrable=True,
-        )
+    @pytest.mark.parametrize(
+        "poked_on_the_worker",
+        [
+            pytest.param(
+                {"response_check": lambda response: "httpbin" in response.text}, id="response_check"
+            ),
+            pytest.param({"auth_type": RecordingAuth}, id="auth_type"),
+        ],
+    )
+    def test_execute_not_defer_when_poke_needs_the_worker(
+        self, mock_execute, mock_defer, poked_on_the_worker
+    ):
+        task = HttpSensor(task_id="run_now", endpoint="test-endpoint", deferrable=True, **poked_on_the_worker)
         task.execute({})
         mock_execute.assert_called_once()
         mock_defer.assert_not_called()
