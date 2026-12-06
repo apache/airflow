@@ -403,6 +403,252 @@ class TestValidateSQLUnicodeEscapes:
         assert len(validate_sql(sql, dialect="postgres")) == 1
 
 
+class TestValidateSQLLockingReads:
+    """Read-only mode refuses reads that take row or table locks."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT * FROM t FOR UPDATE", "postgres"),
+            ("SELECT * FROM t FOR NO KEY UPDATE SKIP LOCKED", "postgres"),
+            ("SELECT * FROM t FOR SHARE", "postgres"),
+            ("SELECT * FROM t FOR KEY SHARE", "postgres"),
+            ("SELECT * FROM t LOCK IN SHARE MODE", "mysql"),
+            ("SELECT * FROM t FOR UPDATE NOWAIT", "oracle"),
+            ("SELECT * FROM t FOR UPDATE", None),
+            ("SELECT * FROM (SELECT id FROM t FOR UPDATE) AS s", "postgres"),
+            ("SELECT * FROM t UNION SELECT * FROM u FOR UPDATE", "postgres"),
+        ],
+        ids=[
+            "for_update",
+            "for_no_key_update",
+            "for_share",
+            "for_key_share",
+            "lock_in_share_mode",
+            "oracle",
+            "no_dialect",
+            "subquery",
+            "set_operation",
+        ],
+    )
+    def test_locking_clause_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="Locking clauses"):
+            validate_sql(sql, dialect=dialect)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM t WITH (UPDLOCK, ROWLOCK)",
+            "SELECT * FROM t WITH (updlock)",
+            "SELECT * FROM t (UPDLOCK)",
+            "SELECT * FROM t WITH (XLOCK)",
+            "SELECT * FROM t WITH (HOLDLOCK)",
+            "SELECT * FROM t WITH (TABLOCK)",
+            "SELECT * FROM t WITH (TABLOCKX)",
+            "SELECT * FROM t WITH (SERIALIZABLE)",
+            "SELECT * FROM t WITH (REPEATABLEREAD)",
+            "SELECT * FROM t WITH (INDEX(ix), UPDLOCK)",
+            "SELECT * FROM t AS a JOIN u WITH (XLOCK) ON a.id = u.id",
+            "SELECT * FROM (SELECT * FROM t WITH (UPDLOCK)) AS s",
+        ],
+    )
+    def test_locking_table_hint_blocked(self, sql):
+        with pytest.raises(SQLSafetyError, match="Table hint"):
+            validate_sql(sql, dialect="tsql")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM t WITH (NOLOCK)",
+            "SELECT * FROM t (NOLOCK)",
+            "SELECT * FROM t WITH (READUNCOMMITTED, NOWAIT)",
+            "SELECT * FROM t WITH (READPAST, ROWLOCK)",
+            "SELECT * FROM t WITH (INDEX(ix))",
+            "SELECT * FROM t WITH (FORCESEEK)",
+        ],
+    )
+    def test_read_table_hint_allowed(self, sql):
+        assert len(validate_sql(sql, dialect="tsql")) == 1
+
+    def test_locking_clause_allowed_when_writes_allowed(self):
+        stmts = validate_sql(
+            "SELECT * FROM t FOR UPDATE", allowed_types=(exp.Select, exp.Update), dialect="postgres"
+        )
+        assert len(stmts) == 1
+
+    def test_locking_clause_blocked_with_narrow_read_only_types(self):
+        with pytest.raises(SQLSafetyError, match="Locking clauses"):
+            validate_sql("SELECT * FROM t FOR UPDATE", allowed_types=(exp.Select,), dialect="postgres")
+
+
+class TestValidateSQLDialectFunctions:
+    """Functions with effects beyond a read are refused for the dialect they belong to only."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT pg_sleep(10)", "postgres"),
+            ("SELECT PG_SLEEP(10)", "postgres"),
+            ("SELECT pg_catalog.pg_sleep(10)", "postgres"),
+            ("SELECT set_config('search_path', 'x', false)", "postgres"),
+            ("SELECT nextval('s')", "postgres"),
+            ("SELECT pg_read_file('/etc/hosts')", "postgres"),
+            ("SELECT pg_terminate_backend(1)", "postgres"),
+            ("SELECT pg_advisory_lock(1)", "postgres"),
+            ("SELECT * FROM dblink('c', 'SELECT 1') AS t(a INT)", "postgres"),
+            ("SELECT id FROM t WHERE id IN (SELECT pg_sleep(1))", "postgres"),
+            ("SELECT SLEEP(10)", "mysql"),
+            ("SELECT BENCHMARK(1000000, MD5('a'))", "mysql"),
+            ("SELECT LOAD_FILE('/etc/hosts')", "mysql"),
+            ("SELECT GET_LOCK('a', 1)", "mysql"),
+            ("SELECT * FROM read_csv('x.csv')", "duckdb"),
+            ("SELECT * FROM read_csv_auto('x.csv')", "duckdb"),
+            ("SELECT * FROM read_parquet('x.parquet')", "duckdb"),
+            ("SELECT * FROM read_json('x.json')", "duckdb"),
+            ("SELECT * FROM read_text('x.txt')", "duckdb"),
+            ("SELECT * FROM glob('*')", "duckdb"),
+            ("SELECT * FROM main.read_csv('x.csv')", "duckdb"),
+            ("SELECT load_extension('x')", "sqlite"),
+            ("SELECT * FROM OPENROWSET('a', 'b', 'c')", "tsql"),
+            ("SELECT SYSTEM$WAIT(10)", "snowflake"),
+            ("SELECT * FROM file('x', 'CSV')", "clickhouse"),
+            ("SELECT sleepEachRow(1)", "clickhouse"),
+            # Extensions install into any schema, so a qualifier does not exempt a name.
+            ("SELECT * FROM public.dblink('c', 'SELECT 1') AS t(a INT)", "postgres"),
+            ("SELECT ext.dblink_exec('c', 'DELETE FROM t')", "postgres"),
+            ("SELECT ext.pg_file_write('f', 'x', false)", "postgres"),
+            ("SELECT myschema.pg_sleep(1)", "postgres"),
+            ("SELECT analytics.sleep(1)", "mysql"),
+            # Server-state functions.
+            ("SELECT pg_create_physical_replication_slot('s')", "postgres"),
+            ("SELECT pg_copy_logical_replication_slot('a', 'b')", "postgres"),
+            ("SELECT pg_replication_slot_advance('s', '0/0')", "postgres"),
+            ("SELECT * FROM pg_logical_slot_get_changes('s', NULL, NULL)", "postgres"),
+            ("SELECT * FROM pg_logical_slot_peek_binary_changes('s', NULL, NULL)", "postgres"),
+            ("SELECT pg_logical_emit_message(true, 'p', 'x')", "postgres"),
+            ("SELECT pg_stat_reset()", "postgres"),
+            ("SELECT pg_stat_reset_shared('bgwriter')", "postgres"),
+            ("SELECT pg_backup_start('l')", "postgres"),
+            ("SELECT pg_stop_backup()", "postgres"),
+            ("SELECT pg_wal_replay_pause()", "postgres"),
+            ("SELECT pg_promote()", "postgres"),
+            ("SELECT pg_reload_conf()", "postgres"),
+            ("SELECT pg_log_backend_memory_contexts(1)", "postgres"),
+            ("SELECT pg_import_system_collations('pg_catalog')", "postgres"),
+            ("SELECT dbms_lock.sleep(1) FROM dual", "oracle"),
+            ("SELECT sys.dbms_lock.sleep(1) FROM dual", "oracle"),
+            ("SELECT DBMS_SESSION.SLEEP(1) FROM dual", "oracle"),
+            ("SELECT dbms_pipe.receive_message('p', 10) FROM dual", "oracle"),
+            ("SELECT utl_http.request('http://example.com') FROM dual", "oracle"),
+            ("SELECT sys.utl_inaddr.get_host_address('h') FROM dual", "oracle"),
+            ("SELECT utl_file.fopen('d', 'f', 'r') FROM dual", "oracle"),
+            ("SELECT dbms_xmlgen.getxml('SELECT 1 FROM dual') FROM dual", "oracle"),
+            ("SELECT dbms_scheduler.run_job('j') FROM dual", "oracle"),
+            ("SELECT httpuritype('http://example.com').getclob() FROM dual", "oracle"),
+            ("SELECT sys.httpuritype('http://example.com').getclob() FROM dual", "oracle"),
+            ("SELECT app.utl_http.request('x') FROM dual", "oracle"),
+            ("SELECT app.httpuritype('x') FROM dual", "oracle"),
+        ],
+    )
+    def test_function_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="not allowed in read-only mode"):
+            validate_sql(sql, dialect=dialect)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM 'data.csv'",
+            "SELECT * FROM 's3://bucket/data.parquet'",
+            "SELECT * FROM 'dir/*.json'",
+            "SELECT * FROM 'data'",
+            "SELECT * FROM 'data.csv' AS f",
+            "SELECT * FROM orders JOIN 'data.parquet' AS d ON orders.id = d.id",
+            "SELECT * FROM (SELECT * FROM 'data.json') AS s",
+        ],
+    )
+    def test_duckdb_file_reference_blocked(self, sql):
+        with pytest.raises(SQLSafetyError, match="names a file"):
+            validate_sql(sql, dialect="duckdb")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            'SELECT * FROM "/tmp/data.csv"',
+            'SELECT * FROM "data.csv"',
+            'SELECT * FROM "dir/data"',
+            'SELECT * FROM "C:\\data\\orders"',
+            'SELECT * FROM "s3://bucket/orders"',
+            'SELECT * FROM "https://example.com/orders"',
+            'SELECT * FROM "Data.CSV"',
+            'SELECT * FROM "orders.parquet"',
+            'SELECT * FROM "orders.jsonl"',
+            'SELECT * FROM "orders.xlsx"',
+            'SELECT * FROM "orders.sqlite"',
+            'SELECT * FROM "orders.csv.gz"',
+            'SELECT * FROM "orders.json.zst"',
+            'SELECT * FROM "orders.zip"',
+            'SELECT * FROM "orders*"',
+            'SELECT * FROM "orders_?"',
+            'SELECT * FROM "orders_[0-9]"',
+            'SELECT * FROM main."orders.csv"',
+            'SELECT * FROM t JOIN "data.parquet" AS d ON t.id = d.id',
+        ],
+    )
+    def test_duckdb_file_like_quoted_table_blocked(self, sql):
+        with pytest.raises(SQLSafetyError, match="names a file"):
+            validate_sql(sql, dialect="duckdb")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            'SELECT * FROM "/tmp/data.csv"',
+            'SELECT * FROM "data.csv"',
+            'SELECT * FROM "dir/data"',
+            'SELECT * FROM "orders.csv.gz"',
+            'SELECT * FROM "orders*"',
+        ],
+    )
+    def test_file_like_quoted_table_allowed_on_other_dialects(self, sql):
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            # Listed for another dialect only.
+            ("SELECT * FROM t WHERE glob('*a', name)", "sqlite"),
+            ("SELECT sleep(1)", "postgres"),
+            ("SELECT read_csv('x')", "postgres"),
+            ("SELECT pg_sleep(1)", "mysql"),
+            # No dialect: no list applies.
+            ("SELECT pg_sleep(1)", None),
+            ("SELECT * FROM read_csv('x.csv')", None),
+            # A column or table with a listed name is not a call.
+            ("SELECT sleep FROM t", "mysql"),
+            ("SELECT read_csv FROM t", "duckdb"),
+            ("SELECT * FROM main.orders", "duckdb"),
+            # A quoted table name that does not look like a file path passes.
+            ('SELECT * FROM "a.b"', "duckdb"),
+            ('SELECT * FROM main."orders.2024"', "duckdb"),
+            ('SELECT * FROM "My Table"', "duckdb"),
+            ('SELECT * FROM "main"."orders"', "duckdb"),
+            ('SELECT * FROM "orders.csv_backup"', "duckdb"),
+            ('SELECT * FROM "dbo.orders"', "duckdb"),
+            ("SELECT * FROM x.csv", "duckdb"),
+            # Oracle: members not listed, and packages with other names.
+            ("SELECT dbms_lock.request(1) FROM dual", "oracle"),
+            ("SELECT mypkg.sleep(1) FROM dual", "oracle"),
+            ("SELECT app.mypkg.request('x') FROM dual", "oracle"),
+            ("SELECT utl_http.request('x') FROM dual", "postgres"),
+        ],
+    )
+    def test_function_allowed(self, sql, dialect):
+        assert len(validate_sql(sql, dialect=dialect)) == 1
+
+    def test_function_allowed_when_writes_allowed(self):
+        stmts = validate_sql("SELECT pg_sleep(1)", allowed_types=(exp.Select, exp.Insert), dialect="postgres")
+        assert len(stmts) == 1
+
+
 class TestReadOnlyMetadata:
     """Read-only metadata statements (DESCRIBE/SHOW) with ``allow_read_only_metadata``."""
 
@@ -940,11 +1186,14 @@ class TestSqlglotDriftTripwires:
         assert validate_sql(sql, dialect=dialect)
 
     @pytest.mark.parametrize("name", ["nextval", "pg_terminate_backend", "dblink_exec"])
-    def test_side_effect_function_is_flagged_only_when_allowed_tables_is_set(self, name):
-        """validate_sql accepts these calls; only collect_table_references (used when
-        allowed_tables is set) flags them, as exp.Anonymous functions with no exp.Table."""
+    def test_side_effect_function_is_flagged_by_dialect_list_and_allowed_tables(self, name):
+        """validate_sql rejects these calls for postgres only (no list without a dialect);
+        collect_table_references (used when allowed_tables is set) flags them too, as
+        exp.Anonymous functions with no exp.Table."""
         sql = f"SELECT {name}('x')"
-        assert validate_sql(sql, dialect="postgres")
+        with pytest.raises(SQLSafetyError, match="not allowed in read-only mode on postgres"):
+            validate_sql(sql, dialect="postgres")
+        assert validate_sql(sql)
         parsed = parse_sql(sql, dialect="postgres")
         assert any(fn.name.casefold() == name for fn in parsed[0].find_all(exp.Anonymous)), (
             f"{name}() is no longer parsed as exp.Anonymous; the allowed_functions guard would miss it"

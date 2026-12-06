@@ -107,6 +107,280 @@ _DATA_MODIFYING_NODES: tuple[type[exp.Expr], ...] = (
     exp.TruncateTable,
 )
 
+# T-SQL table hints (``FROM t WITH (...)``) that a read may carry: they pick an index, a
+# lock granularity, or a weaker isolation level for one table. Every other hint --
+# UPDLOCK, XLOCK, HOLDLOCK, TABLOCK, TABLOCKX, SERIALIZABLE, REPEATABLEREAD, or one
+# sqlglot does not model -- takes or holds locks a plain read does not, so read-only
+# mode rejects it.
+_READ_TABLE_HINTS: frozenset[str] = frozenset(
+    {
+        "forcescan",
+        "forceseek",
+        "index",
+        "noexpand",
+        "nolock",
+        "nowait",
+        "paglock",
+        "readcommitted",
+        "readcommittedlock",
+        "readpast",
+        "readuncommitted",
+        "rowlock",
+        "snapshot",
+    }
+)
+
+# Functions that read files or other servers, change session or server state, take
+# locks, or sleep although they are called from a SELECT. Read-only mode rejects them
+# for the dialect they are listed under only: the same name can be an ordinary builtin
+# or a user function on another engine (``glob`` on SQLite), and no list is applied
+# when the dialect is unknown. Within its dialect a name is refused whatever schema
+# qualifies it, because extensions (``dblink``, adminpack) install into any schema; a
+# user function that shares a listed name is refused too. This is a second layer under
+# a read-only database role, not a replacement for one: a list of names cannot be
+# complete.
+_DIALECT_REJECTED_FUNCTIONS: dict[str, frozenset[str]] = {
+    "postgres": frozenset(
+        {
+            "dblink",
+            "dblink_connect",
+            "dblink_connect_u",
+            "dblink_exec",
+            "dblink_open",
+            "dblink_send_query",
+            "lo_create",
+            "lo_export",
+            "lo_from_bytea",
+            "lo_import",
+            "lo_put",
+            "lo_unlink",
+            "nextval",
+            "pg_advisory_lock",
+            "pg_advisory_lock_shared",
+            "pg_advisory_unlock",
+            "pg_advisory_unlock_all",
+            "pg_advisory_unlock_shared",
+            "pg_advisory_xact_lock",
+            "pg_advisory_xact_lock_shared",
+            "pg_cancel_backend",
+            "pg_backup_start",
+            "pg_backup_stop",
+            "pg_clear_attribute_stats",
+            "pg_clear_relation_stats",
+            "pg_copy_logical_replication_slot",
+            "pg_copy_physical_replication_slot",
+            "pg_create_logical_replication_slot",
+            "pg_create_physical_replication_slot",
+            "pg_create_restore_point",
+            "pg_drop_replication_slot",
+            "pg_file_rename",
+            "pg_file_unlink",
+            "pg_file_sync",
+            "pg_file_write",
+            "pg_import_system_collations",
+            "pg_log_backend_memory_contexts",
+            "pg_log_standby_snapshot",
+            "pg_logdir_ls",
+            "pg_logical_emit_message",
+            "pg_logical_slot_get_binary_changes",
+            "pg_logical_slot_get_changes",
+            "pg_logical_slot_peek_binary_changes",
+            "pg_logical_slot_peek_changes",
+            "pg_ls_archive_statusdir",
+            "pg_ls_dir",
+            "pg_ls_logdir",
+            "pg_ls_logicalmapdir",
+            "pg_ls_logicalsnapdir",
+            "pg_ls_replslotdir",
+            "pg_ls_tmpdir",
+            "pg_ls_waldir",
+            "pg_notify",
+            "pg_promote",
+            "pg_read_binary_file",
+            "pg_read_file",
+            "pg_reload_conf",
+            "pg_replication_origin_advance",
+            "pg_replication_origin_create",
+            "pg_replication_origin_drop",
+            "pg_replication_origin_session_reset",
+            "pg_replication_origin_session_setup",
+            "pg_replication_origin_xact_reset",
+            "pg_replication_origin_xact_setup",
+            "pg_replication_slot_advance",
+            "pg_restore_attribute_stats",
+            "pg_restore_relation_stats",
+            "pg_rotate_logfile",
+            "pg_sleep",
+            "pg_sleep_for",
+            "pg_sleep_until",
+            "pg_start_backup",
+            "pg_stat_file",
+            "pg_stat_reset",
+            "pg_stat_reset_backend_stats",
+            "pg_stat_reset_replication_slot",
+            "pg_stat_reset_shared",
+            "pg_stat_reset_single_function_counters",
+            "pg_stat_reset_single_table_counters",
+            "pg_stat_reset_slru",
+            "pg_stat_reset_subscription_stats",
+            "pg_stop_backup",
+            "pg_switch_wal",
+            "pg_switch_xlog",
+            "pg_sync_replication_slots",
+            "pg_terminate_backend",
+            "pg_try_advisory_lock",
+            "pg_try_advisory_lock_shared",
+            "pg_try_advisory_xact_lock",
+            "pg_try_advisory_xact_lock_shared",
+            "pg_wal_replay_pause",
+            "pg_wal_replay_resume",
+            "pg_xlog_replay_pause",
+            "pg_xlog_replay_resume",
+            "query_to_xml",
+            "query_to_xml_and_xmlschema",
+            "query_to_xmlschema",
+            "set_config",
+            "setval",
+        }
+    ),
+    "mysql": frozenset(
+        {
+            "benchmark",
+            "get_lock",
+            "load_file",
+            "master_pos_wait",
+            "release_all_locks",
+            "release_lock",
+            "sleep",
+            "source_pos_wait",
+            "wait_for_executed_gtid_set",
+        }
+    ),
+    "duckdb": frozenset(
+        {
+            "delta_scan",
+            "getenv",
+            "glob",
+            "iceberg_metadata",
+            "iceberg_scan",
+            "iceberg_snapshots",
+            "mysql_execute",
+            "mysql_query",
+            "parquet_file_metadata",
+            "parquet_kv_metadata",
+            "parquet_metadata",
+            "parquet_scan",
+            "parquet_schema",
+            "postgres_execute",
+            "postgres_query",
+            "postgres_scan",
+            "postgres_scan_pushdown",
+            "query",
+            "query_table",
+            "read_blob",
+            "read_csv",
+            "read_csv_auto",
+            "read_json",
+            "read_json_auto",
+            "read_json_objects",
+            "read_json_objects_auto",
+            "read_ndjson",
+            "read_ndjson_auto",
+            "read_ndjson_objects",
+            "read_parquet",
+            "read_text",
+            "read_xlsx",
+            "sniff_csv",
+            "sqlite_attach",
+            "sqlite_scan",
+            "st_read",
+        }
+    ),
+    "sqlite": frozenset({"edit", "fsdir", "load_extension", "readfile", "writefile"}),
+    "tsql": frozenset({"opendatasource", "openquery", "openrowset"}),
+    "snowflake": frozenset(
+        {
+            "system$abort_session",
+            "system$abort_transaction",
+            "system$cancel_all_queries",
+            "system$cancel_query",
+            "system$wait",
+        }
+    ),
+    "clickhouse": frozenset(
+        {
+            "azureblobstorage",
+            "cluster",
+            "clusterallreplicas",
+            "executable",
+            "file",
+            "gcs",
+            "hdfs",
+            "jdbc",
+            "mongodb",
+            "mysql",
+            "odbc",
+            "postgresql",
+            "redis",
+            "remote",
+            "remotesecure",
+            "s3",
+            "s3cluster",
+            "sleep",
+            "sleepeachrow",
+            "sqlite",
+            "url",
+            "urlcluster",
+        }
+    ),
+    # Oracle reaches these through packages (below); httpuritype is an object type
+    # whose constructor fetches a URL.
+    "oracle": frozenset({"httpuritype"}),
+}
+
+# Package-qualified calls rejected per dialect (``dbms_lock.sleep(1)``,
+# ``sys.dbms_lock.sleep(1)``): package name -> the rejected members, or ``None`` for
+# every member of the package. Matched on the package and member names, whatever
+# schema owns the package.
+_DIALECT_REJECTED_PACKAGES: dict[str, dict[str, frozenset[str] | None]] = {
+    "oracle": {
+        "dbms_java": None,
+        "dbms_lock": frozenset({"sleep"}),
+        "dbms_pipe": None,
+        "dbms_scheduler": None,
+        "dbms_session": frozenset({"sleep"}),
+        "dbms_xmlgen": None,
+        "utl_file": None,
+        "utl_http": None,
+        "utl_inaddr": None,
+        "utl_smtp": None,
+        "utl_tcp": None,
+    },
+}
+
+# Name endings that make a double-quoted DuckDB table name read as a file path
+# (``FROM "data.csv"``). A compression suffix counts on its own, which also covers a
+# data extension followed by one (``data.csv.gz``).
+_FILE_NAME_EXTENSIONS: tuple[str, ...] = (
+    ".csv",
+    ".tsv",
+    ".txt",
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".parquet",
+    ".arrow",
+    ".avro",
+    ".xlsx",
+    ".xls",
+    ".db",
+    ".duckdb",
+    ".sqlite",
+)
+_COMPRESSION_EXTENSIONS: tuple[str, ...] = (".gz", ".zst", ".bz2", ".xz", ".zip")
+# Characters that make a quoted DuckDB table name a path, URL or glob pattern.
+_FILE_NAME_MARKERS: tuple[str, ...] = ("/", "\\", "://", "*", "?", "[")
+
 
 class SQLSafetyError(Exception):
     """Generated SQL failed safety validation."""
@@ -429,6 +703,15 @@ def validate_sql(
     SQL (separated by semicolons) is rejected unless ``allow_multiple_statements=True``,
     because multi-statement inputs can hide dangerous operations after a benign SELECT.
 
+    Unless ``allowed_types`` admits a write, the statement must also be a plain read: a
+    nested write, a locking clause (``FOR UPDATE``, ``FOR SHARE``, ``LOCK IN SHARE MODE``)
+    or a T-SQL locking table hint (``WITH (UPDLOCK)``) is rejected, and so is a call to a
+    function that reads files or other servers, changes state, takes locks or sleeps on
+    the engine ``dialect`` names (``pg_sleep`` and ``set_config`` on PostgreSQL,
+    ``read_csv`` on DuckDB, ``sleep`` and ``load_file`` on MySQL). That function list
+    is applied only for a known ``dialect`` and cannot be complete; a read-only database
+    role is what keeps a query read-only.
+
     SQL that contains a comment (see :func:`reject_sql_comments`) or a Unicode-escaped
     identifier or string such as ``U&"..."`` is rejected: callers execute ``sql`` itself
     rather than the parsed statements, so the checks only hold while the engine and
@@ -453,7 +736,8 @@ def validate_sql(
     :return: List of parsed sqlglot Expression objects.
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
         contains a comment or a Unicode escape, or has multiple statements when not
-        permitted.
+        permitted; also, unless ``allowed_types`` admits a write, if it takes row or
+        table locks or calls a function rejected for ``dialect``.
     """
     if allowed_types is None:
         types: tuple[type[exp.Expr], ...] = DEFAULT_ALLOWED_TYPES
@@ -488,6 +772,8 @@ def validate_sql(
     # (e.g. data-modifying CTEs, SELECT INTO, EXPLAIN <write>).
     if run_data_modifying_scan:
         _check_for_data_modifying_nodes(parsed)
+        _check_for_locking_reads(parsed)
+        _check_for_rejected_functions(parsed, sql=sql, dialect=dialect)
 
     return parsed
 
@@ -613,4 +899,152 @@ def _check_for_data_modifying_nodes(statements: list[exp.Expr]) -> None:
                 raise SQLSafetyError(
                     f"Data-modifying operation '{type(node).__name__}' found inside statement. "
                     f"Only pure read operations are allowed in read-only mode."
+                )
+
+
+def _check_for_locking_reads(statements: list[exp.Expr]) -> None:
+    """
+    Reject reads that take row or table locks a plain read does not.
+
+    Covers locking clauses (``FOR UPDATE``, ``FOR NO KEY UPDATE``, ``FOR SHARE``,
+    ``FOR KEY SHARE``, MySQL ``LOCK IN SHARE MODE``), which sqlglot parses to
+    ``exp.Lock``, and T-SQL table hints outside ``_READ_TABLE_HINTS`` (``UPDLOCK``,
+    ``XLOCK``, ``HOLDLOCK``, ``TABLOCKX``, ...), which it parses to ``exp.WithTableHint``.
+
+    :raises SQLSafetyError: If a statement contains a locking clause or a locking hint.
+    """
+    for stmt in statements:
+        for node in stmt.walk():
+            if isinstance(node, exp.Lock):
+                raise SQLSafetyError(
+                    "Locking clauses (FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE) are not allowed "
+                    "in read-only mode."
+                )
+            if isinstance(node, exp.WithTableHint):
+                for hint in node.expressions:
+                    name = hint.name if isinstance(hint, (exp.Var, exp.Anonymous)) else ""
+                    if name.casefold() not in _READ_TABLE_HINTS:
+                        raise SQLSafetyError(
+                            f"Table hint '{hint.sql(dialect='tsql')}' is not allowed in read-only mode: "
+                            f"only index, lock-granularity and isolation hints that take no "
+                            f"stronger locks than a plain read are allowed."
+                        )
+
+
+def _name_parts(node: exp.Expr) -> list[str] | None:
+    """Return the dotted name ``node`` spells (``sys.dbms_lock``), or ``None`` if it is not a plain name."""
+    if isinstance(node, exp.Dot):
+        left, right = _name_parts(node.this), _name_parts(node.expression)
+        return None if left is None or right is None else left + right
+    if isinstance(node, exp.Column):
+        return [part.name for part in node.parts]
+    if isinstance(node, exp.Identifier):
+        return [node.name]
+    return None
+
+
+def _function_qualifier(node: exp.Func) -> list[str] | None:
+    """
+    Return the names a function call is qualified with (``[]`` when unqualified).
+
+    ``None`` means the call is a method on a value (``httpuritype(...).getclob()``)
+    rather than a qualified name.
+    """
+    parent = node.parent
+    if isinstance(parent, exp.Dot) and parent.expression is node:
+        return _name_parts(parent.this)
+    if isinstance(parent, exp.Table) and parent.this is node:
+        return [part for part in (parent.catalog, parent.db) if part]
+    return []
+
+
+def _is_string_literal_table(table: exp.Table, sql: str) -> bool:
+    """
+    Report whether a DuckDB table reference was written as a string literal (``FROM 'x.csv'``).
+
+    sqlglot turns both ``'x.csv'`` and ``"x.csv"`` into a quoted identifier; the source
+    position sqlglot records on the identifier tells the two apart. A double-quoted name
+    is checked separately by :func:`_is_file_like_quoted_table`.
+    """
+    ident = table.this
+    if not isinstance(ident, exp.Identifier) or not ident.args.get("quoted"):
+        return False
+    start = ident.meta.get("start")
+    if isinstance(start, int) and 0 <= start < len(sql):
+        return sql[start] == "'"
+    # No position recorded: fall back to the tokens, refusing when the name only ever
+    # appears as a string.
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    as_string = any(t.token_type == TokenType.STRING and t.text == ident.name for t in tokens)
+    as_identifier = any(t.token_type == TokenType.IDENTIFIER and t.text == ident.name for t in tokens)
+    return as_string and not as_identifier
+
+
+def _is_file_like_quoted_table(table: exp.Table) -> bool:
+    r"""
+    Report whether a quoted DuckDB table name looks like a file path, URL or glob pattern.
+
+    DuckDB reads a table name it cannot find as a file when the name looks like one, so a
+    quoted name is refused when it contains ``/``, ``\``, ``://``, ``*``, ``?`` or ``[``, or
+    ends (case-insensitively) in a data-file extension such as ``.csv`` or ``.parquet`` or
+    a compression suffix such as ``.gz`` (``.csv.gz`` included). Other quoted names
+    (``"My Table"``, ``"a.b"``) pass.
+    """
+    ident = table.this
+    if not isinstance(ident, exp.Identifier) or not ident.args.get("quoted"):
+        return False
+    name = ident.name.casefold()
+    if any(marker in name for marker in _FILE_NAME_MARKERS):
+        return True
+    if name.endswith(_COMPRESSION_EXTENSIONS):
+        return True
+    return name.endswith(_FILE_NAME_EXTENSIONS)
+
+
+def _check_for_rejected_functions(statements: list[exp.Expr], *, sql: str, dialect: str | None) -> None:
+    """
+    Reject calls to the functions listed for ``dialect``.
+
+    ``_DIALECT_REJECTED_FUNCTIONS`` lists plain names and ``_DIALECT_REJECTED_PACKAGES``
+    package members (Oracle ``dbms_lock.sleep``). A listed name is refused whatever schema
+    qualifies it, since extensions install their functions into any schema. On DuckDB, a table
+    reference written as a string literal (``FROM 'data.csv'``) is rejected too, since it
+    reads the file like ``read_csv``, and so is a double-quoted table name that looks like a
+    file path, URL or glob pattern (``FROM "data.csv"``, ``FROM "dir/data"``).
+
+    :param statements: Parsed sqlglot statements.
+    :param sql: The SQL text the statements were parsed from.
+    :param dialect: The sqlglot dialect the statements were parsed with. Nothing is
+        checked when it is ``None`` or has no list.
+    :raises SQLSafetyError: If a statement calls a listed function.
+    """
+    key = dialect or ""
+    rejected = _DIALECT_REJECTED_FUNCTIONS.get(key, frozenset())
+    packages = _DIALECT_REJECTED_PACKAGES.get(key, {})
+    if not rejected and not packages:
+        return
+    for stmt in statements:
+        for node in stmt.walk():
+            if isinstance(node, exp.Func):
+                name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+                folded = name.casefold()
+                denied = folded in rejected
+                qualifier = _function_qualifier(node)
+                if not denied and qualifier and (package := qualifier[-1].casefold()) in packages:
+                    members = packages[package]
+                    if members is None or folded in members:
+                        denied = True
+                        name = f"{qualifier[-1]}.{name}"
+                if denied:
+                    raise SQLSafetyError(
+                        f"Function '{name}' is not allowed in read-only mode on {dialect}: it reads "
+                        f"files or other servers, changes state, takes locks or waits."
+                    )
+            if (
+                dialect == "duckdb"
+                and isinstance(node, exp.Table)
+                and (_is_string_literal_table(node, sql) or _is_file_like_quoted_table(node))
+            ):
+                raise SQLSafetyError(
+                    f"Table reference '{node.name}' names a file, which is not allowed in read-only mode."
                 )
