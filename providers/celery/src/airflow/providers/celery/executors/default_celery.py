@@ -73,22 +73,31 @@ _BROKER_TRANSPORT_DICT_OPTIONS = [
 _LOCAL_HOST_NAMES = frozenset({"", "localhost", "127.0.0.1", "::1"})
 
 
-def _amqp_broker_host_name_can_be_checked(*broker_urls: str) -> bool:
+def _amqp_broker_host_name_can_be_checked(*broker_urls: Any) -> bool:
     """
     Return whether kombu can check the certificate of an AMQP broker against the broker host.
+
+    ``broker_urls`` are the effective ``broker_url``, ``broker_read_url`` and ``broker_write_url``
+    values (``None`` when not set); Celery accepts a string or a list of URLs for each.
 
     kombu fills ``server_hostname`` from the broker host only after rewriting ``localhost`` to
     ``127.0.0.1``, and it writes the value into the ``broker_use_ssl`` dict shared by all failover
     brokers and by the read and write connections, so the check is left off for local brokers,
-    for ``;``-separated broker lists, and when ``broker_read_url`` / ``broker_write_url`` point to
-    a different host than ``broker_url``.
+    for broker lists (``;``-separated or given as a list), and when the URLs do not all point to
+    the same host.
     """
     hosts = set()
-    for broker_url in broker_urls:
-        if ";" in broker_url:
+    for value in broker_urls:
+        if value is None or value == "":
+            continue
+        if isinstance(value, (list, tuple)):
+            if len(value) != 1:
+                return False
+            value = value[0]
+        if not isinstance(value, str) or ";" in value:
             return False
         try:
-            host = (urlsplit(broker_url).hostname or "").lower()
+            host = (urlsplit(value).hostname or "").lower()
         except ValueError:
             return False
         if host in _LOCAL_HOST_NAMES:
@@ -297,12 +306,10 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
                 if ssl_check_hostname and _amqp_broker_host_name_can_be_checked(
-                    broker_url,
-                    *(
-                        url
-                        for url in (config.get("broker_read_url"), config.get("broker_write_url"))
-                        if isinstance(url, str) and url
-                    ),
+                    # The values Celery uses, after any ``extra_celery_config`` overrides.
+                    config.get("broker_url"),
+                    config.get("broker_read_url"),
+                    config.get("broker_write_url"),
                 ):
                     # py-amqp only checks the certificate host name when ``server_hostname`` is set;
                     # ``None`` makes kombu use the host of the broker it connects to.
@@ -310,8 +317,8 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                 elif ssl_check_hostname:
                     log.info(
                         "The broker certificate is not checked against the broker host name because "
-                        "broker_url lists several brokers or points to a local broker, or "
-                        "broker_read_url / broker_write_url use a different broker host."
+                        "the broker URLs list several brokers, point to a local broker, or do not "
+                        "all use the same broker host."
                     )
                 if ssl_cacert:
                     broker_use_ssl["ca_certs"] = ssl_cacert
