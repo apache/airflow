@@ -900,7 +900,9 @@ def test_process_workloads_routes_execute_callback(
         pytest.param("ct_queue", "custom_default_queue", "ct_queue", id="workload_queue_overrides_default"),
     ],
 )
-@mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor._send_workloads")
+@mock.patch(
+    "airflow.providers.celery.executors.celery_executor.CeleryExecutor._send_workloads", autospec=True
+)
 def test_process_workloads_routes_test_connection(
     mock_send_workloads, workload_queue, configured_default_queue, expected_queue
 ):
@@ -917,7 +919,7 @@ def test_process_workloads_routes_test_connection(
         executor = celery_executor.CeleryExecutor()
         executor._process_workloads([workload])
 
-    mock_send_workloads.assert_called_once_with([(workload.key, workload, expected_queue, None)])
+    mock_send_workloads.assert_called_once_with(executor, [(workload.key, workload, expected_queue, None)])
 
 
 @pytest.fixture
