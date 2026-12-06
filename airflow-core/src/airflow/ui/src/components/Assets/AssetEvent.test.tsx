@@ -57,7 +57,7 @@ describe("AssetEvent", () => {
   it("links the source to the task instance", () => {
     render(<AssetEvent assetId={1} event={sourceEvent} />, { wrapper: Wrapper });
 
-    expect(screen.getByRole("link", { name: "producer" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "producer / body.produce" })).toHaveAttribute(
       "href",
       "/dags/producer/runs/run_1/tasks/body.produce",
     );
@@ -74,7 +74,7 @@ describe("AssetEvent", () => {
       { wrapper: Wrapper },
     );
 
-    expect(screen.getByRole("link", { name: "producer" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "producer / body.produce" })).toHaveAttribute(
       "href",
       `/dags/producer/runs/run_1/tasks/body.produce?region_id=${regionId}&region_index=2`,
     );
