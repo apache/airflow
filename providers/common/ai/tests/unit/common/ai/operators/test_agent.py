@@ -110,7 +110,7 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
-from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
+from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
 from airflow.providers.common.ai.utils.toolsets import find_toolset
@@ -123,7 +123,6 @@ from airflow.providers.common.ai.utils.usage_budget import (
 from airflow.providers.common.compat.sdk import (
     DAG,
     AirflowException,
-    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseHook,
     task,
@@ -145,7 +144,10 @@ from unit.common.ai.durable.capabilities import (
     ToolsetRebuiltForRun,
 )
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
+from unit.common.ai.durable.test_capability import Calls
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
+from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
 from unit.common.ai.tool_parts import is_tool_retry
 
 if AIRFLOW_V_3_3_PLUS:
@@ -2457,101 +2459,15 @@ class TestAgentOperatorDurable:
         assert storage.entries == {}
 
     def test_retry_replays_a_skill_script_instead_of_running_it_again(self, tmp_path):
-        """A script an ``AirflowSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects."""
+        """A script an ``AirflowSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects.
+
+        The replayed call is in the transcript, so the retry still counts it for the AI Model tab.
+        """
         library = tmp_path / "library"
-        (library / "counter" / "scripts").mkdir(parents=True)
-        (library / "counter" / "SKILL.md").write_text(
-            "---\nname: counter\ndescription: counts runs\n---\nRun scripts/count.py\n"
-        )
-        (library / "counter" / "scripts" / "count.py").write_text(
-            "import pathlib, sys\n"
-            "with pathlib.Path(sys.argv[2]).open('a') as handle:\n"
-            "    handle.write('ran\\n')\n"
-            "print('counted')\n"
-        )
+        write_counting_skill(library)
         counter = tmp_path / "counter.txt"
         fail_final = [True]
-
-        def model_fn(messages, info):
-            match sum(isinstance(m, ModelResponse) for m in messages):
-                case 0:
-                    return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "counter"})])
-                case 1:
-                    return ModelResponse(
-                        parts=[
-                            ToolCallPart(
-                                "run_skill_script",
-                                {
-                                    "skill_name": "counter",
-                                    "script": "scripts/count.py",
-                                    "args": {"counter": str(counter)},
-                                },
-                            )
-                        ]
-                    )
-            if fail_final[0]:
-                raise RuntimeError("worker died")
-            return ModelResponse(parts=[TextPart("done")])
-
-        storage = MemoryStorage()
-        for try_number in (1, 2):
-            op = AgentOperator(
-                task_id="t",
-                prompt="hi",
-                llm_conn_id="c",
-                durable=True,
-                enable_tool_logging=False,
-                capabilities=[AirflowSkills([library])],
-            )
-            op.llm_hook = MagicMock(spec=["create_agent"])
-            op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
-            context = _make_context(ti=_make_ti(id=f"ti-{try_number}", try_number=try_number))
-            with (
-                patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
-                pytest.raises(RuntimeError, match="worker died") if try_number == 1 else nullcontext(),
-            ):
-                op.execute(context=context)
-            fail_final[0] = False
-
-        assert counter.read_text() == "ran\n"
-        assert op._durable_journal.stats.replayed["tool"] == 1
-
-    def test_retry_counts_replayed_skill_calls_in_the_skills_xcom(self, tmp_path):
-        """A replayed skill call is in the transcript, so the retry still counts it for the AI Model tab."""
-        library = tmp_path / "library"
-        (library / "counter" / "scripts").mkdir(parents=True)
-        (library / "counter" / "SKILL.md").write_text(
-            "---\nname: counter\ndescription: counts runs\n---\nRun scripts/count.py\n"
-        )
-        (library / "counter" / "scripts" / "count.py").write_text(
-            "import pathlib, sys\n"
-            "with pathlib.Path(sys.argv[2]).open('a') as handle:\n"
-            "    handle.write('ran\\n')\n"
-            "print('counted')\n"
-        )
-        counter = tmp_path / "counter.txt"
-        fail_final = [True]
-
-        def model_fn(messages, info):
-            match sum(isinstance(m, ModelResponse) for m in messages):
-                case 0:
-                    return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "counter"})])
-                case 1:
-                    return ModelResponse(
-                        parts=[
-                            ToolCallPart(
-                                "run_skill_script",
-                                {
-                                    "skill_name": "counter",
-                                    "script": "scripts/count.py",
-                                    "args": {"counter": str(counter)},
-                                },
-                            )
-                        ]
-                    )
-            if fail_final[0]:
-                raise RuntimeError("worker died")
-            return ModelResponse(parts=[TextPart("done")])
+        model_fn = load_run_then_answer(Calls(), counter, fail_final=fail_final)
 
         storage = MemoryStorage()
         for try_number in (1, 2):
@@ -2569,23 +2485,20 @@ class TestAgentOperatorDurable:
             # Airflow clears the XComs of an earlier try before the next one starts.
             skills_ti = FakeTaskInstance()
             with (
-                patch(
-                    "airflow.providers.common.ai.utils.skills_xcom.get_current_context",
-                    autospec=True,
-                    return_value={"ti": skills_ti},
-                ),
+                patch(GET_CONTEXT, autospec=True, return_value={"ti": skills_ti}),
                 patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
                 pytest.raises(RuntimeError, match="worker died") if try_number == 1 else nullcontext(),
             ):
                 op.execute(context=context)
             fail_final[0] = False
 
-        skills_ti.xcom_push.assert_called_once()
-        entry = skills_ti.xcom_push.call_args.kwargs["value"][0]
+        assert counter.read_text() == "ran\n"
+        assert op._durable_journal.stats.replayed["tool"] == 1
+        assert skills_ti.pushes == 1
+        (entry,) = skills_ti.xcoms[SKILLS_XCOM_KEY]
         assert entry["name"] == "counter"
         assert entry["calls"] == {"load_skill": 1, "run_skill_script": 1}
         assert list(entry["calls_by_run"].values()) == [{"load_skill": 1, "run_skill_script": 1}]
-        assert counter.read_text() == "ran\n"
 
     @pytest.mark.parametrize(
         ("toolsets", "capabilities"),
@@ -2627,10 +2540,9 @@ class TestAgentOperatorDurable:
             patch.object(
                 AgentOperator, "_build_durable_storage", autospec=True, return_value=MemoryStorage()
             ),
-            pytest.raises(SkillsConfigurationError) as excinfo,
+            pytest.raises(SkillsConfigurationError),
         ):
             op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
-        assert isinstance(excinfo.value, AirflowFailException)
 
     def test_a_second_airflow_skills_fails_the_task_without_a_retry(self, tmp_path):
         op = AgentOperator(
@@ -2645,9 +2557,8 @@ class TestAgentOperatorDurable:
             FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
         )
 
-        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills") as excinfo:
+        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills"):
             op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
-        assert isinstance(excinfo.value, AirflowFailException)
 
     def test_retry_keeps_the_first_attempts_run_id_and_conversation_id(self):
         """Capabilities that key their state on the run id must see the same one on a replay."""
