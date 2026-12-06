@@ -35,10 +35,11 @@ def _find_nearest_tasks(
     predicate: Callable[[AbstractOperator], bool],
 ) -> list[AbstractOperator]:
     """
-    Breadth-first search over upstream and downstream edges for the nearest tasks matching ``predicate``.
+    Return every task matching ``predicate`` at the nearest distance from ``origin``.
 
-    Edges are followed in both directions, so tasks must be tracked as visited or any connected
-    pair of non-matching tasks would be revisited forever.
+    Searches breadth-first over upstream and downstream edges. Visited tasks must be
+    tracked: edges are followed in both directions, so any connected pair of
+    non-matching tasks would otherwise be revisited forever.
     """
     visited = {origin.task_id}
     frontier: list[AbstractOperator] = []
