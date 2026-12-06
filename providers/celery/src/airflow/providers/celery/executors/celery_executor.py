@@ -233,16 +233,16 @@ class CeleryExecutor(BaseExecutor):
                     self.workload_publish_retries[key] = retries + 1
                     continue
             if AIRFLOW_V_3_4_PLUS:
-                for queued in self.executor_queues.values():
-                    if queued.pop(key, None) is not None:
+                for queue in self.executor_queues.values():
+                    if queue.pop(key, None) is not None:
                         break
             else:
                 if key in self.queued_tasks:
                     self.queued_tasks.pop(key)
                 elif key in self.queued_callbacks:
                     self.queued_callbacks.pop(key)
-                elif AIRFLOW_V_3_3_PLUS:
-                    self.queued_connection_tests.pop(key, None)  # type: ignore[attr-defined]
+                elif AIRFLOW_V_3_3_PLUS and key in self.queued_connection_tests:  # type: ignore[attr-defined]
+                    self.queued_connection_tests.pop(key)  # type: ignore[attr-defined]
             self.workload_publish_retries.pop(key, None)
             if isinstance(result, ExceptionWithTraceback):
                 self.log.error("%s: %s\n%s\n", CELERY_SEND_ERR_MSG_HEADER, result.exception, result.traceback)
