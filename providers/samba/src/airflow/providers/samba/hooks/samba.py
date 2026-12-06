@@ -73,6 +73,14 @@ class SambaHook(BaseHook):
             raise ValueError(
                 f"Invalid auth_protocol '{resolved}'. Must be one of {sorted(cls.VALID_AUTH_PROTOCOLS)}."
             )
+        if resolved == "kerberos":
+            try:
+                import krb5  # noqa: F401
+            except ImportError:
+                raise AirflowOptionalProviderFeatureException(
+                    "Kerberos authentication requires the 'krb5' package. "
+                    "Install it with: pip install 'apache-airflow-providers-samba[kerberos]'"
+                )
         return resolved
 
     def __init__(
@@ -89,15 +97,6 @@ class SambaHook(BaseHook):
         self._auth_protocol: str = self.resolve_auth_protocol(extra, auth_protocol)
 
         uses_kerberos = self._auth_protocol == "kerberos"
-
-        if uses_kerberos:
-            try:
-                import krb5  # noqa: F401
-            except ImportError:
-                raise AirflowOptionalProviderFeatureException(
-                    "Kerberos authentication requires the 'krb5' package. "
-                    "Install it with: pip install 'apache-airflow-providers-samba[kerberos]'"
-                )
 
         if not conn.login and not uses_kerberos:
             self.log.info("Login not provided")

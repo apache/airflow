@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.common.compat.sdk import ObjectStoragePath
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, ObjectStoragePath
 from airflow.providers.samba.fs._smb_filesystem import _IsolatedSMBFileSystem
 from airflow.providers.samba.fs.smb import get_fs
 
@@ -113,3 +113,25 @@ class TestSmbFilesystem:
 
         with pytest.raises(ValueError, match="Invalid auth_protocol 'basic'"):
             get_fs(conn_id=conn_id, storage_options={"host": "testhost", "auth_protocol": "basic"})
+
+    @pytest.mark.parametrize(
+        ("conn_uri", "conn_id", "storage_options"),
+        [
+            pytest.param(
+                "samba://testuser:testpass@testhost?auth_protocol=kerberos",
+                TEST_CONN_ID,
+                None,
+                id="connection-extra",
+            ),
+            pytest.param(None, None, {"host": "testhost", "auth_protocol": "kerberos"}, id="no-connection"),
+        ],
+    )
+    def test_get_fs_names_the_kerberos_extra_without_krb5(
+        self, smb_connection, conn_uri, conn_id, storage_options
+    ):
+        if conn_uri:
+            smb_connection(conn_uri)
+
+        with mock.patch.dict("sys.modules", {"krb5": None}):
+            with pytest.raises(AirflowOptionalProviderFeatureException, match=r"samba\[kerberos\]"):
+                get_fs(conn_id=conn_id, storage_options=storage_options)
