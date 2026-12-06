@@ -725,6 +725,23 @@ class TestTaskHandlerHelpers:
     def test_configured_ca_certs_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["ca_certs"] == "/etc/ssl/certs/ca.pem"
 
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            ("opensearch", "host"),
+            ("opensearch_configs", "http_auth"),
+        ],
+    )
+    def test_connection_options_are_sensitive(self, section, option):
+        assert (section, option) in conf.sensitive_config_values
+
+    def test_unset_http_auth_is_not_forwarded_to_client(self):
+        assert "http_auth" not in get_os_kwargs_from_config()
+
+    @conf_vars({("opensearch_configs", "http_auth"): "some_user:some_password"})
+    def test_configured_http_auth_is_forwarded_to_client(self):
+        assert get_os_kwargs_from_config()["http_auth"] == "some_user:some_password"
+
 
 class TestOpensearchRemoteLogIO:
     @pytest.fixture(autouse=True)

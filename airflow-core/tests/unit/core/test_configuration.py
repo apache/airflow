@@ -1909,8 +1909,10 @@ def test_sensitive_values():
         ("celery", "broker_url"),
         ("celery", "flower_basic_auth"),
         ("celery", "result_backend"),
+        ("opensearch", "host"),
         ("opensearch", "username"),
         ("opensearch", "password"),
+        ("opensearch_configs", "http_auth"),
         ("webserver", "secret_key"),
     }
     all_keys = {(s, k) for s, v in conf.configuration_description.items() for k in v["options"]}
