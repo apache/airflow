@@ -295,5 +295,6 @@ However, you can also look at other non-performance-related scheduler configurat
 
   Controls how long the scheduler will sleep between loops, but if there was nothing to do
   in the loop. i.e. if it scheduled something then it will start the next loop
-  iteration straight away. This parameter is badly named (historical reasons) and it will be
-  renamed in the future with deprecation of the current name.
+  iteration straight away. It is also how long the scheduler waits to look again for tasks with
+  ``start_from_trigger`` to defer when it could defer none of them. This parameter is badly named
+  (historical reasons) and it will be renamed in the future with deprecation of the current name.

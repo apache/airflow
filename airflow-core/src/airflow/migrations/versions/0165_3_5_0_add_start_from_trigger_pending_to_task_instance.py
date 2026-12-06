@@ -44,13 +44,16 @@ def upgrade():
     """Add start_from_trigger_pending to task_instance."""
     with op.batch_alter_table("task_instance") as batch_op:
         batch_op.add_column(sa.Column("start_from_trigger_pending", sa.Boolean(), nullable=True))
-    start_from_trigger_pending = sa.column("start_from_trigger_pending", sa.Boolean()) == sa.true()
+    waits_to_be_deferred = sa.and_(
+        sa.column("start_from_trigger_pending", sa.Boolean()) == sa.true(),
+        sa.column("state", sa.String(20)) == "scheduled",
+    )
     op.create_index(
         "ti_start_from_trigger_pending",
         "task_instance",
         ["start_from_trigger_pending"],
-        postgresql_where=start_from_trigger_pending,
-        sqlite_where=start_from_trigger_pending,
+        postgresql_where=waits_to_be_deferred,
+        sqlite_where=waits_to_be_deferred,
     )
 
 
