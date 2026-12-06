@@ -23,7 +23,6 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from aiohttp import BasicAuth
 from aiohttp.client_reqrep import ClientResponse
 from multidict import CIMultiDict, CIMultiDictProxy
 from requests.structures import CaseInsensitiveDict
@@ -212,33 +211,7 @@ class TestHttpSensorTrigger:
             "data": TEST_DATA,
             "extra_options": TEST_EXTRA_OPTIONS,
             "poke_interval": 5.0,
-            "auth_type": None,
         }
-
-    def test_serialization_round_trips_auth_type(self):
-        trigger = HttpSensorTrigger(endpoint=TEST_ENDPOINT, auth_type="aiohttp.BasicAuth")
-
-        _, kwargs = trigger.serialize()
-
-        assert trigger.auth_type is BasicAuth
-        assert HttpSensorTrigger(**kwargs).auth_type is BasicAuth
-
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
-    def test_get_async_hook_passes_auth_type(self, mock_hook):
-        trigger = HttpSensorTrigger(endpoint=TEST_ENDPOINT, method=TEST_METHOD, auth_type="aiohttp.BasicAuth")
-
-        trigger._get_async_hook()
-
-        mock_hook.assert_called_once_with(method=TEST_METHOD, http_conn_id=TEST_CONN_ID, auth_type=BasicAuth)
-
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
-    def test_get_async_hook_keeps_the_hook_default_without_auth_type(self, mock_hook):
-        """Without an auth_type the hook keeps its own default instead of being given None."""
-        trigger = HttpSensorTrigger(endpoint=TEST_ENDPOINT, method=TEST_METHOD)
-
-        trigger._get_async_hook()
-
-        mock_hook.assert_called_once_with(method=TEST_METHOD, http_conn_id=TEST_CONN_ID)
 
 
 class TestHttpEventTrigger:

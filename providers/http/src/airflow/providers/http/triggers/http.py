@@ -214,7 +214,6 @@ class HttpSensorTrigger(BaseTrigger):
 
     :param endpoint: The relative part of the full url
     :param http_conn_id: The HTTP Connection ID to run the sensor against
-    :param auth_type: The auth type for the service
     :param method: The HTTP request method to use
     :param data: payload to be uploaded or aiohttp parameters
     :param headers: The HTTP headers to be added to the GET request
@@ -232,11 +231,9 @@ class HttpSensorTrigger(BaseTrigger):
         headers: dict[str, str] | None = None,
         extra_options: dict[str, Any] | None = None,
         poke_interval: float = 5.0,
-        auth_type: str | None = None,
     ):
         super().__init__()
         self.endpoint = endpoint
-        self.auth_type = deserialize_auth_type(auth_type)
         self.method = method
         self.data = data
         self.headers = headers
@@ -256,7 +253,6 @@ class HttpSensorTrigger(BaseTrigger):
                 "extra_options": self.extra_options,
                 "http_conn_id": self.http_conn_id,
                 "poke_interval": self.poke_interval,
-                "auth_type": serialize_auth_type(self.auth_type),
             },
         )
 
@@ -280,10 +276,10 @@ class HttpSensorTrigger(BaseTrigger):
                     await asyncio.sleep(self.poke_interval)
 
     def _get_async_hook(self) -> HttpAsyncHook:
-        if self.auth_type is None:
-            # The hook keeps its own default: basic auth from the connection's login.
-            return HttpAsyncHook(method=self.method, http_conn_id=self.http_conn_id)
-        return HttpAsyncHook(method=self.method, http_conn_id=self.http_conn_id, auth_type=self.auth_type)
+        return HttpAsyncHook(
+            method=self.method,
+            http_conn_id=self.http_conn_id,
+        )
 
 
 class HttpEventTrigger(HttpTrigger, BaseEventTrigger):
