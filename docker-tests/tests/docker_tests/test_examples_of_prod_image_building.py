@@ -161,7 +161,7 @@ def test_user_dockerfile_builds_in_an_empty_directory(build_id, tmp_path, capfd)
         build_contexts["docker-context-files"] = docker_context_files_dir
     image_name = f"airflow-user-dockerfile-{build_id}"
     if expected_error := USER_DOCKERFILE_BUILD_FAILURES.get(build_id):
-        with pytest.raises(DockerException) as error:
+        with pytest.raises(DockerException):
             docker.build(
                 context_path=context_dir,
                 tags=image_name,
