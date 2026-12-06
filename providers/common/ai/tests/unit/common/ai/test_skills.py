@@ -824,6 +824,28 @@ class TestAirflowSkillsXCom:
 
     @pytest.mark.asyncio
     @mock.patch(_GET_CONTEXT, autospec=True)
+    async def test_a_skill_the_model_cannot_invoke_is_not_offered(self, mock_get_context, tmp_path):
+        alpha = write_skill(tmp_path, "alpha")
+        hidden = write_skill(tmp_path, "hidden")
+        skill_file = hidden / "SKILL.md"
+        skill_file.write_text(
+            skill_file.read_text().replace("---\n", "---\ndisable-model-invocation: true\n", 1)
+        )
+        ti = _FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        capability = AirflowSkills([tmp_path])
+        ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), run_id="run")
+
+        # Keep this reference: the run's entry in ``_runs`` is removed when the object is garbage collected.
+        _run = await capability.for_run(ctx)
+
+        assert capability._runs["run"] == {"alpha": alpha}
+        agent = Agent(build_calling_model(), capabilities=[capability])
+        await agent.run("go", run_id="run")
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [expected_entry("alpha", local_source(alpha), {})]
+
+    @pytest.mark.asyncio
+    @mock.patch(_GET_CONTEXT, autospec=True)
     async def test_counts_a_successful_script_call(self, mock_get_context, tmp_path):
         alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
         ti = _FakeTaskInstance()

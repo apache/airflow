@@ -465,9 +465,13 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
                     workspace=workspace,
                 )
             catalog = await skills.load()
-            skill_dirs = {skill.name: Path(skill.directory) for skill in catalog.skills}
+            skill_dirs = {
+                skill.name: Path(skill.directory) for skill in catalog.skills if skill.model_invocable
+            }
             offered_skills = tuple(
-                OfferedSkill(skill.name, skill.description, skill.directory) for skill in catalog.skills
+                OfferedSkill(skill.name, skill.description, skill.directory)
+                for skill in catalog.skills
+                if skill.model_invocable
             )
             offered = await skills.for_run(ctx)
         except (ValueError, TypeError) as error:

@@ -149,6 +149,9 @@ and emits no warning, even when the two skills' other files differ.
 ``include`` and ``exclude`` take skill names, and naming a skill that no source holds fails the
 run.
 
+A skill whose ``SKILL.md`` sets ``disable-model-invocation: true`` is not offered to the model and
+is not listed in the skills XCom, and its resources and scripts are refused as an unknown skill.
+
 Where it differs from ``AgentSkillsToolset``:
 
 - The model loads a skill with ``load_capability`` instead of ``load_skill``, and the catalog is
