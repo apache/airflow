@@ -1789,7 +1789,9 @@ class TestAmqpsSslConfig:
             ),
         ],
     )
-    def test_amqp_hostname_check_considers_read_and_write_broker_urls(self, extra_celery_config, expect_check):
+    def test_amqp_hostname_check_considers_read_and_write_broker_urls(
+        self, extra_celery_config, expect_check
+    ):
         """Test that read/write broker URLs on another host leave server_hostname unset, since they share broker_use_ssl."""
         with conf_vars(
             {
