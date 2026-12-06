@@ -25,10 +25,10 @@ from airflow.providers.common.ai.operators.llm_rerank import LLMRerankOperator, 
 
 def _run(op, scores):
     """Execute ``op`` with the model returning ``scores`` as (number, score) pairs."""
-    result = MagicMock(output=_Scores(scores=[_Score(number=n, score=s) for n, s in scores]))
+    result = MagicMock(spec=["output"], output=_Scores(scores=[_Score(number=n, score=s) for n, s in scores]))
     with (
-        patch.object(op, "_create_agent") as create_agent,
-        patch.object(op, "_run_llm", return_value=result) as run_llm,
+        patch.object(op, "_create_agent", autospec=True) as create_agent,
+        patch.object(op, "_run_llm", autospec=True, return_value=result) as run_llm,
     ):
         output = op.execute(context={})
     return output, create_agent, run_llm
