@@ -38,9 +38,7 @@
 # # https://airflow.apache.org/docs/docker-stack/build.html for the build arguments and examples.
 # #
 # # The images Airflow publishes on Docker Hub are built from "Dockerfile.PROD" in the Airflow sources,
-# # which this file is generated from. The one difference in what gets installed: this file takes the
-# # MariaDB and PostgreSQL clients from the base image's apt repositories, while the published images
-# # take them from MariaDB's and PostgreSQL's own.
+# # which this file is generated from.
 # #
 # # This is a multi-stage build. It contains two images:
 # [END user-dockerfile-replace]
@@ -184,8 +182,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
     {
         echo "${1}"
         for file in "${BASH_SOURCE[0]}" "${OS_DEPENDENCIES_SCRIPTS_DIR}/common.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
+                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
             sha256sum "${file}" | cut -d ' ' -f 1
         done
         for variable in AIRFLOW_IMAGE_FLAVOR AIRFLOW_PYTHON_VERSION PYTHON_HOME \
@@ -194,8 +191,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
-                INSTALL_POSTGRES_CLIENT_SOURCE; do
+                INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -214,6 +210,17 @@ PNPM_VERSION=${PNPM_VERSION:-10.28.1}
 # [END user-dockerfile-skip]
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
+INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT:-true}
+INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT:-true}
+INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT:-true}
+for variable in INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+    if [[ "${!variable}" != "true" && "${!variable}" != "false" ]]; then
+        echo
+        echo "ERROR! ${variable} should be 'true' or 'false', not '${!variable}'."
+        echo
+        exit 1
+    fi
+done
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
 BASE_IMAGE_ROOT=${BASE_IMAGE_ROOT:-}
@@ -428,9 +435,8 @@ function prefer_hardened_apt_repository() {
     # only when it does not.
     # The priority stays below 1000 so the preference never forces a downgrade: apt still favors
     # dhi.io's build of a package it publishes, but may take a newer version from another repository
-    # when a dependency requires it - for example PGDG's libpq5, which postgresql-client-18 needs at
-    # ">= 18.6" and dhi.io does not carry. The renumbered builds that sort below the image's own copy
-    # are handled by align_image_packages_with_hardened_repository instead.
+    # when a dependency requires it. The renumbered builds that sort below the image's own copy are
+    # handled by align_image_packages_with_hardened_repository instead.
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
@@ -443,8 +449,8 @@ function align_image_packages_with_hardened_repository() {
     # depending on the exact new version (gcc-14 on gcc-14-base, libgmp-dev on libgmp10) are then
     # uninstallable, because apt will not downgrade the image's copy at a priority below 1000
     # (docker-hardened-images/catalog#689). Only installed versions no repository offers any more
-    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories - such as
-    # PGDG's libpq5 - are left alone.
+    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories are left
+    # alone.
     local package
     local dhi_version
     local -a downgrades=()
@@ -885,45 +891,38 @@ function install_rustup() {
 }
 
 function install_database_clients() {
-    # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
-    # image built on one does not install them from the live apt repositories. They run in the same
-    # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
-    # [START user-dockerfile-replace]
-    if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
-        return
+    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories -
+    # Debian's, and on the hardened images Docker's dhi.io as well. Microsoft's ODBC driver for MSSQL is in
+    # none of them, so install_mssql.sh adds Microsoft's repository for it.
+    local -a packages=()
+    if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(libmariadb3 mariadb-client)
+        else
+            packages+=(libmariadb-dev-compat mariadb-client)
+        fi
     fi
-    # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
-    if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
+    if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(postgresql-client)
+        else
+            packages+=(libpq-dev postgresql-client)
+        fi
     fi
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
-    # [WITH user-dockerfile]
-    # # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories.
-    # # Microsoft's ODBC driver for MSSQL is in none of them, so install_mssql.sh adds Microsoft's.
-    # local -a packages
-    # if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-    #     packages=(libmariadb3 mariadb-client postgresql-client)
-    # else
-    #     packages=(libmariadb-dev-compat mariadb-client libpq-dev postgresql-client)
-    # fi
-    # apt-get update
-    # # From MariaDB 11 the "mysql"-named commands are in a package of their own.
-    # if apt-cache show mariadb-client-compat >/dev/null 2>&1; then
-    #     packages+=(mariadb-client-compat)
-    # fi
-    # apt-get install -y --no-install-recommends "${packages[@]}"
-    # # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
-    # if ! command -v psql >/dev/null; then
-    #     ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
-    # fi
-    # apt_clean
-    # INSTALL_MSSQL_CLIENT="true" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
-    # [END user-dockerfile-replace]
+    if (( ${#packages[@]} )); then
+        apt-get update
+        # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+        if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]] && apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+            packages+=(mariadb-client-compat)
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
+        # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+        if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]] && ! command -v psql >/dev/null; then
+            ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+        fi
+        apt_clean
+    fi
+    INSTALL_MSSQL_CLIENT="${INSTALL_MSSQL_CLIENT}" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
 }
 
 function remove_dropped_dev_packages() {
@@ -996,125 +995,6 @@ fi
 # [END user-dockerfile-skip]
 EOF
 
-# [START user-dockerfile-skip]
-# The content below is automatically copied from scripts/docker/install_mysql.sh
-COPY <<"EOF" /install_mysql.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-
-set -euo pipefail
-
-common::get_colors
-declare -a packages
-
-
-: "${INSTALL_MYSQL_CLIENT:?Should be true or false}"
-: "${INSTALL_MYSQL_CLIENT_TYPE:-mariadb}"
-
-if [[ "${INSTALL_MYSQL_CLIENT}" != "true" && "${INSTALL_MYSQL_CLIENT}" != "false" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_MYSQL_CLIENT must be either true or false${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-if [[ "${INSTALL_MYSQL_CLIENT_TYPE}" != "mysql" && "${INSTALL_MYSQL_CLIENT_TYPE}" != "mariadb" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_MYSQL_CLIENT_TYPE must be either mysql or mariadb${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-if [[ "${INSTALL_MYSQL_CLIENT_TYPE}" == "mysql" ]]; then
-    echo
-    echo "${COLOR_RED}The 'mysql' client type is not supported any more. Use 'mariadb' instead.${COLOR_RESET}"
-    echo
-    echo "The MySQL drivers are wrongly packaged and released by Oracle with an expiration date on their GPG keys,"
-    echo "which causes builds to fail after the expiration date. MariaDB client is protocol-compatible with MySQL client."
-    echo ""
-    echo "Every two years the MySQL packages fail and Oracle team is always surprised and struggling"
-    echo "with fixes and re-signing the packages which lasts few days"
-    echo "See https://bugs.mysql.com/bug.php?id=113432 for more details."
-    echo "As a community we are not able to support this broken packaging practice from Oracle"
-    echo "Feel free however to install MySQL drivers on your own as extension of the image."
-    echo
-    exit 1
-fi
-
-retry() {
-    local retries=3
-    local count=0
-    # adding delay of 10 seconds
-    local delay=10
-    until "$@"; do
-        exit_code=$?
-        count=$((count + 1))
-        if [[ $count -lt $retries ]]; then
-            echo "Command failed. Attempt $count/$retries. Retrying in ${delay}s..."
-            sleep $delay
-        else
-            echo "Command failed after $retries attempts."
-            return $exit_code
-        fi
-    done
-}
-
-install_mariadb_client() {
-    # https://mariadb.org/about/#maintenance-policy
-    # MariaDB publishes each LTS series only for the Debian releases current when it came out - 10.11
-    # has no trixie repository and 11.8 is the first LTS that does.
-    local mariadb_lts_version="10.11"
-    if [[ "$(common::debian_codename)" != "bookworm" ]]; then
-        mariadb_lts_version="11.8"
-    fi
-    # List of compatible package Oracle MySQL -> MariaDB:
-    # `mysql-client` -> `mariadb-client` or `mariadb-client-compat` (11+)
-    # `libmysqlclientXX` (where XX is a number) -> `libmariadb3-compat`
-    # `libmysqlclient-dev` -> `libmariadb-dev-compat`
-    #
-    # Different naming against Debian repo which we used before
-    # that some of packages might contains `-compat` suffix, Debian repo -> MariaDB repo:
-    # `libmariadb-dev` -> `libmariadb-dev-compat`
-    # `mariadb-client-core` -> `mariadb-client` or `mariadb-client-compat` (11+)
-    if [[ "${1}" == "dev" ]]; then
-        packages=("libmariadb-dev-compat" "mariadb-client")
-    elif [[ "${1}" == "prod" ]]; then
-        packages=("libmariadb3-compat" "mariadb-client")
-    else
-        echo
-        echo "${COLOR_RED}Specify either prod or dev${COLOR_RESET}"
-        echo
-        exit 1
-    fi
-    if [[ "${mariadb_lts_version%%.*}" -ge 11 ]]; then
-        # From 11.0 mariadb-client no longer ships the "mysql" named commands
-        packages+=("mariadb-client-compat")
-    fi
-
-    common::import_trusted_gpg "0xF1656F24C74CD1D8" "mariadb"
-
-    echo
-    echo "${COLOR_BLUE}Installing MariaDB client version ${mariadb_lts_version}: ${1}${COLOR_RESET}"
-    echo "${COLOR_YELLOW}MariaDB client protocol-compatible with MySQL client.${COLOR_RESET}"
-    echo
-
-    echo "deb [arch=amd64,arm64] https://archive.mariadb.org/mariadb-${mariadb_lts_version}/repo/debian/ $(common::debian_codename) main" > \
-        /etc/apt/sources.list.d/mariadb.list
-    # Make sure that dependencies from MariaDB repo are preferred over Debian dependencies
-    printf "Package: *\nPin: release o=MariaDB\nPin-Priority: 999\n" > /etc/apt/preferences.d/mariadb
-    retry apt-get update
-    retry apt-get install --no-install-recommends -y "${packages[@]}"
-    apt-get autoremove -yqq --purge
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-}
-
-if [[ ${INSTALL_MYSQL_CLIENT:="true"} == "true" ]]; then
-    install_mariadb_client "${@}"
-fi
-EOF
-
-# [END user-dockerfile-skip]
-
 # The content below is automatically copied from scripts/docker/install_mssql.sh
 COPY <<"EOF" /install_mssql.sh
 #!/usr/bin/env bash
@@ -1160,115 +1040,6 @@ function install_mssql_client() {
 
 install_mssql_client "${@}"
 EOF
-
-# [START user-dockerfile-skip]
-# The content below is automatically copied from scripts/docker/install_postgres.sh
-COPY <<"EOF" /install_postgres.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-set -euo pipefail
-
-common::get_colors
-declare -a packages
-
-: "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
-INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
-pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
-
-if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-install_from_hardened_repository() {
-    if [[ -f "${pgdg_sources_list}" ]]; then
-        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
-        return 1
-    fi
-    local name
-    local client=""
-    while read -r name; do
-        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
-            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
-        fi
-    done < <(apt-cache pkgnames postgresql-client-)
-    if [[ -z "${client}" ]]; then
-        return 1
-    fi
-    local -a hardened_packages=("${client}")
-    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
-        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
-            return 1
-        fi
-        hardened_packages+=("libpq-dev")
-    fi
-    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
-    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
-}
-
-remove_hardened_postgres_clients() {
-    local -a installed=()
-    local package version
-    while read -r package version; do
-        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
-            installed+=("${package}")
-        fi
-    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
-        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
-    if [[ ${#installed[@]} -gt 0 ]]; then
-        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
-        apt-get remove --purge -y "${installed[@]}"
-    fi
-}
-
-install_postgres_client() {
-    echo
-    echo "${COLOR_BLUE}Installing postgres client${COLOR_RESET}"
-    echo
-
-    if [[ "${1}" == "dev" ]]; then
-        packages=("libpq-dev" "postgresql-client")
-    elif [[ "${1}" == "prod" ]]; then
-        packages=("postgresql-client")
-    else
-        echo
-        echo "Specify either prod or dev"
-        echo
-        exit 1
-    fi
-
-    apt-get update
-    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
-        apt-get autoremove -yqq --purge
-        apt-get clean && rm -rf /var/lib/apt/lists/*
-        return
-    fi
-    remove_hardened_postgres_clients
-
-    common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
-
-    echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        "${pgdg_sources_list}"
-    # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
-    # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
-    # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
-    # preference so apt takes libpq from PGDG.
-    mkdir -p /etc/apt/preferences.d
-    printf 'Package: *\nPin: origin "apt.postgresql.org"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/airflow-prefer-pgdg
-    apt-get update
-    apt-get install --no-install-recommends -y "${packages[@]}"
-    apt-get autoremove -yqq --purge
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-}
-
-if [[ ${INSTALL_POSTGRES_CLIENT:="true"} == "true" ]]; then
-    install_postgres_client "${@}"
-fi
-EOF
-
-# [END user-dockerfile-skip]
 
 # [START user-dockerfile-skip]
 # The content below is automatically copied from scripts/docker/install_packaging_tools.sh
@@ -2919,64 +2690,6 @@ while echo "Running"; do
 done
 EOF
 
-# [START user-dockerfile-skip]
-# The content below is automatically copied from scripts/docker/keys/mariadb.asc
-COPY <<"EOF" /keys/mariadb.asc
------BEGIN PGP PUBLIC KEY BLOCK-----
-
-mQINBFb8EKsBEADwGmleOSVThrbCyCVUdCreMTKpmD5p5aPz/0jc66050MAb71Hv
-TVcfuMqHYO8O66qXLpEdqZpuk4D+rw1oKyC+d8uPD2PSHRqBXnR0Qf+LVTZvtO92
-3R7pYnC2x6V6iVGpKQYFP8cwh2B1qgIa+9y/N8cQIqfD+0ghyiUjjTYek3YFBnqa
-L/2h2V0Mt0DkBrDK80LqEY10PAFDfJjINAW9XNHZzi2KqUx5w1z8rItokXV6fYE5
-ItyGMR6WVajJg5D4VCiZd0ymuQP2bGkrRbl6FH5vofVSkahKMJeHs2lbvMvNyS3c
-n8vxoBvbbcwSAV1gvB1uzXXxv0kdkFZjhU1Tss4+Dak8qeEmIrC5qYycLxIdVEhT
-Z8N8+P7Dll+QGOZKu9+OzhQ+byzpLFhUHKys53eXo/HrfWtw3DdP21yyb5P3QcgF
-scxfZHzZtFNUL6XaVnauZM2lqquUW+lMNdKKGCBJ6co4QxjocsxfISyarcFj6ZR0
-5Hf6VU3Y7AyuFZdL0SQWPv9BSu/swBOimrSiiVHbtE49Nx1x/d1wn1peYl07WRUv
-C10eF36ZoqEuSGmDz59mWlwB3daIYAsAAiBwgcmN7aSB8XD4ZPUVSEZvwSm/IwuS
-Rkpde+kIhTLjyv5bRGqU2P/Mi56dB4VFmMJaF26CiRXatxhXOAIAF9dXCwARAQAB
-tC1NYXJpYURCIFNpZ25pbmcgS2V5IDxzaWduaW5nLWtleUBtYXJpYWRiLm9yZz6J
-AjgEEwEIACIFAlb8EKsCGwMGCwkIBwMCBhUIAgkKCwQWAgMBAh4BAheAAAoJEPFl
-byTHTNHYJZ0P/2Z2RURRkSTHLKZ/GqSvPReReeB7AI+ZrDapkpG/26xp1Yw1isCO
-y99pvQ7hjTFhdZQ7xSRUiT/e27wJxR7s4G/ck5VOVjuJzGnByNLmwMjdN1ONIO9P
-hQAs2iF3uoIbVTxzXof2F8C0WSbKgEWbtqlCWlaapDpN8jKAWdsQsNMdXcdpJ2os
-WiacQRxLREBGjVRkAiqdjYkegQ4BZ0GtPULKjZWCUNkaat51b7O7V19nSy/T7MM7
-n+kqYQLMIHCF8LGd3QQsNppRnolWVRzXMdtR2+9iI21qv6gtHcMiAg6QcKA7halL
-kCdIS2nWR8g7nZeZjq5XhckeNGrGX/3w/m/lwczYjMUer+qs2ww5expZJ7qhtSta
-lE3EtL/l7zE4RlknqwDZ0IXtxCNPu2UovCzZmdZm8UWfMSKk/3VgL8HgzYRr8fo0
-yj0XkckJ7snXvuhoviW2tjm46PyHPWRKgW4iEzUrB+hiXpy3ikt4rLRg/iMqKjyf
-mvcE/VdmFVtsfbfRVvlaWiIWCndRTVBkAaTu8DwrGyugQsbjEcK+4E25/SaKIJIw
-qfxpyBVhru21ypgEMAw1Y8KC7KntB7jzpFotE4wpv1jZKUZuy71ofr7g3/2O+7nW
-LrR1mncbuT6yXo316r56dfKzOxQJBnYFwTjXfa65yBArjQBUCPNYOKr0uQINBFb8
-EKsBEADDfCMsu2U1CdJhr4xp6z4J89/tMnpCQASC8DQhtZ6bWG/ksyKt2DnDQ050
-XBEng+7epzHWA2UgT0liY05zZmFs1X7QeZr16B7JANq6fnHOdZB0ThS7JEYbProk
-MxcqAFLAZJCpZT534GpzW7qHwzjV+d13IziCHdi6+DD5eavYzBqY8QzjlOXbmIlY
-7dJUCwXTECUfirc6kH86CS8fXZTke4QYZ55VnrOomB4QGqP371kwBETnhlhi74+p
-vi3jW05Z5x1tVMwuugyzzkseZp1VYmJq5SHNFZ/pnAQLE9gUDTb6UWcPBwQh9Sw+
-7ahSK74lJKYm3wktyvZhzAxbNyzs1M56yeFP6uFwJTBfNByyMAa6TGUhNkxlLcYj
-xKbVmoAnKCVM8t41TlLv/a0ki8iQxqvphVLufksR9IpN6d3F15j6GeyVtxBEv04i
-v4vbuKthWytb+gjX4bI8CAo9jGHevmtdiw/SbeKx2YBM1MF6eua37rFMooOBj4X7
-VfQCyS+crNsOQn8nJGahYbzUDCCgnX+pqN9iZvXisMS79wVyD5DyISFDvT/5jY7I
-XxPibxr10P/8lfW1d72uxyI2UiZKZpyHCt4k47yMq4KQGLGuhxJ6q6O3bi2aXRuz
-8bLqTBLca9dmx9wZFvRh6jS/SKEg7eFcY0xbb6RVIv1UwGDYfQARAQABiQIfBBgB
-CAAJBQJW/BCrAhsMAAoJEPFlbyTHTNHYEBIQAJhFTh1u34Q+5bnfiM2dAdCr6T6w
-4Y1v9ePiIYdSImeseJS2yRglpLcMjW0uEA9KXiRtC/Nm/ClnqYJzCKeIaweHqH6d
-IgJKaXZFt1Uaia7X9tDDwqALGu97irUrrV1Kh9IkM0J29Vid5amakrdS4mwt2uEI
-SSnCi7pfVoEro+S7tYQ9iH6APVIwqWvcaty3cANdwKWfUQZ6a9IQ08xqzaMhMp2V
-zhVrWkq3B0j2aRoZR7BNLH2I7Z0giIM8ARjZs99aTRL+SfMEQ3sUxNLb3KWP/n1l
-SFbrk4HGzqUBBfczESlNc0970C6znK0H0HD11/3BTkMuPqww+Tzex4dpMQllMEKZ
-3wEyd9v6ba+nj/P1FHSEy/VN6IXzd82s1lYOonKTdmXAIROcHnb0QUzwsd/mhB3j
-KhEDOV2ZcBTD3yHv8m7C9G9y4hV+7yQlnPlSg3DjBp3SS5r+sOObCIy2Ad32upoX
-kilWa9g7GZSuhY9kyKqeEba1lgXXaQykEeqx0pexkWavNnb9JaPrAZHDjUGcXrRE
-mjEyXyElRoD4CrWXySe46jCuNhVVlkLGo7osefynXa/+PNjQjURtx8en7M9A1FkQ
-uRAxE8KIZgZzYxkGl5o5POSFCA4JUoRPDcrl/sI3fuq2dIOE/BJ2r8dV+LddiR+i
-ukhXRwJXH8RVVEUS
-=ihRo
------END PGP PUBLIC KEY BLOCK-----
-EOF
-
-# [END user-dockerfile-skip]
-
 # The content below is automatically copied from scripts/docker/keys/microsoft-2025.asc
 COPY <<"EOF" /keys/microsoft-2025.asc
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -3037,77 +2750,6 @@ yPpGZ6YWSLGXnk4c0HltYKDFR7q4wtI84cBu4mjZHZbxIO6r8Cci+xxuJkpOTIpr
 =dfGw
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
-
-# [START user-dockerfile-skip]
-# The content below is automatically copied from scripts/docker/keys/postgres.asc
-COPY <<"EOF" /keys/postgres.asc
------BEGIN PGP PUBLIC KEY BLOCK-----
-
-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
-=XSRU
------END PGP PUBLIC KEY BLOCK-----
-EOF
-
-# [END user-dockerfile-skip]
 
 ##############################################################################################
 # This is the build image where we build all dependencies
@@ -3180,26 +2822,19 @@ ENV RUSTUP_HOME="/usr/local/rustup"
 ENV CARGO_HOME="/home/airflow/.cargo"
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
-# [START user-dockerfile-replace]
+# [START user-dockerfile-skip]
 ARG INSTALL_MYSQL_CLIENT="true"
-ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 
 ENV INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
-    INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
-    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
-    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
+    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT}
 
-# The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
-# scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
-COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
-    install_postgres.sh /scripts/docker/
-# [WITH user-dockerfile]
-# COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
-# [END user-dockerfile-replace]
+# The database clients are part of the OS dependencies - install_os_dependencies.sh installs them,
+# and its marker covers them, so the pinned OS-dependencies images carry them too.
+# [END user-dockerfile-skip]
+COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh dev
 
@@ -3478,10 +3113,8 @@ ARG RUNTIME_APT_COMMAND="echo"
 ARG ADDITIONAL_RUNTIME_APT_COMMAND=""
 ARG ADDITIONAL_RUNTIME_APT_ENV=""
 ARG INSTALL_MYSQL_CLIENT="true"
-ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
 ARG AIRFLOW_IMAGE_FLAVOR
 
@@ -3490,18 +3123,14 @@ ENV RUNTIME_APT_DEPS=${RUNTIME_APT_DEPS} \
     RUNTIME_APT_COMMAND=${RUNTIME_APT_COMMAND} \
     ADDITIONAL_RUNTIME_APT_COMMAND=${ADDITIONAL_RUNTIME_APT_COMMAND} \
     INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
-    INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
     INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
-    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE} \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
     AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
 
-# The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
-# scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
-COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
-    install_postgres.sh /scripts/docker/
+# The database clients are part of the OS dependencies - install_os_dependencies.sh installs them,
+# and its marker covers them, so the pinned OS-dependencies images carry them too.
 # [WITH user-dockerfile]
 # # Extra apt packages for the final image - for example the libraries a compiled package needs at runtime.
 # ARG ADDITIONAL_RUNTIME_APT_DEPS=""
@@ -3511,8 +3140,8 @@ COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh instal
 #     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
 #     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
 #
-# COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
 # [END user-dockerfile-replace]
+COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh runtime
 

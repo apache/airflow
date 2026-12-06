@@ -208,13 +208,14 @@ Building images with MySQL client
 ---------------------------------
 
 .. warning::
-  CHANGED in Airflow 3.5.0: the ``Dockerfile`` always installs the MariaDB client - a drop-in replacement
-  for the MySQL client that works with MySQL servers - from the apt repositories of the base image (Debian's,
-  and the hardened image's ``dhi.io`` repository) instead of MariaDB's own repository. The
-  ``INSTALL_MYSQL_CLIENT`` and ``INSTALL_MYSQL_CLIENT_TYPE`` build arguments are gone. The same applies to
-  the PostgreSQL client, which comes from the base image's repositories instead of PostgreSQL's (PGDG), and
-  to ``INSTALL_POSTGRES_CLIENT`` and ``INSTALL_POSTGRES_CLIENT_SOURCE``. The MSSQL ODBC driver still comes
-  from Microsoft's repository; ``INSTALL_MSSQL_CLIENT`` is gone too.
+  CHANGED in Airflow 3.5.0: the images - the published ones as well as the ones you build - take the
+  MariaDB client - a drop-in replacement for the MySQL client that works with MySQL servers - and the
+  PostgreSQL client from the apt repositories of the base image (Debian's, and the hardened image's
+  ``dhi.io`` repository) instead of MariaDB's and PostgreSQL's own repositories. The build arguments that
+  chose the MySQL client type and the source of the PostgreSQL client are gone. The ``Dockerfile`` always
+  installs the clients, so its ``INSTALL_MYSQL_CLIENT``, ``INSTALL_POSTGRES_CLIENT`` and
+  ``INSTALL_MSSQL_CLIENT`` build arguments are gone too. The MSSQL ODBC driver still comes from Microsoft's
+  repository.
 
 To leave a client out of the image, or install it from another repository, edit the ``Dockerfile``.
 

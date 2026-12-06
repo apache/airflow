@@ -180,7 +180,7 @@ for the 3.4.x line, alongside the hardened default images.
    Python in isolated mode (`/usr/python/bin/python -I`), are inlined like the bash scripts (so both
    Dockerfiles stay standalone; the markers work in them as `#` comments, and the hook compiles every
    inlined `.py` file) and are unit-tested instead of being exercised only by image builds. The OS-level
-   apt orchestration (`install_os_dependencies.sh`, the database client scripts, `common.sh`) and the
+   apt orchestration (`install_os_dependencies.sh`, the MSSQL client script, `common.sh`) and the
    small helpers (`install_packaging_tools.sh`, `create_prod_venv.sh`, `clean-logs.sh`, the `pip`
    wrapper) stay bash. It is gated on dropping the legacy flavor: only then is Python present in every
    image from its first build step - the legacy flavor compiled Python inside the build - so a Python
@@ -202,14 +202,15 @@ for the 3.4.x line, alongside the hardened default images.
       into a Dockerfile extending the image, or into the downloaded `Dockerfile`.
     * Airflow is installed by one `uv pip install` with the constraints of `AIRFLOW_VERSION`, written in
       the `Dockerfile` itself - `install_airflow.py` and the helpers it needs are not inlined.
-    * The MariaDB and PostgreSQL clients come from the base image's apt repositories, not from MariaDB's
-      and PostgreSQL's, so their scripts and keys are not inlined either. The MSSQL driver is in no
-      Debian repository and still comes from Microsoft's.
+    * The MariaDB and PostgreSQL clients are always installed - the switches that turn them off stay in
+      `Dockerfile.PROD`. Both files take them from the base image's apt repositories, as
+      `install_os_dependencies.sh` does for every image; the MSSQL driver is in no Debian repository and
+      still comes from Microsoft's.
 
     That halves the file (about 1,600 lines, 350 of them the build recipe) and cuts its build arguments
     from 48 to 13. The default build installs the same Airflow, extras and constraints as
-    `Dockerfile.PROD`, but is no longer the same image: the database clients, labels and environment
-    variables differ (point 4 no longer holds).
+    `Dockerfile.PROD`, but is no longer the same image: the labels and environment variables differ
+    (point 4 no longer holds).
 
 ### Alternatives considered
 

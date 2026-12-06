@@ -428,16 +428,13 @@ When you add a combination, add its id to the job's matrix as well.
     `install_airflow.py`, `get_distribution_specs.py`, `filter_ci_install_set.py`,
     `install_packaging_tools.sh`, `create_prod_venv.sh` and the packaging-tool functions of `common.sh`.
     The user `Dockerfile` installs Airflow with a single `uv pip install` in the build stage instead;
-  - the MariaDB and PostgreSQL repositories (`install_mysql.sh`, `install_postgres.sh` and their keys):
-    the user `Dockerfile` takes both clients from the base image's apt repositories. The MSSQL driver
-    still comes from Microsoft's repository;
   - every build argument but the ones in the
     [build arguments reference](../../../../docker-stack-docs/build-arg-ref.rst) - they are listed
     [below](#build-arguments-only-in-dockerfileprod).
 
 The default build of the user `Dockerfile` therefore installs the same Airflow, extras and constraints as
-the default build of `Dockerfile.PROD`, but it is not the same image: its MariaDB and PostgreSQL clients
-are Debian's (or the hardened image repository's), it records fewer labels and environment variables
+the default build of `Dockerfile.PROD`, but it is not the same image: it records fewer labels and
+environment variables
 (no `AIRFLOW_PYTHON_VERSION`, `AIRFLOW_USE_UV`, `AIRFLOW_IMAGE_TYPE`, build id or commit), and it has none
 of the diagnostic files - no `/Dockerfile` copy, no `AIRFLOW_OS_DEPS_IMAGE` variable and no
 `/usr/share/airflow/os-dependencies.*` files.
@@ -471,8 +468,6 @@ of the diagnostic files - no `/Dockerfile` copy, no `AIRFLOW_OS_DEPS_IMAGE` vari
 | `DEV_APT_COMMAND`, `ADDITIONAL_DEV_APT_COMMAND`, `RUNTIME_APT_COMMAND`, `ADDITIONAL_RUNTIME_APT_COMMAND` | | Commands run before the apt dependencies are installed - for example to add an apt repository.                         |
 | `ADDITIONAL_DEV_APT_ENV`, `ADDITIONAL_RUNTIME_APT_ENV` |         | Environment variables set when the apt dependencies are installed.                                                                                                            |
 | `INSTALL_MYSQL_CLIENT`, `INSTALL_MSSQL_CLIENT`, `INSTALL_POSTGRES_CLIENT` | `true` | Install the database clients. Without the MySQL or Postgres client, the `mysql` or `postgres` extra is dropped.                                                |
-| `INSTALL_MYSQL_CLIENT_TYPE`                  | `mariadb`         | Only `mariadb` is supported.                                                                                                                                                  |
-| `INSTALL_POSTGRES_CLIENT_SOURCE`             | `hardened`        | `hardened` takes the newest client of the hardened image's repository and falls back to PGDG; `pgdg` always installs from PGDG.                                              |
 | `DEPENDENCY_CACHE_EPOCH`                     | `11`              | Part of the id of the dependency cache - a new value starts with an empty cache.                                                                                              |
 
 Air-gapped builds - installing from packages downloaded beforehand - need `Dockerfile.PROD` with

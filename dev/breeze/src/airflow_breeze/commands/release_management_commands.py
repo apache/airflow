@@ -5498,17 +5498,14 @@ def get_os_deps_image_build_args(
             {
                 "AIRFLOW_IMAGE_FLAVOR": "hardened",
                 "INSTALL_MYSQL_CLIENT": prod_params.install_mysql_client,
-                "INSTALL_MYSQL_CLIENT_TYPE": prod_params.install_mysql_client_type,
                 "INSTALL_MSSQL_CLIENT": prod_params.install_mssql_client,
                 "INSTALL_POSTGRES_CLIENT": prod_params.install_postgres_client,
             }
         )
-    else:
-        build_args["INSTALL_MYSQL_CLIENT_TYPE"] = BuildCiParams().install_mysql_client_type
     return build_args
 
 
-OS_DEPS_DATABASE_CLIENT_SCRIPTS = ("common.sh", "install_mysql.sh", "install_mssql.sh", "install_postgres.sh")
+OS_DEPS_DATABASE_CLIENT_SCRIPTS = ("common.sh", "install_mssql.sh")
 
 
 def compute_os_deps_image_inputs_hash(image_type: OsDepsImageType, build_args: dict[str, str]) -> str:

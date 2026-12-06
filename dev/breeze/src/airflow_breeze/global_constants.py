@@ -345,8 +345,6 @@ ALLOWED_MYSQL_VERSIONS = [*MYSQL_OLD_RELEASES, *MYSQL_LTS_RELEASES]
 if MYSQL_INNOVATION_RELEASE:
     ALLOWED_MYSQL_VERSIONS.append(MYSQL_INNOVATION_RELEASE)
 
-ALLOWED_INSTALL_MYSQL_CLIENT_TYPES = ["mariadb"]
-
 PIP_VERSION = "26.3"
 UV_VERSION = "0.13.13"
 
@@ -860,7 +858,6 @@ FILES_FOR_REBUILD_CHECK = [
     ".dockerignore",
     "scripts/docker/common.sh",
     "scripts/docker/install_airflow.py",
-    "scripts/docker/install_mysql.sh",
 ]
 
 # Hash of FILES_FOR_REBUILD_CHECK contents, set on CI images so other checkouts can detect identical sources

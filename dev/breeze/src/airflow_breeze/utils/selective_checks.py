@@ -673,7 +673,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         FileGroupForCi.OS_DEPENDENCIES_FILES: [
             r"^scripts/docker/install_os_dependencies\.sh$",
             r"^scripts/docker/common\.sh$",
-            r"^scripts/docker/install_(mysql|mssql|postgres)\.sh$",
+            r"^scripts/docker/install_mssql\.sh$",
             r"^scripts/docker/keys/",
         ],
         FileGroupForCi.UV_LOCK_FILE: [

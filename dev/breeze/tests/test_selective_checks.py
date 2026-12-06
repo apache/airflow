@@ -2295,10 +2295,8 @@ def test_disable_image_cache_label_also_stops_using_the_pinned_os_deps_images(
     [
         pytest.param("scripts/docker/install_os_dependencies.sh", "false", id="install-os-dependencies"),
         pytest.param("scripts/docker/common.sh", "false", id="common"),
-        pytest.param("scripts/docker/install_mysql.sh", "false", id="mysql-client"),
         pytest.param("scripts/docker/install_mssql.sh", "false", id="mssql-client"),
-        pytest.param("scripts/docker/install_postgres.sh", "false", id="postgres-client"),
-        pytest.param("scripts/docker/keys/postgres.asc", "false", id="keys"),
+        pytest.param("scripts/docker/keys/microsoft.asc", "false", id="keys"),
         pytest.param("scripts/docker/install_airflow.py", "true", id="not-a-marker-input"),
     ],
 )

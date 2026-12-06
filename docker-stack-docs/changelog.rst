@@ -69,6 +69,11 @@ Airflow 3.5.0
       was the only or the last one, so its packages were installed without the client libraries
       they need.
 
+  * The images take the MariaDB (MySQL-compatible) and PostgreSQL clients from the apt repositories of
+    the base image - Debian's, and the hardened image's ``dhi.io`` repository - instead of MariaDB's and
+    PostgreSQL's own repositories, so their client versions are the ones the base image's Debian release
+    ships. The ``INSTALL_MYSQL_CLIENT_TYPE`` and ``INSTALL_POSTGRES_CLIENT_SOURCE`` build arguments are
+    removed. The MSSQL ODBC driver still comes from Microsoft's repository.
   * The image can be built on the Docker Official Image ``python`` as a supported alternative to the
     Docker Hardened Image: ``--build-arg AIRFLOW_IMAGE_FLAVOR="official"`` together with, for example,
     ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the
@@ -100,10 +105,7 @@ Airflow 3.5.0
       air-gapped builds use ``Dockerfile.PROD`` from the Airflow sources, which keeps all the build
       arguments, see :ref:`image-build-secure-environments`.
     * Airflow is always installed with ``uv``, with the constraints of ``AIRFLOW_VERSION``.
-    * The MariaDB and PostgreSQL clients come from the base image's apt repositories (Debian's, or the
-      hardened image's) instead of MariaDB's and PostgreSQL's own, and they are always installed. The
-      published images still take them from MariaDB's and PostgreSQL's repositories, so their client
-      versions can differ from the ones in an image you build.
+    * The MariaDB and PostgreSQL clients are always installed.
 
 Airflow 3.4.1
 ~~~~~~~~~~~~~

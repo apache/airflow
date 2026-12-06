@@ -210,3 +210,173 @@ def test_dev_dependencies_rerun_on_pinned_image_removes_gdb_and_its_libpython(tm
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert "GOOD! System python is not installed" in result.stdout
     assert installed.read_text().split() == ["libpython-3.11"]
+
+
+DATABASE_CLIENTS_APT_GET_STUB = """#!/usr/bin/env bash
+echo "apt-get $*" >> "${STUB_LOG}"
+"""
+
+DATABASE_CLIENTS_APT_CACHE_STUB = """#!/usr/bin/env bash
+echo "apt-cache $*" >> "${STUB_LOG}"
+[[ "${STUB_HAS_MARIADB_CLIENT_COMPAT}" == "true" ]]
+"""
+
+DATABASE_CLIENTS_FIND_STUB = """#!/usr/bin/env bash
+printf '%s\\n' /usr/lib/postgresql/9/bin/psql /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/17/bin/psql
+"""
+
+DATABASE_CLIENTS_LN_STUB = """#!/usr/bin/env bash
+echo "ln $*" >> "${STUB_LOG}"
+"""
+
+INSTALL_MSSQL_STUB = """echo "install_mssql.sh INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT}" >> "${STUB_LOG}"
+"""
+
+
+@pytest.mark.parametrize(
+    ("installation_type", "clients", "has_compat", "has_psql", "expected"),
+    [
+        pytest.param(
+            "RUNTIME",
+            {},
+            True,
+            True,
+            [
+                "apt-get update",
+                "apt-cache show mariadb-client-compat",
+                "apt-get install -y --no-install-recommends libmariadb3 mariadb-client postgresql-client "
+                "mariadb-client-compat",
+                "apt_clean",
+                "install_mssql.sh INSTALL_MSSQL_CLIENT=true",
+            ],
+            id="runtime",
+        ),
+        pytest.param(
+            "DEV",
+            {},
+            False,
+            False,
+            [
+                "apt-get update",
+                "apt-cache show mariadb-client-compat",
+                "apt-get install -y --no-install-recommends libmariadb-dev-compat mariadb-client libpq-dev "
+                "postgresql-client",
+                "ln -sv /usr/lib/postgresql/18/bin/psql /usr/local/bin/psql",
+                "apt_clean",
+                "install_mssql.sh INSTALL_MSSQL_CLIENT=true",
+            ],
+            id="dev-on-hardened-image-without-psql-on-path",
+        ),
+        pytest.param(
+            "CI",
+            {"INSTALL_MYSQL_CLIENT": "false"},
+            True,
+            True,
+            [
+                "apt-get update",
+                "apt-get install -y --no-install-recommends libpq-dev postgresql-client",
+                "apt_clean",
+                "install_mssql.sh INSTALL_MSSQL_CLIENT=true",
+            ],
+            id="ci-without-mysql",
+        ),
+        pytest.param(
+            "RUNTIME",
+            {"INSTALL_POSTGRES_CLIENT": "false"},
+            False,
+            False,
+            [
+                "apt-get update",
+                "apt-cache show mariadb-client-compat",
+                "apt-get install -y --no-install-recommends libmariadb3 mariadb-client",
+                "apt_clean",
+                "install_mssql.sh INSTALL_MSSQL_CLIENT=true",
+            ],
+            id="runtime-without-postgres",
+        ),
+        pytest.param(
+            "RUNTIME",
+            {
+                "INSTALL_MYSQL_CLIENT": "false",
+                "INSTALL_POSTGRES_CLIENT": "false",
+                "INSTALL_MSSQL_CLIENT": "false",
+            },
+            True,
+            True,
+            ["install_mssql.sh INSTALL_MSSQL_CLIENT=false"],
+            id="none",
+        ),
+    ],
+)
+def test_database_clients_come_from_the_base_image_repositories(
+    tmp_path, installation_type, clients, has_compat, has_psql, expected
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stubs = {
+        "apt-get": DATABASE_CLIENTS_APT_GET_STUB,
+        "apt-cache": DATABASE_CLIENTS_APT_CACHE_STUB,
+        "find": DATABASE_CLIENTS_FIND_STUB,
+        "ln": DATABASE_CLIENTS_LN_STUB,
+    }
+    if has_psql:
+        stubs["psql"] = "#!/usr/bin/env bash\n"
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(body)
+        stub.chmod(0o755)
+    for tool in ("bash", "sort", "tail"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "install_mssql.sh").write_text(INSTALL_MSSQL_STUB)
+    functions_file = tmp_path / "functions.sh"
+    functions_file.write_text(_extract_functions(SCRIPT_PATH))
+    log = tmp_path / "calls.log"
+    log.touch()
+    env = {
+        "PATH": str(bin_dir),
+        "INSTALLATION_TYPE": installation_type,
+        "OS_DEPENDENCIES_SCRIPTS_DIR": str(scripts_dir),
+        "INSTALL_MYSQL_CLIENT": "true",
+        "INSTALL_MSSQL_CLIENT": "true",
+        "INSTALL_POSTGRES_CLIENT": "true",
+        **clients,
+        "STUB_LOG": str(log),
+        "STUB_HAS_MARIADB_CLIENT_COMPAT": str(has_compat).lower(),
+    }
+    script = (
+        f'set -euo pipefail; source "{functions_file}"; '
+        'apt_clean() { echo apt_clean >> "${STUB_LOG}"; }; '
+        "install_database_clients"
+    )
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert log.read_text().splitlines() == expected
+
+
+@pytest.mark.parametrize(
+    "variable", ["INSTALL_MYSQL_CLIENT", "INSTALL_MSSQL_CLIENT", "INSTALL_POSTGRES_CLIENT"]
+)
+def test_database_client_switches_must_be_true_or_false(tmp_path, variable):
+    for tool in ("cat", "cut", "dirname"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    # The marker hash the script computes first is irrelevant here, and macOS may not have sha256sum.
+    sha256sum = tmp_path / "sha256sum"
+    sha256sum.write_text('#!/bin/sh\ncat "$@" >/dev/null\n')
+    sha256sum.chmod(0o755)
+
+    result = subprocess.run(
+        [shutil.which("bash"), SCRIPT_PATH, "dev"],
+        env={"PATH": str(tmp_path), variable: "yes"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert f"{variable} should be 'true' or 'false', not 'yes'" in result.stdout

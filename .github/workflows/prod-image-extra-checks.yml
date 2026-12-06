@@ -75,7 +75,6 @@ jobs:
       build-type: "pip"
       upload-image-artifact: "false"
       upload-package-artifact: "false"
-      install-mysql-client-type: "mariadb"
       python-versions: ${{ inputs.python-versions }}
       default-python-version: "${{ inputs.default-python-version }}"
       branch: ${{ inputs.branch }}

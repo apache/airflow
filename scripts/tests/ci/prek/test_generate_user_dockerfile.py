@@ -373,18 +373,6 @@ class TestRepositoryDockerfiles:
         ):
             assert ci_only not in user_dockerfile, ci_only
 
-    def test_user_dockerfile_takes_mariadb_and_postgres_clients_from_the_base_image_repositories(self):
-        user_dockerfile = USER_DOCKERFILE_PATH.read_text()
-
-        for third_party_repository in (
-            "/install_mysql.sh",
-            "/install_postgres.sh",
-            "/keys/mariadb.asc",
-            "/keys/postgres.asc",
-        ):
-            assert third_party_repository not in user_dockerfile, third_party_repository
-        assert "/install_mssql.sh" in user_dockerfile
-
     def test_user_dockerfile_keeps_only_the_documented_build_args(self):
         build_args = {
             match.group(1)

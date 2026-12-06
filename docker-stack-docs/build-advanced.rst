@@ -259,7 +259,7 @@ previous images that can matter when you extend or run the image are:
   ``dhi.io``, and ``/etc/apt/preferences.d/airflow-prefer-dhi`` ranks ``dhi.io`` higher, so apt installs
   Docker's build of a package whenever ``dhi.io`` publishes it and falls back to Debian's otherwise - also
   in images that extend it. The priority stays below 1000, so apt still favors ``dhi.io``'s build but can
-  take a newer version from another repository when a dependency needs it (for example PGDG's ``libpq5``).
+  take a newer version from another repository when a dependency needs it.
 
 .. _image-debian-trixie:
 
@@ -272,8 +272,8 @@ Together with the hardened base, the default images moved from Debian 12 "bookwo
 * Several library packages were renamed in trixie's 64-bit ``time_t`` transition - for example
   ``libssl3`` is ``libssl3t64`` and ``libldap-2.5-0`` is ``libldap2`` - so ``ADDITIONAL_RUNTIME_APT_DEPS``
   that name the bookworm packages have to be updated.
-* The MySQL-compatible client comes from MariaDB 11.8, the first MariaDB LTS published for trixie. The
-  ``mysql`` named commands are provided by ``mariadb-client-compat``.
+* The MySQL-compatible client is MariaDB 11.8, the version trixie ships. The ``mysql`` named commands
+  are provided by ``mariadb-client-compat``.
 
 The images built before Airflow 3.4.0 - on ``debian:bookworm-slim``, with Python compiled from
 python.org sources - are not built since Airflow 3.5.0; see :doc:`legacy-images`.

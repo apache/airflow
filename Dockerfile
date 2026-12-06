@@ -26,9 +26,7 @@
 # https://airflow.apache.org/docs/docker-stack/build.html for the build arguments and examples.
 #
 # The images Airflow publishes on Docker Hub are built from "Dockerfile.PROD" in the Airflow sources,
-# which this file is generated from. The one difference in what gets installed: this file takes the
-# MariaDB and PostgreSQL clients from the base image's apt repositories, while the published images
-# take them from MariaDB's and PostgreSQL's own.
+# which this file is generated from.
 #
 # This is a multi-stage build. It contains two images:
 #
@@ -110,6 +108,17 @@ fi
 OS_DEPENDENCIES_SCRIPTS_DIR="$(dirname "${BASH_SOURCE[0]}")"
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
+INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT:-true}
+INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT:-true}
+INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT:-true}
+for variable in INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+    if [[ "${!variable}" != "true" && "${!variable}" != "false" ]]; then
+        echo
+        echo "ERROR! ${variable} should be 'true' or 'false', not '${!variable}'."
+        echo
+        exit 1
+    fi
+done
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
 BASE_IMAGE_ROOT=${BASE_IMAGE_ROOT:-}
@@ -320,9 +329,8 @@ function prefer_hardened_apt_repository() {
     # only when it does not.
     # The priority stays below 1000 so the preference never forces a downgrade: apt still favors
     # dhi.io's build of a package it publishes, but may take a newer version from another repository
-    # when a dependency requires it - for example PGDG's libpq5, which postgresql-client-18 needs at
-    # ">= 18.6" and dhi.io does not carry. The renumbered builds that sort below the image's own copy
-    # are handled by align_image_packages_with_hardened_repository instead.
+    # when a dependency requires it. The renumbered builds that sort below the image's own copy are
+    # handled by align_image_packages_with_hardened_repository instead.
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
@@ -335,8 +343,8 @@ function align_image_packages_with_hardened_repository() {
     # depending on the exact new version (gcc-14 on gcc-14-base, libgmp-dev on libgmp10) are then
     # uninstallable, because apt will not downgrade the image's copy at a priority below 1000
     # (docker-hardened-images/catalog#689). Only installed versions no repository offers any more
-    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories - such as
-    # PGDG's libpq5 - are left alone.
+    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories are left
+    # alone.
     local package
     local dhi_version
     local -a downgrades=()
@@ -699,29 +707,38 @@ function install_rustup() {
 }
 
 function install_database_clients() {
-    # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
-    # image built on one does not install them from the live apt repositories. They run in the same
-    # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
-    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories.
-    # Microsoft's ODBC driver for MSSQL is in none of them, so install_mssql.sh adds Microsoft's.
-    local -a packages
-    if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-        packages=(libmariadb3 mariadb-client postgresql-client)
-    else
-        packages=(libmariadb-dev-compat mariadb-client libpq-dev postgresql-client)
+    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories -
+    # Debian's, and on the hardened images Docker's dhi.io as well. Microsoft's ODBC driver for MSSQL is in
+    # none of them, so install_mssql.sh adds Microsoft's repository for it.
+    local -a packages=()
+    if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(libmariadb3 mariadb-client)
+        else
+            packages+=(libmariadb-dev-compat mariadb-client)
+        fi
     fi
-    apt-get update
-    # From MariaDB 11 the "mysql"-named commands are in a package of their own.
-    if apt-cache show mariadb-client-compat >/dev/null 2>&1; then
-        packages+=(mariadb-client-compat)
+    if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(postgresql-client)
+        else
+            packages+=(libpq-dev postgresql-client)
+        fi
     fi
-    apt-get install -y --no-install-recommends "${packages[@]}"
-    # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
-    if ! command -v psql >/dev/null; then
-        ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+    if (( ${#packages[@]} )); then
+        apt-get update
+        # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+        if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]] && apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+            packages+=(mariadb-client-compat)
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
+        # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+        if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]] && ! command -v psql >/dev/null; then
+            ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+        fi
+        apt_clean
     fi
-    apt_clean
-    INSTALL_MSSQL_CLIENT="true" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
+    INSTALL_MSSQL_CLIENT="${INSTALL_MSSQL_CLIENT}" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
 }
 
 function remove_dropped_dev_packages() {

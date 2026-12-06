@@ -26,7 +26,6 @@ from airflow_breeze.branch_defaults import AIRFLOW_BRANCH, DEFAULT_AIRFLOW_CONST
 from airflow_breeze.global_constants import (
     ALLOWED_BUILD_PROGRESS,
     ALLOWED_DEBIAN_VERSIONS,
-    ALLOWED_INSTALL_MYSQL_CLIENT_TYPES,
     APACHE_AIRFLOW_GITHUB_REPOSITORY,
     DOCKER_DEFAULT_PLATFORM,
     OS_DEPS_IMAGE_DEBIAN_VERSION,
@@ -66,7 +65,6 @@ class CommonBuildParams:
     github_actions: str = os.environ.get("GITHUB_ACTIONS", "false")
     github_repository: str = APACHE_AIRFLOW_GITHUB_REPOSITORY
     github_token: str = os.environ.get("GITHUB_TOKEN", "")
-    install_mysql_client_type: str = ALLOWED_INSTALL_MYSQL_CLIENT_TYPES[0]
     platform: str = DOCKER_DEFAULT_PLATFORM
     prepare_buildx_cache: bool = False
     python_image: str | None = None
@@ -145,7 +143,7 @@ class CommonBuildParams:
 
     def _has_custom_database_clients(self) -> bool:
         """Whether the build installs other database clients than the OS-dependencies images carry."""
-        return self.install_mysql_client_type != ALLOWED_INSTALL_MYSQL_CLIENT_TYPES[0]
+        return False
 
     def _can_use_pinned_os_deps_images(self) -> bool:
         """Whether the build may start from the pinned OS-dependencies images instead of BASE_IMAGE.

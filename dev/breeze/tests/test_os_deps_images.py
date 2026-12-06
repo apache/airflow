@@ -193,7 +193,6 @@ def test_extract_dockerfile_stage_fails_for_a_missing_stage():
 
 PROD_CLIENT_ARGS = {
     "INSTALL_MYSQL_CLIENT": "true",
-    "INSTALL_MYSQL_CLIENT_TYPE": "mariadb",
     "INSTALL_MSSQL_CLIENT": "true",
     "INSTALL_POSTGRES_CLIENT": "true",
 }
@@ -202,7 +201,7 @@ PROD_CLIENT_ARGS = {
 @pytest.mark.parametrize(
     ("image_type", "expected"),
     [
-        pytest.param("ci", {"INSTALL_MYSQL_CLIENT_TYPE": "mariadb"}, id="ci"),
+        pytest.param("ci", {}, id="ci"),
         pytest.param("dev", {"AIRFLOW_IMAGE_FLAVOR": "hardened", **PROD_CLIENT_ARGS}, id="dev"),
         pytest.param("runtime", {"AIRFLOW_IMAGE_FLAVOR": "hardened", **PROD_CLIENT_ARGS}, id="runtime"),
     ],
@@ -252,7 +251,7 @@ def test_os_deps_image_inputs_hash_changes_with_its_inputs(change, tmp_path):
     )
     script = tmp_path / "install_os_dependencies.sh"
     script.write_text("echo install\n")
-    for name in ("common.sh", "install_mysql.sh", "install_mssql.sh", "install_postgres.sh"):
+    for name in ("common.sh", "install_mssql.sh"):
         (tmp_path / name).write_text(f"echo {name}\n")
     (tmp_path / "keys").mkdir()
     (tmp_path / "keys" / "repo.asc").write_text("key\n")
@@ -268,7 +267,7 @@ def test_os_deps_image_inputs_hash_changes_with_its_inputs(change, tmp_path):
         if change == "script":
             script.write_text("echo install more\n")
         elif change == "client-script":
-            (tmp_path / "install_mysql.sh").write_text("echo install_mysql.sh 8.4\n")
+            (tmp_path / "install_mssql.sh").write_text("echo install_mssql.sh msodbcsql19\n")
         elif change == "key":
             (tmp_path / "keys" / "repo.asc").write_text("rotated key\n")
         elif change == "stage":
@@ -566,7 +565,6 @@ def test_os_deps_image_builds_include_a_newer_mirrored_patchlevel():
             {
                 "BASE_IMAGE": f"{MIRROR}:{PYTHON_TAG}@{PYTHON_DIGEST}",
                 "AIRFLOW_PYTHON_VERSION": ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION["3.12"],
-                "INSTALL_MYSQL_CLIENT_TYPE": "mariadb",
             },
         ),
         (
@@ -574,7 +572,6 @@ def test_os_deps_image_builds_include_a_newer_mirrored_patchlevel():
             {
                 "BASE_IMAGE": f"{MIRROR}:3.12.99-debian13-dev@{newer_digest}",
                 "AIRFLOW_PYTHON_VERSION": "3.12.99",
-                "INSTALL_MYSQL_CLIENT_TYPE": "mariadb",
             },
         ),
     ]
@@ -615,13 +612,8 @@ def test_os_deps_stages_expose_the_image_their_os_dependencies_come_from():
         assert f"ENV AIRFLOW_OS_DEPS_IMAGE=${{{image_type.build_arg}}}" in stage
 
 
-CLIENT_SCRIPTS = ("install_mysql.sh", "install_mssql.sh", "install_postgres.sh")
-CLIENT_VARIABLES = (
-    "INSTALL_MYSQL_CLIENT",
-    "INSTALL_MYSQL_CLIENT_TYPE",
-    "INSTALL_MSSQL_CLIENT",
-    "INSTALL_POSTGRES_CLIENT",
-)
+CLIENT_SCRIPTS = ("install_mssql.sh",)
+CLIENT_VARIABLES = ("INSTALL_MYSQL_CLIENT", "INSTALL_MSSQL_CLIENT", "INSTALL_POSTGRES_CLIENT")
 
 
 @pytest.mark.parametrize("image_type", OS_DEPS_IMAGE_TYPES, ids=lambda image_type: image_type.name)
@@ -794,7 +786,6 @@ def test_marker_files_match_the_image_tag_inputs_and_the_ci_file_group():
         pytest.param({"disable_mysql_client_installation": True}, id="no-mysql"),
         pytest.param({"disable_mssql_client_installation": True}, id="no-mssql"),
         pytest.param({"disable_postgres_client_installation": True}, id="no-postgres"),
-        pytest.param({"install_mysql_client_type": "mysql"}, id="other-mysql-client"),
     ],
 )
 @mock.patch.dict(HARDENED_OS_DEPS_IMAGE_DIGESTS, PINS, clear=True)
@@ -802,10 +793,3 @@ def test_prod_image_with_other_database_clients_installs_them_itself(params):
     build_args = _build_args(BuildProdParams(python="3.12", **params))
 
     assert not [name for name in build_args if name.endswith("_OS_DEPS_IMAGE")]
-
-
-@mock.patch.dict(HARDENED_OS_DEPS_IMAGE_DIGESTS, PINS, clear=True)
-def test_ci_image_with_another_mysql_client_installs_it_itself():
-    assert "CI_OS_DEPS_IMAGE" not in _build_args(
-        BuildCiParams(python="3.12", install_mysql_client_type="mysql")
-    )

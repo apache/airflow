@@ -191,9 +191,10 @@ still exist in ``Dockerfile.PROD``, see the
   ``ADDITIONAL_RUNTIME_APT_COMMAND``, ``ADDITIONAL_RUNTIME_APT_ENV`` - to add ``apt`` sources or keys, or run
   other commands before the ``apt`` packages are installed, add ``RUN`` steps to the ``Dockerfile``, or
   extend the image (see :doc:`build-extending`).
-* ``INSTALL_MYSQL_CLIENT``, ``INSTALL_MYSQL_CLIENT_TYPE``, ``INSTALL_MSSQL_CLIENT``,
-  ``INSTALL_POSTGRES_CLIENT``, ``INSTALL_POSTGRES_CLIENT_SOURCE`` - the clients are always installed, from
-  the repositories described above. To leave one out or take it from elsewhere, edit the ``Dockerfile``.
+* ``INSTALL_MYSQL_CLIENT``, ``INSTALL_MSSQL_CLIENT``, ``INSTALL_POSTGRES_CLIENT`` - the clients are always
+  installed, from the repositories described above. To leave one out or take it from elsewhere, edit the
+  ``Dockerfile``. The build arguments that chose the MySQL client type and the source of the PostgreSQL
+  client are gone from ``Dockerfile.PROD`` as well.
 * ``DEPENDENCY_CACHE_EPOCH`` - clear the cache with ``docker builder prune`` instead, see
   :ref:`build:dependency-caching`.
 * ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` (and ``DOCKER_CONTEXT_FILES``) - installing from local packages,
