@@ -509,7 +509,7 @@ def reject_sql_comments(sql: str, *, dialect: str | None = None) -> None:
     not a comment and passes.
 
     :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
-    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
     :raises SQLSafetyError: If the SQL contains a comment.
     """
     if any(token.comments for tokens in _token_runs(sql, dialect) for token in tokens):
@@ -530,7 +530,7 @@ def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
     :func:`reject_sql_comments`, this also reads the raw body of an ``exp.Command``.
 
     :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
-    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
     :raises SQLSafetyError: If the SQL contains a Unicode-escaped identifier or string.
     """
     # Dialects that know the syntax emit one UNICODE_STRING token for ``U&'...'``; the
@@ -567,7 +567,7 @@ def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
     positions are relative to the text it was tokenized from.
 
     :param sql: SQL string to tokenize.
-    :param dialect: SQL dialect for tokenizing (``postgres``, ``mysql``, etc.).
+    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
     :raises SQLSafetyError: If a command body does not tokenize.
     """
     tokenizer_class = Dialect.get_or_raise(dialect).tokenizer_class
