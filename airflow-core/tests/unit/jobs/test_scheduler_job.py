@@ -754,6 +754,42 @@ class TestSchedulerJob:
             any_order=True,
         )
 
+    @pytest.mark.parametrize(
+        ("multi_team", "expected_team_tags"),
+        [
+            pytest.param("true", {"team_name": "testing"}, id="with_team"),
+            pytest.param("false", {}, id="without_team"),
+        ],
+    )
+    @mock.patch("airflow._shared.observability.metrics.stats.incr")
+    def test_process_executor_events_failure_metrics_team_name(
+        self, mock_incr, multi_team, expected_team_tags, dag_maker, session, team_bundle
+    ):
+        with dag_maker("failure_dag", bundle_name="testing", session=session):
+            EmptyOperator(task_id="task")
+        ti = dag_maker.create_dagrun(run_id="test_run").get_task_instance("task", session=session)
+        ti.state = State.QUEUED
+        session.merge(ti)
+        session.commit()
+
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+
+        with conf_vars({("core", "multi_team"): multi_team}):
+            self.job_runner = SchedulerJobRunner(job=Job(), executors=[executor])
+            self.job_runner._process_executor_events(executor=executor, session=session)
+
+        expected_tags = {
+            "dag_id": "failure_dag",
+            "task_id": "task",
+            "run_type": "manual",
+            **expected_team_tags,
+        }
+        mock_incr.assert_any_call("ti_failures", tags=expected_tags)
+        mock_incr.assert_any_call(
+            "operator_failures", tags={**expected_tags, "operator_name": "EmptyOperator"}
+        )
+
     @pytest.mark.parametrize("executor_state", [State.SUCCESS, State.FAILED])
     @pytest.mark.parametrize(
         ("missing_definition", "max_tries", "expected_max_tries", "retry_eligible"),
@@ -6172,6 +6208,7 @@ class TestSchedulerJob:
             self.job_runner._purge_task_instances_without_heartbeats([ti], session=session)
 
         mock_incr.assert_any_call("task_instances_without_heartbeats_killed", tags=expected_tags)
+        mock_incr.assert_any_call("ti_failures", tags={**expected_tags, "run_type": "manual"})
 
     @staticmethod
     def mock_failure_callback(context):

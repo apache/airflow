@@ -146,6 +146,8 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     with:
       pythonVersion: ${{ matrix.python }}
       airflowVersion: ${{ needs.build-info.outputs.airflowVersion }}

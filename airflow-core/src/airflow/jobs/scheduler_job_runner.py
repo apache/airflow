@@ -2359,6 +2359,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if conf.getboolean("core", "multi_team")
                     else None
                 )
+                if team_name:
+                    ti.dag_run._team_name = team_name
                 stats.incr(
                     "scheduler.tasks.killed_externally",
                     tags=prune_dict({"dag_id": ti.dag_id, "task_id": ti.task_id, "team_name": team_name}),
@@ -4901,6 +4903,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     ti.state,
                 )
                 continue
+
+            if team_name := dag_id_to_team_name.get(ti.dag_id):
+                ti.dag_run._team_name = team_name
 
             task_instance_heartbeat_timeout_message_details = (
                 self._generate_task_instance_heartbeat_timeout_message_details(
