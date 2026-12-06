@@ -78,7 +78,7 @@ PIP package                                 Version required
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
 ``azure-mgmt-compute``                      ``>=38.0.0``
-``azure-mgmt-containerinstance``            ``>=10.1.0``
+``azure-mgmt-containerinstance``            ``>=11.0.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``
 ``microsoft-kiota-http``                    ``<1.13.0,>=1.9.4``
