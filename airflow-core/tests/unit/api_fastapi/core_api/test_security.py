@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from json import JSONDecodeError
 from unittest.mock import AsyncMock, Mock, patch
@@ -1803,6 +1804,36 @@ class TestFastApiSecurity:
         assert isinstance(permitted_filter, filter_class)
         assert permitted_filter.value == {1, 3}
         auth_manager.get_authorized_assets.assert_called_once_with(user=user, method="GET")
+
+    @pytest.mark.db_test
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    async def test_requires_access_backfill_from_path_calls_the_auth_manager_off_the_event_loop(
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
+    ):
+        """The event loop sweep can't cover this path: its made-up backfill id matches no row."""
+        ran_on_event_loop = []
+
+        def record_event_loop(**kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                ran_on_event_loop.append(False)
+            else:
+                ran_on_event_loop.append(True)
+            return True
+
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_dag.side_effect = record_event_loop
+        mock_get_auth_manager.return_value = auth_manager
+        mock_get_team_name.return_value = None
+        backfill_lookup_session.scalar.return_value = "backfill_dag_id"
+        request = Mock()
+        request.path_params = {"backfill_id": "42"}
+
+        await requires_access_backfill("GET")(request, Mock(spec=BaseUser))
+
+        assert ran_on_event_loop == [False]
 
 
 class TestAuthManagerDependency:

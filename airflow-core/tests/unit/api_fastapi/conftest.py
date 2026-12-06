@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import inspect
 import os
@@ -218,6 +219,21 @@ class EventLoopQuery(NamedTuple):
     site: str
 
 
+class EventLoopAuthCall(NamedTuple):
+    """A sync auth manager check run on the event loop, as ``<async def site> -> <check>``."""
+
+    site: str
+
+
+AUTH_CHECK_PREFIXES = (
+    "is_authorized_",
+    "batch_is_authorized_",
+    "filter_authorized_",
+    "get_authorized_",
+    "authorize_",
+)
+
+
 def _get_coroutine_site() -> str:
     """Return ``<path>:<line> <function>`` of the innermost ``async def`` on the call stack."""
     frame = sys._getframe(1)
@@ -255,6 +271,28 @@ def event_loop_queries():
         yield queries
     finally:
         event.remove(Engine, "before_cursor_execute", before_cursor_execute)
+
+
+@pytest.fixture
+def event_loop_auth_calls(test_client, monkeypatch):
+    """Collect the auth manager checks called on the event loop thread."""
+    calls: list[EventLoopAuthCall] = []
+    auth_manager = test_client.app.state.auth_manager
+
+    def record(name, check):
+        def wrapper(*args, **kwargs):
+            # Only the event loop thread has a running loop; threadpool workers raise here.
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop()
+                calls.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
+            return check(*args, **kwargs)
+
+        return wrapper
+
+    for name in dir(auth_manager):
+        if name.startswith(AUTH_CHECK_PREFIXES):
+            monkeypatch.setattr(auth_manager, name, record(name, getattr(auth_manager, name)))
+    return calls
 
 
 @pytest.fixture

@@ -19,7 +19,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, ParamSpec, cast
 from urllib.parse import ParseResult, unquote, urljoin, urlparse
 
 from fastapi import Depends, HTTPException, Request, status
@@ -29,6 +29,7 @@ from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 from sqlalchemy import and_, exists, false, or_, select
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -638,7 +639,7 @@ def requires_access_backfill(
             async with create_session_async() as session:
                 dag_id = await session.scalar(select(Backfill.dag_id).where(Backfill.id == backfill_id))
                 team_name = await DagModel.get_team_name_async(dag_id, session=session) if dag_id else None
-            _authorize_backfill_in_path(method, dag_id, team_name, user)
+            await _run_auth_check(_authorize_backfill_in_path, method, dag_id, team_name, user)
             return
 
         # Left: the routes naming their Dag in the body (create, dry run) or in the query string
@@ -667,7 +668,7 @@ def requires_access_backfill(
         if dag_id:
             async with create_session_async() as session:
                 team_name = await DagModel.get_team_name_async(dag_id, session=session)
-        _requires_access(
+        await _requires_access_async(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
                 method=method,
                 access_entity=DagAccessEntity.RUN,
@@ -715,7 +716,7 @@ def requires_access_event_log(
                 # The row records an operation that is not tied to a Dag, so there is no
                 # per-Dag key to authorize on: gate it on ``AccessView.AUDIT_LOGS_ALL``,
                 # the same view the list endpoint's filter uses for these rows.
-                _requires_access(
+                await _requires_access_async(
                     is_authorized_callback=lambda: get_auth_manager().authorize_view(
                         access_view=AccessView.AUDIT_LOGS_ALL, user=user
                     ),
@@ -731,7 +732,7 @@ def requires_access_event_log(
                 async with create_session_async() as session:
                     team_name = await DagModel.get_team_name_async(dag_id, session=session)
 
-        _requires_access(
+        await _requires_access_async(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_dag(
                 method=method,
                 access_entity=DagAccessEntity.AUDIT_LOG,
@@ -785,7 +786,7 @@ def requires_access_pool(method: ResourceMethod) -> Callable[[Request, BaseUser]
                     method=method, details=PoolDetails(name=pool_name, team_name=tn), user=user
                 )
 
-            _requires_access(is_authorized_callback=_callback)
+            await _requires_access_async(is_authorized_callback=_callback)
 
     return inner
 
@@ -893,7 +894,7 @@ def requires_access_connection(
                     user=user,
                 )
 
-            _requires_access(is_authorized_callback=_callback)
+            await _requires_access_async(is_authorized_callback=_callback)
 
     return inner
 
@@ -1044,7 +1045,7 @@ def requires_access_variable(
                     method=method, details=VariableDetails(key=variable_key, team_name=tn), user=user
                 )
 
-            _requires_access(is_authorized_callback=_callback)
+            await _requires_access_async(is_authorized_callback=_callback)
 
     return inner
 
@@ -1629,6 +1630,22 @@ def _requires_access(
 ) -> None:
     if not is_authorized_callback():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Forbidden")
+
+
+_P = ParamSpec("_P")
+
+
+async def _run_auth_check(check: Callable[_P, None], *args: _P.args, **kwargs: _P.kwargs) -> None:
+    # The auth manager interface is sync, and a remote one (Keycloak) makes an HTTP call per check,
+    # so on the event loop one slow answer would stall every request the server is handling.
+    await run_in_threadpool(check, *args, **kwargs)
+
+
+async def _requires_access_async(
+    *,
+    is_authorized_callback: Callable[[], bool],
+) -> None:
+    await _run_auth_check(_requires_access, is_authorized_callback=is_authorized_callback)
 
 
 def is_safe_url(target_url: str, request: Request | None = None) -> bool:
