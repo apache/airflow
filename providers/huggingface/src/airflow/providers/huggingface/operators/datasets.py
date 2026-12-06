@@ -324,6 +324,92 @@ def _publication_outlets(
     return asset, declared_outlets
 
 
+def _get_dataset_source_inlets(
+    path: str,
+    inlets: Any,
+    *,
+    name: str | None,
+    split: str | None,
+    revision: str | None,
+) -> list[Any]:
+    declared_inlets = list(inlets) if isinstance(inlets, (list, tuple)) else ([inlets] if inlets else [])
+    if not _is_hub_repo(path):
+        return declared_inlets
+
+    extra = {
+        key: value
+        for key, value in {
+            "revision": revision,
+            "config_name": name,
+            "split": split,
+        }.items()
+        if value is not None
+    }
+    asset_uri = f"hf://datasets/{path}"
+    matching_index = next(
+        (index for index, inlet in enumerate(declared_inlets) if getattr(inlet, "uri", None) == asset_uri),
+        None,
+    )
+    if matching_index is None:
+        declared_inlets.append(Asset(uri=asset_uri, extra=extra))
+    else:
+        existing_extra = getattr(declared_inlets[matching_index], "extra", None) or {}
+        declared_inlets[matching_index] = Asset(uri=asset_uri, extra={**extra, **existing_extra})
+    return declared_inlets
+
+
+def _get_publication_lineage(operator: Any, task_instance: Any):
+    from airflow.providers.openlineage.extractors import OperatorLineage
+
+    if operator.published_asset is None:
+        return OperatorLineage()
+    publication = getattr(operator, "_publication_result", None)
+    if not isinstance(publication, dict):
+        publication = task_instance.xcom_pull(task_ids=operator.task_id)
+    if not isinstance(publication, dict) or not publication.get("commit_sha"):
+        return OperatorLineage()
+
+    from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
+
+    asset = Asset(uri=operator.published_asset.uri, extra=publication)
+    return OperatorLineage(outputs=[convert_asset_to_openlineage(asset, None)])
+
+
+def _get_load_lineage(operator: Any, task_instance: Any):
+    from airflow.providers.openlineage.extractors import ExtractorManager, OperatorLineage
+
+    result = getattr(operator, "_load_result", None)
+    if not isinstance(result, dict):
+        result = task_instance.xcom_pull(task_ids=operator.task_id)
+    if not isinstance(result, dict):
+        return OperatorLineage()
+
+    inputs = []
+    if result.get("repository_id"):
+        from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
+
+        asset = Asset(
+            uri=f"hf://datasets/{result['repository_id']}",
+            extra={
+                "revision": result.get("revision"),
+                "config_name": result.get("configuration"),
+                "split": result.get("split"),
+            },
+        )
+        inputs.append(convert_asset_to_openlineage(asset, None))
+
+    output_uris = [operator.output_uri]
+    output_uris.extend(
+        f"{operator.output_uri}.split-{index:05d}.parquet" for index, _ in enumerate(result.get("splits", {}))
+    )
+    outputs = [
+        dataset
+        for uri in output_uris
+        if (dataset := ExtractorManager.convert_to_ol_dataset_from_object_storage_uri(uri)) is not None
+    ]
+    return OperatorLineage(inputs=inputs, outputs=outputs)
+
+
 class LoadDatasetOperator(BaseOperator):
     """Load a dataset revision and persist it as a Parquet artifact."""
 
@@ -355,7 +441,14 @@ class LoadDatasetOperator(BaseOperator):
         **kwargs: Any,
     ) -> None:
         """Configure the source dataset and Parquet artifact destination."""
-        super().__init__(**kwargs)
+        inlets = _get_dataset_source_inlets(
+            path,
+            kwargs.pop("inlets", None),
+            name=name,
+            split=split,
+            revision=revision,
+        )
+        super().__init__(inlets=inlets, **kwargs)
         self.path = path
         self.output_uri = output_uri
         self.name = name
@@ -367,6 +460,9 @@ class LoadDatasetOperator(BaseOperator):
         self.huggingface_conn_id = huggingface_conn_id
         self.load_kwargs = load_kwargs or {}
         self.durable = durable
+
+    def get_openlineage_facets_on_complete(self, task_instance):
+        return _get_load_lineage(self, task_instance)
 
     def execute(self, context: Context) -> dict[str, Any]:
         """Load the requested dataset revision and write its artifact manifest."""
@@ -404,7 +500,9 @@ class LoadDatasetOperator(BaseOperator):
             "configuration": self.name,
             "split": self.split,
         }
-        return _save(dataset, self.output_uri, metadata, storage_conn_id=self.storage_conn_id)
+        result = _save(dataset, self.output_uri, metadata, storage_conn_id=self.storage_conn_id)
+        self._load_result = result
+        return result
 
 
 class StreamDatasetOperator(BaseOperator):
@@ -539,6 +637,7 @@ class StreamDatasetOperator(BaseOperator):
             prior_result = state.get(state_key)
             if isinstance(prior_result, dict):
                 self.log.info("Reusing stored streaming publication result for %s", self.repo_id)
+                self._publication_result = prior_result
                 self._emit_asset_event(context, prior_result)
                 return prior_result
 
@@ -590,6 +689,7 @@ class StreamDatasetOperator(BaseOperator):
             "split": self.split,
             "streaming": True,
         }
+        self._publication_result = result
         if state is not None:
             state.set(state_key, result)
         self._emit_asset_event(context, result)
@@ -599,12 +699,22 @@ class StreamDatasetOperator(BaseOperator):
         """Attach publication metadata to the successful outlet event."""
         events = context.get("outlet_events")
         if events is not None and self.published_asset is not None:
-            events[self.published_asset].extra = {
+            extra = {
                 "repository_id": self.repo_id,
                 "commit_sha": publication["commit_sha"],
                 "commit_url": publication["commit_url"],
-                "source_revision": publication["source_revision"],
             }
+            for key, value in {
+                "revision": publication.get("source_revision"),
+                "config_name": publication.get("configuration"),
+                "split": publication.get("split"),
+            }.items():
+                if value is not None:
+                    extra[key] = value
+            events[self.published_asset].extra = extra
+
+    def get_openlineage_facets_on_complete(self, task_instance):
+        return _get_publication_lineage(self, task_instance)
 
 
 class MapDatasetOperator(BaseOperator):
@@ -742,6 +852,7 @@ class PushToHubOperator(BaseOperator):
             prior_result = state.get(state_key)
             if isinstance(prior_result, dict):
                 self.log.info("Reusing stored publication result for %s", self.repo_id)
+                self._publication_result = prior_result
                 self._emit_asset_event(context, prior_result)
                 return prior_result
 
@@ -781,7 +892,10 @@ class PushToHubOperator(BaseOperator):
             "fingerprint": fingerprint,
             "source_repository_id": source.get("repository_id"),
             "source_revision": source.get("revision"),
+            "configuration": source.get("configuration"),
+            "split": source.get("split"),
         }
+        self._publication_result = result
         if state is not None:
             state.set(state_key, result)
         self._emit_asset_event(context, result)
@@ -791,9 +905,21 @@ class PushToHubOperator(BaseOperator):
         """Attach publication metadata to the successful outlet event."""
         events = context.get("outlet_events")
         if events is not None and self.published_asset is not None:
-            events[self.published_asset].extra = {
+            extra = {
                 "repository_id": self.repo_id,
                 "commit_sha": publication["commit_sha"],
                 "commit_url": publication["commit_url"],
-                "fingerprint": publication["fingerprint"],
             }
+            for key, value in {
+                "fingerprint": publication.get("fingerprint"),
+                "source_repository_id": publication.get("source_repository_id"),
+                "revision": publication.get("source_revision"),
+                "config_name": publication.get("configuration"),
+                "split": publication.get("split"),
+            }.items():
+                if value is not None:
+                    extra[key] = value
+            events[self.published_asset].extra = extra
+
+    def get_openlineage_facets_on_complete(self, task_instance):
+        return _get_publication_lineage(self, task_instance)

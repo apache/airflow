@@ -61,6 +61,25 @@ def test_airflow_asset_factory_and_openlineage_converter_signatures():
     assert converted is openlineage_dataset.return_value
 
 
+def test_openlineage_converter_includes_published_commit_version():
+    asset = create_asset(repo_id="org/example", extra={"commit_sha": "abc123"})
+    lineage_context = object()
+    with (
+        patch("airflow.providers.common.compat.openlineage.facet.Dataset") as openlineage_dataset,
+        patch(
+            "airflow.providers.common.compat.openlineage.facet.DatasetVersionDatasetFacet"
+        ) as version_facet,
+    ):
+        convert_asset_to_openlineage(asset, lineage_context)
+
+    version_facet.assert_called_once_with(datasetVersion="abc123")
+    openlineage_dataset.assert_called_once_with(
+        namespace="https://huggingface.co",
+        name="datasets/org/example",
+        facets={"version": version_facet.return_value},
+    )
+
+
 def test_rejects_malformed_dataset_asset_uri():
     with pytest.raises(ValueError, match="Invalid Hugging Face dataset asset URI"):
         sanitize_uri(urlsplit("hf://datasets/"))
