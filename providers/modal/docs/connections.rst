@@ -76,7 +76,7 @@ and exactly one of:
     removed client-secret authentication.
 
 ``oauth_private_key``
-    The OAuth client's RSA private key, PEM-encoded, unencrypted and at least 2048 bits, with
+    The OAuth client's RSA private key, PEM-encoded, not encrypted and at least 2048 bits, with
     literal newlines or newlines escaped as ``\n``. Needs modal 1.6.3 or later. Modal calls
     this value ``oauth_jwt_key``.
 
@@ -136,7 +136,7 @@ OAuth client credentials with a private key, JSON form:
 
 .. code-block:: bash
 
-    export AIRFLOW_CONN_MODAL_DEFAULT='{"conn_type": "modal", "extra": {"oauth_refresh_token": "...", "oauth_client_id": "oc-...", "oauth_private_key": "-----BEGIN PRIVATE KEY-----\\n...", "environment": "main"}}'
+    export AIRFLOW_CONN_MODAL_DEFAULT='{"conn_type": "modal", "extra": {"oauth_refresh_token": "...", "oauth_client_id": "oc-...", "oauth_private_key": "<content of the PEM-encoded private key>", "environment": "main"}}'
 
 OAuth client credentials with a client secret (modal older than 1.7.0), JSON form:
 
