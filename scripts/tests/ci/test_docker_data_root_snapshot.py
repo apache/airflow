@@ -38,7 +38,8 @@ REMOVE_STORE = ["sudo", "rm", "-rf", "/var/lib/docker/image", "/var/lib/docker/o
 TREE = hashlib.sha256(b"/ d 755\n/tmp d 1777\n").hexdigest()
 # The script runs on the Linux CI runners, where GNU coreutils provide ``timeout``. macOS has none
 # (``gtimeout`` only with Homebrew coreutils), so the tests put this stand-in on PATH there: it runs the
-# command and exits with 124 when the duration runs out, as GNU ``timeout`` does.
+# command and exits with 124 when the duration runs out, and with 128 + N when the command is killed by
+# signal N, as GNU ``timeout`` does.
 TIMEOUT_STAND_IN = f"""#!{sys.executable}
 import os
 import signal
@@ -47,7 +48,8 @@ import sys
 
 process = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:
-    sys.exit(process.wait(timeout=float(sys.argv[1])))
+    code = process.wait(timeout=float(sys.argv[1]))
+    sys.exit(128 - code if code < 0 else code)
 except subprocess.TimeoutExpired:
     os.killpg(process.pid, signal.SIGTERM)
     process.wait()
