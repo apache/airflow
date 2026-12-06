@@ -306,6 +306,14 @@ def _discard_run(
     cleanup()
 
 
+def _reject_bare_string(parameter: str, value: object) -> None:
+    if isinstance(value, str):
+        raise TypeError(
+            f"AirflowSkills {parameter} must be a collection, not a string: "
+            f"pass {parameter}=[{value!r}], not {parameter}={value!r}."
+        )
+
+
 def _attribute_airflow_skills_call(call: ToolCallPart) -> tuple[str, str] | None:
     # Exact names, not suffixes: AirflowSkills cannot be ``prefixed()``, and a suffix match would count
     # the tools of a prefixed AgentSkillsToolset on the same agent.
@@ -384,6 +392,10 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         inherit_env: Collection[str] = (),
         max_retries: int | None = None,
     ) -> None:
+        _reject_bare_string("sources", sources)
+        _reject_bare_string("include", include)
+        _reject_bare_string("exclude", exclude)
+        _reject_bare_string("exclude_resources", exclude_resources)
         if not sources:
             raise ValueError("AirflowSkills needs at least one source.")
         if include is not None and exclude is not None:

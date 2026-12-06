@@ -352,6 +352,22 @@ class TestAirflowSkillsConstruction:
         with pytest.raises(TypeError, match="inherit_env must be a collection of non-empty variable names"):
             AirflowSkills(["skills"], inherit_env=inherit_env)
 
+    @pytest.mark.parametrize(
+        ("parameter", "value"),
+        [
+            ("sources", "./skills"),
+            ("include", "pdf"),
+            ("exclude", "pdf"),
+            ("exclude_resources", "*.env"),
+        ],
+        ids=["sources", "include", "exclude", "exclude_resources"],
+    )
+    def test_a_collection_parameter_given_a_bare_string_is_rejected(self, parameter, value):
+        kwargs = {"sources": ["skills"], parameter: value}
+
+        with pytest.raises(TypeError, match=f"{parameter} must be a collection, not a string"):
+            AirflowSkills(**kwargs)
+
     def test_inherit_env_given_as_a_generator_is_kept(self):
         capability = AirflowSkills(["skills"], inherit_env=(name for name in ["TZ", "HTTP_PROXY"]))
 
