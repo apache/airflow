@@ -84,20 +84,24 @@ def _amqp_broker_host_name_can_be_checked(*broker_urls: Any) -> bool:
     ``127.0.0.1``, and it writes the value into the ``broker_use_ssl`` dict shared by all failover
     brokers and by the read and write connections, so the check is left off for local brokers,
     for broker lists (``;``-separated or given as a list), and when the URLs do not all point to
-    the same host.
+    the same host. An empty ``broker_url`` counts as local: Celery then connects to ``localhost``
+    for every connection without its own URL.
     """
     hosts = set()
-    for value in broker_urls:
+    for position, value in enumerate(broker_urls):
         if value is None or value == "":
+            if position == 0:
+                return False
             continue
+        url = value
         if isinstance(value, (list, tuple)):
             if len(value) != 1:
                 return False
-            value = value[0]
-        if not isinstance(value, str) or ";" in value:
+            url = value[0]
+        if not isinstance(url, str) or ";" in url:
             return False
         try:
-            host = (urlsplit(value).hostname or "").lower()
+            host = (urlsplit(url).hostname or "").lower()
         except ValueError:
             return False
         if host in _LOCAL_HOST_NAMES:
