@@ -320,10 +320,14 @@ class TestS3ToAzureBlobStorageOperator:
             create_container=False,
         )
 
+    @pytest.mark.parametrize(
+        "key",
+        [f"{PREFIX}/../../other-container/TEST1.csv", f"{PREFIX}/..\\..\\other-container\\TEST1.csv"],
+    )
     @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
     @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
-    def test__execute__rejects_key_outside_blob_prefix(self, wasb_mock_hook, s3_mock_hook):
-        s3_mock_hook.return_value.list_keys.return_value = [f"{PREFIX}/../../other-container/TEST1.csv"]
+    def test__execute__rejects_key_outside_blob_prefix(self, wasb_mock_hook, s3_mock_hook, key):
+        s3_mock_hook.return_value.list_keys.return_value = [key]
 
         operator = S3ToAzureBlobStorageOperator(
             task_id=TASK_ID,
