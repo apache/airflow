@@ -29,6 +29,7 @@ import pytest
 import yaml
 from botocore.exceptions import ClientError, NoCredentialsError
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models import TaskInstance
@@ -414,7 +415,10 @@ class TestAwsBatchExecutor:
         assert mock_executor.pending_jobs[0].queue == "fast-queue"
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
-    @mock.patch("airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
     def test_task_sdk_connection_test(self, running_state_mock, mock_executor):
         from airflow.executors.workloads import TestConnection
 
@@ -433,7 +437,7 @@ class TestAwsBatchExecutor:
         else:
             queued = mock_executor.queued_connection_tests
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
         assert queued[key] is workload
@@ -456,7 +460,7 @@ class TestAwsBatchExecutor:
         mock_executor.batch.submit_job.assert_called_once()
         assert len(mock_executor.pending_jobs) == 0
         assert mock_executor.active_workers.id_to_key[ARN1] == key
-        running_state_mock.assert_called_once_with(key, ARN1)
+        running_state_mock.assert_called_once_with(mock_executor, key, ARN1)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
     def test_fail_connection_test_drops_pending_job(self, mock_executor):
@@ -470,7 +474,7 @@ class TestAwsBatchExecutor:
             token="test_token",
         )
         key = workload.key
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
         mock_executor._process_workloads([workload])
         assert len(mock_executor.pending_jobs) == 1
 
@@ -494,7 +498,7 @@ class TestAwsBatchExecutor:
         )
         key = workload.key
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
         mock_executor._process_workloads([workload])
         mock_executor.attempt_submit_jobs()
         assert mock_executor.active_workers.key_to_id[key] == ARN1

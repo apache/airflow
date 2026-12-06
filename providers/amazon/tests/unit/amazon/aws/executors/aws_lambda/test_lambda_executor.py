@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 from botocore.exceptions import ClientError
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models.taskinstance import TaskInstance
@@ -309,7 +310,7 @@ class TestAwsLambdaExecutor:
         else:
             queued = mock_executor.queued_connection_tests
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         assert queued[key] is workload
         assert len(mock_executor.pending_workloads) == 0
@@ -345,7 +346,7 @@ class TestAwsLambdaExecutor:
             token="test_token",
         )
         key = workload.key
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
         mock_executor._process_workloads([workload])
         assert len(mock_executor.pending_workloads) == 1
 
