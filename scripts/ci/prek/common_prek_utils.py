@@ -926,10 +926,12 @@ GIT_REPO_OVERRIDE_VARIABLES = (
 
 def git_env_without_repo_overrides() -> dict[str, str]:
     """
-    Return an environment for git commands that must not act on the repo being committed.
+    Return an environment for commands whose git calls must not act on the repo being committed.
 
     ``git commit`` exports ``GIT_INDEX_FILE`` (and friends) to hooks; a child ``git worktree add``
-    would otherwise check out into the committing repo's index instead of its own.
+    would otherwise check out into the committing repo's index instead of its own. From a linked
+    worktree it also exports ``GIT_DIR``, and the ``git init --bare`` that ``go`` runs to fetch an
+    uncached module would reinitialize the committing repo as a bare one.
     """
     return {k: v for k, v in os.environ.items() if k not in GIT_REPO_OVERRIDE_VARIABLES}
 
