@@ -250,11 +250,14 @@ Changes to CI files
 
 If your pull request changes files that decide which CI jobs run and where (anything under
 ``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
-``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a green fork run is not enough, because
-that run used the files you changed. The pull request is labelled ``needs project ci`` instead of
-``ready for maintainer review``, ``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not
-reported. A maintainer reviews the CI change and adds ``use project ci``. Project CI then starts on
-the next push, or when a maintainer closes and reopens the pull request.
+``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
+because that run would use the files you changed. As soon as the monitor sees such a commit, the
+pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
+``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not reported, whatever fork CI does.
+If the pull request is your draft, it gets ``needs project ci`` only after you mark it ready for
+review. If your fork runs CI, its job checks still show, for information only. A maintainer
+reviews the CI change and adds ``use project ci``. Project CI then starts on the next push, or
+when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 
