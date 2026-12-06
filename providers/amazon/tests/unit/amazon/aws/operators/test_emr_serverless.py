@@ -1883,15 +1883,25 @@ class TestEmrServerlessStartJobOperatorDurable:
         mock_conn.start_job_run.assert_not_called()
         mock_conn.get_job_run.assert_called_once_with(applicationId=application_id, jobRunId="existing-run")
 
+    @pytest.mark.parametrize("deferrable", [False, True])
     @mock.patch.object(EmrServerlessHook, "conn")
-    def test_reconnects_to_already_succeeded_run(self, mock_conn):
+    def test_reconnects_to_already_succeeded_run(self, mock_conn, deferrable):
         mock_conn.get_application.return_value = {"application": {"state": "STARTED"}}
         mock_conn.get_job_run.return_value = {"jobRun": {"state": "SUCCESS"}}
+        mock_conn.start_job_run.return_value = {
+            "jobRunId": "fresh-run",
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
         store = _FakeTaskStateStore({self.key: "done-run"})
 
-        result = self._operator().execute({"task_state_store": store})
+        operator = self._operator(deferrable=deferrable, cancel_on_kill=True, wait_for_completion=True)
+        operator.defer = mock.MagicMock()
+        result = operator.execute({"task_state_store": store})
 
         assert result == "done-run"
+        assert store.get(self.key) == "done-run"
+        operator.defer.assert_not_called()
+        mock_conn.cancel_job_run.assert_not_called()
         mock_conn.get_application.assert_not_called()
         mock_conn.start_application.assert_not_called()
         mock_conn.start_job_run.assert_not_called()
@@ -1975,7 +1985,7 @@ class TestEmrServerlessStartJobOperatorDurable:
         [
             pytest.param("RUNNING", None, True, id="running"),
             pytest.param("RUNNING", ClientError({"Error": {}}, "CancelJobRun"), True, id="already_cancelled"),
-            pytest.param("SUCCESS", None, False, id="succeeded"),
+            pytest.param("FAILED", None, False, id="failed"),
         ],
     )
     @mock.patch.object(EmrServerlessHook, "conn")

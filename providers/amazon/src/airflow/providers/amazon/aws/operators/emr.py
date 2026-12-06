@@ -1313,8 +1313,8 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
     :param durable: If True, the submitted job run id is persisted to task state (Airflow 3.3+) so a
         retry or a manual clear/rerun reconnects to the still-running (or already-succeeded) Spark job
         instead of submitting a duplicate, mirroring ``GlueJobOperator``. In deferrable mode
-        ``cancel_on_kill`` then defaults to False; if it is set to True explicitly, a retried or cleared
-        task cancels its previous run and submits a fresh one instead of reconnecting to it, like
+        ``cancel_on_kill`` then defaults to False; if it is set to True explicitly and the saved run is
+        still active, a retried or cleared task cancels that run and submits a fresh one, like
         ``GlueJobOperator`` with ``stop_job_run_on_kill=True``.
         A task whose stored run already succeeded returns that run without re-running it. On Airflow
         3.4+ clearing a task discards its task state unless ``keep_task_state`` is set, so a plain
@@ -1542,10 +1542,10 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
 
         With ``durable=True`` the submitted run id is persisted to ``task_state_store`` (Airflow 3.3+) and
         read back on a retry or a manual clear/rerun, so a still-running Spark job is reattached to rather
-        than duplicated -- matching ``GlueJobOperator``'s ``durable`` behaviour. A prior run that already
-        succeeded is reattached to (its poll returns immediately); a terminal-failed run falls through to a
-        fresh submission. Returns ``None`` when the store is unavailable (Airflow < 3.3) or holds no id,
-        and also when ``cancel_on_kill`` is on in deferrable mode, after cancelling a still-active run.
+        than duplicated -- matching ``GlueJobOperator``'s ``durable`` behaviour. When a prior run already
+        succeeded, ``execute()`` returns its id without polling. Returns ``None`` when the store is
+        unavailable (Airflow < 3.3), holds no id, or the prior run is terminal-failed. In deferrable mode
+        with ``cancel_on_kill`` enabled, also returns ``None`` after cancelling a still-active run.
 
         The deferrable path cannot reuse ``ResumableJobMixin`` for this today; tracked at
         https://github.com/apache/airflow/issues/71485.
@@ -1560,6 +1560,12 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         state = self.hook.conn.get_job_run(applicationId=self.application_id, jobRunId=job_run_id)["jobRun"][
             "state"
         ]
+        if state in EmrServerlessHook.JOB_SUCCESS_STATES:
+            self.log.info(
+                "Prior EMR Serverless job run %s already succeeded; returning its id",
+                job_run_id,
+            )
+            return job_run_id, state
         if self.deferrable and self.cancel_on_kill:
             # The trigger's on_kill cancels the previous run on any user action, and it cannot tell a
             # clear (which re-runs the task) from mark failed/success. Reconnecting would wait on a run
@@ -1570,12 +1576,6 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         if state in EmrServerlessHook.JOB_INTERMEDIATE_STATES:
             self.log.info(
                 "Reconnecting to in-flight EMR Serverless job run %s (state: %s)", job_run_id, state
-            )
-            return job_run_id, state
-        if state in EmrServerlessHook.JOB_SUCCESS_STATES:
-            self.log.info(
-                "Prior EMR Serverless job run %s already succeeded; reconnecting instead of resubmitting",
-                job_run_id,
             )
             return job_run_id, state
         self.log.warning(
