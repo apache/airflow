@@ -572,46 +572,11 @@ def test_import_code_task_rejects_non_identifier_arg(mock_bundle):
     assert any("not a valid identifier" in e.message for e in result.errors)
 
 
-def test_import_run_rejects_template(mock_bundle):
-    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a, run: {day: {$t: '{{ ds }}'}}}"))
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("template ($t)" in e.message for e in result.errors)
-
-
-def test_import_run_rejects_keyed_xcom(mock_bundle):
-    definition = _def(
-        mock_bundle,
-        "dag.yaml",
-        _doc("""
-            - {id: a, run: {}}
-            - {id: b, run: {v: {$x: a, key: k}}}
-        """),
-    )
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("non-return-value XCom" in e.message for e in result.errors)
-
-
 def test_import_run_task_rejects_with(mock_bundle):
     definition = _def(mock_bundle, "dag.yaml", _doc("- {id: t, run: {n: 1}, with: {region: eu}}"))
     result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
     assert not result.dags
     assert any("takes its inputs under 'run:'" in e.message for e in result.errors)
-
-
-def test_import_run_rejects_nested_xcom(mock_bundle):
-    definition = _def(
-        mock_bundle,
-        "dag.yaml",
-        _doc(f"""
-            - {{id: a, uses: {OP}, with: {{payload: x}}}}
-            - {{id: t, run: {{items: [{{$x: a}}]}}}}
-        """),
-    )
-    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
-    assert not result.dags
-    assert any("nested inside a run argument" in e.message for e in result.errors)
 
 
 def test_import_run_rejects_non_json_literal(mock_bundle):
@@ -1133,10 +1098,6 @@ def test_import_run_expand_kwargs_rows(mock_bundle):
         ),
         pytest.param(
             "{d: {$: expand}, $expand: [{d: 2024-01-01}]}", "must be JSON-serializable", id="row-value"
-        ),
-        pytest.param("{d: {$: expand}, $expand: [{d: {$t: x}}]}", "template ($t)", id="row-template"),
-        pytest.param(
-            "{d: {$: expand}, $expand: [{d: [{$x: up}]}]}", "nested inside a run argument", id="row-nested"
         ),
     ],
 )

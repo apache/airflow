@@ -363,9 +363,6 @@
                 "$ref": "#/$defs/XComRef"
               },
               {
-                "$ref": "#/$defs/TemplateRef"
-              },
-              {
                 "$ref": "#/$defs/FileRef"
               },
               {

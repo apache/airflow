@@ -287,9 +287,10 @@ class _TaskBuilder:
 
         The "real" task body should be a registered SDK task handler resolved at
         run time; the run mapping binds as that handler's arguments. Only a
-        top-level ``$x`` (an upstream return value) crosses the binding; every
-        other argument must be a JSON-serializable literal. For a mapped task,
-        that holds for each element and each row value too.
+        top-level ``$x`` (an upstream return value) crosses the binding, which
+        the document's validation has already checked; every other argument
+        must be a JSON-serializable literal, which is checked here. For a mapped
+        task, that holds for each element and each row value too.
         """
         if task.with_:
             raise YamlDagBuildError(
@@ -326,8 +327,6 @@ class _TaskBuilder:
 
     def _build_run_argument(self, task_id: str, name: str, value: Value) -> Any:
         """Build one value a ``run:`` handler binds: a top-level upstream return value, or a literal."""
-        if error := value.get_run_binding_error():
-            raise YamlDagBuildError(f"task {task_id!r}: {error}")
         return _check_run_literal(task_id, name, value.as_operator_argument(self, rendered=False))
 
     def _build_expand_kwargs(

@@ -39,6 +39,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    PrivateAttr,
     RootModel,
     Tag,
     field_validator,
@@ -50,9 +51,9 @@ from airflow.sdk.bases.xcom import BaseXCom
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from typing import Protocol, TypeAlias, TypeVar
+    from typing import Protocol, Self, TypeAlias, TypeVar
 
-    from pydantic import GetJsonSchemaHandler
+    from pydantic import GetJsonSchemaHandler, ModelWrapValidatorHandler
     from pydantic.json_schema import JsonSchemaValue
     from pydantic_core import CoreSchema
 
@@ -96,6 +97,7 @@ _MISPLACED_MARKER_ERRORS = {
     ZIP_KEY: "$zip is only valid inside $expand",
     CONCAT_KEY: "$concat is only valid inside $expand",
     MAP_KEY: "$map is not supported yet, since YAML cannot reference a callable",
+    **{key: f"{key} is not supported in a 'run:' task" for key in TEMPLATE_KEYS},
 }
 
 # Keys deferred to a later edition...
@@ -154,6 +156,17 @@ class _MarkerRef(BaseModel):
 
     _unset_options: ClassVar[tuple[str, ...]] = ()
     """Options whose absence differs from any value, so the schema publishes no default for them."""
+
+    _source_key: str = PrivateAttr()
+    """Which of ``_marker_keys`` the source document used, for the error message."""
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _record_source_key(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        instance = handler(data)
+        if isinstance(data, dict):  # Not an already-built instance, which keeps its own.
+            instance._source_key = next((k for k in data if k in cls._marker_keys), cls._marker_keys[0])
+        return instance
 
     @model_validator(mode="before")
     @classmethod
@@ -324,10 +337,7 @@ class TemplateRef(_MarkerRef):
         return _MarkerFlags(needs_render=True, has_marker=True)
 
     def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
-        return (
-            "a template ($t) reference is not supported in a run: task; the task "
-            "handler binding carries literal values and XCom return values, not rendered templates"
-        )
+        return f"{self._source_key} is not supported in a 'run:' task"
 
     def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> str:
         # $t over a string renders that string; $t over $f is a template file (read, then render).
@@ -837,10 +847,19 @@ def _operator_argument_discriminator(v: Any) -> str:
 
 
 def _handler_argument_discriminator(v: Any) -> str:
-    """Route a handler argument's whole value; it may also be ``$expand`` or ``{$: expand}``."""
+    """
+    Route a handler argument's whole value; it may also be ``$expand`` or ``{$: expand}``.
+
+    A template here is considered misplaced since a handler may not receive
+    rendered values, so the schema does not offer one. One nested in a literal
+    is rejected by ``Task``'s check of what a handler binds instead, as nested
+    values share ``Value``.
+    """
     if _get_marker_key(v) == KEYWORD_KEY or isinstance(v, ExpandPlaceholder):
         return "keyword"
-    return _operator_argument_discriminator(v)
+    if (tag := _operator_argument_discriminator(v)) == "template":
+        return "misplaced"
+    return tag
 
 
 OperatorArgumentValue = Annotated[
@@ -857,7 +876,6 @@ OperatorArgumentValue = Annotated[
 
 HandlerArgumentValue = Annotated[
     Annotated[XComRef, Tag("xcom")]
-    | Annotated[TemplateRef, Tag("template")]
     | Annotated[FileRef, Tag("file")]
     | Annotated[ConstRef, Tag("const")]
     | Annotated[ExpandRef, Tag("expand")]
@@ -965,6 +983,26 @@ class Task(BaseModel):
             if ref.key != BaseXCom.XCOM_RETURN_KEY:
                 raise ValueError(f"cannot expand over a non-return XCom ({ref.target!r}, key {ref.key!r})")
         return self
+
+    @model_validator(mode="after")
+    def _check_run_bindings(self):
+        """Check every value a ``run:`` handler binds can cross the binding."""
+        for value in self._iter_handler_bound_values():
+            if error := value.get_run_binding_error():
+                raise ValueError(f"task {self.id_!r}: {error}")
+        return self
+
+    def _iter_handler_bound_values(self) -> Iterator[Value]:
+        """Each value a ``run:`` handler binds as an argument: a plain one, or one in a literal ``$expand`` row."""
+        if self.run is None:
+            return
+        for value in self.run.values():
+            if not isinstance(value, (ExpandRef, ExpandPlaceholder)):
+                yield value
+        if isinstance(self.expand_kwargs, KwargsListSource):
+            for row in self.expand_kwargs.root:
+                if isinstance(row, Literal) and isinstance(row.root, dict):
+                    yield from row.root.values()
 
     def _iter_expanded_xcom_refs(self) -> Iterator[XComRef]:
         if self.expand_kwargs is not None:

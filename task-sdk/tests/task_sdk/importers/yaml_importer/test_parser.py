@@ -79,19 +79,19 @@ def test_date_and_datetime_literals():
 def test_xcom_short_long_and_keyed():
     doc = _one(
         "tasks:\n  - {id: up, run: {}}\n"
-        "  - {id: t, run: {a: {$x: up}, b: {$xcom: up}, c: {$x: up, key: rows}, d: {$xcom: up, key: rows}}}"
+        "  - {id: t, uses: X, with: {a: {$x: up}, b: {$xcom: up}, c: {$x: up, key: rows}, d: {$xcom: up, key: rows}}}"
     )
     t = {x.id_: x for x in doc.tasks}["t"]
-    assert isinstance(t.run["a"], XComRef)
-    assert t.run["a"].target == "up"
-    assert isinstance(t.run["b"], XComRef)
-    assert t.run["b"].target == "up"
-    assert t.run["a"].key == "return_value"
-    assert t.run["b"].key == "return_value"
+    assert isinstance(t.with_["a"], XComRef)
+    assert t.with_["a"].target == "up"
+    assert isinstance(t.with_["b"], XComRef)
+    assert t.with_["b"].target == "up"
+    assert t.with_["a"].key == "return_value"
+    assert t.with_["b"].key == "return_value"
     for name in ("c", "d"):
-        assert isinstance(t.run[name], XComRef)
-        assert t.run[name].target == "up"
-        assert t.run[name].key == "rows"
+        assert isinstance(t.with_[name], XComRef)
+        assert t.with_[name].target == "up"
+        assert t.with_[name].key == "rows"
     assert t.get_dependency_ids() == {"up"}
 
 
@@ -404,8 +404,8 @@ def test_unknown_needs_rejected():
     "task",
     [
         pytest.param("{id: t, run: {e: {$x: ghost}}}", id="run-top-level"),
-        pytest.param("{id: t, run: {e: [{$x: ghost}]}}", id="run-in-list"),
-        pytest.param("{id: t, run: {e: {nested: {$x: ghost}}}}", id="run-nested-dict"),
+        pytest.param("{id: t, uses: X, with: {e: [{$x: ghost}]}}", id="with-in-list"),
+        pytest.param("{id: t, uses: X, with: {e: {nested: {$x: ghost}}}}", id="with-nested-dict"),
         pytest.param("{id: t, uses: X, with: {a: {$x: ghost}}}", id="with-on-operator"),
     ],
 )
@@ -611,6 +611,7 @@ def test_example_fixture_conforms_to_published_schema():
     [
         pytest.param({"id": "t", "uses": "a.b.C", "run": {}}, id="both-bodies"),
         pytest.param({"id": "t", "uses": ""}, id="empty-uses"),
+        pytest.param({"id": "t", "run": {"day": {"$t": "x"}}}, id="template-in-run"),
     ],
 )
 def test_published_schema_rejects_invalid_tasks(bad_task):
@@ -646,7 +647,7 @@ def test_published_schema_accepts_null_and_empty_bodies(task):
             id="xcom-long",
         ),
         pytest.param(
-            "tasks:\n  - {id: up, run: {}}\n  - {id: t, run: {a: {$x: up, key: rows}}}",
+            "tasks:\n  - {id: up, run: {}}\n  - {id: t, uses: X, with: {a: {$x: up, key: rows}}}",
             id="xcom-keyed",
         ),
         pytest.param(
@@ -895,6 +896,41 @@ def test_unmapped_task_is_not_mapped():
 def test_mapping_rejected(body, message):
     with pytest.raises(YamlDagParseError, match=message):
         _one("tasks:\n" + textwrap.indent(textwrap.dedent(body), "  "))
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        pytest.param("{day: {$t: x}}", r"\$t is not supported in a 'run:' task", id="template"),
+        pytest.param(
+            "{day: {$template: x}}", r"\$template is not supported in a 'run:' task", id="template-long"
+        ),
+        pytest.param("{day: [{$t: x}]}", r"\$t is not supported in a 'run:' task", id="nested-template"),
+        pytest.param(
+            "{day: [{$template: x}]}",
+            r"\$template is not supported in a 'run:' task",
+            id="nested-template-long",
+        ),
+        pytest.param("{v: {$x: up, key: k}}", "non-return-value XCom", id="keyed-xcom"),
+        pytest.param("{items: [{$x: up}]}", "nested inside a run argument", id="nested-xcom"),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: {$t: x}}]}",
+            r"\$t is not supported in a 'run:' task",
+            id="row-template",
+        ),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: {$x: up, key: k}}]}", "non-return-value XCom", id="row-keyed-xcom"
+        ),
+        pytest.param(
+            "{d: {$: expand}, $expand: [{d: [{$x: up}]}]}",
+            "nested inside a run argument",
+            id="row-nested-xcom",
+        ),
+    ],
+)
+def test_run_binding_rejected(run, message):
+    with pytest.raises(YamlDagParseError, match=message):
+        _one(f"tasks:\n  - {{id: up, run: {{}}}}\n  - {{id: t, run: {run}}}")
 
 
 @pytest.mark.parametrize(
