@@ -119,6 +119,11 @@ skill's name and description in the prompt and loads the instructions with
 credentials from an Airflow connection, a ``read_skill_resource`` tool and a
 ``run_skill_script`` tool. Both tools refuse a skill until the model has loaded it.
 
+With ``pydantic-ai-harness`` 0.75 or later, a skill whose ``SKILL.md`` has lower authority than
+``operator`` is offered through ``list_skills`` and ``load_skill(name=...)`` instead of
+``load_capability``. A successful ``load_skill`` counts as a load: it is counted in the skills XCom
+under ``load_skill``, and it lets ``read_skill_resource`` and ``run_skill_script`` use that skill.
+
 .. code-block:: python
 
     from pathlib import Path
@@ -214,6 +219,16 @@ Parameters
   started in the background can keep printing for 2 more seconds, and then it is killed along with the
   script's process group. A process that left the group, for example with ``setsid``, is not killed, but
   the worker closes its end of the output pipe, so that process gets a broken-pipe error when it next writes.
+  The timeout and these kills happen in the task process, so they hold only while it is
+  alive. A script runs in its own session, so a signal that Airflow sends to the task's process
+  group does not reach it. When the task is killed, for example when it is marked failed, an
+  :class:`~airflow.providers.common.ai.operators.agent.AgentOperator` on Airflow 3.0.4 or later
+  cancels the agent run, which kills the process group of the script that is running, provided
+  the run unwinds before the grace period after SIGTERM ends. An ``Agent`` that you run yourself
+  inside a ``@task`` function is not cancelled by that, so its agent run, and any script it
+  starts, keeps going until the task process ends. A task process that is killed with SIGKILL,
+  when the grace period after SIGTERM ends or by the operating system for example, leaves a
+  script that is still running, and what it started, running with no parent and no time limit.
   Running scripts in a sandbox is not supported yet, and any other value raises ``ValueError``.
 - ``inherit_env``: Names of worker environment variables a script receives, besides ``PATH``,
   ``HOME``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``, which it always gets. A name is looked up on the
@@ -263,9 +278,10 @@ When ``AirflowSkills`` or ``AgentSkillsToolset`` runs inside an Airflow task, it
 under the key ``__AIRFLOW__COMMON_AI_SKILLS__``, every skill it offered the agent: its name and
 description, where it came from, and how many times the agent loaded it and called
 ``read_skill_resource`` and ``run_skill_script`` for it. A load is a ``load_capability`` call for
-``AirflowSkills`` and a ``load_skill`` call for ``AgentSkillsToolset``; both are counted under
-``load_skill``, which is what the AI Model tab uses to show a skill as loaded. A local skill names its
-path on the worker. A ``GitSkills`` skill names the repository, its path inside the repository,
+``AirflowSkills``, or a ``load_skill`` call for a skill it offers that way, and a ``load_skill``
+call for ``AgentSkillsToolset``; all are counted under ``load_skill``, which is what the AI Model
+tab uses to show a skill as loaded. A local skill names its path on the worker. A
+``GitSkills`` skill names the repository, its path inside the repository,
 the ``branch`` you set and the commit that was cloned, so a run that behaves differently
 from an earlier one can be traced to a change in the skill between two commits.
 

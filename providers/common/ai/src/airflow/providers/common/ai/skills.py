@@ -376,6 +376,14 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         than 50,000 bytes has its output cut off there, and is killed if it is still running. The call
         returns when the script exits; processes it left running in the background get 2 more seconds of
         output, then are killed with the script's process group. ``None`` registers no script tool. Defaults to ``"worker"``.
+        The timeout and the kills happen in the task process, so they hold only while it is alive.
+        A script runs in its own session, so a signal sent to the task's process group does not
+        reach it. On Airflow 3.0.4 or later,
+        :class:`~airflow.providers.common.ai.operators.agent.AgentOperator` cancels the agent run
+        when it is killed, which kills the running script's process group, provided the run
+        unwinds before the grace period after SIGTERM ends. An ``Agent`` you run yourself in a
+        ``@task`` function is not cancelled, and a task process that is killed with SIGKILL leaves
+        a running script, and what it started, running with no parent and no time limit.
     :param inherit_env: Names of worker environment variables a script receives besides ``PATH``, ``HOME``,
         ``LANG``, ``LC_ALL`` and ``LC_CTYPE``, which it always gets. The values are read on the worker
         when the script runs and are not stored in the Dag; a name the worker has not set is skipped, and
