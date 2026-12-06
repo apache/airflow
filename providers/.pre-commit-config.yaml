@@ -345,6 +345,23 @@ repos:
         files: ^.*/src/airflow/providers/.*\.py$
         exclude: ^.*/common/compat/sdk\.py$
         require_serial: false
+      - id: check-variable-import-in-providers
+        name: Check core Variable model is not imported in providers
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ../scripts/ci/prek/check_airflow_imports.py
+          --pattern '^airflow\.models\.(variable(\..*)?|Variable)$'
+          --message "Import Variable from `airflow.providers.common.compat.sdk`
+          (or `airflow.sdk` in providers that require Airflow 3) instead of `airflow.models`."
+        language: python
+        types: [python]
+        files: ^.*/src/airflow/providers/.*\.py$
+        # FAB auth layer references the core Variable ORM model in the API server
+        exclude: >
+          (?x)
+          ^fab/src/airflow/providers/fab/auth_manager/fab_auth_manager\.py$|
+          ^fab/src/airflow/providers/fab/www/auth\.py$
+        require_serial: false
       - id: provider-version-compat
         name: Check for correct version_compat imports in providers
         env:
