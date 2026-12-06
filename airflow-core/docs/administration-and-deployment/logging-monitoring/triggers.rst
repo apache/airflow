@@ -153,20 +153,27 @@ Limits:
   standard output copy.
 * Lines are kept per trigger id, so a new trigger (see `Identity`_) starts a new history, except that a task's
   trigger shows its try's whole trigger part, with the lines of an earlier deferral in the same try.
-* A watcher's files are read newest first: its current triggerer, then the at most 50 that heartbeat last
-  since the trigger was created. Reading stops once ``tail_lines`` lines are found and the next triggerer stopped
-  before the oldest of them, or after 64 MiB; the sources then say so. Files of triggerer jobs that ``airflow db
-  clean`` removed are read only if none of its triggerers is left. After a remote read fails, or the store
-  could not read 3 files, no further remote file is read: older triggerers' files are read only live and locally.
+* On handlers that provide ``stream()`` (S3, GCS, CloudWatch), a watcher's remote folder is listed once and
+  local triggerer directories are scanned, so only triggerer jobs with logs for the trigger are read, newest
+  first (its current triggerer, then by last heartbeat, at most 50), including logs whose ``Job`` rows
+  ``airflow db clean`` removed. On handlers without ``stream()`` (Azure Blob Storage, OSS, HDFS), the reader
+  instead tries the current triggerer and the at most 50 that heartbeat last since the trigger was created,
+  and reads ``airflow db clean``-removed jobs' remote files only if no ``Job`` holds the trigger. Reading stops
+  once ``tail_lines`` lines are found and the next triggerer stopped before the oldest of them, or after
+  64 MiB; the sources then say so. After a remote read fails, or the store could not read 3 files, no
+  further remote file is read: older triggerers' files are read only live and locally.
 * To read watcher files back from remote storage, a remote log handler that stores files has to treat a path
   ending in ``/`` as a prefix. S3, GCS, Azure Blob Storage, OSS and HDFS do; on OSS this needs
-  ``oss:ListObjects``. A handler that streams each line (CloudWatch) keeps one stream per triggerer, read by its
-  name; while no triggerer holds the watcher it also lists the trigger's streams, which needs
-  ``logs:DescribeLogStreams``, and without it reads them only by name. Elasticsearch, OpenSearch and Cloud
-  Logging key logs by task instance and don't return watcher logs.
-* With CloudWatch, a read makes one or two calls per triggerer that ran while the trigger existed (at most 50).
-  While the trigger's triggerer is live, the Logs tab refreshes with only the lines it logged since, read from it
-  alone. Otherwise every refresh reads again, and while the lines don't change it refreshes 10 times less often.
+  ``oss:ListObjects``. A handler that streams each line (CloudWatch) keeps one stream per triggerer and lists
+  a task trigger's or watcher's streams by prefix on every read, which needs ``logs:DescribeLogStreams``;
+  without that permission, it falls back to reading streams by name for the at most 50 triggerer jobs that
+  heartbeat last since the trigger was created. Elasticsearch, OpenSearch and Cloud Logging key logs by task
+  instance and don't return watcher logs.
+* With CloudWatch, a read lists streams once and then reads at most 50 triggerer jobs that actually logged for
+  the trigger; without ``logs:DescribeLogStreams``, it makes one or two calls per triggerer that ran while the
+  trigger existed (at most 50). While the trigger's triggerer is live, the Logs tab refreshes with only the
+  lines it logged since, read from it alone. Otherwise every refresh reads again, and while the lines don't
+  change it refreshes 10 times less often.
 * An API server process reads at most 4 trigger logs at once, and only one refresh of more than 16 MiB of new
   lines; it answers more at once with HTTP 429 and ``Retry-After: 1``, and the Logs tab retries with the same
   token. A read waits at most 30 s on the triggerer for
