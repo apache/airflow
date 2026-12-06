@@ -88,6 +88,11 @@ class TestResolveLocal:
         with resolve_skills([d1, d2]) as dirs:
             assert dirs == [d1, d2]
 
+    def test_a_home_relative_source_is_expanded(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        with resolve_skills(["~/skills"]) as dirs:
+            assert dirs == [str(tmp_path / "skills")]
+
     def test_unsupported_source_raises_typeerror(self):
         with pytest.raises(TypeError, match="Unsupported skill source"):
             with resolve_skills([123]):
@@ -552,6 +557,17 @@ class TestAirflowSkillsRun:
         monkeypatch.chdir(tmp_path)
         seen: list[AgentInfo] = []
         agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills(["skills"])])
+
+        await agent.run("go")
+
+        assert "- alpha:" in (seen[0].instructions or "")
+
+    @pytest.mark.asyncio
+    async def test_expands_a_home_relative_local_source(self, tmp_path, monkeypatch):
+        write_skill(tmp_path / "skills", "alpha")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        seen: list[AgentInfo] = []
+        agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills(["~/skills"])])
 
         await agent.run("go")
 

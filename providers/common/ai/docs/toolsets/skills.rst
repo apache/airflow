@@ -142,10 +142,10 @@ credentials from an Airflow connection, a ``read_skill_resource`` tool and a
 
 Sources are resolved when a run starts, on the worker, so a Git token is never baked into the
 serialized Dag, and cloned repositories are removed when the run ends. Each source is a library
-directory holding one sub-directory per skill. When two sources hold a skill of the same name,
-the one from the later source is used and a warning is emitted, as with ``AgentSkillsToolset``,
-unless their ``SKILL.md`` files are byte-identical. The harness then treats them as one skill
-and emits no warning, even when the two skills' other files differ.
+directory holding one sub-directory per skill; a leading ``~`` is expanded. When two sources hold
+a skill of the same name, the one from the later source is used and a warning is emitted, as with
+``AgentSkillsToolset``, unless their ``SKILL.md`` files are byte-identical. The harness then treats
+them as one skill and emits no warning, even when the two skills' other files differ.
 ``include`` and ``exclude`` take skill names, and naming a skill that no source holds fails the
 run.
 
@@ -333,7 +333,9 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
    * - ``AgentSkillsToolset``
      - ``AirflowSkills``
    * - ``AgentSkillsToolset(sources=[...])``
-     - ``AirflowSkills(sources=[...])``
+     - ``AirflowSkills(sources=[...])``. ``AgentSkillsToolset`` also accepts a source that is itself a
+       single skill directory, with ``SKILL.md`` directly in it; ``AirflowSkills`` rejects it, so pass
+       its parent directory instead.
    * - ``toolsets=[...]`` on the operator
      - ``capabilities=[...]``
    * - ``exclude_tools={"run_skill_script"}``
