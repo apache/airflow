@@ -793,6 +793,16 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     processors = ()
 
+    @property
+    def stores_watcher_logs(self) -> bool:
+        """
+        Whether an asset watcher's files are stored, by their trigger id, though this handler keys logs by task.
+
+        Airflow core then sends a watcher's files as it does to a handler that stores files, also when the watcher
+        leaves a triggerer that keeps running, and empties or removes each file once it is stored.
+        """
+        return self.write_to_es or self.write_stdout
+
     @classmethod
     def from_config(cls) -> ElasticsearchRemoteLogIO:
         """
@@ -824,6 +834,19 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         self.index_patterns: str = conf.get("elasticsearch", "index_patterns")
         self._doc_type_map: dict[Any, Any] = {}
         self._doc_type: list[Any] = []
+
+    def __copy__(self) -> ElasticsearchRemoteLogIO:
+        """
+        Copy the fields and also the client and the settings read from config, which are not fields.
+
+        Airflow core uploads an asset watcher's files through a copy with another ``base_log_folder`` and
+        ``delete_local_copy``; a copy of the fields alone would have no client.
+        """
+        copied = object.__new__(type(self))
+        copied.__dict__.update(self.__dict__)
+        for field in attrs.fields(type(self)):
+            object.__setattr__(copied, field.name, getattr(self, field.name))
+        return copied
 
     def _get_source_includes(self, extra_fields: Iterable[str] = ()) -> list[str]:
         """Return the Elasticsearch source fields to include when reading task logs."""
@@ -897,10 +920,13 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
                 sys.stdout.write(json.dumps(line) + "\n")
                 sys.stdout.flush()
 
+        # Written to standard output, the lines are the log shipper's: the file is as good as stored.
+        success = True
         if self.write_to_es:
             success = self._write_to_es(log_lines, self._get_trigger_log_line_ids(log_lines))
-            if success and self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+        # Core tells a stored file by its removal, so it empties or removes a file only once it is stored.
+        if success and self.delete_local_copy:
+            shutil.rmtree(os.path.dirname(local_loc))
 
     def _get_trigger_log_line_ids(self, log_lines: list[dict[str, Any]]) -> list[str]:
         """
@@ -984,12 +1010,21 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.exception("Unable to insert logs into Elasticsearch. Reason: %s", str(e))
             return False
 
-    def read(self, relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
+    def read(
+        self, relative_path: str, ti: RuntimeTI | None, tail_lines: int | None = None
+    ) -> tuple[LogSourceInfo, LogMessages]:
+        """
+        Read a task instance's log, or an asset watcher's newest lines.
+
+        :param tail_lines: how many of a watcher's newest lines to read; ``max_lines_per_page`` if not given.
+        """
         if ti is None:
             # Of the logs without a task instance, ``upload`` stores only an asset watcher's own log.
             if (trigger_log := _parse_trigger_log_dir(relative_path)) is None:
                 return [], []
-            return self._read_trigger_log(*trigger_log)
+            return self._read_trigger_log(
+                *trigger_log, size=self.MAX_LINE_PER_PAGE if tail_lines is None else tail_lines
+            )
         log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
         self.log.info("Reading log %s from Elasticsearch", log_id)
         offset = 0
@@ -1021,13 +1056,13 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         return header, message
 
     def _read_trigger_log(
-        self, trigger_id: int, triggerer_id: str | None
+        self, trigger_id: int, triggerer_id: str | None, *, size: int
     ) -> tuple[LogSourceInfo, LogMessages]:
         """
-        Read an asset watcher's newest lines, from one triggerer or, without one, from all of them.
+        Read an asset watcher's newest ``size`` lines, from one triggerer or, without one, from all of them.
 
-        Returned as one log, oldest line first, which core reads as one file in time order. Core shows only the
-        newest lines of a watcher, so only the newest ``max_lines_per_page`` are read.
+        Returned as one log, oldest line first, which core reads as one file in time order. Each line is returned
+        as it was written, so that core sees it as the same line when it also reads it from a triggerer's disk.
         """
         filters: list[dict[str, Any]] = [{"term": {"trigger_id": trigger_id}}]
         if triggerer_id is None:
@@ -1054,8 +1089,8 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
                 query={"bool": {"filter": filters}},
                 # Indexes matched by the pattern that hold no line with an offset must not fail the search.
                 sort=[{self.offset_field: {"order": "desc", "unmapped_type": "long"}}],
-                size=self.MAX_LINE_PER_PAGE,
-                source_includes=self._get_source_includes(["trigger_id"]),
+                # Core asks for at most 10,000 lines, which is also an index's default max_result_window.
+                size=size,
             )
         except NotFoundError:
             # No index matches the pattern yet, so no line was stored.
@@ -1063,12 +1098,20 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         hits = res.get("hits", {}).get("hits", [])
         if not hits:
             return [], []
-        # Core keeps the lines that carry the watcher's trigger_id.
-        lines = [
-            json.dumps({**_build_log_fields(hit["_source"]), "trigger_id": trigger_id})
-            for hit in reversed(hits)
-        ]
+        lines = [json.dumps(self._get_trigger_log_line(hit["_source"], trigger_id)) for hit in reversed(hits)]
         return [_strip_userinfo(self.host)], ["\n".join(lines)]
+
+    def _get_trigger_log_line(self, source: dict[str, Any], trigger_id: int) -> dict[str, Any]:
+        """Return a watcher's line as it was written: without the fields ``upload`` adds, but its trigger_id."""
+        if source.get("unparsed") or "event" not in source:
+            # Not a structured line, or not stored by ``upload``: read as a task log's line.
+            line = _build_log_fields(source)
+        else:
+            added = {"log_id", self.offset_field, _TRIGGERER_JOB_ID_FIELD, _TRIGGERER_SUPERVISOR_ID_FIELD}
+            line = {key: value for key, value in source.items() if key not in added}
+        # Core keeps the lines that carry the watcher's trigger_id.
+        line["trigger_id"] = trigger_id
+        return line
 
     def _es_read(
         self,

@@ -362,11 +362,12 @@ its lines are stored by trigger instead, in the same ``target_index``, with thes
 ``log_id`` is ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer id>``, and ``offset`` is the
 line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
 under an id made from its content, so a file sent again replaces its earlier copy instead of being stored
-twice.
+twice. Once a file is stored, Airflow empties it, or removes it with ``[logging] delete_local_logs``.
 
-``GET /api/v2/triggers/{trigger_id}/logs`` reads the newest ``[elasticsearch] max_lines_per_page`` lines of a
-watcher from ``index_patterns``. An ``index_patterns_callable`` is called with ``None`` for them, as there is
-no task instance. With ``write_stdout``, the same fields are written to stdout for a log shipper to forward.
+``GET /api/v2/triggers/{trigger_id}/logs`` reads the newest ``tail_lines`` lines of a watcher from
+``index_patterns``, for each triggerer that ran it, as they were written. An ``index_patterns_callable`` is
+called with ``None`` for them, as there is no task instance. With ``write_stdout``, the same fields are written
+to stdout for a log shipper to forward, and the file counts as stored once written there.
 
 .. _log-link-elasticsearch:
 

@@ -1227,15 +1227,29 @@ class _OlderIO:
         return [relative_path], [iter([_line(1, "last")])]
 
 
+class _TailingReadIO:
+    """As Elasticsearch: reads a store's newest lines rather than whole files."""
+
+    def read(self, relative_path, ti, tail_lines=None):
+        return [f"{relative_path} {tail_lines}"], [_line(1, "last")]
+
+
+class _ReadIO:
+    def read(self, relative_path, ti):
+        return [relative_path], [_line(1, "last")]
+
+
 @pytest.mark.parametrize(
     ("remote_io", "source"),
     [
         pytest.param(_TailingIO(), f"{_dir(3)}/trigger.log 25", id="asked-for-the-end-of-each-log"),
         pytest.param(_OlderIO(), f"{_dir(3)}/trigger.log", id="without-tail-lines-asked-as-before"),
+        pytest.param(_TailingReadIO(), f"{_dir(3)}/trigger.log 25", id="read-asked-for-the-newest-lines"),
+        pytest.param(_ReadIO(), f"{_dir(3)}/trigger.log", id="read-without-tail-lines-asked-as-before"),
     ],
 )
 @mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
-def test_a_stream_is_asked_for_tail_lines_if_it_takes_them(get_remote_task_log, remote_io, source):
+def test_a_handler_is_asked_for_tail_lines_if_it_takes_them(get_remote_task_log, remote_io, source):
     get_remote_task_log.return_value = remote_io
 
     sources, streams = trigger_log_reader._read_remote_streams(f"{_dir(3)}/trigger.log", tail_lines=25)
