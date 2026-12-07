@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import glob
+import hashlib
 import io
 import json
 from collections.abc import Callable, Iterator, Sequence
@@ -243,6 +244,10 @@ class DocumentLoaderOperator(BaseOperator):
         fails the task with the parser's error. ``"skip"`` leaves the file out, logs a
         warning and pushes the skipped files and their errors to XCom under
         ``skipped_files``, so one corrupt file does not stop the rest.
+    :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
+        the source file to every document's metadata, so a pipeline can skip unchanged
+        files and spot duplicates. Reads each file once more to compute them, which costs a
+        second download for remote files. Defaults to ``False``.
     """
 
     template_fields: Sequence[str] = (
@@ -279,6 +284,7 @@ class DocumentLoaderOperator(BaseOperator):
         json_text_field: str | None = None,
         on_empty_page: Literal["skip", "keep", "fail"] = "skip",
         on_file_error: str = "fail",
+        content_hash: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -304,6 +310,7 @@ class DocumentLoaderOperator(BaseOperator):
         self.json_text_field = json_text_field
         self.on_empty_page = on_empty_page
         self.on_file_error = on_file_error
+        self.content_hash = content_hash
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         # Provision -- whether an argument was supplied at all -- is settled in __init__.
@@ -329,6 +336,10 @@ class DocumentLoaderOperator(BaseOperator):
             documents = self._parse_or_skip(
                 "<bytes>", skipped, self._parse_bytes, self.source_bytes, self.file_type
             )
+            if self.content_hash:
+                info = _content_info(io.BytesIO(self.source_bytes))
+                for doc in documents:
+                    doc["metadata"].update(info)
             file_count = 1
         else:
             if TYPE_CHECKING:
@@ -342,9 +353,12 @@ class DocumentLoaderOperator(BaseOperator):
             for file_path in files:
                 ext = self.file_type or file_path.suffix.lower()
                 parsed = self._parse_or_skip(str(file_path), skipped, self._parse_file, file_path, ext)
+                file_info: dict[str, Any] = {"file_name": file_path.name, "file_path": str(file_path)}
+                if self.content_hash:
+                    with file_path.open("rb") as fh:
+                        file_info.update(_content_info(fh))
                 for doc in parsed:
-                    doc["metadata"]["file_name"] = file_path.name
-                    doc["metadata"]["file_path"] = str(file_path)
+                    doc["metadata"].update(file_info)
                 documents.extend(parsed)
 
         if self.metadata_fields:
@@ -820,3 +834,13 @@ class DocumentLoaderOperator(BaseOperator):
             if text:
                 parts.append(text)
         return " ".join(parts)
+
+
+def _content_info(stream: BinaryIO) -> dict[str, Any]:
+    """Return the SHA-256 and size in bytes of everything ``stream`` holds, read in 1 MiB chunks."""
+    digest = hashlib.sha256()
+    size = 0
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(chunk)
+        size += len(chunk)
+    return {"content_sha256": digest.hexdigest(), "file_size": size}
