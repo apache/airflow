@@ -34,8 +34,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 
 1. **Callbacks are methods on `DagDef` and `TaskRef`.** `DagDef` gets `onSuccessCallback` and
    `onFailureCallback`; `TaskRef` gets `onExecuteCallback`, `onSuccessCallback`,
-   `onFailureCallback`, `onRetryCallback` and `onSkippedCallback`. Each call appends, so callbacks
-   run in the order of the calls. Each has a `Callback...` overload and a `PythonCallback...`
+   `onFailureCallback`, `onRetryCallback` and `onSkippedCallback`. Each call appends, so `Callback`s
+   run in the order of the calls, and a `PythonCallback` runs apart (core ADR-0020 decision 1). Each has a `Callback...` overload and a `PythonCallback...`
    overload, since a lambda only converts to a functional interface.
 2. **`Callback` is a functional interface** taking a `CallbackContext` and a `Client`, as
    `Task.execute` takes a `Context` and a `Client`. An exception it throws is logged; through
