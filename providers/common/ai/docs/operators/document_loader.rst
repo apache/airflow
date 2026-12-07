@@ -281,7 +281,8 @@ Metadata precedence
 -------------------
 
 Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
-``item_index``, ``page_number`` -- take precedence over keys with the same
+``item_index``, ``page_number``, and ``content_sha256`` and ``file_size`` when
+``content_hash=True`` -- take precedence over keys with the same
 name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
 
@@ -336,3 +337,8 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``content_hash``
+     - When ``True``, adds the source file's ``content_sha256`` and
+       ``file_size`` (bytes) to every document's metadata, for skipping
+       unchanged files and spotting duplicates. Reads each file once more;
+       for remote files that is a second download. Defaults to ``False``.

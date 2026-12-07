@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -1293,3 +1294,33 @@ class TestOutputShape:
 
         assert len(result) == 1
         assert result[0]["text"] == "log line"
+
+
+class TestContentHash:
+    def test_adds_hash_and_size_to_every_document_of_a_file(self, tmp_path):
+        f = tmp_path / "rows.csv"
+        f.write_bytes(b"name,amount\na,1\nb,2\n")
+
+        documents = DocumentLoaderOperator(task_id="test", source_path=str(f), content_hash=True).execute({})
+
+        assert len(documents) == 2
+        for doc in documents:
+            assert doc["metadata"]["content_sha256"] == hashlib.sha256(f.read_bytes()).hexdigest()
+            assert doc["metadata"]["file_size"] == 20
+
+    def test_hashes_source_bytes(self):
+        raw = b"some text"
+
+        (doc,) = DocumentLoaderOperator(
+            task_id="test", source_bytes=raw, file_type=".txt", content_hash=True
+        ).execute({})
+
+        assert doc["metadata"] == {"content_sha256": hashlib.sha256(raw).hexdigest(), "file_size": 9}
+
+    def test_off_by_default(self, tmp_path):
+        f = tmp_path / "a.txt"
+        f.write_text("hello")
+
+        (doc,) = DocumentLoaderOperator(task_id="test", source_path=str(f)).execute({})
+
+        assert "content_sha256" not in doc["metadata"]
