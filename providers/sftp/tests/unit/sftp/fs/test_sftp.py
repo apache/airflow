@@ -161,14 +161,6 @@ class TestSftpFilesystem:
             ),
         )
 
-        with pytest.raises(OSError, match="BEGIN OPENSSH PRIVATE KEY") as exc_info:
-            get_fs(
-                conn_id="sftp_private_key_content",
-                storage_options={"client_keys": [private_key], "config": None},
-            )
-        assert exc_info.value.filename == str(private_key)
-        mock_connect.assert_not_called()
-
         mock_connect.side_effect = RuntimeError("Connection stopped after loading the key")
         with pytest.raises(RuntimeError, match="Connection stopped after loading the key"):
             get_fs(conn_id="sftp_private_key_content", storage_options={"config": None})

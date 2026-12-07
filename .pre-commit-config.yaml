@@ -715,8 +715,7 @@ repos:
         exclude: >
           (?x)
           ^providers/ssh/docs/connections/ssh\.rst$|
-          ^providers/sftp/docs/connections/sftp\.rst$|
-          ^providers/sftp/tests/unit/sftp/fs/test_sftp.py$
+          ^providers/sftp/docs/connections/sftp\.rst$
 
       - id: end-of-file-fixer
         name: Make sure that there is an empty line at the end
