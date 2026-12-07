@@ -1,4 +1,3 @@
-contributing-docs/05_pull_requests.rst
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -121,6 +120,10 @@ these guidelines:
     commit, regardless of the number of commits in your PR. During the review cycle, you can keep a commit
     history for easier review, but if you need to, you can also squash all commits to reduce the
     maintenance burden during rebase.
+
+-   Do not put an issue or PR number in the PR title. **Squash and Merge** appends the PR number to
+    the title, so an extra number duplicates it, and readers cannot tell whether it refers to an issue
+    or a PR. Reference the issue in the PR description instead, for example ``closes: #12345``.
 
 -   Add an `Apache License <http://www.apache.org/legal/src-headers.html>`_ header to all new files. If you
     have ``prek`` installed, prek will do it automatically for you. If you hesitate to install

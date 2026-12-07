@@ -24,6 +24,7 @@ from unittest import mock
 from unittest.mock import call
 
 import pytest
+import yaml
 
 from airflow_breeze.global_constants import (
     ALLOWED_POSTGRES_VERSIONS,
@@ -38,12 +39,18 @@ from airflow_breeze.utils.docker_command_utils import (
     check_docker_compose_version,
     check_docker_is_running,
     check_docker_permission_denied,
+    check_docker_resources,
     check_docker_version,
     enter_shell,
     fix_ownership_using_docker,
     get_images_to_pull,
     prepare_docker_build_command,
     pull_images_with_retries,
+)
+from airflow_breeze.utils.path_utils import (
+    BUILD_CACHE_VOLUME,
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
 )
 
 
@@ -165,6 +172,28 @@ def test_check_docker_permission_denied_uses_bounded_info_probe(mock_run_command
         text=True,
         check=False,
         timeout=30,
+    )
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_check_docker_resources_removes_its_container(mock_run_command):
+    check_docker_resources("airflow-image")
+
+    mock_run_command.assert_called_once_with(
+        cmd=[
+            "docker",
+            "run",
+            "--rm",
+            "-t",
+            "--entrypoint",
+            "/bin/bash",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=true",
+            "airflow-image",
+            "-c",
+            "python /opt/airflow/scripts/in_container/run_resource_check.py",
+        ],
+        text=True,
     )
 
 
@@ -629,6 +658,13 @@ def test_find_other_worktree_projects_lists_existing_worktrees_only(
         {"Name": "other-tests-db", "Labels": labels("breeze-other-2-tests", other)},
         {"Name": "remote-db", "Labels": labels("breeze-remote-4", remote, host="other-host")},
         {"Name": "not-owned", "Labels": labels("breeze-not-owned", other, owned="false")},
+        {
+            "Name": "cache-only",
+            "Labels": {
+                **labels("breeze-cache-only-5", make_worktree(tmp_path / "cache-only")),
+                "com.docker.compose.volume": BUILD_CACHE_VOLUME,
+            },
+        },
     ]
 
     assert docker_command_utils.find_other_worktree_projects(str(current)) == {
@@ -743,6 +779,79 @@ def test_down_finds_volumes_without_containers(docker_resources, tmp_path, prese
     assert removals == (
         [] if preserve_volumes else [["docker", "volume", "rm", "foobar-postgres14-db-volume"]]
     )
+
+
+@pytest.mark.parametrize(
+    "compose_file",
+    [SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH, SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH],
+    ids=lambda path: path.name,
+)
+def test_build_cache_volume_is_the_one_the_compose_files_mount(compose_file):
+    compose = yaml.safe_load(compose_file.read_text())
+    assert BUILD_CACHE_VOLUME in compose["volumes"]
+    assert f"{BUILD_CACHE_VOLUME}:/root/.cache" in compose["services"]["airflow"]["volumes"]
+
+
+@pytest.mark.parametrize(
+    ("preserve_volumes", "cleanup_build_cache", "expected"),
+    [
+        (False, False, ["database", "deleted-worktree-cache"]),
+        (False, True, ["database", "cache", "deleted-worktree-cache"]),
+        (True, False, []),
+        (True, True, ["cache", "deleted-worktree-cache"]),
+    ],
+)
+def test_down_keeps_build_cache_volume_until_asked(
+    docker_resources, tmp_path, preserve_volumes, cleanup_build_cache, expected
+):
+    resources, run = docker_resources
+    cache = {"com.docker.compose.project": "breeze", "com.docker.compose.volume": BUILD_CACHE_VOLUME}
+    resources["volume"] = [
+        {
+            "Name": "database",
+            "Labels": {
+                "com.docker.compose.project": "breeze",
+                "com.docker.compose.volume": "root-airflow-volume",
+            },
+        },
+        {"Name": "cache", "Labels": cache},
+        {
+            "Name": "deleted-worktree-cache",
+            "Labels": {
+                **cache,
+                "org.apache.airflow.breeze": "true",
+                "org.apache.airflow.breeze.worktree": str(tmp_path / "deleted"),
+            },
+        },
+    ]
+
+    docker_command_utils.bring_compose_projects_down(
+        preserve_volumes=preserve_volumes, cleanup_build_cache=cleanup_build_cache
+    )
+
+    removals = [c.args[0] for c in run.call_args_list if c.args[0][2] == "rm"]
+    assert removals == ([["docker", "volume", "rm", *expected]] if expected else [])
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_id", autospec=True, return_value="this-host")
+def test_down_keeps_build_cache_volume_of_another_host(_host_id, docker_resources, tmp_path):
+    resources, run = docker_resources
+    resources["volume"] = [
+        {
+            "Name": "remote-cache",
+            "Labels": {
+                "com.docker.compose.project": "breeze-remote",
+                "com.docker.compose.volume": BUILD_CACHE_VOLUME,
+                "org.apache.airflow.breeze": "true",
+                "org.apache.airflow.breeze.worktree": str(tmp_path / "remote"),
+                "org.apache.airflow.breeze.host": "other-host",
+            },
+        },
+    ]
+
+    docker_command_utils.bring_compose_projects_down(all_worktrees=True)
+
+    assert [c.args[0] for c in run.call_args_list if c.args[0][2] == "rm"] == []
 
 
 @pytest.mark.parametrize("failed_action", ["ls", "inspect", "stop", "rm"])
@@ -998,7 +1107,9 @@ def test_enter_shell_openlineage_allows_current_postgres_versions(
 @mock.patch("airflow_breeze.utils.docker_command_utils.console_print")
 @mock.patch("airflow_breeze.utils.docker_command_utils.run_command")
 @pytest.mark.parametrize("integration", [("openlineage",), ("all",)])
-@pytest.mark.parametrize("postgres_version", set(ALLOWED_POSTGRES_VERSIONS) - set(CURRENT_POSTGRES_VERSIONS))
+@pytest.mark.parametrize(
+    "postgres_version", sorted(set(ALLOWED_POSTGRES_VERSIONS) - set(CURRENT_POSTGRES_VERSIONS))
+)
 def test_enter_shell_openlineage_rejects_stale_postgres_versions(
     mock_run_command,
     mock_console_print,
@@ -1159,3 +1270,49 @@ def test_fix_ownership_using_docker_passes_lowercase_rootless_flag(
     fix_ownership_using_docker()
     docker_command = mock_run_command.call_args[0][0]
     assert expected in docker_command
+
+
+@pytest.mark.parametrize(
+    ("engine_is_docker", "podman_enabled", "expect_exit", "expect_docker_version_check"),
+    [
+        pytest.param(True, False, False, True, id="docker"),
+        pytest.param(True, True, False, True, id="docker-with-podman-setting"),
+        pytest.param(False, True, False, False, id="podman-enabled"),
+        pytest.param(False, False, True, False, id="podman-not-enabled"),
+    ],
+)
+def test_environment_checks_container_engine(
+    engine_is_docker, podman_enabled, expect_exit, expect_docker_version_check
+):
+    with ExitStack() as stack:
+        checks = {
+            name: stack.enter_context(mock.patch.object(docker_command_utils, name, autospec=True))
+            for name in (
+                "check_docker_is_running",
+                "check_docker_version",
+                "check_docker_compose_version",
+                "check_windows_filesystem_mount",
+                "check_executable_entrypoint_permissions",
+                "check_uv_version",
+            )
+        }
+        stack.enter_context(
+            mock.patch.object(
+                docker_command_utils,
+                "check_container_engine_is_docker",
+                autospec=True,
+                return_value=engine_is_docker,
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(
+                docker_command_utils, "is_podman_enabled", autospec=True, return_value=podman_enabled
+            )
+        )
+        if expect_exit:
+            with pytest.raises(SystemExit):
+                docker_command_utils.perform_environment_checks.__wrapped__(cleanup_stale_worktrees=False)
+        else:
+            docker_command_utils.perform_environment_checks.__wrapped__(cleanup_stale_worktrees=False)
+    assert checks["check_docker_version"].called is expect_docker_version_check
+    assert checks["check_docker_compose_version"].called is not expect_exit

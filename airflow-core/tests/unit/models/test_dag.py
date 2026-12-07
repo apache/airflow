@@ -23,6 +23,7 @@ import os
 import pickle
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
@@ -68,6 +69,8 @@ from airflow.models.hitl import HITLDetail
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.trigger import handle_event_submit
+from airflow.models.variable import Variable
+from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -77,6 +80,7 @@ from airflow.sdk import (
     CronPartitionTimetable,
     PartitionedAtRuntime,
     TaskGroup,
+    Variable as SdkVariable,
     setup,
     task as task_decorator,
     task_group,
@@ -102,7 +106,7 @@ from airflow.timetables.simple import (
     OnceTimetable,
 )
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.session import create_session
+from airflow.utils.session import create_session, create_session_async
 from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, State, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -394,6 +398,21 @@ class TestDag:
         # Assert directly on the created DagRun object returned from the DB
         assert dr.logical_date == past_logical_date
         assert dr.start_date == frozen_now
+
+    def test_dag_test_succeeds_with_deadline(self, dag_maker):
+        with dag_maker(
+            dag_id="test_dag_test_with_deadline",
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(hours=1),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
 
     def teardown_method(self) -> None:
         clear_db_runs()
@@ -1154,6 +1173,36 @@ class TestDag:
         # Wrong (logical_date) ordering: last 2 are Run1(+10d, FAILED) and Run3(+6d, FAILED) → paused.
         session.expire_all()
         assert not session.get(DagModel, dag.dag_id).is_paused
+
+    @mock.patch("airflow.models.dagrun.stats.incr")
+    @pytest.mark.db_test
+    def test_auto_pause_emits_metric(self, mock_stats_incr, testing_dag_bundle):
+        """Verify stats.incr("dag.auto_paused") is emitted when the scheduler auto-pauses a DAG."""
+        dag_id = "dag_auto_pause_metric"
+        dag = DAG(dag_id, schedule=None, is_paused_upon_creation=False, max_consecutive_failed_dag_runs=1)
+        op1 = BashOperator(task_id="task", bash_command="exit 1;")
+        dag.add_task(op1)
+        session = settings.Session()
+        session.add(DagModel(dag_id=dag.dag_id, bundle_name="testing", is_stale=False))
+        session.flush()
+
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        self._add_dag_run(
+            scheduler_dag,
+            op1,
+            session,
+            run_id="run_fail",
+            logical_date=TEST_DATE,
+            run_after=TEST_DATE,
+            ti_state=TaskInstanceState.FAILED,
+            run_state=State.FAILED,
+        )
+
+        assert session.get(DagModel, dag.dag_id).is_paused
+        mock_stats_incr.assert_any_call(
+            "dag.auto_paused",
+            tags={"dag_id": dag_id},
+        )
 
     def test_dag_is_deactivated_upon_dagfile_deletion(self, dag_maker):
         dag_id = "old_existing_dag"
@@ -1945,6 +1994,64 @@ class TestDag:
 
         dag.test()
         mock_object.assert_called_with("output of first task")
+
+    def test_dag_test_threads_of_a_task_push_and_read_xcoms(self, testing_dag_bundle, session):
+        """A task's own threads make SDK calls while others are served: each gets its own answer."""
+        dag = DAG(dag_id="test_dag_test_xcoms_from_threads", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator
+        def produce(ti=None):
+            def work(x):
+                for n in range(5):
+                    ti.xcom_push(key=f"k{n}_{x}", value=x)
+                    assert ti.xcom_pull(task_ids="produce", key=f"k{n}_{x}") == x
+                return x
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return sorted(pool.map(work, range(8)))
+
+        with dag:
+            produce()
+        sync_dag_to_db(dag)
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
+        keys = set(
+            session.scalars(
+                select(XComModel.key).where(XComModel.dag_id == dag.dag_id, XComModel.run_id == dr.run_id)
+            )
+        )
+        assert {f"k{n}_{x}" for n in range(5) for x in range(8)} <= keys
+
+    def test_dag_test_threads_of_a_task_read_variables_while_another_is_served(
+        self, testing_dag_bundle, session
+    ):
+        """
+        A Variable lookup must not miss while another thread's request is served: hiding the comms
+        from the whole process sent it to the fallback secrets backends, which do not have a
+        Variable stored in the metadata database.
+        """
+        Variable.set(key="in_process_db_variable", value="v", session=session)
+        session.commit()
+        dag = DAG(dag_id="test_dag_test_variables_from_threads", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator
+        def read(ti=None):
+            def work(x):
+                for _ in range(25):
+                    assert SdkVariable.get("in_process_db_variable") == "v"
+                    ti.xcom_push(key=f"k_{x}", value=x)
+                return x
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return sorted(pool.map(work, range(8)))
+
+        with dag:
+            read()
+        sync_dag_to_db(dag)
+
+        assert dag.test().state == DagRunState.SUCCESS
 
     @pytest.mark.parametrize("callback_error", [None, RuntimeError])
     def test_dag_test_retry_callback_keeps_attempt_live(self, testing_dag_bundle, callback_error):
@@ -3557,6 +3664,37 @@ class TestDagModel:
         # After clearing the cache the fresh (now team-less) value is returned.
         clear_team_name_cache()
         assert DagModel.get_team_name(dag_id, session=session) is None
+
+    @pytest.mark.asyncio
+    async def test_get_team_name_async_shares_the_cache_of_get_team_name(self, testing_team):
+        session = settings.Session()
+        team_bundle = DagBundleModel(name="async-team-bundle")
+        team_bundle.teams.append(testing_team)
+        no_team_bundle = DagBundleModel(name="async-no-team-bundle")
+        session.add_all([team_bundle, no_team_bundle])
+        session.flush()
+        dag_id = "test_get_team_name_async"
+        orm_dag = DagModel(dag_id=dag_id, bundle_name="async-team-bundle", is_stale=False)
+        session.add(orm_dag)
+        # The async lookup reads on its own connection, so it only sees committed rows.
+        session.commit()
+
+        clear_team_name_cache()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) == "testing"
+
+        # The sync lookup is served from the entry the async one cached.
+        orm_dag.bundle_name = "async-no-team-bundle"
+        session.commit()
+        assert DagModel.get_team_name(dag_id, session=session) == "testing"
+
+        # A cached None is served too, rather than taken for a miss.
+        clear_team_name_cache()
+        assert DagModel.get_team_name(dag_id, session=session) is None
+        orm_dag.bundle_name = "async-team-bundle"
+        session.commit()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) is None
 
     def test_get_dag_id_to_team_name_mapping(self, testing_team):
         session = settings.Session()

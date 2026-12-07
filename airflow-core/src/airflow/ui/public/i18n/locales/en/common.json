@@ -31,6 +31,7 @@
     "deadlines": "Deadlines",
     "jobs": "Jobs",
     "requiredActions": "Required Actions",
+    "triggers": "Triggers",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "Collapse all extra JSON",
@@ -261,6 +262,7 @@
     "asset_triggered": "Asset Triggered",
     "backfill": "Backfill",
     "manual": "Manual",
+    "operator_triggered": "Operator Triggered",
     "scheduled": "Scheduled"
   },
   "scroll": {
@@ -273,6 +275,7 @@
   "search": {
     "advanced": {
       "description": "Match anywhere in the value (substring search). Slower on large deployments because it can't use the default B-tree index. See the docs section on custom metadata indexes for details.",
+      "noResultsHint": "Search only matches the start of a value by default. If you expected results, turn on match anywhere for your search. It can be slow on large deployments because it can't use the default database indexes.",
       "title": "Match anywhere",
       "toggleLabel": "Toggle match-anywhere search"
     }
@@ -611,6 +614,8 @@
     "tokenShownOnce": "This token will only be shown once. Copy it now."
   },
   "total": "Total {{state}}",
+  "trigger_one": "Trigger",
+  "trigger_other": "Triggers",
   "triggered": "Triggered",
   "tryNumber": "Try Number",
   "unpause": "Unpause",

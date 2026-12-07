@@ -20,7 +20,7 @@ import csv
 import glob
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -30,6 +30,13 @@ from airflow.providers.common.compat.sdk import (
 )
 
 if TYPE_CHECKING:
+    from docx.oxml.exceptions import InvalidXmlError
+    from docx.oxml.text.paragraph import CT_P
+    from docx.oxml.text.run import CT_R
+    from docx.oxml.xmlchemy import BaseOxmlElement
+    from docx.table import Table, _Cell
+    from docx.types import ProvidesStoryPart
+
     from airflow.sdk import Context
 
 
@@ -39,6 +46,104 @@ if TYPE_CHECKING:
 # (``read_bytes``, ``open``, ``name``, ``suffix``) so the parsers stay
 # polymorphic.
 FilePathT = Any  # Path | ObjectStoragePath
+
+# Word allows at most 63 cells in a row, but rows whose borders do not line up add grid
+# columns (a 40-cell row above a 41-cell row saves with 80), so the limit sits well above
+# any real table. It bounds the width a file sets through w:tblGrid or w:gridSpan, and
+# wider tables are skipped.
+_DOCX_TABLE_MAX_COLUMNS = 1000
+
+# A vertically merged cell repeats its text on every row it spans, and merges nested inside
+# merged cells multiply that with each level, so a small file can expand to millions of
+# characters. The count includes about 3 characters of separators per cell, so padded empty
+# cells count too. 1M characters is about 6000 rows of 10 columns; longer tables are skipped.
+_DOCX_TABLE_MAX_CHARS = 1_000_000
+
+# Unlike the table limits above, these end the whole document: the text read so far is kept and
+# the rest is left out with a warning. Each paragraph, run, hyperlink, table, row and cell, and each
+# text, tab and break element in a run, is handled in Python at up to about 10 us even when it holds
+# no text, so each is counted as an element. The largest of about 2,300 real documents has 102,000.
+_DOCX_MAX_CHARS = 10_000_000
+_DOCX_MAX_ELEMENTS = 1_000_000
+
+
+class _DocxLimitReachedError(Exception):
+    """Stop reading a DOCX. Not a ValueError, which only skips the table being read."""
+
+
+class _DocxBudget:
+    """
+    Read the paragraphs of a DOCX, counting characters and elements against the document limits.
+
+    python-docx finds the children of the body, a cell, a paragraph and a run with an XPath union
+    such as ``w:r | w:hyperlink``, which libxml2 merges in quadratic time: 40,000 ``w:t`` and
+    ``w:tab`` pairs in one run took about 1 s, and a body of alternating ``w:p`` and ``w:tbl``
+    grows the same way. So the children are walked here with ``iterchildren``, in the same
+    document order, and each run element gives the text python-docx gives it.
+    """
+
+    def __init__(self) -> None:
+        from docx.oxml.ns import nsmap, qn
+        from docx.table import Table
+        from lxml import etree
+
+        self._table_cls = Table
+        self.chars = 0
+        self.elements = 0
+        # Set when a table is skipped or reading stops, so the text is not the whole document.
+        self.truncated = False
+        self._p_tag = qn("w:p")
+        self._tbl_tag = qn("w:tbl")
+        self._r_tag = qn("w:r")
+        self._hyperlink_tag = qn("w:hyperlink")
+        self._run_content_tags = tuple(
+            qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab")
+        )
+        # Rows and their cells are walked before any is read: once to find the column count of a
+        # table without w:tblGrid, and once per row to sum the w:gridSpan of its cells.
+        self._count_rows_and_cells = etree.XPath("count(w:tr) + count(w:tr/w:tc)", namespaces=nsmap)
+
+    def charge(self, *, chars: int = 0, elements: int = 0) -> None:
+        self.chars += chars
+        self.elements += elements
+        if self.chars > _DOCX_MAX_CHARS:
+            raise _DocxLimitReachedError(f"its text exceeds {_DOCX_MAX_CHARS} characters")
+        if self.elements > _DOCX_MAX_ELEMENTS:
+            raise _DocxLimitReachedError(
+                f"it has more than {_DOCX_MAX_ELEMENTS} elements, "
+                "such as paragraphs, runs, tables, rows and cells"
+            )
+
+    def charge_table(self, table: Table) -> None:
+        self.charge(elements=1 + int(self._count_rows_and_cells(table._tbl)))
+
+    def iter_blocks(self, element: BaseOxmlElement, parent: ProvidesStoryPart) -> Iterator[CT_P | Table]:
+        """Yield the paragraphs and tables of the body or a cell, like ``iter_inner_content()``."""
+        for child in element.iterchildren(self._p_tag, self._tbl_tag):
+            yield self._table_cls(child, parent) if child.tag == self._tbl_tag else child
+
+    def get_paragraph_text(self, p: CT_P) -> str:
+        """Return the text of a paragraph, like ``Paragraph.text``."""
+        self.charge(elements=1)
+        parts = []
+        for child in p.iterchildren(self._r_tag, self._hyperlink_tag):
+            self.charge(elements=1)
+            if child.tag == self._r_tag:
+                parts.append(self._get_run_text(child))
+                continue
+            for run in child.iterchildren(self._r_tag):
+                self.charge(elements=1)
+                parts.append(self._get_run_text(run))
+        text = "".join(parts)
+        self.charge(chars=len(text))
+        return text
+
+    def _get_run_text(self, run: CT_R) -> str:
+        parts = []
+        for item in run.iterchildren(*self._run_content_tags):
+            self.charge(elements=1)
+            parts.append(str(item))
+        return "".join(parts)
 
 
 class DocumentLoaderOperator(BaseOperator):
@@ -297,13 +402,13 @@ class DocumentLoaderOperator(BaseOperator):
     def _parse_bytes(self, raw: bytes, file_type: str) -> list[dict[str, Any]]:
         ext = file_type if file_type.startswith(".") else f".{file_type}"
         backend = self._resolve_backend(ext)
+        source_hint = f"<bytes:{ext}>"
 
         if backend == "pypdf":
             return self._parse_pdf_stream(io.BytesIO(raw))
         if backend == "python-docx":
-            return self._parse_docx_stream(io.BytesIO(raw))
+            return self._parse_docx_stream(io.BytesIO(raw), source_hint=source_hint)
 
-        source_hint = f"<bytes:{ext}>"
         text = self._decode(raw, source_hint=source_hint)
         if backend == "csv":
             return self._parse_csv_text(text)
@@ -329,7 +434,7 @@ class DocumentLoaderOperator(BaseOperator):
                 return self._parse_pdf_stream(fh)
         if backend == "python-docx":
             with file_path.open("rb") as fh:
-                return self._parse_docx_stream(fh)
+                return self._parse_docx_stream(fh, source_hint=str(file_path))
 
         raise ValueError(f"No parser found for backend '{backend}'.")
 
@@ -450,21 +555,186 @@ class DocumentLoaderOperator(BaseOperator):
                 documents.append({"text": text, "metadata": {"page_number": page_num + 1}})
         return documents
 
-    def _parse_docx_stream(self, stream: BinaryIO) -> list[dict[str, Any]]:
+    def _parse_docx_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:
         """
-        Parse a DOCX stream into documents.
+        Parse a DOCX stream into a single document.
 
-        Extracts paragraph text only. Tables, headers, footers, and footnotes
-        are not included. For richer DOCX parsing, plug in a dedicated
-        extraction tool (``Unstructured``, ``docling``) as a custom parser
-        backend.
+        Paragraphs and tables in the document body are extracted in document
+        order. Each table row becomes one "| cell | cell |" line, and a nested
+        table is flattened into its cell. Headers, footers, footnotes, content
+        controls, text boxes, and pending tracked insertions are not included.
         """
         try:
             from docx import Document
+            from docx.oxml.exceptions import InvalidXmlError
+            from docx.table import Table, _Cell
         except ImportError as e:
             raise AirflowOptionalProviderFeatureException(e)
 
         doc = Document(stream)
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        text = "\n\n".join(paragraphs)
-        return [{"text": text, "metadata": {}}]
+        budget = _DocxBudget()
+        blocks = []
+        try:
+            for block in budget.iter_blocks(doc.element.body, doc):
+                if isinstance(block, Table):
+                    rows = self._get_docx_table_rows_or_none(
+                        block, Table, _Cell, InvalidXmlError, budget=budget, source_hint=source_hint
+                    )
+                    if rows is None:
+                        continue
+                    text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
+                else:
+                    text = budget.get_paragraph_text(block)
+                if text.strip():
+                    blocks.append(text)
+        except _DocxLimitReachedError as e:
+            self.log.warning("Stopped reading %s because %s; the rest is left out.", source_hint, e)
+            budget.truncated = True
+        metadata = {"truncated": True} if budget.truncated else {}
+        return [{"text": "\n\n".join(blocks), "metadata": metadata}]
+
+    def _get_docx_table_rows_or_none(
+        self,
+        table: Table,
+        table_cls: type[Table],
+        cell_cls: type[_Cell],
+        invalid_xml_error_cls: type[InvalidXmlError],
+        *,
+        budget: _DocxBudget,
+        source_hint: str,
+    ) -> list[list[str]] | None:
+        try:
+            return self._get_docx_table_rows(
+                table, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
+            )
+        except (ValueError, invalid_xml_error_cls) as e:
+            # ValueError covers a w:vMerge continuation that does not line up with a cell above,
+            # a w:gridSpan that does not fit the table, a table wider than _DOCX_TABLE_MAX_COLUMNS,
+            # and a table whose text exceeds _DOCX_TABLE_MAX_CHARS; InvalidXmlError covers a
+            # missing required attribute. Nested tables are read recursively, but python-docx
+            # parses without huge_tree, so libxml2 refuses a file nested more than 256 elements
+            # deep (83 tables) and the recursion stays far below Python's limit.
+            self.log.warning("Skipping a table in %s: %r", source_hint, e)
+            budget.truncated = True
+            return None
+
+    def _get_docx_table_rows(
+        self,
+        table: Table,
+        table_cls: type[Table],
+        cell_cls: type[_Cell],
+        invalid_xml_error_cls: type[InvalidXmlError],
+        *,
+        budget: _DocxBudget,
+        source_hint: str,
+    ) -> list[list[str]]:
+        budget.charge_table(table)
+        # w:gridBefore and w:gridAfter come straight from the XML and can be any integer, so the
+        # empty cells added for them only fill the row up to the column count.
+        try:
+            column_count = len(table.columns)
+        except invalid_xml_error_cls:
+            # Apache POI writes tables without w:tblGrid, so the widest row sets the column count.
+            column_count = max(
+                (
+                    max(row.grid_cols_before, 0)
+                    + sum(tc.grid_span for tc in row._tr.tc_lst)
+                    + max(row.grid_cols_after, 0)
+                    for row in table.rows
+                ),
+                default=0,
+            )
+        if column_count > _DOCX_TABLE_MAX_COLUMNS:
+            raise ValueError(
+                f"the table has {column_count} columns, which exceeds the maximum of {_DOCX_TABLE_MAX_COLUMNS}"
+            )
+
+        rows = []
+        char_count = 0
+        # row.cells is not used: it finds the text of each w:vMerge continuation by recursing up
+        # to the merge start, which is quadratic in the merge height and overflows the stack at
+        # about 1000 rows. Instead the text and w:gridSpan of each cell is carried down from the
+        # row above, keyed by the grid column the cell starts at.
+        above: dict[int, tuple[str, int]] = {}
+        for row in table.rows:
+            tcs = row._tr.tc_lst
+            free_columns = column_count - sum(tc.grid_span for tc in tcs)
+            grid_before = max(0, min(row.grid_cols_before, free_columns))
+            grid_after = max(0, min(row.grid_cols_after, free_columns - grid_before))
+
+            current: dict[int, tuple[str, int]] = {}
+            cells = [""] * grid_before
+            offset = grid_before
+            for index, tc in enumerate(tcs, start=1):
+                span = tc.grid_span
+                # Each cell fills one column for every grid column its w:gridSpan covers, so a
+                # span below 1, or one that runs past the table width, is rejected before any
+                # column is built.
+                if span < 1 or offset + span > column_count:
+                    raise ValueError(
+                        f"w:gridSpan {span} of cell {index} does not fit the {column_count} table columns"
+                    )
+                if tc.vMerge == "continue":
+                    if offset not in above or above[offset][1] != span:
+                        raise ValueError(
+                            f"w:vMerge continuation of cell {index} does not line up with a cell above it"
+                        )
+                    text = above[offset][0]
+                    # The repeated text was counted where it was read, but appears again here.
+                    budget.charge(chars=len(text))
+                else:
+                    text = self._get_docx_cell_text(
+                        cell_cls(tc, table),
+                        table_cls,
+                        cell_cls,
+                        invalid_xml_error_cls,
+                        budget=budget,
+                        source_hint=source_hint,
+                    )
+                current[offset] = (text, span)
+                # A horizontal merge keeps its text once and leaves its other columns empty so
+                # later cells stay under their headers. A vertical merge repeats on each row.
+                cells += [text] + [""] * (span - 1)
+                offset += span
+            cells += [""] * grid_after
+            # The padding and the extra columns of a w:gridSpan are built as empty cells, so they
+            # count as cells too; the w:tc elements were counted with the table.
+            budget.charge(elements=len(cells) - len(tcs))
+            # Merges starting in a row that is left out for being empty still continue below it.
+            above = current
+            if any(cells):
+                budget.charge(chars=3 * len(cells))
+                char_count += sum(map(len, cells)) + 3 * len(cells)
+                if char_count > _DOCX_TABLE_MAX_CHARS:
+                    raise ValueError(
+                        f"the table text exceeds the maximum of {_DOCX_TABLE_MAX_CHARS} characters"
+                    )
+                rows.append(cells)
+        return rows
+
+    def _get_docx_cell_text(
+        self,
+        cell: _Cell,
+        table_cls: type[Table],
+        cell_cls: type[_Cell],
+        invalid_xml_error_cls: type[InvalidXmlError],
+        *,
+        budget: _DocxBudget,
+        source_hint: str,
+    ) -> str:
+        parts = []
+        for item in budget.iter_blocks(cell._tc, cell):
+            if isinstance(item, table_cls):
+                rows = self._get_docx_table_rows_or_none(
+                    item, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
+                )
+                if rows is None:
+                    continue
+                text = "; ".join(" / ".join(cells) for cells in rows)
+            else:
+                if TYPE_CHECKING:
+                    assert isinstance(item, CT_P)
+                text = " ".join(budget.get_paragraph_text(item).split())
+            if text:
+                parts.append(text)
+        return " ".join(parts)

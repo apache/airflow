@@ -35,10 +35,12 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, JsonValue
 from tenacity import (
+    Retrying,
     before_log,
     retry,
     retry_if_exception,
     stop_after_attempt,
+    stop_after_delay,
     wait_random_exponential,
 )
 from uuid6 import uuid7
@@ -116,6 +118,8 @@ from airflow.sdk.execution_time.comms import (
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import ParamSpec
+
+    from tenacity.stop import stop_base
 
     P = ParamSpec("P")
     T = TypeVar("T")
@@ -203,17 +207,10 @@ def get_json_error(response: httpx2.Response):
         raise err
 
 
-def raise_on_4xx_5xx(response: httpx2.Response):
-    return get_json_error(response) or response.raise_for_status()
-
-
-# Py 3.11+ version
-def raise_on_4xx_5xx_with_note(response: httpx2.Response):
+def require_2xx(response: httpx2.Response):
     try:
         return get_json_error(response) or response.raise_for_status()
     except httpx2.HTTPStatusError as e:
-        if TYPE_CHECKING:
-            assert hasattr(e, "add_note")
         e.add_note(
             f"Correlation-id={response.headers.get('correlation-id', None) or response.request.headers.get('correlation-id', 'no-correlation-id')}"
         )
@@ -224,11 +221,6 @@ def raise_on_4xx_5xx_with_note(response: httpx2.Response):
         if detail is not None:
             e.add_note(f"Server error detail: {detail!r}")
         raise
-
-
-if hasattr(BaseException, "add_note"):
-    # Py 3.11+
-    raise_on_4xx_5xx = raise_on_4xx_5xx_with_note
 
 
 def add_correlation_id(request: httpx2.Request):
@@ -629,6 +621,26 @@ class VariableOperations:
         return VariableKeysResponse.model_validate_json(resp.read())
 
 
+_OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
+
+
+def _build_xcom_slice_path(xcom_path: str) -> str:
+    return f"{xcom_path}/slice"
+
+
+def _find_slice_redirect(response: httpx2.Response) -> httpx2.URL | None:
+    """
+    Return where a Get XCom response redirects to, if that is its slice endpoint.
+
+    The server does so for an omitted map index on a mapped task, since the
+    slice lists one stored value per instance.
+    """
+    if response.status_code != HTTPStatus.TEMPORARY_REDIRECT or "location" not in response.headers:
+        return None
+    target = response.request.url.join(response.headers["location"])
+    return target if target.path == _build_xcom_slice_path(response.request.url.path) else None
+
+
 class XComOperations:
     __slots__ = ("client",)
 
@@ -667,35 +679,95 @@ class XComOperations:
         include_prior_dates: bool = False,
         *,
         previous_iteration: bool = False,
-    ) -> XComResponse:
-        """Get a XCom value from the API server."""
+    ) -> XComResponse | XComSequenceSliceResponse:
+        """
+        Get a XCom value from the API server.
+
+        Any *map_index* is sent as given. An omitted one reads the task's
+        result: its value, or for a mapped task the values of all its
+        instances, as a slice response. A mapped task with no values, or one
+        read with *include_prior_dates*, reads as not found.
+        """
         params: dict[str, str | int] = {}
         if previous_iteration:
             params["previous_iteration"] = True
-        if map_index is not None and map_index >= 0:
-            params.update({"map_index": map_index})
+        if map_index is not None:
+            params["map_index"] = map_index
         if include_prior_dates:
             params.update({"include_prior_dates": include_prior_dates})
         try:
             resp = self.client.get(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         except ServerResponseError as e:
-            if e.response.status_code == HTTPStatus.NOT_FOUND:
-                log.debug(
-                    "XCom not found",
-                    dag_id=dag_id,
-                    run_id=run_id,
-                    task_id=task_id,
-                    key=key,
-                    map_index=map_index,
-                    detail=e.detail,
-                    status_code=e.response.status_code,
-                )
-                # Airflow 2.x just ignores the absence of an XCom and moves on with a return value of None
-                # Hence returning with key as `key` and value as `None`, so that the message is sent back to task runner
-                # and the default value of None in xcom_pull is used.
-                return XComResponse(key=key, value=None)
-            raise
+            if e.response.status_code != HTTPStatus.NOT_FOUND:
+                raise
+            mapped = self._get_mapped_slice_or_none(
+                dag_id,
+                run_id,
+                task_id,
+                key,
+                map_index,
+                include_prior_dates=include_prior_dates,
+                previous_iteration=previous_iteration,
+                server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
+            )
+            if mapped is not None:
+                return mapped
+            log.debug(
+                "XCom not found",
+                dag_id=dag_id,
+                run_id=run_id,
+                task_id=task_id,
+                key=key,
+                map_index=map_index,
+                detail=e.detail,
+                status_code=e.response.status_code,
+            )
+            # A missing XCom is not an error, as in Airflow 2; xcom_pull then returns its default.
+            return XComResponse(key=key, value=None)
+        except httpx2.HTTPStatusError as e:  # require_2xx raises for the redirect too.
+            if (slice_url := _find_slice_redirect(e.response)) is None:
+                raise
+            mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
+            # A mapped task with no values is not found not an empty slice.
+            return mapped if mapped.root else XComResponse(key=key, value=None)
         return XComResponse.model_validate_json(resp.read())
+
+    def _get_mapped_slice_or_none(
+        self,
+        dag_id: str,
+        run_id: str,
+        task_id: str,
+        key: str,
+        map_index: int | None,
+        *,
+        include_prior_dates: bool,
+        previous_iteration: bool,
+        server_version: str,
+    ) -> XComSequenceSliceResponse | None:
+        """
+        Read a mapped task's values from the slice endpoint.
+
+        This is for a server that reads map index -1 for an omitted map index,
+        and so finds nothing for a mapped task. A server that resolves it by
+        how the task is defined redirects a mapped task's read instead.
+        A read with *include_prior_dates* is left not found, since the slice
+        mixes earlier runs' values.
+        """
+        if map_index is not None or include_prior_dates:
+            return None
+        if server_version >= _OMITTED_MAP_INDEX_RESOLVED_VERSION:
+            return None
+        response = self.get_sequence_slice(
+            dag_id,
+            run_id,
+            task_id,
+            key,
+            None,
+            None,
+            None,
+            previous_iteration=previous_iteration,
+        )
+        return response if response.root else None  # Empty may also be an unmapped task.
 
     def set(
         self,
@@ -808,7 +880,10 @@ class XComOperations:
             params["step"] = step
         if include_prior_dates:
             params["include_prior_dates"] = include_prior_dates
-        resp = self.client.get(f"{_path('xcoms', dag_id, run_id, task_id, tail=key)}/slice", params=params)
+        resp = self.client.get(
+            _build_xcom_slice_path(_path("xcoms", dag_id, run_id, task_id, tail=key)),
+            params=params,
+        )
         return XComSequenceSliceResponse.model_validate_json(resp.read())
 
 
@@ -1203,8 +1278,44 @@ class CallbackOperations:
         self.client = client
 
     def run(self, callback_id: uuid.UUID) -> None:
-        """Exchange the single-use callback token for an execution token."""
-        self.client.patch(f"callbacks/{callback_id}/run")
+        """
+        Exchange the single-use callback token for an execution token.
+
+        The server uses up the token on the first request it handles, and a retry after that gets a 409.
+        So give a slow server longer to answer, and keep retrying for longer while it is down.
+        """
+        reached_server = False
+
+        def before_sleep(retry_state) -> None:
+            # Only an attempt that may have reached the server can have used the token.
+            nonlocal reached_server
+            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+                reached_server = True
+            _log_and_trace_retry(retry_state)
+
+        retrying = Retrying(
+            retry=retry_if_exception(_should_retry_api_request),
+            stop=_callback_run_stop(),
+            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+            before_sleep=before_sleep,
+            reraise=True,
+        )
+        try:
+            retrying(
+                self.client.request,
+                "PATCH",
+                f"callbacks/{callback_id}/run",
+                retry=False,
+                timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
+            )
+        except httpx2.HTTPStatusError as e:
+            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
+                log.error(
+                    "Callback token already used, possibly by an earlier attempt of this exchange",
+                    callback_id=callback_id,
+                    attempts=retrying.statistics["attempt_number"],
+                )
+            raise
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
         """Report the terminal state of a callback to the API server."""
@@ -1256,9 +1367,16 @@ API_RETRY_WAIT_MAX = conf.getfloat("workers", "execution_api_retry_wait_max")
 API_SSL_CERT_PATH = conf.get("api", "ssl_cert")
 API_SSL_CA_FILE_PATH = conf.get("api", "ssl_ca_file", fallback=None)
 API_TIMEOUT = conf.getfloat("workers", "execution_api_timeout")
+# The callback token exchange waits for one answer as long as the usual retries would wait on timeouts.
+API_CALLBACK_RUN_READ_TIMEOUT = API_TIMEOUT * max(API_RETRIES, 1)
 API_CLIENT_SSL_CERT = conf.get("api", "client_ssl_cert", fallback=None)
 API_CLIENT_SSL_KEY = conf.get("api", "client_ssl_key", fallback=None)
 API_CLIENT_USE_PUBLIC_CERTS = conf.getboolean("api", "client_use_public_certs", fallback=True)
+
+
+def _callback_run_stop() -> stop_base:
+    """Make at least the usual number of attempts, and keep going while the server is down."""
+    return stop_after_attempt(API_RETRIES) & stop_after_delay(API_RETRY_WAIT_MAX)
 
 
 def _should_retry_api_request(exception: BaseException) -> bool:
@@ -1326,7 +1444,7 @@ class Client(httpx2.Client):
                 "airflow-api-version": API_VERSION,
             },
             event_hooks={
-                "response": [self._update_auth, raise_on_4xx_5xx],
+                "response": [self._update_auth, require_2xx],
                 "request": [add_correlation_id, inject_trace_context],
             },
             **kwargs,

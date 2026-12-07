@@ -663,8 +663,27 @@ class TestCreateBackfill(TestBackfillEndpoint):
                     == "Dag has tasks for which depends_on_past=True. You must set reprocess behavior to reprocess completed or reprocess failed."
                 )
 
-    def test_create_backfill_database_locked(self, session, dag_maker, test_client):
-        """SQLite 'database is locked' during backfill creation returns HTTP 503."""
+    @pytest.mark.parametrize(
+        ("orig", "expected_detail"),
+        [
+            pytest.param(
+                sqlite3.OperationalError("database is locked"),
+                "Backfill creation could not acquire a database lock because another transaction holds it. "
+                "Retry the request. SQLite does not support concurrent writers; use PostgreSQL or MySQL.",
+                id="sqlite",
+            ),
+            pytest.param(
+                mock.Mock(
+                    spec=["sqlstate", "args"], sqlstate="55P03", args=("could not obtain lock on row",)
+                ),
+                "Backfill creation could not acquire a database lock because another transaction holds it. "
+                "Retry the request.",
+                id="postgres",
+            ),
+        ],
+    )
+    def test_create_backfill_database_locked(self, session, dag_maker, test_client, orig, expected_detail):
+        """A database lock error during backfill creation returns HTTP 503."""
         with dag_maker(session=session, dag_id="TEST_DAG_1", schedule="0 * * * *") as dag:
             EmptyOperator(task_id="mytask")
         session.scalars(select(DagModel)).all()
@@ -684,15 +703,12 @@ class TestCreateBackfill(TestBackfillEndpoint):
 
         with mock.patch(
             "airflow.api_fastapi.core_api.routes.public.backfills._create_backfill",
-            side_effect=OperationalError(
-                "statement", "params", sqlite3.OperationalError("database is locked")
-            ),
+            side_effect=OperationalError("statement", "params", orig),
         ):
             response = test_client.post("/backfills", json=data)
 
-        # OperationalError with "database is locked" should return 503
         assert response.status_code == 503
-        assert "database is locked" in response.json()["detail"].lower()
+        assert response.json()["detail"] == expected_detail
 
     def test_create_backfill_cleans_up_orphan_on_lock_error(self, session, dag_maker):
         """The partial Backfill row is removed when the cleanup runs after a lock error."""
@@ -1176,7 +1192,10 @@ class TestCreateBackfillDryRun(TestBackfillEndpoint):
             response = test_client.post("/backfills/dry_run", json=data)
 
         assert response.status_code == 503
-        assert "database is locked" in response.json()["detail"].lower()
+        assert response.json()["detail"] == (
+            "Backfill dry-run could not acquire a database lock because another transaction holds it. "
+            "Retry the request. SQLite does not support concurrent writers; use PostgreSQL or MySQL."
+        )
 
     @pytest.mark.parametrize(
         ("reprocess_behavior", "expected_dates"),
@@ -1790,3 +1809,47 @@ class TestUnpauseBackfill(TestBackfillEndpoint):
         assert (
             response_detail["msg"] == "Input should be a valid integer, unable to parse string as an integer"
         )
+
+
+class TestBackfillAuthorizationOffEventLoop(TestBackfillEndpoint):
+    """
+    ``requires_access_backfill`` must not run sync SQL on the event loop.
+
+    The sweep in ``test_event_loop_blocking.py`` uses an empty DB, so it misses the team lookup and the
+    query-string and body ``dag_id`` routes.
+    """
+
+    @pytest.mark.parametrize(
+        ("method", "url", "with_body"),
+        [
+            pytest.param("GET", "/backfills/{backfill_id}", False, id="get"),
+            pytest.param("GET", "/backfills/{backfill_id}/dag_runs", False, id="list-dag-runs"),
+            pytest.param("PUT", "/backfills/{backfill_id}/pause", False, id="pause"),
+            pytest.param("PUT", "/backfills/{backfill_id}/unpause", False, id="unpause"),
+            pytest.param("PUT", "/backfills/{backfill_id}/cancel", False, id="cancel"),
+            pytest.param("GET", "/backfills?dag_id={dag_id}", False, id="list-by-query-dag-id"),
+            pytest.param("POST", "/backfills/dry_run", True, id="dry-run-by-body-dag-id"),
+        ],
+    )
+    def test_authorization_runs_no_sync_sql_on_the_event_loop(
+        self, session, dag_maker, test_client, event_loop_queries, method, url, with_body
+    ):
+        with dag_maker(session=session, dag_id="TEST_DAG_1", schedule="@daily"):
+            EmptyOperator(task_id="mytask")
+        from_date = pendulum.parse("2024-01-01")
+        to_date = pendulum.parse("2024-01-03")
+        backfill = Backfill(dag_id="TEST_DAG_1", from_date=from_date, to_date=to_date)
+        session.add(backfill)
+        session.commit()
+        body = (
+            {"dag_id": "TEST_DAG_1", "from_date": to_iso(from_date), "to_date": to_iso(to_date)}
+            if with_body
+            else None
+        )
+
+        response = test_client.request(
+            method, url.format(backfill_id=backfill.id, dag_id="TEST_DAG_1"), json=body
+        )
+
+        assert response.status_code == 200
+        assert [query.site for query in event_loop_queries] == []
