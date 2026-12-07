@@ -82,7 +82,7 @@ supports Sqlite, MySQL and Postgres as backends - MySQL and Postgres are support
 
 You can choose which backend to use by adding ``--backend`` flag and additionally you can select version
 of the backend, if you want to start a different version of backend (for example for ``--backend postgres``
-you can specify ``--postgres-version 13`` to start Postgres 13). The ``--help`` command in breeze commands
+you can specify ``--postgres-version 15`` to start Postgres 15). The ``--help`` command in breeze commands
 will show you which backends are supported and which versions are available for each backend.
 
 The choice you made for backend and version are ``sticky`` - the last used selection is cached in the
@@ -95,7 +95,7 @@ last selected backend and version.
   used via ``BACKEND_VERSION`` environment variable. This is used mostly in CI where we have common way of
   running tests for all backends and we want to specify different parameters. In order to override the
   backend version, it has to be a valid version for the backend you are using. For example if you set
-  ``BACKEND_VERSION`` to ``13`` and you are using ``--backend postgres``, Postgres 13 will be used, but
+  ``BACKEND_VERSION`` to ``15`` and you are using ``--backend postgres``, Postgres 15 will be used, but
   if you set ``BACKEND_VERSION`` to ``8.0`` and you are using ``--backend postgres``, the last used Postgres
   version will be used.
 
@@ -177,6 +177,13 @@ This will create the following test users:
     * user:user           (User role)
     * op:op               (Op role)
     * testadmin:testadmin (Admin role)
+
+**KeycloakAuthManager**
+
+Run Breeze with ``--backend postgres --auth-manager KeycloakAuthManager`` to use the Keycloak auth manager. Breeze
+starts Keycloak and creates a realm and a client for Airflow, but no users or permissions. See
+`Setting up Keycloak Client for Breeze <../../../contributing-docs/21_keycloak_client_settings.rst>`_ for the
+next steps.
 
 .. note::
     ``airflow users`` command is only available when `FAB auth manager <https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/index.html>`_ is enabled.
@@ -329,7 +336,8 @@ when the remote was not fetched since. With ``--json`` the warnings go to stderr
      breeze verify --base-ref main
 
 Each row says what kind of check it is, whether it runs on the host or needs Docker and the
-CI image (``breeze``), and the exact command. Jobs CI runs on every PR regardless of the change
+CI image (``breeze``), and the exact command. When there is no command to list, a single line
+says so instead of an empty table. Jobs CI runs on every PR regardless of the change
 (breeze's own unit tests, the shared distributions) only show up with ``--full``. The translation
 check is never listed: CI runs it with ``|| true``, so it cannot fail a PR.
 Static checks are not listed either: ``prek`` already picks the hooks to run for the changed files,
@@ -549,6 +557,24 @@ to enter the running container. It's as easy as launching ``breeze exec`` while 
 Breeze environment. You will be dropped into bash and environment variables will be read in the same
 way as when you enter the environment. You can do it multiple times and open as many terminals as you need.
 
+``breeze exec`` looks for the container in the default compose project of the checkout. If you started
+the environment with ``--project-name``, pass the same name:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project
+
+Arguments after ``--`` are passed to ``bash`` in the container, so you can run a command without entering
+the shell. ``breeze exec`` exits with the exit code of the command:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project -- -c "airflow dags list"
+
+When its input or its output is not a terminal, for example in a pipe or in CI, ``breeze exec`` does not
+allocate one. Breeze and the setup scripts in the container print their messages to standard error, so the
+standard output holds only the output of the command.
+
 These are all available flags of ``exec`` command:
 
 .. image:: ./images/output_exec.svg
@@ -763,14 +789,28 @@ After returning to the host shell, stop the remaining Docker Compose services:
 
    breeze down
 
-In a linked Git worktree, Breeze defaults to the project name ``breeze-<worktree directory name>``.
-The directory name is lowercased, and characters other than letters, digits, underscores, and
-hyphens are replaced with hyphens. The main checkout defaults to ``breeze``. Use ``--project-name``
-to override this default; worktrees with the same normalized directory name share a default project name.
+In a linked Git worktree, Breeze defaults to the project name
+``breeze-<worktree directory name>-<path hash>``. The directory name is lowercased, and characters
+other than letters, digits, underscores, and hyphens are replaced with hyphens. The six-character hash
+of the worktree's absolute path keeps same-named worktrees in different locations or clones apart.
+The main checkout defaults to ``breeze``. Use ``--project-name`` to override this default.
 
-Before Docker-backed commands run, Breeze removes labelled resources belonging to deleted worktrees.
-This includes running containers and leftover named volumes, even when no containers remain.
-Help and commands that do not use Docker do not trigger cleanup.
+Worktree isolation is enabled by default. ``breeze setup config --no-worktree-isolation`` turns it off
+for every worktree of the checkout: worktrees then share the ``breeze`` project with the main checkout,
+and their resources are not removed when a worktree is deleted. The setting is stored in the main
+checkout's ``.build`` directory. The ``BREEZE_WORKTREE_ISOLATION`` environment variable (``true`` or
+``false``) overrides it.
+
+Breeze removes the Docker resources of a deleted worktree in two ways:
+
+* The first Docker-backed Breeze command in an isolated worktree starts a small detached watcher
+  process. It checks the worktree directory every 30 seconds and, once the directory is gone, removes
+  the worktree's containers, volumes, and networks. The watcher exits after an hour without any of
+  the worktree's containers running; the next Docker-backed Breeze command in the worktree starts it
+  again. It is not started in CI or with ``--dry-run``.
+* Before Docker-backed commands run, Breeze removes labelled resources belonging to deleted worktrees.
+  This includes running containers and leftover named volumes, even when no containers remain.
+  Help and commands that do not use Docker do not trigger cleanup.
 
 Please note that automatic cleanup is best-effort: disappearing or busy resources produce a warning without
 aborting the command. Remaining resources are retried on the next Docker-backed command.
@@ -778,9 +818,11 @@ Explicit ``breeze down`` reports Docker failures as errors.
 
 ``breeze down`` removes containers, networks, and volumes for Breeze projects with no worktree path
 and for projects belonging to the current checkout.
-It also removes Breeze-owned resources whose absolute worktree path no longer exists,
-including running containers. Paths are checked on the machine running Breeze, so this
-stale-worktree detection assumes a local Docker daemon.
+It also removes Breeze-owned resources of deleted worktrees - those whose ``.git`` link to the main
+repository is gone - including running containers. Resources record an id of the machine that created
+them (stored in ``~/.config/breeze/host-id``), and a worktree is only checked for resources created on the machine running Breeze, so a
+Docker daemon shared between machines does not lose another machine's resources. Afterwards it lists
+other worktrees that still have Breeze containers or volumes.
 
 Pass ``--all-worktrees`` to include other checkouts and every project with the ``org.apache.airflow.breeze=true``
 ownership label. Projects predating the Breeze labels are included when their name is ``breeze``
@@ -792,8 +834,14 @@ Discovery includes volumes and networks even when no containers remain. Resource
 directly through Docker, so deleted worktrees do not need their Compose files restored.
 ``--preserve-volumes`` keeps named and anonymous volumes, including those from deleted worktrees.
 Shared MyPy and bytecode caches remain controlled by their explicit cleanup flags.
+``down`` keeps the build cache volume of each project (``/root/.cache`` in the container) until
+``--cleanup-build-cache`` is passed, which also works together with ``--preserve-volumes``.
+Without ``--preserve-volumes``, build cache volumes of deleted worktrees are removed without the flag.
+``breeze doctor`` removes the build cache volumes of existing worktrees only when you confirm the
+cache removal. Other commands that bring a project down, such as ``breeze shell --restart``, still
+remove its build cache volume with the other volumes.
 Unlike ``breeze cleanup``, ``down`` does not delete local source files, environments, images,
-or build caches unless an explicit cache-cleanup flag is passed.
+or the build caches of existing worktrees unless an explicit cache-cleanup flag is passed.
 
 These are all available flags of ``down`` command:
 

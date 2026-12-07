@@ -27,6 +27,113 @@
 Changelog
 ---------
 
+6.22.0
+......
+
+.. note::
+
+    The private ``SnowparkContainerJobOperator`` methods ``_submit_job`` and ``_poll_for_status``
+    are replaced by ``submit_job`` and ``poll_until_complete``. Subclasses overriding them must
+    move to the new methods.
+
+Features
+~~~~~~~~
+
+* ``Add durable execution to 'SnowparkContainerJobOperator' with new 'durable' and 'cancel_on_kill' parameters, so a retry reconnects to the existing job (#76106)``
+* ``Expose the Snowflake authenticator as a connection form field (#77565)``
+* ``Add JSON template renderers to Snowflake Cortex Agent operators (#77422)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Raise an error in 'SnowflakeSqlApiOperator' and 'SnowflakeSqlApiTrigger' when Snowflake returns no query IDs or an unexpected query status (#77355)``
+* ``Handle malformed Snowpark container job submission responses (#77275)``
+
+Misc
+~~~~
+
+* ``Allow SQLAlchemy 2.1 on Python 3.14 and later by requiring 'snowflake-connector-python' 5.1.0 and 'snowflake-sqlalchemy' 2.1.0 there (#76705)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document what clearing a task does to the stored Snowflake statement handles, and how to keep them (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+
+6.21.0
+......
+
+Features
+~~~~~~~~
+
+* ``Support Workload Identity Federation in Snowflake REST API authentication (#75810)``
+* ``Align Snowflake Cortex Agent hook with the Common AI managed-agent contract (#74672)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix stale cursor descriptions between SnowflakeHook runs (#76163)``
+* ``Fix lost transaction in SnowflakeHook when 'session_parameters' is set with 'snowflake-connector-python' < 5 (#75425, #75457)``
+* ``Fix Snowflake connections ignoring region with 'snowflake-connector-python' 5 (#75334)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Move Snowflake trigger tests to match the trigger module name (#73760)``
+   * ``[main] Upgrade important CI environment (#75270)``
+   * ``Make common.ai hooks report misconfiguration instead of failing silently (#74451)``
+
+6.20.0
+......
+
+.. note::
+
+    The Cortex Agent hook and operator modules are now ``hooks.cortex_agent`` and
+    ``operators.cortex_agent``, and the SQL API hook module is ``hooks.sql_api`` under
+    ``airflow.providers.snowflake``. Previously released imports continue to work with
+    deprecation warnings. SQLAlchemy must be below 2.1 for compatibility with snowflake-sqlalchemy.
+
+.. note::
+
+    **Significant change: OpenLineage query lineage events**
+
+    The ``openlineage`` extra now requires ``apache-airflow-providers-openlineage>=2.16.0``
+    instead of ``>=2.3.0``. Query lineage emission requires OpenLineage provider 2.16.0
+    or later; with an older version it is skipped and only a log message is written.
+    Users on OpenLineage provider 2.5.0 through 2.15.x must upgrade to retain query lineage.
+
+    Query lineage now uses the OpenLineage public API. The ``jobType.integration`` job facet
+    value changes from ``SNOWFLAKE`` to ``AIRFLOW``, and query errors use the
+    ``errorMessage`` run facet instead of ``error``. Update lineage consumers that filter on
+    the previous integration value or read the previous error facet. OpenLineage supplies
+    the ``jobType`` facet, which can no longer be overridden through ``additional_job_facets``.
+    Per-query job names remain ``<dag_id>.<task_id>.query.<counter>``.
+
+Features
+~~~~~~~~
+
+* ``Add password grant type to Snowflake OAuth token requests (#74804)``
+* ``Snowflake, Databricks: emit query lineage via OpenLineage public API (#73655)``
+* ``Add Snowflake Cortex Agent management operators (#70930)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Prevent Snowflake SQLAlchemy import failures by requiring SQLAlchemy below 2.1 (#73822)``
+
+Misc
+~~~~
+
+* ``Use one ResumableJobMixin fallback from common.compat in providers (#74673)``
+* ``Remove redundant Snowflake prefixes from Cortex Agent and SQL API modules (#74300)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 6.19.0
 ......
 

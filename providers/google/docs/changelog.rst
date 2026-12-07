@@ -27,6 +27,212 @@
 Changelog
 ---------
 
+23.1.0
+......
+
+.. note::
+    ``GKEKubernetesAsyncHook`` now reuses its API client across ``get_conn()`` calls.
+    Exiting the context no longer closes the client. Direct hook users must call
+    ``await hook.close()`` when finished to release the connection pool and SSL context.
+    Built-in GKE pod and job triggers close the hook during cleanup. Subclasses overriding
+    ``cleanup()`` must call ``await super().cleanup()`` or close the hook themselves.
+
+Features
+~~~~~~~~
+
+* ``Support global and multi-region endpoints in Gemini batch operators (#75969)``
+* ``Add 'GCSObjectStorageProvider' to the google provider, with a 'datafusion' extra, so common-sql can load it for GCS (#77621)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Reuse one API client and cached token in 'GKEKubernetesAsyncHook' across trigger polls instead of building a new client per call, and add 'close()' (#71349)``
+* ``Stop GCS remote logging from adding a blank line on append (#77063)``
+* ``Reuse one Secret Manager client per process in CloudSecretManagerBackend (#78113)``
+* ``Render BigQueryToMySqlOperator dataset and table ids once (#77972)``
+
+Misc
+~~~~
+
+* ``Add type casts and annotations to Google Kubernetes Engine hooks and operators for the Kubernetes client 37 type hints (#77168)``
+* ``Remove the unused 'google-cloud-automl', 'google-cloud-datacatalog' and 'grpcio-gcp' dependencies from the Google provider (#77288)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add multi-zone cluster docs to DataprocCreateClusterOperator (#74910)``
+* ``Fix dead Google Cloud client library links in Google provider docs (#77390)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
+   * ``Fix bigquery_to_mssql system test failing to pull MSSQL image (#77531)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+   * ``Fix Cloud Composer system test external task sensors (#74786)``
+
+23.0.0
+......
+
+.. warning::
+    ``BigQueryGetDataOperator`` no longer accepts ``project_id``, which has been deprecated since
+    19.4.0. Use ``table_project_id`` instead. Dags that still pass ``project_id`` fail at parse time
+    with ``TypeError``.
+
+.. note::
+    The provider no longer installs ``litellm``. It now depends on ``google-cloud-aiplatform`` and the
+    dependencies of its ``evaluation`` extra except ``litellm``, which the extra caps below the fix for
+    a critical advisory. If your tasks call ``vertexai.Client().evals`` with a model that LiteLLM
+    serves, install ``litellm`` yourself; without it those calls raise ``ImportError``.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated project_id from BigQueryGetDataOperator (#76115)``
+
+Features
+~~~~~~~~
+
+* ``Add Cloud SQL Auth Proxy v2 support to CloudSqlProxyRunner (#73646)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix an issue with getting dataflow_job_id for Dataflow Runner when logging is disabled in Pipeline (#72809)``
+* ``Fix task state lookup for mapped tasks in Google triggers (#76895)``
+* ``Honor cancel_on_kill in deferred GCS to BigQuery loads (#74358)``
+* ``Fix GcpBodyFieldValidator warning on valid version-specific fields (#74930)``
+
+Misc
+~~~~
+
+* ``Raise the minimum versions of google-api-python-client (2.196.0) and 12 google-cloud-* client libraries: bigquery-storage, bigtable, dataplex, kms, orchestration-airflow, os-login, pubsub, secret-manager, spanner, speech, vision and workflows (#76334)``
+* ``Depend on google-cloud-aiplatform without its evaluation extra so litellm is no longer installed (#76503)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix the GoogleDisplayVideo360Hook.erf_uri docstring (#76701)``
+* ``Fix Google Cloud Workflows docs links to operator and sensor classes (#76667)``
+* ``Clarify Google connection secret settings and retry default (#76622)``
+* ``Document JSON connections in Google Secret Manager backend (#76649)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+22.9.0
+......
+
+.. warning::
+    Subclasses of ``CloudLoggingRemoteLogIO`` that override ``prepare_log_filter`` must accept a
+    ``log_path`` keyword argument (``log_path: str | None = None``), because ``read`` now passes it.
+    With the old ``(self, ti_labels)`` signature every task log read fails with ``TypeError``.
+
+.. note::
+    ``BigQueryStreamingBufferEmptySensor`` now requires ``empty_confirmations`` consecutive empty
+    readings (default 2), which can delay success by up to one ``poke_interval``. With
+    ``mode="reschedule"`` and ``empty_confirmations > 1`` it needs a running triggerer. Set
+    ``empty_confirmations=1`` to keep the worker-only behaviour.
+
+Features
+~~~~~~~~
+
+* ``Add async 'BigQueryAsyncHook.aget_records' and deprecate 'get_records' (#72286)``
+* ``Add query and report inspection operators for Google Bid Manager, fail the report sensor and download operator on a FAILED report, and read all pages in list_queries and list_reports (#71947)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Google Cloud connection IdP extra request parameters being ignored (#76161)``
+* ``Enforce execution_timeout in deferrable DataprocSubmitJobOperator (#72030)``
+* ``Normalize empty project id in credential config file branch (#73886)``
+* ``Stop BigQueryStreamingBufferEmptySensor reporting empty too early (#69118)``
+* ``Stop Google Cloud Logging handler from starting a thread on close (#75596)``
+* ``Fix BigQueryInsertJobOperator cancellation and links with inferred job locations (#75717)``
+* ``Fix BigQuery durable recovery for regional jobs (#75430)``
+* ``Cancel the BigQuery job when BigQueryToBigQueryOperator is killed (#75101)``
+* ``Prevent Dag processor crashes with Google Cloud Logging when its log directory is outside 'base_log_folder' (#74926)``
+* ``Fix Google Cloud Logging task log reads for runs without a logical date, and for mapped tasks and print() output before Airflow 3.4 (#74923)``
+
+Misc
+~~~~
+
+* ``Raise google-cloud-bigtable minimum to 2.37.0 (#76278)``
+* ``Raise google-api-python-client minimum to 2.195.0 (#75270)``
+* ``Remove types-protobuf from google provider runtime dependencies (#73775)``
+* ``Remove unused Cloud SQL settings version helper (#75789)``
+* ``Remove unused Dataproc job template helper (#75790)``
+* ``Remove unused Cloud SQL OS bitness helper (#75788)``
+* ``Remove unused Dataflow job state checker (#75784)``
+* ``Raise google-cloud-dataproc minimum to 5.32.0 and document High Obtainability (HO) mode clusters (#74753)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document all Google Cloud connection fields (#76160)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add unit tests for PrestoToGCSOperator (#75559)``
+   * ``Add unit tests for Dataproc, GKE and Translate provider links (#75694)``
+   * ``Parametrize GCS-to-GCS wildcard and retention tests. (#76094)``
+   * ``Skip log accumulator disk spill when reading finished task logs (#70671)``
+   * ``Add missing tests for google.cloud.utils BigQuery helpers (#72276) (#72448)``
+   * ``Remove duplicate Calendar-to-GCS transfer test (#75895)``
+   * ``Remove duplicate GCS wildcard transfer test (#75897)``
+   * ``Fix task loop information and tests for OpenLineage provider (#74752)``
+   * ``Allow excluding datasets from OpenLineage events by pattern and hook (#71312)``
+
+22.8.0
+......
+
+.. note::
+
+    On Airflow 3.3 and later, killing a deferred Dataflow template, flex-template or YAML task
+    now cancels its job by default. Set ``cancel_on_kill=False`` to leave it running.
+    For flex-template and YAML operators, use ``drain_pipeline=True`` to drain a streaming
+    job instead of cancelling it.
+
+    ``BigQueryToGCSOperator`` now also cancels synchronous extract jobs when its task is killed.
+    Set ``cancel_on_kill=False`` to leave the job running. A cancelled job cannot be reattached
+    with ``force_rerun=False``; use ``force_rerun=True`` when retries should submit a new job.
+
+Features
+~~~~~~~~
+
+* ``Add retry-safe batch_id_prefix to DataprocCreateBatchOperator (#69855)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Kubernetes TCP keepalive not being applied with urllib3 2.x (#74921)``
+* ``Keep the HTTPError when a Dataprep error body is not JSON (#71702)``
+* ``Fix GKEStartPodOperator ignoring execution_timeout when deferrable (#71528)``
+* ``Check hooks before cancelling BigQuery jobs in on_kill (#74946)``
+* ``Handle remote-log reads without a task instance (#73580)``
+* ``Warn when ignore_unknown_values is a no-op in GCSToBigQueryOperator (#71675)``
+* ``Use the default Google console domain for an empty environment value (#70067)``
+* ``Allow GKE Autopilot clusters without node pools and stop GKE pod trigger reviving should_delete_pod (#69876)``
+* ``Avoid Vertex AI Feature Store imports during Dag parsing (#69823)``
+* ``Cancel the Dataflow job when a user kills the deferred task (#69586)``
+* ``Cancel the BigQuery job when BigQueryToGCSOperator is killed (#74564)``
+
+Misc
+~~~~
+
+* ``Require google-api-python-client 2.194.0, google-cloud-bigtable 2.36.0, google-cloud-dataflow-client 0.13.0, google-cloud-dlp 3.36.0, google-cloud-pubsub 2.37.0, google-cloud-spanner 3.65.0, google-cloud-texttospeech 2.36.0 and google-cloud-translate 3.26.0 or newer (#73822)``
+* ``Use the shared ResumableJobMixin compatibility fallback (#74673)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix Cloud Function invoke operator docs link (#69226)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Exempt Google Cloud link modules from provider test-file check (#74924)``
+   * ``Cover long-running jobs in the deferrable BigQuery check system test (#74356)``
+
 22.7.0
 ......
 

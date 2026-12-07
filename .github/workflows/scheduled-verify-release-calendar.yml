@@ -27,6 +27,7 @@ permissions:
 jobs:
   verify-release-calendar:
     name: "Verify release calendar"
+    if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ["ubuntu-slim"]
     timeout-minutes: 10
     steps:
@@ -35,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - name: "Install uv"
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version-file: uv.lock
       - name: "Verify release calendar"
@@ -43,7 +44,7 @@ jobs:
       # yamllint disable rule:line-length
       - name: "Notify Slack on failure"
         if: failure()
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}

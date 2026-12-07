@@ -21,21 +21,26 @@ import logging
 from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import quote
 from uuid import UUID
 
 import attrs
 from cadwyn import current_dependency_solver
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
+from fastapi.datastructures import URL
+from fastapi.responses import RedirectResponse
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.sql.selectable import Select
 
 from airflow.api_fastapi.common.dagbag import DagBagDep
 from airflow.api_fastapi.common.db.common import SessionDep
-from airflow.api_fastapi.core_api.base import BaseModel
+from airflow.api_fastapi.common.xcom import reject_reserved_xcom_key
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.token import DagParseToken, ExecutionToken, TIToken
 from airflow.api_fastapi.execution_api.datamodels.xcom import (
+    GetXcomFilterParams,
+    GetXComSliceFilterParams,
     XComResponse,
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
@@ -50,10 +55,10 @@ from airflow.api_fastapi.execution_api.security import (
     require_task_token,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import ResolveOmittedXComMapIndexByTaskDefinition
 from airflow.exceptions import TaskNotFound
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import (
-    LOOP_XCOM_PREFIX,
     SENTINEL_REGION_ID,
     AmbiguousProducerError,
     build_loop_sequence_order,
@@ -62,6 +67,7 @@ from airflow.models.task_coordinates import (
     TaskCoordinateResolver,
     build_coordinate_filters,
     enclosing_loop,
+    get_public_map_index,
 )
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.trigger import Trigger
@@ -123,11 +129,14 @@ def has_xcom_access(
         return True
 
     from airflow.api_fastapi.execution_api.security import (
+        _team_name_for_callback_stmt,
         _team_name_for_dag_stmt,
         _team_name_for_ti_stmt,
     )
 
     requester_team = session.scalar(_team_name_for_ti_stmt(token.id))
+    if requester_team is None:
+        requester_team = session.scalar(_team_name_for_callback_stmt(token.id))
     target_team = session.scalar(_team_name_for_dag_stmt(dag_id))
 
     # Same team (including a teamless task accessing a global, teamless dag) is always allowed.
@@ -146,6 +155,10 @@ def has_xcom_access(
     )
 
 
+def _get_resolver(dag_bag: DagBagDep, session: SessionDep) -> TaskCoordinateResolver:
+    return TaskCoordinateResolver(dag_bag, session)
+
+
 router = APIRouter(
     route_class=ExecutionAPIRoute,
     responses={
@@ -157,6 +170,15 @@ router = APIRouter(
 )
 
 log = logging.getLogger(__name__)
+
+_ResolverDep = Annotated[TaskCoordinateResolver, Depends(_get_resolver)]
+
+
+def _get_calling_ti(token: ExecutionToken, *, session: Session) -> TaskInstance | None:
+    """Return the requesting task instance, or None for any other caller."""
+    if token.claims.scope != "execution":
+        return None
+    return session.get(TaskInstance, token.id)
 
 
 @attrs.frozen
@@ -182,13 +204,13 @@ def _build_xcom_read(
     run_id: str,
     task_id: str,
     key: str,
-    session: Session,
-    dag_bag: DBDagBag,
+    resolver: TaskCoordinateResolver,
     token: ExecutionToken,
     map_index: int | None = None,
     include_prior_dates: bool = False,
     previous_iteration: bool = False,
     sequence: bool = False,
+    session: Session,
 ) -> _XComRead:
     """
     Select the XCom rows of the producers visible to the calling task instance.
@@ -196,7 +218,6 @@ def _build_xcom_read(
     A ``sequence`` read returns several values in order. When it targets a loop task from outside that
     loop, it covers every iteration of the task rather than the one a caller inside the loop would see.
     """
-    resolver = TaskCoordinateResolver(dag_bag, session)
     read = partial(
         XComModel.get_many,
         dag_ids=dag_id,
@@ -212,7 +233,7 @@ def _build_xcom_read(
             dag_id, None if include_prior_dates else run_id, task_id
         ):
             return _XComRead(read(region_id=SENTINEL_REGION_ID, map_indexes=map_index))
-        caller = session.get(TaskInstance, token.id) if token.claims.scope == "execution" else None
+        caller = _get_calling_ti(token, session=session)
         if include_prior_dates:
             task = None
             if session.scalar(select(DagRun.id).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)):
@@ -355,7 +376,7 @@ def get_mapped_xcom_by_index(
     key: Annotated[str, Path(min_length=1)],
     offset: int,
     session: SessionDep,
-    dag_bag: DagBagDep,
+    resolver: _ResolverDep,
     previous_iteration: bool = False,
     token: ExecutionToken = _TriggerAwareToken,
 ) -> XComSequenceIndexResponse:
@@ -365,7 +386,7 @@ def get_mapped_xcom_by_index(
         task_id=task_id,
         key=key,
         session=session,
-        dag_bag=dag_bag,
+        resolver=resolver,
         token=token,
         previous_iteration=previous_iteration,
         sequence=True,
@@ -377,7 +398,7 @@ def get_mapped_xcom_by_index(
     else:
         xcom_query = xcom_query.order_by(*xcom_read.get_order(entity, descending=True)).offset(-1 - offset)
 
-    result: tuple[XComModel] | None
+    result: XComModel | None
     if (result := session.scalars(xcom_query.limit(1)).first()) is None:
         message = (
             f"XCom with {key=} {offset=} not found for task {task_id!r} in DAG run {run_id!r} of {dag_id!r}"
@@ -386,20 +407,11 @@ def get_mapped_xcom_by_index(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"reason": "not_found", "message": message},
         )
-    return XComSequenceIndexResponse((result[0] if isinstance(result, tuple) else result).value)
-
-
-class GetXComSliceFilterParams(BaseModel):
-    """Class to house slice params."""
-
-    start: int | None = None
-    stop: int | None = None
-    step: int | None = None
-    include_prior_dates: bool = False
-    previous_iteration: bool = False
+    return XComSequenceIndexResponse(result.value)
 
 
 def _get_sliced_query_or_empty(query: Select, low: int, high: int) -> Select:
+    low = max(low, 0)
     if high <= low:
         return query.limit(0)
     return query.slice(low, high)
@@ -423,7 +435,7 @@ def get_mapped_xcom_by_slice(
     key: Annotated[str, Path(min_length=1)],
     params: Annotated[GetXComSliceFilterParams, Query()],
     session: SessionDep,
-    dag_bag: DagBagDep,
+    resolver: _ResolverDep,
     token: ExecutionToken = _TriggerAwareToken,
 ) -> XComSequenceSliceResponse:
     xcom_read = _build_xcom_read(
@@ -432,7 +444,7 @@ def get_mapped_xcom_by_slice(
         task_id=task_id,
         key=key,
         session=session,
-        dag_bag=dag_bag,
+        resolver=resolver,
         token=token,
         include_prior_dates=params.include_prior_dates,
         previous_iteration=params.previous_iteration,
@@ -532,7 +544,7 @@ def head_xcom(
     key: str,
     response: Response,
     session: SessionDep,
-    dag_bag: DagBagDep,
+    resolver: _ResolverDep,
     map_index: Annotated[int | None, Query()] = None,
     previous_iteration: bool = False,
     token: ExecutionToken = _TriggerAwareToken,
@@ -550,7 +562,7 @@ def head_xcom(
         task_id=task_id,
         key=key,
         session=session,
-        dag_bag=dag_bag,
+        resolver=resolver,
         token=token,
         previous_iteration=previous_iteration,
         sequence=True,
@@ -561,37 +573,92 @@ def head_xcom(
     response.headers["Content-Range"] = f"map_indexes {count}"
 
 
-class GetXcomFilterParams(BaseModel):
-    """Class to house the params that can optionally be set for Get XCom."""
+def _resolve_omitted_map_index(
+    *,
+    dag_id: str,
+    run_id: str,
+    task_id: str,
+    params: GetXcomFilterParams,
+    resolver: TaskCoordinateResolver,
+    caller: TaskInstance | None,
+) -> int | None:
+    """
+    Return the map index to read for an omitted one, or None for every instance.
 
-    map_index: int = -1
-    include_prior_dates: bool = False
-    offset: int | None = None
-    previous_iteration: bool = False
+    A mapped operator, or a task in a mapped task group, reads every instance,
+    however many it expanded to. The task is looked up in the Dag version its
+    run uses, or the caller's own if the caller is in the same run, as reads of
+    a given map index do.
+
+    Everything else reads -1: an unmapped task, one that cannot be found, a read
+    with ``offset`` or ``include_prior_dates``, and older API versions. A task
+    with no regional instances in the run is never mapped, so the Dag is only
+    loaded for a task that has some.
+    """
+    if params.offset is not None or params.include_prior_dates:
+        return -1
+    if not ResolveOmittedXComMapIndexByTaskDefinition.is_applied:
+        return -1
+    if not resolver.has_regions(dag_id, run_id, task_id):
+        return -1
+    if caller is not None and (caller.dag_id, caller.run_id) == (dag_id, run_id):
+        dag_version_id = caller.dag_version_id
+    else:
+        dag_version_id = None
+    try:
+        task = resolver.get_task(dag_id, run_id, task_id, dag_version_id=dag_version_id)
+    except AmbiguousProducerError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except (TaskNotFound, ValueError):
+        return -1
+    return None if task.get_needs_expansion() else -1
 
 
 @router.get(
     "/{dag_id}/{run_id}/{task_id}/{key:path}",
     dependencies=[ExecutionOrDagParseToken, DagInGrantedBundle],
-    responses=create_openapi_http_exception_doc(
-        [
-            (status.HTTP_400_BAD_REQUEST, "The request selects an invalid combination of producers"),
-            (status.HTTP_409_CONFLICT, "Several live task instances produce the requested value"),
-        ]
-    ),
+    responses={
+        **create_openapi_http_exception_doc(
+            [
+                (status.HTTP_400_BAD_REQUEST, "The request selects an invalid combination of producers"),
+                (status.HTTP_409_CONFLICT, "Several live task instances produce the requested value"),
+            ]
+        ),
+        status.HTTP_307_TEMPORARY_REDIRECT: {
+            "description": "An omitted map index reads every instance of a mapped task, from the slice",
+        },
+    },
     description="Get a single XCom Value",
+    response_model=XComResponse,
 )
 def get_xcom(
     dag_id: str,
     run_id: str,
     task_id: str,
     key: Annotated[str, Path(min_length=1)],
-    session: SessionDep,
     params: Annotated[GetXcomFilterParams, Query()],
-    dag_bag: DagBagDep,
+    request: Request,
+    session: SessionDep,
+    resolver: _ResolverDep,
     token: ExecutionToken = _TriggerAwareToken,
-) -> XComResponse:
-    """Get an Airflow XCom from database - not other XCom Backends."""
+) -> XComResponse | RedirectResponse:
+    """
+    Get an Airflow XCom from database - not other XCom Backends.
+
+    A read of every instance of a mapped task is redirected to the slice
+    endpoint, which lists one stored value per instance.
+    """
+    if params.map_index is not None:
+        map_index: int | None = params.map_index
+    else:
+        map_index = _resolve_omitted_map_index(
+            dag_id=dag_id,
+            run_id=run_id,
+            task_id=task_id,
+            params=params,
+            resolver=resolver,
+            caller=_get_calling_ti(token, session=session),
+        )
     owner = None
     if token.claims.scope == "execution":
         owner = session.execute(
@@ -601,7 +668,7 @@ def get_xcom(
                 TaskInstance.dag_id == dag_id,
                 TaskInstance.run_id == run_id,
                 TaskInstance.task_id == task_id,
-                *build_coordinate_filters(TaskInstance, map_index=params.map_index),
+                *build_coordinate_filters(TaskInstance, map_index=map_index),
             )
             .limit(1)
             .execution_options(include_all_attempts=True)
@@ -624,15 +691,19 @@ def get_xcom(
                 ),
             },
         )
+    if map_index is None:
+        segment = quote(key, safe="")
+        segment = {".": "%2E", "..": "%2E%2E"}.get(segment, segment)
+        return RedirectResponse(URL(path=f"{segment}/slice", query=request.url.query))
     xcom_read = _build_xcom_read(
         dag_id=dag_id,
         run_id=run_id,
         task_id=task_id,
         key=key,
         session=session,
-        dag_bag=dag_bag,
+        resolver=resolver,
         token=token,
-        map_index=params.map_index if params.offset is None else None,
+        map_index=map_index if params.offset is None else None,
         include_prior_dates=params.include_prior_dates,
         previous_iteration=params.previous_iteration,
         sequence=params.offset is not None,
@@ -653,11 +724,11 @@ def get_xcom(
     # retrieves the raw serialized value from the database. By not relying on `XCom.get_many` or `XCom.get_one`
     # (which automatically deserializes using the backend), we avoid potential
     # performance hits from retrieving large data files into the API server.
-    result: tuple[XComModel] | None
+    result: XComModel | None
     if (result := session.scalars(xcom_query.limit(1)).first()) is None:
         if params.offset is None:
             message = (
-                f"XCom with {key=} map_index={params.map_index} not found for "
+                f"XCom with {key=} map_index={map_index} not found for "
                 f"task {task_id!r} in DAG run {run_id!r} of {dag_id!r}"
             )
         else:
@@ -670,7 +741,7 @@ def get_xcom(
             detail={"reason": "not_found", "message": message},
         )
 
-    return XComResponse(key=key, value=(result[0] if isinstance(result, tuple) else result).value)
+    return XComResponse(key=key, value=result.value)
 
 
 # TODO: once we have JWT tokens, then remove dag_id/run_id/task_id from the URL and just use the info in
@@ -682,7 +753,8 @@ def get_xcom(
         [
             (
                 status.HTTP_400_BAD_REQUEST,
-                "The key is empty or reserved, the value is too large to map, or is unserializable",
+                "The key is empty or reserved, the value is too large to map or is unserializable, "
+                "or the target is in a loop the caller is not in",
             ),
             (
                 status.HTTP_409_CONFLICT,
@@ -697,6 +769,7 @@ def set_xcom(
     task_id: str,
     key: Annotated[str, Path(min_length=1)],
     session: SessionDep,
+    dag_bag: DagBagDep,
     value: Annotated[
         JsonValue,
         Body(
@@ -727,8 +800,7 @@ def set_xcom(
     """Set an Airflow XCom."""
     from airflow.configuration import conf
 
-    if key.startswith(LOOP_XCOM_PREFIX):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Reserved loop XCom key")
+    reject_reserved_xcom_key(key)
 
     # Validate that the provided key is not empty
     # XCom keys must be non-empty strings to ensure proper data retrieval and avoid ambiguity.
@@ -765,19 +837,26 @@ def set_xcom(
     # TODO: Can/should we check if a client _hasn't_ provided this for an upstream of a mapped task? That
     # means loading the serialized dag and that seems like a relatively costly operation for minimal benefit
     # (the mapped task would fail in a moment as it can't be expanded anyway.)
+    owner = _find_writer_id(
+        token,
+        dag_id=dag_id,
+        run_id=run_id,
+        task_id=task_id,
+        map_index=map_index,
+        dag_bag=dag_bag,
+        session=session,
+    )
+    if owner is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={"reason": "not_found", "message": f"Task Instance {task_id!r} not found in {run_id!r}"},
+        )
     try:
         # We expect serialised value from the caller - sdk, do not serialise in here
         XComModel.set_for_attempt(
             key=key,
             value=value,
-            task_instance_id=_get_writer_id(
-                token.id,
-                dag_id=dag_id,
-                run_id=run_id,
-                task_id=task_id,
-                map_index=map_index,
-                session=session,
-            ),
+            task_instance_id=owner,
             serialize=False,
             dag_result=dag_result,
             mapped_length=mapped_length,
@@ -801,7 +880,13 @@ def set_xcom(
     "/{dag_id}/{run_id}/{task_id}/{key:path}",
     responses={
         **create_openapi_http_exception_doc(
-            [(status.HTTP_409_CONFLICT, "Several live task instances match the producer")]
+            [
+                (
+                    status.HTTP_400_BAD_REQUEST,
+                    "The key is reserved, or the target is in a loop the caller is not in",
+                ),
+                (status.HTTP_409_CONFLICT, "Several live task instances match the producer"),
+            ]
         ),
         status.HTTP_404_NOT_FOUND: {"description": "XCom not found"},
     },
@@ -809,6 +894,7 @@ def set_xcom(
 )
 def delete_xcom(
     session: SessionDep,
+    dag_bag: DagBagDep,
     dag_id: str,
     run_id: str,
     task_id: str,
@@ -817,12 +903,15 @@ def delete_xcom(
     token=_TriggerAwareTIToken,
 ):
     """Delete a single XCom Value."""
+    reject_reserved_xcom_key(key)
+
     owner = _find_writer_id(
-        token.id,
+        token,
         dag_id=dag_id,
         run_id=run_id,
         task_id=task_id,
         map_index=map_index,
+        dag_bag=dag_bag,
         session=session,
     )
     if owner is not None:
@@ -835,58 +924,39 @@ def delete_xcom(
 
 
 def _find_writer_id(
-    attempt_id: UUID,
+    token: TIToken,
     *,
     dag_id: str,
     run_id: str,
     task_id: str,
     map_index: int,
-    session: SessionDep,
+    dag_bag: DBDagBag,
+    session: Session,
 ) -> UUID | None:
-    """Resolve the attempt a write targets: the caller's own, or the live attempt of another task."""
-    coordinates = (
-        TaskInstance.dag_id == dag_id,
-        TaskInstance.run_id == run_id,
-        TaskInstance.task_id == task_id,
-        *build_coordinate_filters(TaskInstance, map_index=map_index),
-    )
-    own = session.scalar(
-        select(TaskInstance.id)
-        .where(TaskInstance.id == attempt_id, *coordinates)
-        .execution_options(include_all_attempts=True)
-    )
-    if own is not None:
-        return own
-    live = session.scalars(select(TaskInstance.id).where(*coordinates).limit(2)).all()
-    if len(live) > 1:
+    """Resolve the task instance a write targets with the rule reads use, working from the caller."""
+    caller = session.get(TaskInstance, token.id, execution_options={"include_all_attempts": True})
+    # A write admitted for an attempt that has since been archived must stay with that attempt.
+    if (
+        caller is not None
+        and (caller.dag_id, caller.run_id, caller.task_id) == (dag_id, run_id, task_id)
+        and get_public_map_index(caller, session=session) == map_index
+    ):
+        return caller.id
+    try:
+        ids = session.scalars(
+            TaskCoordinateResolver(dag_bag, session)
+            .select_producer_ids(
+                dag_id=dag_id, run_id=run_id, task_id=task_id, caller=caller, map_indexes=map_index
+            )
+            .limit(2)
+        ).all()
+    except AmbiguousProducerError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    if len(ids) > 1:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"More than one live task instance matches {dag_id}.{task_id} in run {run_id}; "
-            "a task inside a loop can only write XComs of its own attempt",
+            f"More than one live task instance matches {dag_id}.{task_id} in run {run_id}",
         )
-    return live[0] if live else None
-
-
-def _get_writer_id(
-    attempt_id: UUID,
-    *,
-    dag_id: str,
-    run_id: str,
-    task_id: str,
-    map_index: int,
-    session: SessionDep,
-) -> UUID:
-    owner = _find_writer_id(
-        attempt_id,
-        dag_id=dag_id,
-        run_id=run_id,
-        task_id=task_id,
-        map_index=map_index,
-        session=session,
-    )
-    if owner is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={"reason": "not_found", "message": f"Task Instance {task_id!r} not found in {run_id!r}"},
-        )
-    return owner
+    return ids[0] if ids else None

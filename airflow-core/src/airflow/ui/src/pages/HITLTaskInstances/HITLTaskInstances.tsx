@@ -42,10 +42,10 @@ import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useConfig } from "src/queries/useConfig";
 import { useAutoRefresh, useDocumentTitle } from "src/utils";
-import { getHITLState, isHITLPending } from "src/utils/hitl";
+import { getHITLState, HITL_PENDING_STATES, isHITLPending } from "src/utils/hitl";
 import { getTaskInstanceLink } from "src/utils/links";
 
 import { HITLFilters } from "./HITLFilters";
@@ -303,7 +303,7 @@ export const HITLTaskInstances = ({
         Boolean(effectiveResponseReceived) && effectiveResponseReceived !== "all"
           ? effectiveResponseReceived === "true"
           : undefined,
-      state: effectiveResponseReceived === "false" ? ["deferred", "awaiting_input"] : undefined,
+      state: effectiveResponseReceived === "false" ? HITL_PENDING_STATES : undefined,
       subjectSearch,
       taskId,
       ...taskIdArg,
@@ -356,6 +356,7 @@ export const HITLTaskInstances = ({
         isLoading={isLoading}
         modelName="hitl:requiredAction"
         onStateChange={setTableURLState}
+        prefixSearch={[dagIdArg, taskIdArg].some(isPrefixSearch)}
         total={data?.total_entries}
       />
       {enableHITLReviewDrawer ? (

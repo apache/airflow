@@ -145,7 +145,7 @@ jobs:
         shell: bash
         run: find ./dist -name '*.json'
       - name: "Upload metadata artifact ${{ env.ARTIFACT_NAME }}"
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ./dist/metadata-*
@@ -160,6 +160,11 @@ jobs:
     name: "Merge: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
     runs-on: ["ubuntu-22.04"]
     needs: [build-images]
+    # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       AIRFLOW_VERSION: ${{ inputs.airflowVersion }}
       PYTHON_MAJOR_MINOR_VERSION: ${{ inputs.pythonVersion }}
@@ -190,7 +195,7 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u ${ACTOR} --password-stdin
       - name: "Download metadata artifacts"
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: ./dist
           pattern: metadata-${{ inputs.pythonVersion }}-*
@@ -221,15 +226,31 @@ jobs:
           chmod 755 ${HOME}/bin/regctl
           echo "${HOME}/bin" >>${GITHUB_PATH}
       - name: "Merge regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        id: merge-regular
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist
       - name: "Merge slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        id: merge-slim
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --slim-images
+      # After both merges, so a failure to sign does not keep an image from being published. Each one
+      # only after its own merge succeeded: otherwise the tag would still name the previous image.
+      - name: "Attest regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        if: ${{ !cancelled() && steps.merge-regular.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
+      - name: "Attest slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        if: ${{ !cancelled() && steps.merge-slim.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:slim-${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
       - name: "Docker logout"
         run: docker logout
         if: always()

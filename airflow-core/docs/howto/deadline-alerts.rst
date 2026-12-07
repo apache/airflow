@@ -387,6 +387,9 @@ as long as the variables being templated are included in the simplified context.
 ID and the calculated deadline time of the Deadline Alert as well as the data included in the ``GET`` REST API
 response for Dag Run. Support for more comprehensive context and templating will be added in future versions.
 
+Synchronous callbacks can also read XComs from tasks in the same Dag run through ``context["xcom_pull"]``,
+for example ``context["xcom_pull"]("extract")`` or ``context["xcom_pull"]("extract", key="row_count")``.
+
 Deadline Calculation
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -507,6 +510,39 @@ other reference:
     ):
         # Your tasks here
         ...
+
+The ``DeadlineReference.<ClassName>`` shorthand hands you an instance constructed with no arguments,
+so a parameterized reference gets one carrying its defaults.  You can also import the class and
+instantiate it yourself.  This works for any custom reference, and it is the only way to pass values
+to a parameterized one:
+
+.. code-block:: python
+
+    from datetime import timedelta
+    from airflow.sdk import AsyncCallback, DAG, DeadlineAlert
+
+    from deadline_references import MyQueuedReference
+
+    with DAG(
+        dag_id="custom_reference_imported_directly",
+        deadline=DeadlineAlert(
+            reference=MyQueuedReference(),
+            interval=timedelta(hours=2),
+            callback=AsyncCallback(my_callback),
+        ),
+    ):
+        # Your tasks here
+        ...
+
+.. note::
+
+    The shorthand only goes by class name, so if two custom references in different modules share a
+    class name, neither of them gets it and a warning naming both classes is logged.  Any Dag that
+    uses the shorthand for that name will fail to import with an error such as
+    ``AttributeError: DeadlineReference.MyQueuedReference is claimed by more than one class``,
+    followed by the names of both classes.  To fix it, import the class you want directly, as shown
+    above.  Both references still work and the scheduler can resolve either one; only the shorthand
+    is unavailable.
 
 Multiple Deadline Alerts
 ^^^^^^^^^^^^^^^^^^^^^^^^

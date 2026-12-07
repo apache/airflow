@@ -1,0 +1,14 @@
+{
+  "ci-3.11.18-debian13-dev": "sha256:c2ccbaab328b6f8f8911fd3cda2168fe15a49770bbcca1b558d3af739a575537",
+  "dev-3.11.18-debian13-dev": "sha256:e7b0418d7983a9c68ea681a95aab77dd9e9fc03b3baadfd80e6334d8e7f8a285",
+  "runtime-3.11.18-debian13-dev": "sha256:936c1ab127bed21b04a4f043495272108e0c61e1f9b21efa2f2445eadc134c29",
+  "ci-3.12.16-debian13-dev": "sha256:733ce8c8ef4ef840c40ab6274ca9c01eda060bbdd3045c06b35f4bb29f9709a3",
+  "dev-3.12.16-debian13-dev": "sha256:c92d1aa1cd992e23115ed1f8312e82edab16f4ef6f228a6ad0a479cb21fd577a",
+  "runtime-3.12.16-debian13-dev": "sha256:649dae29531bbe5844c0206deaac468d3bdcf8d906d79c1624f80e8a285a091e",
+  "ci-3.13.18-debian13-dev": "sha256:b73ddce2a3df0d527e5e10c443898278cf32250d0fb32dd1e364590cc8b30c1a",
+  "dev-3.13.18-debian13-dev": "sha256:4cb45e4932d6eb62d0c5d0d12ca60fe676af58d22f21ae80c8a24ad018a35d2d",
+  "runtime-3.13.18-debian13-dev": "sha256:790e3387a758db501ad70776409d538613529af29829c8f6edff51c5370c9db0",
+  "ci-3.14.10-debian13-dev": "sha256:0f7946553677d51198d409bbb615e2b6c30d84a9cec6d312f7d98c7a4aa3fe16",
+  "dev-3.14.10-debian13-dev": "sha256:bb705e0ea87299b64afb4bb74bbc909ccc1616db4cbebbd0485de5b770aa7b59",
+  "runtime-3.14.10-debian13-dev": "sha256:b7cd13d2423ead6036948b8b60d76541c04d531ee19d1e6804a731f0d4a6e9b9"
+}

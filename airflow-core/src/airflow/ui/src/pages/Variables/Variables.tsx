@@ -134,6 +134,7 @@ const getColumns = ({
           <DeleteVariableButton deleteKey={original.key} disabled={hasSelection} />
         </Flex>
       ),
+      enableHiding: false,
       enableSorting: false,
       header: "",
       meta: {
@@ -226,6 +227,7 @@ export const Variables = () => {
         modelName="admin:variables.variable"
         noRowsMessage={translate("variables.noRowsMessage")}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(variableKeyPattern) && !advancedSearch.enabled}
         presentationActions={
           variables.length > 0 ? (
             <ExpandCollapseButtons
