@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -56,7 +57,7 @@ def test_load_downloads_the_artifact_stashed_by_the_workflow(
 ):
     mock_download = {"from_run": mock_download_from_run, "from_pr": mock_download_from_pr}[source]
     mock_download.side_effect = lambda _id, _prefix, output_file, *_: output_file.touch()
-    mock_run_command.return_value = mock.MagicMock(returncode=0)
+    mock_run_command.return_value = mock.MagicMock(spec=subprocess.CompletedProcess, returncode=0)
     expected_file = tmp_path / (image_file or "prod-image-save-linux_amd64-3.11.tar")
 
     load.callback(
