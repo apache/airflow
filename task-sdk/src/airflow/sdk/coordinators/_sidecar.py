@@ -190,6 +190,9 @@ class PythonSidecar(WatchedSubprocess):
         """
         Send ``call`` to the process, which answers it by calling ``finish`` with its reply.
 
+        The process runs one call at a time, so a call waits its turn. ``finish`` also takes the failure reply
+        of a call the process never answers, such as when it exits while the call is waiting.
+
         :raises ValueError: when no handler takes ``call``.
         """
         _find_handler(call)

@@ -127,6 +127,8 @@ _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
 
 
 class _TaskStoppedError(Exception):
+    """The task was stopped while the supervisor waited for a Python sidecar call, which may have failed."""
+
     def __init__(self, error: str | None) -> None:
         super().__init__(error)
         self.error = error
@@ -713,6 +715,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._sidecar.send_call(call, finish)
 
     def _stop_sidecar(self) -> None:
+        """Stop the Python sidecar. The next call, if any, starts a new one."""
         if (sidecar := self._sidecar) is not None:
             self._sidecar = None
             sidecar.stop()
@@ -723,6 +726,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         then: Callable[[XComBackendResult], RequestResult],
         req_id: int,
     ) -> ResponseSent:
+        """
+        Answer request ``req_id`` with ``then(result)`` once the Python sidecar has run ``call``.
+
+        The request loop keeps servicing the task while the call runs. A call that fails fails the request.
+        """
+
         def answer(resp: BaseModel | None, error: ErrorResponse | None, **dump_opts: bool) -> None:
             if not send_unless_exited(self, resp, req_id, error, **dump_opts):
                 self.process_log.warning(
