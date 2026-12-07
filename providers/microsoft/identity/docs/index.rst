@@ -76,7 +76,8 @@ apache-airflow-providers-microsoft-identity package
 ------------------------------------------------------
 
 Auth managers for Microsoft identity providers:
-`Microsoft AD FS <https://learn.microsoft.com/windows-server/identity/ad-fs/>`__.
+`Microsoft AD FS <https://learn.microsoft.com/windows-server/identity/ad-fs/>`__, built on a generic
+OpenID Connect auth manager.
 
 
 Release: 0.1.0
