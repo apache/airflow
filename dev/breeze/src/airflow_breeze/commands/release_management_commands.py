@@ -34,6 +34,7 @@ import time
 from collections import defaultdict
 from collections.abc import Generator, Iterable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from enum import Enum
 from functools import partial
@@ -309,13 +310,13 @@ class VersionedFile(NamedTuple):
 
 
 AIRFLOW_PIP_VERSION = "26.3"
-AIRFLOW_UV_VERSION = "0.13.7"
+AIRFLOW_UV_VERSION = "0.13.13"
 AIRFLOW_USE_UV = False
 GITPYTHON_VERSION = "3.2.1"
 RICH_VERSION = "15.0.0"
-PREK_VERSION = "0.5.10"
+PREK_VERSION = "0.6.0"
 HATCH_VERSION = "1.18.2"
-PYYAML_VERSION = "6.0.3"
+PYYAML_VERSION = "6.0.4"
 
 # prek environment and this is done with node, no python installation is needed.
 # Pin on virtualenv is temporary for pypa/hatch#2193
@@ -1447,7 +1448,7 @@ def run_generate_constraints(
     output: Output | None,
 ) -> tuple[int, str]:
     result = execute_command_in_shell(
-        shell_params,
+        replace(shell_params, mount_uv_lock=False),
         project_name=f"breeze-constraints-{shell_params.python.replace('.', '-')}",
         command="/opt/airflow/scripts/in_container/run_generate_constraints.py",
         output=output,
@@ -4101,7 +4102,7 @@ SOURCE_API_YAML_PATH = (
     AIRFLOW_ROOT_PATH / "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
 )
 TARGET_API_YAML_PATH = PYTHON_CLIENT_DIR_PATH / "v2.yaml"
-OPENAPI_GENERATOR_CLI_VER = "7.27.0"
+OPENAPI_GENERATOR_CLI_VER = "7.28.0"
 
 GENERATED_CLIENT_DIRECTORIES_TO_COPY: list[Path] = [
     Path("airflow_client") / "client",

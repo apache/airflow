@@ -206,10 +206,12 @@ connection-types:
       - OpenAI
       - OpenAI Decisions
       - OpenRouter
+      - Otari
       - OVHcloud
       - Pydantic AI Gateway
       - SambaNova
       - Snowflake Cortex
+      - Stav
       - System One
       - Together AI
       - TypeSafe

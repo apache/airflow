@@ -581,7 +581,9 @@ class BulkStateFetcher(LoggingMixin):
     ) -> Mapping[str, EventBufferValueType]:
         task_ids = self._tasks_list_to_task_ids(async_tasks)
         tasks = self._query_task_cls_from_db_backend(task_ids)
-        task_results = [self.celery_app.backend.meta_from_decoded(task.to_dict()) for task in tasks]
+        # Only the status is read, so the stored result is not decoded: celery 5.7 stores it as
+        # serialized bytes, which ``meta_from_decoded`` cannot turn back into an exception.
+        task_results = [task.to_dict() for task in tasks]
         task_results_by_task_id = {task_result["task_id"]: task_result for task_result in task_results}
 
         return self._prepare_state_and_info_by_task_dict(task_ids, task_results_by_task_id)
