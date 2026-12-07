@@ -67,7 +67,7 @@
     "aip-108"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.1.2"

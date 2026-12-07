@@ -21,7 +21,7 @@
 
 Write Apache Airflow Dags in TypeScript, and run them on Node.js.
 
-**Status:** Experimental · API may change · Node 22+ · ESM-only
+**Status:** Experimental · API may change · Node 22.12+ · ES modules, `require()` also works
 
 ## Installation
 
