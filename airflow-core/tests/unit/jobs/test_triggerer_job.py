@@ -1703,11 +1703,67 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
 
     msg = messages.TriggerStateChanges(finished=[42])
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
+    jobless_supervisor.finalize_finished_trigger_logs()
 
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
     assert 42 not in jobless_supervisor.logger_cache
     assert 42 not in jobless_supervisor.running_triggers
+
+
+def test_finished_trigger_log_gets_the_lines_still_unread_on_the_log_socket(jobless_supervisor, mocker):
+    """The runner sends a trigger's last lines before reporting it finished, but on another socket."""
+    mocker.patch("airflow.sdk.log.configure_logging")
+    mocker.patch("airflow.sdk.log.logging_processors")
+    mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
+    selector = selectors.DefaultSelector()
+    jobless_supervisor.selector = selector
+    pairs = [socketpair() for _ in range(2)]
+    (read_requests, requests), (read_logs, logs) = pairs
+    on_close = jobless_supervisor._on_socket_closed
+    request_handler = jobless_supervisor.handle_requests(mocker.Mock(spec=FilteringBoundLogger))
+    log_handler = jobless_supervisor._process_log_messages_from_subprocess()
+    for sock, kind, handler in [
+        (
+            read_requests,
+            "requests",
+            supervisor.length_prefixed_frame_reader(request_handler, on_close=on_close),
+        ),
+        (read_logs, "logs", supervisor.make_buffered_socket_reader(log_handler, on_close=on_close)),
+    ]:
+        jobless_supervisor._open_sockets[sock] = kind
+        selector.register(sock, selectors.EVENT_READ, handler)
+    factory = mocker.MagicMock(spec=TriggerLoggingFactory)
+    jobless_supervisor.logger_cache[42] = factory
+    jobless_supervisor.running_triggers.add(42)
+
+    # More than one read of the log socket, so lines are still unread when the report is handled.
+    events = [f"line {n}" for n in range(200)] + ["trigger completed"]
+    logs.sendall(
+        b"".join(
+            msgspec.json.encode({"event": event, "level": "info", "trigger_id": 42}) + b"\n"
+            for event in events
+        )
+    )
+    body = messages.TriggerStateChanges(finished=[42]).model_dump()
+    requests.sendall(_RequestFrame(id=1, body=body).as_bytes())
+    try:
+        for _ in range(300):
+            jobless_supervisor._service_subprocess(0.1)
+            if TriggerRunnerSupervisor.send_msg.called:
+                break
+        else:
+            pytest.fail("the finished report was never handled")
+
+        assert [c.args[1] for c in factory.return_value.log.call_args_list] == events
+        assert factory.mock_calls[-2:] == [mock.call.upload_to_remote(), mock.call.close()]
+        assert 42 not in jobless_supervisor.logger_cache
+    finally:
+        for pair in pairs:
+            for sock in pair:
+                sock.close()
+        selector.close()
 
 
 SHUT_RD_KEEPS_QUEUED_DATA = sys.platform != "darwin"
