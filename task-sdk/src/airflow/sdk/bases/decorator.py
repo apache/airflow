@@ -29,6 +29,7 @@ import attr
 import typing_extensions
 
 from airflow.sdk import TriggerRule, timezone
+from airflow.sdk._shared.task_mapping.rules import check_trigger_rule
 from airflow.sdk.bases.operator import (
     BASEOPERATOR_ARGS_EXPECTED_TYPES,
     DEFAULT_POOL_NAME,
@@ -602,12 +603,8 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         super()._validate_arg_names(func, kwargs)
 
     def expand(self, **map_kwargs: OperatorExpandArgument) -> XComArg:
-        if self.kwargs.get("trigger_rule") == TriggerRule.ALWAYS and any(
-            [isinstance(expanded, XComArg) for expanded in map_kwargs.values()]
-        ):
-            raise ValueError(
-                "Task-generated mapping within a task using 'expand' is not allowed with trigger rule 'always'."
-            )
+        if any(isinstance(expanded, XComArg) for expanded in map_kwargs.values()):
+            check_trigger_rule(self.kwargs.get("trigger_rule"), where="a task using 'expand'")
         if not map_kwargs:
             raise TypeError("no arguments to expand against")
         self._validate_arg_names("expand", map_kwargs)
@@ -625,17 +622,13 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
             self.kwargs.get("trigger_rule") == TriggerRule.ALWAYS
             and not isinstance(kwargs, XComArg)
             and any(
-                [
-                    isinstance(v, XComArg)
-                    for kwarg in kwargs
-                    if not isinstance(kwarg, XComArg)
-                    for v in kwarg.values()
-                ]
+                isinstance(v, XComArg)
+                for kwarg in kwargs
+                if not isinstance(kwarg, XComArg)
+                for v in kwarg.values()
             )
         ):
-            raise ValueError(
-                "Task-generated mapping within a task using 'expand_kwargs' is not allowed with trigger rule 'always'."
-            )
+            check_trigger_rule(self.kwargs.get("trigger_rule"), where="a task using 'expand_kwargs'")
         if isinstance(kwargs, Sequence):
             for item in kwargs:
                 if not isinstance(item, (XComArg, Mapping)):

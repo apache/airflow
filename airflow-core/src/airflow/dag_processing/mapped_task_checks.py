@@ -1,0 +1,197 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""
+Check the mapped tasks of a Dag a language SDK serialized.
+
+The Dag processor reads the serialized Dag into the shared mapped task nodes and applies the same rules a
+Python Dag gets, so every language gets the same errors (ADR-0016, decision 4).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Any
+
+from airflow._shared.task_mapping.nodes import (
+    REF_TYPES,
+    Concat,
+    ExpandValue,
+    ForeignTask,
+    Map,
+    NestedRefs,
+    Node,
+    Ref,
+    Value,
+    XComRef,
+    Zip,
+)
+from airflow._shared.task_mapping.rules import (
+    check_foreign_expand,
+    check_foreign_task,
+    check_trigger_rule,
+    is_ref,
+    prevent_duplicates,
+)
+from airflow.serialization.definitions.mappedoperator import is_mapped
+from airflow.serialization.enums import Encoding
+
+if TYPE_CHECKING:
+    from airflow.serialization.definitions.dag import SerializedDAG
+
+
+def check_mapped_tasks(data: dict[str, Any], dag: SerializedDAG) -> None:
+    """
+    Raise ``ValueError`` or ``TypeError`` for a task argument no binding can deliver to a language SDK runtime.
+
+    *dag* is *data* deserialized.
+    """
+    for encoded in data["dag"]["tasks"]:
+        task = encoded[Encoding.VAR]
+        op = dag.get_task(task["task_id"])
+        label = f"Task {op.task_id!r}"
+        if op.task_group is not None and is_mapped(op.task_group):
+            check_trigger_rule(op.trigger_rule, where=f"the mapped task group {op.task_group.group_id!r}")
+        group_ids = _get_group_ids(op)
+        if not task.get("_is_mapped"):
+            if args := _read_binding_args(task, dag):
+                check_foreign_task(ForeignTask(label, args, group_ids=group_ids))
+            continue
+        expand_attr = task.get("_expand_input_attr", "expand_input")
+        expand = _read_expand_input(task[expand_attr], dag)
+        partial = {
+            name: _read_node(value, dag)
+            for name, value in _iter_dict_items((task.get("partial_kwargs") or {}).get("op_kwargs"))
+        }
+        if expand_attr == "op_kwargs_expand_input" and isinstance(expand, Mapping):
+            prevent_duplicates(partial, expand, fail_reason="mapping already partial")
+        if _maps_over_upstream(expand):
+            method = "expand" if isinstance(expand, Mapping) else "expand_kwargs"
+            check_trigger_rule(op.trigger_rule, where=f"a task using {method!r}")
+        strict = task.get("_disallow_kwargs_override", True)
+        check_foreign_task(ForeignTask(label, partial, expand, strict=strict, group_ids=group_ids))
+    groups = dag.task_group_dict
+    for group_id, expand_input in _iter_mapped_group_inputs(data["dag"]["task_group"]):
+        check_foreign_expand(
+            _read_expand_input(expand_input, dag),
+            f"Mapped task group {group_id!r}",
+            _get_group_ids(groups[group_id]),
+        )
+
+
+def _read_binding_args(task: dict[str, Any], dag: SerializedDAG) -> dict[str, Node]:
+    args: dict[str, Node] = {}
+    for entry in task.get("_arg_bindings") or ():
+        match entry.get("kind"):
+            case "xcom" | "sequence":
+                args[entry["name"]] = _read_plain_ref(entry["task_id"], "return_value", dag)
+            case "literal":
+                args[entry["name"]] = Value(entry.get("value"))
+    return args
+
+
+def _read_expand_input(expand_input: dict[str, Any], dag: SerializedDAG) -> ExpandValue:
+    value = expand_input["value"]
+    if expand_input["type"] == "dict-of-lists":
+        return {name: _read_node(item, dag) for name, item in _iter_dict_items(value)}
+    if _is_xcom_ref(value):
+        return _read_ref(value[Encoding.VAR], dag)
+    return [
+        _read_ref(item[Encoding.VAR], dag)
+        if _is_xcom_ref(item)
+        else {name: _read_node(entry, dag) for name, entry in _iter_dict_items(item)}
+        for item in value
+    ]
+
+
+def _read_node(value: Any, dag: SerializedDAG) -> Node:
+    return _find_refs(value, dag) or Value(_decode(value))
+
+
+def _find_refs(value: Any, dag: SerializedDAG) -> Node | None:
+    if _is_xcom_ref(value):
+        return _read_ref(value[Encoding.VAR], dag)
+    if isinstance(value, dict):
+        items = list(dict(_iter_dict_items(value)).values())
+    elif isinstance(value, list):
+        items = value
+    else:
+        return None
+    refs = tuple(ref for ref in (_find_refs(item, dag) for item in items) if ref is not None)
+    return NestedRefs(refs) if refs else None
+
+
+def _read_ref(ref: dict[str, Any], dag: SerializedDAG) -> Ref:
+    match ref.get("type"):
+        case "map":
+            return Map(_read_ref(ref["arg"], dag))
+        case "zip":
+            fillvalue = _read_node(ref["fillvalue"], dag) if "fillvalue" in ref else None
+            return Zip(tuple(_read_ref(arg, dag) for arg in ref["args"]), fillvalue)
+        case "concat":
+            return Concat(tuple(_read_ref(arg, dag) for arg in ref["args"]))
+    return _read_plain_ref(ref["task_id"], ref["key"], dag)
+
+
+def _read_plain_ref(task_id: str, key: str, dag: SerializedDAG) -> XComRef:
+    producer = dag.get_task(task_id)
+    return XComRef(
+        task_id,
+        key,
+        needs_expansion=producer.get_needs_expansion(),
+        is_mapped=producer.is_mapped,
+        group_ids=_get_group_ids(producer),
+    )
+
+
+def _get_group_ids(op: Any) -> tuple[str | None, ...]:
+    return tuple(group.group_id for group in op.iter_mapped_task_groups())
+
+
+def _maps_over_upstream(expand: ExpandValue) -> bool:
+    if isinstance(expand, Mapping):
+        return any(is_ref(node) for node in expand.values())
+    if isinstance(expand, REF_TYPES):
+        return False
+    return any(is_ref(node) for item in expand if isinstance(item, Mapping) for node in item.values())
+
+
+def _decode(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: _decode(item) for name, item in _iter_dict_items(value)}
+    if isinstance(value, list):
+        return [_decode(item) for item in value]
+    return value
+
+
+def _iter_mapped_group_inputs(group: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    for child_id, (kind, child) in group["children"].items():
+        if kind != "taskgroup":
+            continue
+        if child.get("is_mapped") and (expand_input := child.get("expand_input")) is not None:
+            yield child_id, expand_input
+        yield from _iter_mapped_group_inputs(child)
+
+
+def _iter_dict_items(value: Any) -> Iterator[tuple[str, Any]]:
+    if isinstance(value, dict) and value.get(Encoding.TYPE) == "dict":
+        value = value[Encoding.VAR]
+    if isinstance(value, dict):
+        yield from value.items()
+
+
+def _is_xcom_ref(value: Any) -> bool:
+    return isinstance(value, dict) and value.get(Encoding.TYPE) == "xcomref"
