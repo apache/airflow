@@ -529,4 +529,45 @@ describe("Dag folder toggle", () => {
 
     expect(await screen.findByText(/folders\.title|^folders$/iu)).toBeInTheDocument();
   });
+
+  it("hides the folder panel and toggle for a single flat bundle", async () => {
+    let foldersFetched = false;
+
+    server.use(
+      http.get("/ui/dags/folders", () => {
+        foldersFetched = true;
+
+        return HttpResponse.json({ folders: [{ bundle_name: "dags-folder", folder: "" }], total_entries: 1 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await screen.findByTestId("add-filter-button");
+    await waitFor(() => {
+      expect(foldersFetched).toBe(true);
+      expect(screen.queryByRole("button", { name: /folders\.hide|hide folders/iu })).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /folders\.show|show folders/iu })).not.toBeInTheDocument();
+    expect(screen.queryByText(/folders\.title|^folders$/iu)).not.toBeInTheDocument();
+  });
+
+  it("shows the folder panel when multiple flat bundles exist", async () => {
+    server.use(
+      http.get("/ui/dags/folders", () =>
+        HttpResponse.json({
+          folders: [
+            { bundle_name: "bundle_a", folder: "" },
+            { bundle_name: "bundle_b", folder: "" },
+          ],
+          total_entries: 2,
+        }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    expect(await screen.findByText(/folders\.title|^folders$/iu)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /folders\.hide|hide folders/iu })).toBeInTheDocument();
+  });
 });
