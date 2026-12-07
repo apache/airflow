@@ -48,7 +48,6 @@ stable.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -56,8 +55,9 @@ from pathlib import Path
 from common_prek_utils import (
     changed_since_merge_base,
     console,
+    fetch_target_branch_ref,
+    get_changed_files,
     get_commit_base_ref,
-    get_remote_for_main,
     resolve_commit,
     temporary_worktree,
 )
@@ -68,25 +68,6 @@ TASK_SDK_COMMS_PATH = "task-sdk/src/airflow/sdk/execution_time/comms.py"
 CORE_PROCESSOR_PATH = "airflow-core/src/airflow/dag_processing/processor.py"
 
 DUMP_SCRIPT = Path(__file__).parent / "dump_supervisor_schemas.py"
-
-
-# TODO: We should consolidate the common logic with check_execution_api_versions.py into common_prek_utils
-def get_target_branch() -> str:
-    """Branch to compare against. GITHUB_BASE_REF for PRs, DEFAULT_BRANCH in CI, else main."""
-    return os.environ.get("GITHUB_BASE_REF") or os.environ.get("DEFAULT_BRANCH") or "main"
-
-
-def get_changed_files(filenames: list[str]) -> list[str]:
-    """Get changed files. Uses filenames from prek when provided, else staged files for local runs."""
-    if filenames:
-        return filenames
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [f for f in result.stdout.strip().splitlines() if f]
 
 
 def dump_snapshot(cwd: Path) -> str:
@@ -112,14 +93,6 @@ def dump_snapshot(cwd: Path) -> str:
     if result.returncode != 0:
         raise RuntimeError(f"Snapshot dump failed: {result.stderr}")
     return result.stdout
-
-
-def _target_ref() -> str:
-    """Fetch and return the target-branch ref to compare against."""
-    remote = get_remote_for_main()
-    target_branch = get_target_branch()
-    subprocess.run(["git", "fetch", remote, target_branch], capture_output=True, check=False)
-    return f"{remote}/{target_branch}"
 
 
 def _has_schema(ref: str) -> bool:
@@ -159,7 +132,7 @@ def main() -> int:
         # Contributor added a version-change entry: trust them.
         return 0
 
-    target_ref = _target_ref()
+    target_ref = fetch_target_branch_ref()
     if not _has_schema(target_ref):
         # The package is being introduced in this PR -- nothing on the
         # target branch to compare against. The check will start firing
