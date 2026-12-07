@@ -148,7 +148,6 @@ def default_action_log(
                 }
             ],
         )
-        session.commit()
     except (OperationalError, ProgrammingError) as e:
         expected = [
             '"log" does not exist',  # postgres
