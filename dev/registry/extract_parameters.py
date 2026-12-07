@@ -591,7 +591,7 @@ def find_durable_source(cls: type, resumable_mixin: type | None) -> tuple[type, 
     return (owner, DURABLE_MECHANISM_MIXIN) if owner is not None else None
 
 
-def _repo_relative_source(cls: type) -> Path | None:
+def _find_source_path_in_repo(cls: type) -> Path | None:
     try:
         source_file = inspect.getsourcefile(cls)
     except TypeError:
@@ -604,7 +604,7 @@ def _repo_relative_source(cls: type) -> Path | None:
         return None
 
 
-def _provider_id_from_source(rel_path: Path) -> str | None:
+def _find_provider_id(rel_path: Path) -> str | None:
     parts = rel_path.parts
     if not parts or parts[0] != "providers" or "src" not in parts:
         return None
@@ -627,8 +627,8 @@ def get_durable_metadata(cls: type, resumable_mixin: type | None) -> dict:
     declaring_cls, mechanism = source
     # Gated by whoever ships the declaring class, not by `cls`'s own provider: EksPodOperator
     # ships in amazon but inherits durability from KubernetesPodOperator in cncf-kubernetes.
-    rel_path = _repo_relative_source(declaring_cls)
-    gating_provider = _provider_id_from_source(rel_path) if rel_path else None
+    rel_path = _find_source_path_in_repo(declaring_cls)
+    gating_provider = _find_provider_id(rel_path) if rel_path else None
     # On by default is spelled both as `durable: bool = True` and as `durable: bool | None = None`,
     # so only an explicit False means the author has to opt in.
     durable_default = get_params_from_class(cls).get("durable", {}).get("default")

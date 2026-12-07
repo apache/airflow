@@ -71,7 +71,7 @@ ARG AIRFLOW_VERSION="3.4.0"
 # build fails if a version passed here does not match it. Breeze passes the Python patchlevel that
 # "breeze ci upgrade" last moved, so a new patch release also rebuilds the legacy flavor.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:e1c528dee57ce33c3192099679a1690a1541030f5137df3587d3ed0454a172b6"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
 # DEV_OS_DEPS_IMAGE / RUNTIME_OS_DEPS_IMAGE: the images the build and the final image install their OS
 # dependencies on. By default both are BASE_IMAGE and the build installs them from the apt repositories.
@@ -87,7 +87,7 @@ ARG AIRFLOW_PYTHON_VERSION=""
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
+ARG AIRFLOW_UV_VERSION=0.13.13
 ARG AIRFLOW_USE_UV="false"
 ARG AIRFLOW_IMAGE_REPOSITORY="https://github.com/apache/airflow"
 ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/main/docs/docker-stack/README.md"
@@ -149,7 +149,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -415,6 +416,39 @@ function refresh_ldconfig_after_dpkg() {
         > /etc/apt/apt.conf.d/99airflow-ldconfig
 }
 
+function drop_superseded_dpkg_status_records_after_dpkg() {
+    # The hardened base images record their packages in per-package files under
+    # /var/lib/dpkg/status.d, which image scanners read alongside /var/lib/dpkg/status. When apt
+    # upgrades one of those packages, dpkg records the new version in status and leaves the status.d
+    # file in place, so scanners report the version the image no longer has - with its fixed CVEs -
+    # next to the installed one. A record is dropped only when dpkg tracks every package it lists, so
+    # packages apt never touched keep theirs. The hook covers every apt run - this build's and those
+    # of images extending it.
+    mkdir -p /usr/local/sbin
+    cat > /usr/local/sbin/airflow-drop-superseded-dpkg-status-records <<"DROP_RECORDS"
+#!/bin/sh
+[ -d /var/lib/dpkg/status.d ] || exit 0
+for record in /var/lib/dpkg/status.d/*; do
+    [ -f "${record}" ] || continue
+    superseded=no
+    for package in $(sed -n 's/^Package: //p' "${record}"); do
+        if ! grep -qx "Package: ${package}" /var/lib/dpkg/status; then
+            superseded=no
+            break
+        fi
+        superseded=yes
+    done
+    if [ "${superseded}" = yes ]; then
+        rm -f "${record}"
+    fi
+done
+DROP_RECORDS
+    chmod 0755 /usr/local/sbin/airflow-drop-superseded-dpkg-status-records
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/airflow-drop-superseded-dpkg-status-records ]; then /usr/local/sbin/airflow-drop-superseded-dpkg-status-records; fi"; };' \
+        > /etc/apt/apt.conf.d/99airflow-dpkg-status-records
+}
+
 function restore_debian_base_files() {
     # The hardened base images ship a minimal /etc, but Debian maintainer scripts assume the files
     # a stock Debian has: sasl2-bin chowns its run directory to the "sasl" group from base-passwd,
@@ -465,6 +499,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -488,11 +524,14 @@ function install_debian_dev_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -785,11 +824,14 @@ function install_debian_runtime_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -893,6 +935,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
@@ -918,20 +965,25 @@ function install_database_clients() {
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
 }
 
-function apt_clean() {
-    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
-    rm -rf /var/lib/apt/lists/* /var/log/*
+function remove_dropped_dev_packages() {
+    # Packages earlier versions of this script installed and no longer do. A rerun on a pinned
+    # OS-dependencies image still has them, and gdb pulls in Debian's libpython3.13 (on trixie even
+    # gdb-minimal depends on gdb).
+    local package
+    local -a installed=()
+    for package in gdb gdb-minimal; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${package}" 2>/dev/null)" == ii* ]]; then
+            installed+=("${package}")
+        fi
+    done
+    if (( ${#installed[@]} )); then
+        apt-get purge -y "${installed[@]}"
+    fi
 }
 
-if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-    get_runtime_apt_deps
-    install_debian_runtime_dependencies
-    install_docker_cli
-    apt_clean
-else
+function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
-    check_no_system_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         link_python
         hold_hardened_python
@@ -948,7 +1000,28 @@ else
         install_nodejs
     fi
     install_docker_cli
+    # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
+    # package since dropped from the dependencies - and a system libpython it pulled in - is still
+    # there until it is purged and apt has removed what nothing needs any more. Checking only now also
+    # covers every apt install above, not just the base dependencies.
+    remove_dropped_dev_packages
+    apt-get autoremove -y --purge
+    check_no_system_python
     apt_clean
+}
+
+function apt_clean() {
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
+    rm -rf /var/lib/apt/lists/* /var/log/*
+}
+
+if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    get_runtime_apt_deps
+    install_debian_runtime_dependencies
+    install_docker_cli
+    apt_clean
+else
+    install_dev_os_dependencies
 fi
 install_database_clients
 
@@ -1132,6 +1205,56 @@ common::get_colors
 declare -a packages
 
 : "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
+INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
+pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
+
+if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
+    echo
+    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
+    echo
+    exit 1
+fi
+
+install_from_hardened_repository() {
+    if [[ -f "${pgdg_sources_list}" ]]; then
+        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
+        return 1
+    fi
+    local name
+    local client=""
+    while read -r name; do
+        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
+            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
+        fi
+    done < <(apt-cache pkgnames postgresql-client-)
+    if [[ -z "${client}" ]]; then
+        return 1
+    fi
+    local -a hardened_packages=("${client}")
+    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
+        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
+            return 1
+        fi
+        hardened_packages+=("libpq-dev")
+    fi
+    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
+    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
+}
+
+remove_hardened_postgres_clients() {
+    local -a installed=()
+    local package version
+    while read -r package version; do
+        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
+            installed+=("${package}")
+        fi
+    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
+        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
+    if [[ ${#installed[@]} -gt 0 ]]; then
+        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
+        apt-get remove --purge -y "${installed[@]}"
+    fi
+}
 
 install_postgres_client() {
     echo
@@ -1149,10 +1272,18 @@ install_postgres_client() {
         exit 1
     fi
 
+    apt-get update
+    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
+        apt-get autoremove -yqq --purge
+        apt-get clean && rm -rf /var/lib/apt/lists/*
+        return
+    fi
+    remove_hardened_postgres_clients
+
     common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
 
     echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        /etc/apt/sources.list.d/pgdg.list
+        "${pgdg_sources_list}"
     # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
     # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
     # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
@@ -1367,21 +1498,24 @@ function common::install_packaging_tools() {
             pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
         fi
     fi
+    # make sure that the venv/user in .local exists
+    mkdir -p "${HOME}/.local/bin"
+    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
+    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
+    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
+        return
+    fi
     if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
         echo
         echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
         echo
         uv tool install prek --with uv
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     else
         echo
         echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
         echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
         echo
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     fi
 }
 
@@ -1651,6 +1785,108 @@ COPY <<"EOF" /install_airflow_when_building_images.sh
 
 . "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
 
+function has_providers_excluded_for_python() {
+    local status
+    # The helper evaluates the providers' requires-python against the interpreter running it, which is
+    # the image's own; the AIRFLOW_PYTHON_VERSION build argument may be empty or name only the minor.
+    python3 "$( dirname "${BASH_SOURCE[0]}" )/filter_ci_install_set.py" --root "${PWD}" --probe
+    status=$?
+    # 0 and 10 are the probe's two answers. Anything else is the probe itself failing, and must not
+    # read as "nothing is excluded" - that would silently install the set this whole path avoids.
+    case "${status}" in
+        0) return 0 ;;
+        10) return 1 ;;
+        *)
+            echo
+            echo "${COLOR_RED}Could not determine excluded providers (exit ${status}).${COLOR_RESET}"
+            echo
+            exit "${status}"
+            ;;
+    esac
+}
+
+function prepare_filtered_install_set() {
+    local kept_package
+    local -a kept_packages=()
+    local -a package_args=()
+    python3 "$( dirname "${BASH_SOURCE[0]}" )/filter_ci_install_set.py" --root "${PWD}" \
+        --packages "${work_dir}/packages.txt" --editables "${work_dir}/editables.txt" \
+        --uv-pip-config "${work_dir}/uv.toml"
+    mapfile -t kept_packages < "${work_dir}/packages.txt"
+    for kept_package in "${kept_packages[@]}"; do
+        package_args+=(--package "${kept_package}")
+    done
+    uv export --frozen --no-python-downloads --no-managed-python \
+        "${package_args[@]}" --group ci-image --no-emit-workspace \
+        --output-file "${work_dir}/requirements.txt"
+}
+
+function install_workspace_without_excluded_providers() (
+    local allow_relock="${1:-}"
+    local work_dir
+    local python_bin
+    local lock_status=0
+    local -a member_dirs=()
+    local -a editable_args=()
+    local member_dir
+    work_dir=$(mktemp -d)
+    trap 'rm -rf -- "${work_dir}"' EXIT
+    # The PROD build stage puts the base interpreter (/usr/python/bin) ahead of the venv on PATH, so
+    # `command -v python3` would point the install at the base interpreter instead of ${VIRTUAL_ENV}.
+    # The CI image sets no VIRTUAL_ENV and keeps resolving python3 from PATH.
+    python_bin="${VIRTUAL_ENV:+${VIRTUAL_ENV}/bin/python}"
+    python_bin="${python_bin:-$(command -v python3)}"
+    echo
+    echo "${COLOR_BLUE}Installing the workspace without the providers excluded for this Python version.${COLOR_RESET}"
+    echo
+    if [[ ${allow_relock} == "allow-relock" ]]; then
+        set -x
+        uv lock --check --python "${python_bin}" --no-python-downloads --no-managed-python || lock_status=$?
+        set +x
+    fi
+    # uv lock --check exits 1 for a lock that does not match the manifests and 2 when it cannot check at
+    # all. Only a stale lock can be fixed by re-locking; anything else must not read as one.
+    if [[ ${lock_status} -ne 0 && ${lock_status} -ne 1 ]]; then
+        echo
+        echo "${COLOR_RED}Failing because uv.lock could not be checked against the dependency manifests (exit ${lock_status}).${COLOR_RESET}"
+        echo
+        exit "${lock_status}"
+    fi
+    if [[ ${lock_status} -eq 1 ]]; then
+        if [[ ${AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION} != "true" ]]; then
+            echo
+            echo "${COLOR_RED}Failing because uv.lock does not match the dependency manifests and fallback is disabled.${COLOR_RESET}"
+            echo
+            exit "${lock_status}"
+        fi
+        echo
+        echo "${COLOR_YELLOW}uv.lock does not match the dependency manifests; likely pyproject.toml has new dependencies not reflected in uv.lock.${COLOR_RESET}"
+        echo
+        echo "${COLOR_BLUE}Falling back to re-resolving dependencies (uv lock, then filtered install).${COLOR_RESET}"
+        echo
+        set -x
+        uv lock --python "${python_bin}" --no-python-downloads --no-managed-python
+        set +x
+    fi
+    set -x
+    prepare_filtered_install_set
+    # --exact removes what an earlier cached layer installed and the set no longer contains; plain
+    # `uv pip install` would leave an excluded provider's dependencies behind in an incremental build.
+    # The dedicated uv.toml keeps the cooldown for isolated source builds and the build isolation
+    # exceptions. Workspace constraints can contain unpinned requirements that --require-hashes rejects.
+    uv pip install --python "${python_bin}" --exact --no-deps --no-python-downloads --no-managed-python \
+        --require-hashes --config-file "${work_dir}/uv.toml" --no-binary lxml --no-binary xmlsec \
+        --requirement "${work_dir}/requirements.txt"
+    mapfile -t member_dirs < "${work_dir}/editables.txt"
+    for member_dir in "${member_dirs[@]}"; do
+        editable_args+=(--editable "${member_dir}")
+    done
+    uv pip install --python "${python_bin}" --no-deps --no-python-downloads --no-managed-python \
+        --no-binary lxml --no-binary xmlsec "${editable_args[@]}"
+    uv pip check --python "${python_bin}"
+    set +x
+)
+
 function install_from_sources() {
     local extra_sync_flags
     extra_sync_flags=""
@@ -1661,6 +1897,13 @@ function install_from_sources() {
         if [[ "${UPGRADE_RANDOM_INDICATOR_STRING=}" != "" ]]; then
             echo
             echo "${COLOR_YELLOW}Upgrade builds resolve dependencies anew; skipping the locked third-party installation.${COLOR_RESET}"
+            echo
+            return
+        fi
+        # The filtered installation needs the workspace sources, which this layer does not have yet.
+        if has_providers_excluded_for_python; then
+            echo
+            echo "${COLOR_YELLOW}Providers are excluded for this Python version; skipping the locked third-party installation.${COLOR_RESET}"
             echo
             return
         fi
@@ -1678,6 +1921,13 @@ function install_from_sources() {
         echo
         echo "${COLOR_BLUE}Attempting to upgrade all packages to highest versions.${COLOR_RESET}"
         echo
+        if has_providers_excluded_for_python; then
+            set -x
+            uv lock --resolution highest --python "$(command -v python3)" --no-python-downloads --no-managed-python
+            set +x
+            install_workspace_without_excluded_providers
+            return
+        fi
         # --no-binary  is needed in order to avoid libxml and xmlsec using different version of libxml2
         # (binary lxml embeds its own libxml2, while xmlsec uses system one).
         # See https://bugs.launchpad.net/lxml/+bug/2110068
@@ -1686,6 +1936,11 @@ function install_from_sources() {
             ${extra_sync_flags} --no-binary-package lxml --no-binary-package xmlsec \
             --no-python-downloads --no-managed-python
     else
+        set +x
+        if has_providers_excluded_for_python; then
+            install_workspace_without_excluded_providers "allow-relock"
+            return
+        fi
         # Use uv sync --frozen to install exactly what is pinned in uv.lock without re-resolving.
         # --no-binary-package is needed in order to avoid libxml and xmlsec using different version of
         # libxml2 (binary lxml embeds its own libxml2, while xmlsec uses system one).
@@ -1823,6 +2078,173 @@ common::get_constraints_location
 common::show_packaging_tool_version_and_location
 
 install_airflow_when_building_images
+EOF
+
+# The content below is automatically copied from scripts/docker/filter_ci_install_set.py
+COPY <<"EOF" /filter_ci_install_set.py
+#!/usr/bin/env python
+"""
+Select the workspace members the CI image installs for the Python interpreter running this script.
+
+A provider is excluded when its ``requires-python`` rejects the interpreter. Breeze writes that field
+from ``excluded-python-versions`` in ``provider.yaml``, and every ``pyproject.toml`` is in the build
+context, including the stage that carries only the dependency manifests. Only the clauses Breeze writes
+are understood; any other clause fails the build rather than being guessed at. Only providers are
+evaluated, so a core distribution can never drop out of the install set by accident.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+PROVIDER_DISTRIBUTION_PREFIX = "apache-airflow-providers-"
+LOWER_BOUND_CLAUSE = re.compile(r">=\s*(?P<release>\d+(?:\.\d+)*)")
+EXCLUSION_CLAUSE = re.compile(r"!=\s*(?P<release>\d+(?:\.\d+)*)\.\*")
+EXIT_HAS_EXCLUDED_MEMBERS = 0
+EXIT_NO_EXCLUDED_MEMBERS = 10
+
+
+def find_workspace_members(root: Path, entries: list[str]) -> list[Path]:
+    """Resolve the ``[tool.uv.workspace] members`` entries, which the root lists one directory each."""
+    members: set[Path] = set()
+    for entry in entries:
+        member = root / entry
+        if not member.is_dir():
+            raise ValueError(f"Workspace member {entry!r} does not exist under {root}")
+        if not (member / "pyproject.toml").is_file():
+            raise ValueError(f"Workspace member {entry!r} has no pyproject.toml")
+        members.add(member)
+    return sorted(members)
+
+
+def load_manifest(directory: Path) -> dict:
+    path = directory / "pyproject.toml"
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"Cannot parse {path}: {error}") from None
+
+
+def write_uv_pip_config(root: Path, path: Path) -> None:
+    """Keep the workspace's build settings for the hash-checked pip install."""
+    uv_settings = load_manifest(root).get("tool", {}).get("uv", {})
+    pip_settings = uv_settings.get("pip", {})
+    lines = ["[pip]"]
+    for key in ("exclude-newer", "no-build-isolation-package"):
+        value = pip_settings.get(key, uv_settings.get(key))
+        if value is not None:
+            lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
+    overrides = uv_settings.get("exclude-newer-package", {}) | pip_settings.get("exclude-newer-package", {})
+    if overrides:
+        lines.append("[pip.exclude-newer-package]")
+        lines.extend(
+            f"{json.dumps(name)} = {json.dumps(cutoff, ensure_ascii=False)}"
+            for name, cutoff in overrides.items()
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def parse_release(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def pad_release(release: tuple[int, ...], length: int) -> tuple[int, ...]:
+    return release + (0,) * (length - len(release))
+
+
+def is_python_version_allowed(requires_python: str, python_version: tuple[int, ...]) -> bool:
+    """Evaluate ``requires-python`` for ``python_version`` as PEP 440 does, for the clauses Breeze writes."""
+    allowed = True
+    for clause in (clause.strip() for clause in requires_python.split(",")):
+        if lower_bound := LOWER_BOUND_CLAUSE.fullmatch(clause):
+            release = parse_release(lower_bound["release"])
+            length = max(len(release), len(python_version))
+            if pad_release(python_version, length) < pad_release(release, length):
+                allowed = False
+        elif exclusion := EXCLUSION_CLAUSE.fullmatch(clause):
+            prefix = parse_release(exclusion["release"])
+            if pad_release(python_version, len(prefix))[: len(prefix)] == prefix:
+                allowed = False
+        else:
+            raise ValueError(f"Unsupported requires-python clause {clause!r}")
+    return allowed
+
+
+def split_members(root: Path, python_version: tuple[int, ...]) -> tuple[dict[str, Path], set[str]]:
+    """Split the workspace into the members kept for ``python_version`` and the excluded provider names."""
+    entries = load_manifest(root).get("tool", {}).get("uv", {}).get("workspace", {}).get("members", [])
+    kept: dict[str, Path] = {}
+    excluded: set[str] = set()
+    for member in find_workspace_members(root, entries):
+        project = load_manifest(member).get("project", {})
+        name = project.get("name")
+        if not name:
+            raise ValueError(f"No project.name in {member / 'pyproject.toml'}")
+        requires_python = project.get("requires-python")
+        if name.startswith(PROVIDER_DISTRIBUTION_PREFIX) and requires_python:
+            try:
+                allowed = is_python_version_allowed(requires_python, python_version)
+            except ValueError as error:
+                raise ValueError(f"{member / 'pyproject.toml'}: {error}") from None
+            if not allowed:
+                excluded.add(name)
+                continue
+        kept[name] = member
+    return kept, excluded
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--root", type=Path, required=True, help="Workspace root")
+    parser.add_argument(
+        "--python-version",
+        type=parse_release,
+        default=sys.version_info[:3],
+        help="Python version to select members for, e.g. 3.15.0 (default: the interpreter running this)",
+    )
+    parser.add_argument("--packages", type=Path, help="Where to write the kept distribution names")
+    parser.add_argument("--editables", type=Path, help="Where to write the kept member directories")
+    parser.add_argument(
+        "--uv-pip-config", type=Path, help="Where to write the filtered pip install's uv.toml"
+    )
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help=f"Exit {EXIT_HAS_EXCLUDED_MEMBERS} when some member is excluded, "
+        f"{EXIT_NO_EXCLUDED_MEMBERS} when none is, and non-zero otherwise on failure",
+    )
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+
+    kept, excluded = split_members(root, args.python_version)
+    print(
+        f"Providers excluded for Python {'.'.join(map(str, args.python_version))}: "
+        f"{', '.join(sorted(excluded)) or 'none'}; kept members: {len(kept)}",
+        file=sys.stderr,
+    )
+    if args.probe:
+        return EXIT_HAS_EXCLUDED_MEMBERS if excluded else EXIT_NO_EXCLUDED_MEMBERS
+    if args.packages:
+        args.packages.write_text("".join(f"{name}\n" for name in sorted(kept)), encoding="utf-8")
+    if args.editables:
+        args.editables.write_text(
+            "".join(f"{path}\n" for path in sorted(str(path) for path in kept.values())),
+            encoding="utf-8",
+        )
+    if args.uv_pip_config:
+        write_uv_pip_config(root, args.uv_pip_config)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 EOF
 
 # The content below is automatically copied from scripts/docker/install_additional_dependencies.sh
@@ -2038,7 +2460,9 @@ function create_www_user() {
         exit 1
     fi
 
-    if airflow config get-value core auth_manager | grep -q "FabAuthManager"; then
+    # Not grep -q: at DEBUG level the command still logs to stdout after the match, and with pipefail
+    # its broken pipe would fail the check.
+    if airflow config get-value core auth_manager | grep "FabAuthManager" >/dev/null; then
         airflow users create \
            --username "${_AIRFLOW_WWW_USER_USERNAME="admin"}" \
            --firstname "${_AIRFLOW_WWW_USER_FIRSTNAME="Airflow"}" \
@@ -2268,7 +2692,7 @@ while true; do
     fi
   fi
 
-  find "${DIRECTORY}"/logs -type d -empty -delete || true
+  find "${DIRECTORY}"/logs -mindepth 1 -type d -empty -delete || true
 
   retention_days="${RETENTION_DAYS}"
 
@@ -2526,11 +2950,13 @@ ARG INSTALL_MYSQL_CLIENT="true"
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 
 ENV INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
-    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT}
+    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
+    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
 
 # The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
@@ -2705,7 +3131,7 @@ ENV ADDITIONAL_PYTHON_DEPS=${ADDITIONAL_PYTHON_DEPS} \
 
 WORKDIR ${AIRFLOW_HOME}
 
-COPY --from=scripts install_from_docker_context_files.sh install_airflow_when_building_images.sh \
+COPY --from=scripts install_from_docker_context_files.sh install_airflow_when_building_images.sh filter_ci_install_set.py \
      install_additional_dependencies.sh create_prod_venv.sh get_distribution_specs.py /scripts/docker/
 
 # Useful for creating a cache id based on the underlying architecture, preventing the use of cached python packages from
@@ -2779,6 +3205,7 @@ ARG INSTALL_MYSQL_CLIENT="true"
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ARG INSTALL_MSSQL_CLIENT="true"
 ARG INSTALL_POSTGRES_CLIENT="true"
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
 ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
 ARG AIRFLOW_IMAGE_FLAVOR
 
@@ -2790,6 +3217,7 @@ ENV RUNTIME_APT_DEPS=${RUNTIME_APT_DEPS} \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
     INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
+    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE} \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
     AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}

@@ -30,9 +30,9 @@ import pytest
 import yaml
 from extract_parameters import (
     Module,
+    _find_provider_id,
     _get_source_line,
     _parse_requested_providers,
-    _provider_id_from_source,
     _resolve_dotted_path,
     _should_skip_class,
     compare_with_ast,
@@ -481,10 +481,10 @@ class TestDurableMetadata:
         meta = get_durable_metadata(ManuallyDurableSubclassNoOverride, FakeResumableJobMixin)
         assert meta["durable_gating_class"].endswith("ManuallyDurableOperator")
 
-    @patch("extract_parameters._repo_relative_source", autospec=True)
-    def test_subclass_in_another_provider_is_gated_by_the_parents_provider(self, repo_relative_source):
+    @patch("extract_parameters._find_source_path_in_repo", autospec=True)
+    def test_subclass_in_another_provider_is_gated_by_the_parents_provider(self, find_source_path_in_repo):
         """Mirrors EksPodOperator in amazon inheriting durability from KubernetesPodOperator."""
-        repo_relative_source.side_effect = {
+        find_source_path_in_repo.side_effect = {
             ManuallyDurableOperator: Path("providers/cncf/kubernetes/src/airflow/providers/x.py"),
             ManuallyDurableSubclassNoOverride: Path("providers/amazon/src/airflow/providers/y.py"),
         }.get
@@ -527,7 +527,7 @@ class TestDurableMetadata:
         ],
     )
     def test_gating_provider_comes_from_the_source_path(self, path, expected):
-        assert _provider_id_from_source(Path(path)) == expected
+        assert _find_provider_id(Path(path)) == expected
 
 
 # ---------------------------------------------------------------------------

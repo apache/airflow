@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
@@ -134,18 +135,27 @@ def find_first_releases(
     return first_releases
 
 
-def durable_group(module: dict) -> tuple[str, str, str, str] | None:
-    """Return the (provider, token, source path, class name) a module's durable capability is dated from."""
+class DurableGroup(NamedTuple):
+    """Where a module's durable capability is dated from."""
+
+    provider_id: str
+    token: str
+    source_path: str
+    class_name: str
+
+
+def find_durable_group(module: dict) -> DurableGroup | None:
+    """Return the group a module's durable capability is dated from, or None when it has no usable gate."""
     provider_id = module.get("durable_gating_provider")
     qualified_class = module.get("durable_gating_class")
     token = DURABLE_TOKENS.get(module.get("durable_mechanism") or "")
     if not (provider_id and qualified_class and token):
         return None
-    return (
-        provider_id,
-        token,
-        build_source_path(provider_id, qualified_class),
-        qualified_class.rsplit(".", 1)[-1],
+    return DurableGroup(
+        provider_id=provider_id,
+        token=token,
+        source_path=build_source_path(provider_id, qualified_class),
+        class_name=qualified_class.rsplit(".", 1)[-1],
     )
 
 
@@ -170,10 +180,11 @@ def main() -> int:
         wanted: dict[tuple[str, str], set[tuple[str, str]]] = {}
         if has_tags:
             for module in catalog["modules"]:
-                group = durable_group(module)
+                group = find_durable_group(module)
                 if group:
-                    provider_id, token, path, class_name = group
-                    wanted.setdefault((provider_id, token), set()).add((path, class_name))
+                    wanted.setdefault((group.provider_id, group.token), set()).add(
+                        (group.source_path, group.class_name)
+                    )
 
         versions = {
             (provider_id, *target): version
@@ -183,10 +194,9 @@ def main() -> int:
 
         filled = 0
         for module in catalog["modules"]:
-            group = durable_group(module) if has_tags else None
+            group = find_durable_group(module) if has_tags else None
             if group:
-                provider_id, _, path, class_name = group
-                key = (provider_id, path, class_name)
+                key = (group.provider_id, group.source_path, group.class_name)
                 module["durable_since_version"] = versions.get(key)
                 filled += key in versions
             for field in EXTRACTION_ONLY_FIELDS:

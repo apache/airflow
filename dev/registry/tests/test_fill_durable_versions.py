@@ -20,14 +20,16 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import textwrap
 from unittest import mock
 
 import pytest
 from fill_durable_versions import (
     DURABLE_TOKENS,
+    DurableGroup,
     GitCommandError,
     build_source_path,
-    durable_group,
+    find_durable_group,
     find_first_releases,
     get_released_tags,
     main,
@@ -37,10 +39,17 @@ from fill_durable_versions import (
 POD_PATH = "providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/operators/pod.py"
 POD_CLASS = "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator"
 
+_DURABLE_CLASS_TEMPLATE = textwrap.dedent(
+    """\
+    class {name}:
+        def execute(self, task_state_store):
+            return self.execute_resumable()
+    """
+)
+
 # Every class a test dates, each holding both tokens, for tests that are not about the class body.
 DURABLE_SOURCE = "\n".join(
-    f"class {name}:\n    def execute(self, task_state_store):\n        return self.execute_resumable()\n"
-    for name in ("Op", "KubernetesPodOperator")
+    _DURABLE_CLASS_TEMPLATE.format(name=name) for name in ("Op", "KubernetesPodOperator")
 )
 
 
@@ -110,22 +119,27 @@ class TestBuildSourcePath:
 
 class TestDurableGroup:
     def test_marker_and_mixin_get_different_tokens(self):
-        marker = durable_group(
+        marker = find_durable_group(
             {
                 "durable_mechanism": "marker",
                 "durable_gating_provider": "cncf-kubernetes",
                 "durable_gating_class": POD_CLASS,
             }
         )
-        mixin = durable_group(
+        mixin = find_durable_group(
             {
                 "durable_mechanism": "resumable_mixin",
                 "durable_gating_provider": "apache-livy",
                 "durable_gating_class": "airflow.providers.apache.livy.operators.livy.LivyOperator",
             }
         )
-        assert marker == ("cncf-kubernetes", DURABLE_TOKENS["marker"], POD_PATH, "KubernetesPodOperator")
-        assert mixin[1] == "execute_resumable"
+        assert marker == DurableGroup(
+            provider_id="cncf-kubernetes",
+            token=DURABLE_TOKENS["marker"],
+            source_path=POD_PATH,
+            class_name="KubernetesPodOperator",
+        )
+        assert mixin.token == "execute_resumable"
 
     @pytest.mark.parametrize(
         ("line", "matches"),
@@ -160,7 +174,7 @@ class TestDurableGroup:
         ],
     )
     def test_module_without_a_usable_gate_is_skipped(self, module):
-        assert durable_group(module) is None
+        assert find_durable_group(module) is None
 
 
 class TestFindFirstReleases:
