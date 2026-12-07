@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-06T16:06:44.103209
+# This constraints file was automatically generated on 2026-12-07T15:13:07.472826
 # via `uv sync --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install just the 'bare' 'apache-airflow' package build from the HEAD of
 # the branch, without installing any of the providers.
@@ -36,7 +36,7 @@ cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 colorlog==6.12.0
-cron_descriptor==2.3.8
+cron_descriptor==2.3.9
 croniter==7.0.0
 cryptography==50.0.2
 dill==0.4.1
@@ -70,7 +70,7 @@ markdown-it-py==4.3.0
 mdurl==0.1.2
 methodtools==0.4.7
 more-itertools==11.2.1
-msgspec==0.23.0
+msgspec==0.22.0
 natsort==8.4.0
 opentelemetry-api==1.45.3
 opentelemetry-exporter-http-transport==0.66b3
@@ -83,7 +83,7 @@ opentelemetry-proto==1.45.3
 opentelemetry-sdk==1.45.3
 opentelemetry-semantic-conventions==0.66b3
 outcome==1.3.0.post0
-packaging==26.3
+packaging==26.4
 pathlib_abc==0.5.2
 pathspec==1.1.1
 pendulum==3.3.0

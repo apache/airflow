@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-06T16:06:31.475222
+# This constraints file was automatically generated on 2026-12-07T15:13:48.913851
 # via `uv sync --resolution highest for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
@@ -10,7 +10,7 @@
 # Install with "HEAD" of providers. Those are the only constraints that are used by our CI builds.
 #
 APScheduler==3.11.3
-Authlib==1.9.10
+Authlib==1.9.11
 Deprecated==3.0.1
 Events==0.5
 Flask-JWT-Extended==4.7.4
@@ -90,7 +90,7 @@ asgiref==3.13.0
 asn1crypto==1.5.1
 ast_serialize==0.13.1
 astor==0.8.1
-astroid==4.4.0
+astroid==4.4.1
 asttokens==3.0.2
 async-timeout==4.0.3
 asyncmy==0.2.18
@@ -134,11 +134,11 @@ bcrypt==5.1.0
 beartype==0.22.9
 beautifulsoup4==4.15.0
 billiard==4.3.2
-bitarray==3.12.4
+bitarray==3.12.5
 black==26.10.1
 bleach==6.4.0
 blinker==1.9.0
-boat_sdk==1.14.1
+boat_sdk==1.15.0
 boto3==1.43.117
 botocore==1.43.117
 build==1.6.1
@@ -151,7 +151,7 @@ capi_param_builder_python==1.3.2
 cassandra-driver==3.30.1
 cattrs==26.2.1
 cbor2==6.3.0
-celery==5.7.0
+celery==5.6.3
 certifi==2026.11.20
 cffi==2.1.1
 cfgv==3.5.0
@@ -174,7 +174,7 @@ comm==0.2.3
 confluent-kafka==2.16.2
 coverage==7.18.0
 crcmod-plus==2.3.6
-cron_descriptor==2.3.8
+cron_descriptor==2.3.9
 croniter==7.0.0
 cryptography==50.0.2
 curlify==3.0.0
@@ -216,8 +216,8 @@ executing==2.3.0
 facebook_business==27.0.1
 fastapi-cli==0.0.34
 fastapi==0.165.0
-fastavro==1.13.1
-fastcore==2.3.13
+fastavro==1.14.0
+fastcore==2.3.15
 fasteners==0.20
 fastjsonschema==2.22.3
 fastmcp-slim==4.0.11
@@ -240,11 +240,11 @@ gevent==26.9.0
 gitdb==4.0.12
 google-ads==35.1.0
 google-analytics-admin==0.30.2
-google-api-core==2.44.0
+google-api-core==2.45.0
 google-api-python-client==2.202.0
 google-auth-httplib2==0.2.1
 google-auth-oauthlib==1.5.0
-google-auth==2.63.1
+google-auth==2.63.2
 google-cloud-aiplatform==1.164.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
@@ -266,7 +266,7 @@ google-cloud-dataproc==5.32.0
 google-cloud-dlp==3.40.0
 google-cloud-kms==3.19.0
 google-cloud-language==2.22.0
-google-cloud-logging==3.17.1
+google-cloud-logging==3.17.2
 google-cloud-managedkafka==0.4.2
 google-cloud-memcache==1.17.0
 google-cloud-monitoring==2.32.0
@@ -376,12 +376,12 @@ jsonschema==4.26.0
 jupyter_client==8.10.0
 jupyter_core==5.9.1
 jupyterlab_pygments==0.3.0
-jwcrypto==1.6.2
+jwcrypto==1.6.3
 kerberos==1.3.1
 keyring==25.7.0
 keyrings.alt==5.0.2
 kgb==7.3
-kombu==5.7.0
+kombu==5.6.2
 krb5==0.10.0
 kubernetes==37.0.3
 kubernetes_asyncio==36.1.0
@@ -393,7 +393,7 @@ langgraph-checkpoint==4.3.2
 langgraph-prebuilt==1.1.3
 langgraph-sdk==0.4.14
 langgraph==1.2.25
-langsmith==0.16.4
+langsmith==0.16.6
 lazy-importer==0.1.0
 lazy-object-proxy==1.13.0
 libcst==1.9.0
@@ -432,7 +432,7 @@ msal==1.39.0
 msgpack==1.2.4
 msgraph-core==1.5.1
 msgraphfs==0.5
-msgspec==0.23.0
+msgspec==0.22.0
 msrest==0.7.1
 msrestazure==0.6.4.post1
 multi_key_dict==2.0.4
@@ -446,12 +446,12 @@ mypy==2.4.1
 mypy_extensions==1.2.0
 mysql-connector-python==26.10.0
 mysqlclient==2.3.2
-nab-index==0.0.30
-nab-markersets==0.0.30
-nab-project==0.0.30
-nab-provider==0.0.30
-nab-resolver==0.0.30
-nab==0.0.30
+nab-index==0.0.32
+nab-markersets==0.0.32
+nab-project==0.0.32
+nab-provider==0.0.32
+nab-resolver==0.0.32
+nab==0.0.32
 narwhals==2.30.0
 natsort==8.4.0
 nbclient==0.11.0
@@ -467,7 +467,7 @@ oauthlib==4.0.1
 objsize==0.7.1
 openai-codex-cli-bin==0.173.0
 openai-codex==0.173.0
-openai==3.62.2
+openai==3.63.0
 openapi-schema-validator==0.9.0
 openapi-spec-validator==0.9.0
 opencensus-context==0.1.3
@@ -498,7 +498,7 @@ ordered-set==4.1.0
 orjson==3.13.0
 ormsgpack==1.13.1
 outcome==1.3.0.post0
-packaging==26.3
+packaging==26.4
 pagefind==1.6.0
 pagefind_bin==1.6.0
 pagerduty==7.2.0
@@ -517,7 +517,7 @@ pendulum==3.3.0
 pexpect==4.9.0
 pgvector==0.5.1
 pillow==13.0.0
-pinecone==9.1.0
+pinecone==10.3.0
 pinotdb==9.2.2
 pipdeptree==4.2.18
 platformdirs==4.14.9
@@ -531,7 +531,7 @@ pre_commit==4.7.0
 prek==0.6.0
 presto-python-client==0.8.4
 prettytable==3.19.0
-primp==2.0.1
+primp==2.0.2
 prison==0.2.1
 prometheus_client==0.26.0
 prompt_toolkit==3.0.53
@@ -549,7 +549,7 @@ py-key-value-aio==0.4.6
 py-partiql-parser==0.6.3
 py-spy==0.4.4
 py4j==0.10.9.9
-pyOpenSSL==26.4.0
+pyOpenSSL==26.5.1
 pyarrow==25.0.1
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
@@ -557,11 +557,11 @@ pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
 pycryptodome==4.7.0
-pydantic-ai-harness==0.77.0
+pydantic-ai-harness==0.78.0
 pydantic-ai-skills==1.4.0
-pydantic-ai-slim==2.77.0
+pydantic-ai-slim==2.78.0
 pydantic-extra-types==2.11.1
-pydantic-graph==2.77.0
+pydantic-graph==2.78.0
 pydantic-monty-client==1.7.0
 pydantic-monty-runtime==1.7.0
 pydantic-monty==1.7.0
@@ -586,7 +586,7 @@ pypsrp==0.9.1
 pyroaring==1.2.0
 pyspark-client==4.3.0
 pyspark==4.3.0
-pyspnego==0.12.4
+pyspnego==0.13.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 pytest-custom-exit-code==0.3.0
@@ -621,10 +621,10 @@ qdrant-client==1.20.0
 ray==2.60.1
 reactivex==6.1.1
 readme_renderer==46.0
-redis==8.2.0
+redis==6.4.0
 redshift_connector==2.2.0
 referencing==0.37.0
-regex==2026.11.30
+regex==2026.12.2
 requests-file==3.0.1
 requests-kerberos==0.15.0
 requests-mock==1.12.1
@@ -666,7 +666,7 @@ smart_open==10.0.1
 smbprotocol==1.17.0
 smmap==5.0.3
 sniffio==1.3.1
-snowballstemmer==3.1.1
+snowballstemmer==3.2.1
 snowflake-connector-python==4.8.1
 snowflake-snowpark-python==1.59.0
 snowflake-sqlalchemy==1.11.1
@@ -695,7 +695,7 @@ spython==0.3.14
 sqlalchemy-bigquery==1.18.0
 sqlalchemy-spanner==1.21.0
 sqlalchemy_drill==1.1.10
-sqlglot==30.36.0
+sqlglot==30.37.0
 sqlparse==0.6.1
 sse-starlette==3.7.1
 stack-data==0.6.3
@@ -727,7 +727,7 @@ toml==0.10.2
 tomli==2.5.0
 tomli_w==1.2.0
 tomlkit==0.15.3
-tornado==6.6.1
+tornado==6.6.2
 towncrier==26.9.0
 tqdm==4.70.1
 traitlets==5.16.1
@@ -751,7 +751,7 @@ types-protobuf==7.35.1.20261122
 types-pyOpenSSL==24.1.0.20240722
 types-python-dateutil==2.9.0.20261122
 types-python-slugify==8.0.2.20240310
-types-pytz==2026.6.0.20261122
+types-pytz==2026.6.0.20261202
 types-redis==4.6.0.20241004
 types-requests==2.33.0.20261030
 types-setuptools==84.2.0.20261122
@@ -785,7 +785,7 @@ websockets==17.4
 wheel==0.48.0
 wirerope==1.0.0
 wrapt==2.5.2
-xmltodict==1.0.4
+xmltodict==1.0.5
 xxhash==4.1.0
 yamllint==1.38.0
 yandex-query-client==0.1.4

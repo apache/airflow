@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-06T16:10:51.858012
+# This constraints file was automatically generated on 2026-12-07T15:18:07.643535
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -319,9 +319,9 @@ exasol-telemetry-client==0.2.1
 executing==2.3.0
 facebook_business==27.0.1
 fastapi-cli==0.0.34
-fastapi==0.165.0
-fastavro==1.13.1
-fastcore==2.3.13
+fastapi==0.165.1
+fastavro==1.14.0
+fastcore==2.3.15
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.3.2
@@ -341,11 +341,11 @@ gevent==26.9.0
 gitdb==4.0.12
 google-ads==35.1.0
 google-analytics-admin==0.30.2
-google-api-core==2.44.0
+google-api-core==2.45.0
 google-api-python-client==2.202.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
-google-auth==2.63.1
+google-auth==2.63.2
 google-cloud-aiplatform==1.164.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
@@ -369,7 +369,7 @@ google-cloud-dataproc==5.32.0
 google-cloud-dlp==3.40.0
 google-cloud-kms==3.19.0
 google-cloud-language==2.22.0
-google-cloud-logging==3.17.1
+google-cloud-logging==3.17.2
 google-cloud-managedkafka==0.4.2
 google-cloud-memcache==1.17.0
 google-cloud-monitoring==2.32.0
@@ -415,12 +415,12 @@ hdfs==2.7.3
 hf-xet==1.8.0
 hmsclient==0.1.1
 hpack==4.2.0
-httpcore2==2.17.0
+httpcore2==2.17.1
 httpcore==1.0.9
 httplib2==0.32.1
 httpr==0.7.8
 httptools==0.9.0
-httpx2==2.17.0
+httpx2==2.17.1
 httpx==0.28.1
 huggingface_hub==2.5.0
 humanize==4.17.0
@@ -441,7 +441,7 @@ influxdb3-python==0.21.0
 invoke==3.0.3
 ipykernel==7.4.0
 ipython==9.19.1
-ipython_pygments_lexers==1.1.1
+ipython_pygments_lexers==1.2.0
 isodate==0.7.2
 isoduration==20.11.0
 itsdangerous==2.2.0
@@ -494,7 +494,7 @@ microsoft-kiota-http==1.12.3
 microsoft-kiota-serialization-json==1.19.0
 microsoft-kiota-serialization-text==1.19.0
 mistune==3.4.0
-mmh3==5.3.1
+mmh3==5.3.2
 modal==1.7.0
 more-itertools==11.2.1
 msal-extensions==1.3.1
@@ -521,7 +521,7 @@ nest-asyncio2==1.7.4
 numpy==2.5.5
 oauthlib==4.0.1
 objsize==0.7.1
-openai==3.62.2
+openai==3.63.0
 opencensus-context==0.1.3
 opencensus==0.11.4
 openlineage-integration-common==1.55.0
@@ -593,10 +593,10 @@ pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
 pycryptodome==4.7.0
-pydantic-ai-slim==2.77.0
+pydantic-ai-slim==2.78.0
 pydantic-extra-types==2.11.1
-pydantic-graph==2.77.0
-pydantic-settings==2.16.3
+pydantic-graph==2.78.0
+pydantic-settings==2.16.4
 pydantic==2.14.4
 pydantic_core==2.50.5
 pydata-google-auth==1.9.1
@@ -613,7 +613,7 @@ pyparsing==3.3.3
 pypsrp==0.9.1
 pyroaring==1.2.0
 pyspark-client==4.3.0
-pyspnego==0.12.4
+pyspnego==0.13.0
 python-arango==8.3.8
 python-daemon==3.1.2
 python-dateutil==2.9.0.post0
@@ -703,7 +703,7 @@ tinycss2==1.5.1
 tokenizers==0.23.3
 toml==0.10.2
 tomlkit==0.15.3
-tornado==6.6.1
+tornado==6.6.2
 tqdm==4.70.1
 traitlets==5.16.1
 trino==0.340.0
