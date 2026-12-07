@@ -25,7 +25,7 @@ from unittest import mock
 import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionEvents
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow import settings
@@ -174,7 +174,7 @@ class TestMetastoreBackendErrors:
             with Session(bind=engine, autoflush=False) as session:
                 pending = Connection(conn_id="pending", conn_type="http")
                 session.add(pending)
-                rollback = mock.Mock()
+                rollback = mock.Mock(spec=SessionEvents.after_rollback)
                 event.listen(session, "after_rollback", rollback)
 
                 with pytest.raises(OperationalError, match="no such table"):
