@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import re
@@ -32,6 +33,7 @@ import click
 
 from airflow_breeze.branch_defaults import DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.commands.ci_image_commands import build_ci_image_if_needed
+from airflow_breeze.commands.common_image_options import option_use_pinned_os_deps_images
 from airflow_breeze.commands.common_options import (
     argument_doc_packages,
     option_airflow_extras,
@@ -140,6 +142,7 @@ from airflow_breeze.utils.path_utils import (
     get_main_git_dir_for_worktree,
 )
 from airflow_breeze.utils.platforms import get_normalized_platform
+from airflow_breeze.utils.reproduce_ci import SKIP_LOCAL_REPRODUCTION
 from airflow_breeze.utils.run_utils import (
     assert_prek_installed,
     run_command,
@@ -366,6 +369,7 @@ option_load_default_connections = click.option(
 @option_upgrade_boto
 @option_upgrade_sqlalchemy
 @option_use_airflow_version
+@option_use_pinned_os_deps_images
 @option_allow_pre_releases
 @option_use_distributions_from_dist
 @option_use_uv
@@ -428,6 +432,7 @@ def shell(
     upgrade_boto: bool,
     upgrade_sqlalchemy: bool,
     use_airflow_version: str | None,
+    use_pinned_os_deps_images: bool,
     allow_pre_releases: bool,
     use_distributions_from_dist: bool,
     use_uv: bool,
@@ -504,6 +509,7 @@ def shell(
         upgrade_boto=upgrade_boto,
         upgrade_sqlalchemy=upgrade_sqlalchemy,
         use_airflow_version=use_airflow_version,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_distributions_from_dist=use_distributions_from_dist,
         use_uv=use_uv,
         verbose_commands=verbose_commands,
@@ -1122,7 +1128,8 @@ def build_docs(
     name="down",
     help=(
         "Stop Breeze projects with no worktree, in this checkout, or belonging to deleted worktrees. "
-        "Removes containers, networks and volumes without changing local files or images. "
+        "Removes containers, networks and volumes, except the build cache volume. "
+        "Local files and images are not changed. "
         "Use --all-worktrees to include other checkouts, or --project-name for one exact project."
     ),
 )
@@ -1146,7 +1153,8 @@ def build_docs(
 @click.option(
     "-b",
     "--cleanup-build-cache",
-    help="Additionally cleanup Build (pip/uv) cache.",
+    help="Also remove the build (pip/uv) cache volumes of the projects being brought down "
+    "(this checkout unless --all-worktrees or --project-name is used).",
     is_flag=True,
 )
 @click.option(
@@ -1179,6 +1187,7 @@ def down(
     current_worktree = str(AIRFLOW_ROOT_PATH.resolve()) if get_main_git_dir_for_worktree() else ""
     brought_down = bring_compose_projects_down(
         preserve_volumes=preserve_volumes,
+        cleanup_build_cache=cleanup_build_cache,
         all_worktrees=all_worktrees,
         only_project=project_name,
         current_worktree=current_worktree,
@@ -1214,40 +1223,35 @@ def down(
                 shutil.rmtree(hook_dir)
     if cleanup_pycache:
         run_command(["docker", "volume", "rm", "--force", PYCACHE_VOLUME_NAME])
-    if cleanup_build_cache:
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
 
-@main.command(name="exec", help="Joins the interactive shell of running airflow container.")
+@main.command(name="exec", help="Opens a shell in the running airflow container, or runs a command in it.")
+@option_project_name
 @option_verbose
 @option_dry_run
 @click.argument("exec_args", nargs=-1, type=click.UNPROCESSED)
-def exec(exec_args: tuple):
-    perform_environment_checks()
-    container_running = find_airflow_container()
-    if container_running:
-        cmd_to_run = [
-            "docker",
-            "exec",
-            "-it",
-            container_running,
-            "/opt/airflow/scripts/docker/entrypoint_exec.sh",
-        ]
-        if exec_args:
-            cmd_to_run.extend(exec_args)
-        process = run_command(
-            cmd_to_run,
-            check=False,
-            no_output_dump_on_exception=False,
-            text=True,
-        )
-        if not process:
+@click.pass_context
+def exec(ctx: click.Context, exec_args: tuple, project_name: str):
+    ctx.meta[SKIP_LOCAL_REPRODUCTION] = True
+    docker_exec_flag = "-it" if sys.stdin.isatty() and sys.stdout.isatty() else "-i"
+    with contextlib.redirect_stdout(sys.stderr):
+        perform_environment_checks()
+        container_id = find_airflow_container(project_name)
+        if not container_id:
+            console_print(f"[error]No airflow container is running in the {project_name} compose project[/]")
             sys.exit(1)
-        sys.exit(process.returncode)
-    else:
-        console_print("[error]No airflow containers are running[/]")
-        sys.exit(1)
+        process = run_command(
+            [
+                "docker",
+                "exec",
+                docker_exec_flag,
+                container_id,
+                "/opt/airflow/scripts/docker/entrypoint_exec.sh",
+                *exec_args,
+            ],
+            check=False,
+        )
+    sys.exit(process.returncode)
 
 
 def stop_exec_on_error(returncode: int):
@@ -1255,10 +1259,8 @@ def stop_exec_on_error(returncode: int):
     sys.exit(returncode)
 
 
-def find_airflow_container() -> str | None:
-    shell_params = ShellParams()
-    check_docker_resources(shell_params.airflow_image_name)
-    shell_params.print_badge_info()
+def find_airflow_container(project_name: str) -> str | None:
+    shell_params = ShellParams(project_name=project_name)
     cmd = [
         "docker",
         "compose",
@@ -1266,6 +1268,7 @@ def find_airflow_container() -> str | None:
         shell_params.project_name,
         "ps",
         "--all",
+        "--quiet",
         "--filter",
         "status=running",
         "airflow",
@@ -1282,16 +1285,8 @@ def find_airflow_container() -> str | None:
         stop_exec_on_error(docker_compose_ps_command.returncode)
         return None
 
-    output = docker_compose_ps_command.stdout
-    container_info = output.strip().splitlines()
-    if container_info:
-        container_running = container_info[-1].split(" ")[0]
-        if container_running.startswith("-"):
-            # On docker-compose v1 we get '--------' as output here
-            stop_exec_on_error(docker_compose_ps_command.returncode)
-        return container_running
-    stop_exec_on_error(1)
-    return None
+    container_ids = docker_compose_ps_command.stdout.split()
+    return container_ids[-1] if container_ids else None
 
 
 @main.command(
@@ -1344,10 +1339,15 @@ def doctor(ctx):
     if not get_dry_run() and given_answer == Answer.YES:
         cleanup_python_generated_files()
 
-    bring_compose_projects_down(all_worktrees=True)
+    given_answer = user_confirm(
+        "Are you sure with the removal of mypy cache, build cache volumes and build cache dir?"
+    )
+    if given_answer == Answer.QUIT:
+        sys.exit(0)
+    cleanup_caches = given_answer == Answer.YES
+    bring_compose_projects_down(all_worktrees=True, cleanup_build_cache=cleanup_caches)
 
-    given_answer = user_confirm("Are you sure with the removal of mypy cache and build cache dir?")
-    if given_answer == Answer.YES:
+    if cleanup_caches:
         console_print("\n[info]Cleaning mypy cache...\n")
         command_to_execute = ["docker", "volume", "rm", "--force", "mypy-cache-volume"]
         run_command(command_to_execute)
@@ -1355,10 +1355,6 @@ def doctor(ctx):
         if local_mypy_cache.exists():
             console_print(f"\n[info]Removing local mypy cache: {local_mypy_cache}\n")
             shutil.rmtree(local_mypy_cache)
-
-        console_print("\n[info]Cleaning build cache...\n")
-        command_to_execute = ["docker", "volume", "rm", "--force", "airflow-cache-volume"]
-        run_command(command_to_execute)
 
         console_print("\n[info]Deleting .build cache dir...\n")
         dirpath = Path(".build")

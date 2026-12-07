@@ -590,6 +590,36 @@ unprivileged, which constrains what can go on it:
 When adding a job, reach for `ubuntu-slim` if it only shuffles metadata around, and
 `ubuntu-22.04` otherwise.
 
+In `apache/airflow`, though, the jobs that a pull request waits on take RunsOn runners
+instead: the ASF-wide `ubuntu-slim` and `ubuntu-22.04` pools can queue for tens of minutes
+at busy times. Jobs whose runner selective checks do not choose write the RunsOn label in
+the workflow, in one of two forms, both with public runners as the fallback:
+
+- **Bookkeeping jobs that run no code of the pull request** take the smallest RunsOn runner
+  (2-4 cores, 8-16 GB) for every event and every pull request, forks' included. These are
+  the jobs of `ci-amd.yml` and `ci-arm.yml` that decide what the run does
+  (`check-run-needed`, `gate`, `build-info`), which every other job waits for, and those
+  that report its result (`check-timed-out-jobs`, `ci-passed`, `notify-slack`), as well as
+  CodeQL's `detect-languages`, `dependency-review.yml` and `asf-allowlist-check.yml`. A change to a
+  workflow from an external contributor is never approved automatically, so these jobs
+  cannot be repurposed without review. The hardened base image mirror
+  (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
+- **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
+  `java-sdk-release-verify.yml`) follow the routing of selective checks'
+  `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,
+  schedules, dispatches and pull requests from `apache/airflow` branches, public runners for
+  pull requests from forks and for those labelled `non committer build`.
+
+Both stay public in forks, which have no RunsOn, while the repository variable
+`USE_PUBLIC_RUNNERS` is `true`, and for a pull request labelled `use public runners`. Each
+keeps the Ubuntu release of its public runner (`ubuntu24-full-x64` for `ubuntu-slim` and
+`ubuntu-latest`, whose Python 3.12 the fork CI gate's `tomllib` import needs), and each
+has a timeout, so a stuck job never holds an EC2 instance for hours. The Windows job,
+`test-git-clone-on-windows` in `basic-tests.yml`, follows selective checks' `runner-type`:
+RunsOn's `windows25-full-x64` image where it is a RunsOn label, `windows-2025` where it
+is a public one.
+
 ### Dependency upgrade diagnostics
 
 Scheduled and manually dispatched AMD canaries on `main` keep the dependency freshness
@@ -639,8 +669,10 @@ and skip the pinned resolution when that baseline already selects the target ver
 
 ### Spot interruptions of self-hosted runners
 
-Runs of `apache/airflow` committers and the canary run on self-hosted
-[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances. When AWS reclaims
+Runs of PRs from `apache/airflow` branches (committers', backports, the scheduled CI upgrade PRs and
+Dependabot's) and the canary run on self-hosted
+[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances (see
+[Self-hosted (RunsOn) vs. public runners](04_selective_checks.md#self-hosted-runson-vs-public-runners)). When AWS reclaims
 one, RunsOn fails the job with an error annotation titled "EC2 Spot interruption", and
 once the run finishes it re-runs the failed jobs, after attempts 1 and 2; attempt 3 is
 its last. An interrupted job ends with exit code 137 and no test failure in its log.
