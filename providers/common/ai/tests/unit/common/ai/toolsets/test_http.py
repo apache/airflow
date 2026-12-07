@@ -31,6 +31,7 @@ from requests import Response
 
 from airflow.providers.common.ai.toolsets.http import HttpToolset
 from airflow.providers.common.compat.sdk import Connection
+from airflow.providers.http.hooks.http import HttpHook
 
 HTTP_HOOK = "airflow.providers.common.ai.toolsets.http.HttpHook"
 
@@ -70,7 +71,7 @@ def _tools(toolset: HttpToolset):
 def _call(toolset: HttpToolset, response: Response, args: dict[str, Any] | None = None):
     """Call the tool with the hook mocked to return ``response``; return (result, hook class mock)."""
     (tool_name, tool), *_ = _tools(toolset).items()
-    with patch(HTTP_HOOK) as hook_cls:
+    with patch(HTTP_HOOK, autospec=True) as hook_cls:
         hook_cls.return_value.run.return_value = response
         result = asyncio.run(toolset.call_tool(tool_name, args or {}, _ctx(), tool))
     return result, hook_cls
@@ -150,7 +151,7 @@ class TestToolSchema:
 
 class TestRequest:
     def test_hook_is_built_on_use_not_in_init(self):
-        with patch(HTTP_HOOK) as hook_cls:
+        with patch(HTTP_HOOK, autospec=True) as hook_cls:
             _toolset()
 
         hook_cls.assert_not_called()
@@ -289,9 +290,15 @@ class TestThroughTheRealHook:
         )
         (tool_name, tool), *_ = _tools(toolset).items()
         with (
-            patch("airflow.providers.http.hooks.http.HttpHook.get_connection", return_value=conn),
             patch(
-                "requests.Session.send", return_value=_response(b"{}") if response is None else response
+                "airflow.providers.http.hooks.http.HttpHook.get_connection",
+                spec=HttpHook.get_connection,
+                return_value=conn,
+            ),
+            patch(
+                "requests.Session.send",
+                autospec=True,
+                return_value=_response(b"{}") if response is None else response,
             ) as send,
         ):
             result = asyncio.run(toolset.call_tool(tool_name, args, _ctx(), tool))
@@ -313,7 +320,8 @@ class TestThroughTheRealHook:
 
         _, send = self._call_real(toolset, {"q": "a&host=evil b"})
 
-        request = send.call_args.args[0]
+        # autospec=True passes the session as the first argument
+        request = send.call_args.args[1]
         assert request.url == "https://api.example.com/api/v1/status?q=a%26host%3Devil+b"
         assert request.method == "GET"
         assert request.headers["X-API-Key"] == "SECRET"
