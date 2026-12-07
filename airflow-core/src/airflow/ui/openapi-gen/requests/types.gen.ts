@@ -900,6 +900,26 @@ export type ConnectionResponse = {
 };
 
 /**
+ * Connection to test.
+ *
+ * Either only ``connection_id``, to test the stored connection as it is, or a complete
+ * connection, tested exactly as given. A stored connection's secrets are never
+ * combined with a connection supplied in the request.
+ */
+export type ConnectionTestBody = {
+    connection_id: string;
+    conn_type?: string | null;
+    description?: string | null;
+    host?: string | null;
+    login?: string | null;
+    schema?: string | null;
+    port?: number | null;
+    password?: string | null;
+    extra?: string | null;
+    team_name?: string | null;
+};
+
+/**
  * Response returned when a connection test has been enqueued for worker execution.
  */
 export type ConnectionTestQueuedResponse = {
@@ -3088,6 +3108,10 @@ export type AuthenticatedMeResponse = {
     id: string;
     username: string;
     /**
+     * Human-readable name of the user, as returned by the auth manager.
+     */
+    display_name: string;
+    /**
      * Teams the user has access to. Null when the environment does not run in multi-team mode.
      */
     teams?: Array<(string)> | null;
@@ -3451,7 +3475,7 @@ export type DurableExecutionResponse = {
  */
 export type DurableTryResponse = {
     try_number: number | null;
-    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
     external_id: JsonValue;
     status: TaskInstanceState | null;
     submitted_at?: string | null;
@@ -3459,7 +3483,7 @@ export type DurableTryResponse = {
     previous_external_id?: JsonValue;
 };
 
-export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
 
 /**
  * Duration statistics for a DAG across historical runs.
@@ -4361,7 +4385,7 @@ export type BulkConnectionsData = {
 export type BulkConnectionsResponse = BulkResponse;
 
 export type TestConnectionData = {
-    requestBody: ConnectionBody;
+    requestBody: ConnectionTestBody;
 };
 
 export type TestConnectionResponse = ConnectionTestResponse;
@@ -5926,6 +5950,21 @@ export type GetTriggerData = {
 
 export type GetTriggerResponse = TriggerDetailResponse;
 
+export type GetTriggerLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    /**
+     * Number of most recent log lines to return.
+     */
+    tailLines?: number;
+    /**
+     * The continuation token of an earlier response, to get only the lines logged since.
+     */
+    token?: string | null;
+    triggerId: number;
+};
+
+export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+
 export type DeleteVariableData = {
     variableKey: string;
 };
@@ -7182,10 +7221,6 @@ export type $OpenApiTs = {
                  */
                 200: ConnectionTestResponse;
                 /**
-                 * Bad Request
-                 */
-                400: HTTPExceptionResponse;
-                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7193,6 +7228,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -10162,6 +10201,41 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers/{trigger_id}/logs': {
+        get: {
+            req: GetTriggerLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TaskInstancesLogResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
             };
         };
     };
