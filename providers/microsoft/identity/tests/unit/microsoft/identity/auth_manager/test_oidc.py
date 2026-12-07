@@ -410,7 +410,7 @@ class TestValidateIdToken:
         mock_fetch_jwks.return_value = {"keys": [build_jwk(new_key, "key-2")]}
 
         expired = time.monotonic() + 301
-        with patch("jwt.jwk_set_cache.time.monotonic", return_value=expired):
+        with patch("jwt.jwk_set_cache.time.monotonic", autospec=True, return_value=expired):
             with pytest.raises(jwt.PyJWKClientError, match="Unable to find a signing key"):
                 client.validate_id_token(token, nonce=NONCE)
 

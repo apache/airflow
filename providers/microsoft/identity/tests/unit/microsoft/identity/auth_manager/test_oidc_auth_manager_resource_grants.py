@@ -299,6 +299,7 @@ class TestResourceRoleMappingConfig:
 
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
+        autospec=True,
         return_value={"team_a", "team_b", "team_c"},
     )
     def test_init_multi_team(self, _, team_auth_manager):
@@ -308,6 +309,7 @@ class TestResourceRoleMappingConfig:
 
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
+        autospec=True,
         return_value={"team_a", "team_b"},
     )
     def test_init_multi_team_reports_unknown_connection_grant_team(self, _, team_auth_manager):

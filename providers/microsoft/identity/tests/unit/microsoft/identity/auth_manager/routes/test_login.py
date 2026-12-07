@@ -226,7 +226,7 @@ class TestLoginCallback:
         assert ("HttpOnly" in set_cookie) is httponly
         assert "Secure" not in set_cookie
 
-    @patch(f"{LOGIN_MODULE}.get_cookie_path", return_value="/airflow")
+    @patch(f"{LOGIN_MODULE}.get_cookie_path", autospec=True, return_value="/airflow")
     def test_login_callback_sets_cookies_on_cookie_path(self, _, client):
         response = self._callback(client)
 
@@ -426,7 +426,7 @@ def test_logout_callback(client):
         ("logout_callback", ("_token", COOKIE_NAME_ID_TOKEN, COOKIE_NAME_AUTH_REQUEST)),
     ],
 )
-@patch(f"{LOGIN_MODULE}.get_cookie_path", return_value="/airflow")
+@patch(f"{LOGIN_MODULE}.get_cookie_path", autospec=True, return_value="/airflow")
 def test_logout_deletes_cookies_on_cookie_path(_, client, route, cookie_names):
     response = client.get(
         f"https://testserver{AUTH_MANAGER_FASTAPI_APP_PREFIX}/{route}", follow_redirects=False
