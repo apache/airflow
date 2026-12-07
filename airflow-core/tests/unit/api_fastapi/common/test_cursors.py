@@ -157,15 +157,41 @@ class TestCursorPagination:
         with pytest.raises(HTTPException, match="does not match"):
             apply_cursor_filter(select(TaskInstance), token, sp, "sqlite")
 
-    @pytest.mark.parametrize("invalid_value", [123, "not-a-date", {"unexpected": "object"}, [1, 2]])
-    def test_apply_cursor_filter_rejects_values_with_wrong_column_type(self, invalid_value):
-        sp = self._make_sort_param_with_resolved_columns(["start_date"])
-        token = _msgpack_cursor_token([invalid_value, uuid.UUID("019462ab-1234-5678-9abc-def012345678")])
+    @pytest.mark.parametrize(
+        ("order_by", "invalid_value"),
+        [
+            ("start_date", 123),
+            ("start_date", "not-a-date"),
+            ("start_date", {"unexpected": "object"}),
+            ("start_date", [1, 2]),
+            ("map_index", "not-an-int"),
+            ("map_index", {"unexpected": "object"}),
+            ("map_index", [1, 2]),
+            ("id", 123),
+            ("id", {"unexpected": "object"}),
+        ],
+    )
+    def test_apply_cursor_filter_rejects_values_with_wrong_column_type(self, order_by, invalid_value):
+        sp = self._make_sort_param_with_resolved_columns([order_by])
+        # ``id`` is the tiebreaker itself, so it is the only value in the token
+        payload = [invalid_value]
+        if order_by != "id":
+            payload.append(uuid.UUID("019462ab-1234-5678-9abc-def012345678"))
+        token = _msgpack_cursor_token(payload)
 
         with pytest.raises(HTTPException, match="wrong type") as err:
             apply_cursor_filter(select(TaskInstance), token, sp, "sqlite")
 
         assert err.value.status_code == 400
+
+    @pytest.mark.parametrize("numeric_value", [3, 101.0])
+    def test_apply_cursor_filter_accepts_int_and_float_for_numeric_column(self, numeric_value):
+        sp = self._make_sort_param_with_resolved_columns(["map_index"])
+        token = _msgpack_cursor_token([numeric_value, uuid.UUID("019462ab-1234-5678-9abc-def012345678")])
+
+        stmt = apply_cursor_filter(select(TaskInstance), token, sp, "sqlite")
+
+        assert ">" in str(stmt)
 
     def test_apply_cursor_filter_ascending(self):
         sp = self._make_sort_param_with_resolved_columns(["start_date"])

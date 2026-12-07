@@ -124,7 +124,15 @@ def _coerce_value(column: ColumnElement, value: Any) -> Any:
         except (AttributeError, NotImplementedError):
             return value
 
-    if isinstance(expected_type, type) and value is not None and not isinstance(value, expected_type):
+    if expected_type in (int, float):
+        # Numeric hybrids such as DagRun.duration are typed Integer on some dialects but encode floats.
+        expected_type = (int, float)
+
+    if (
+        isinstance(expected_type, (type, tuple))
+        and value is not None
+        and not isinstance(value, expected_type)
+    ):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cursor token contains a value of the wrong type")
 
     return value

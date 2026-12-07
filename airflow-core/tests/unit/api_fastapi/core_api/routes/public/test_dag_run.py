@@ -888,6 +888,21 @@ class TestGetDagRuns:
         assert response.status_code == 400
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_cursor_pagination_by_duration_accepts_float_cursor_value(self, test_client):
+        """``duration`` is typed Integer in SQL but its cursor value is a float from ``total_seconds()``."""
+        response = test_client.get(
+            "/dags/~/dagRuns", params={"limit": 2, "order_by": "duration", "cursor": ""}
+        )
+        assert response.status_code == 200, response.json()
+        assert isinstance(response.json()["dag_runs"][-1]["duration"], float)
+
+        response2 = test_client.get(
+            "/dags/~/dagRuns",
+            params={"limit": 2, "order_by": "duration", "cursor": response.json()["next_cursor"]},
+        )
+        assert response2.status_code == 200, response2.json()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_cursor_pagination_rejects_value_with_wrong_sort_type(self, test_client):
         token = (
             base64.urlsafe_b64encode(
