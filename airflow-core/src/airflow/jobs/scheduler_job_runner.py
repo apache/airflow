@@ -48,6 +48,7 @@ from sqlalchemy import (
     insert,
     inspect,
     literal,
+    not_,
     or_,
     select,
     text,
@@ -77,7 +78,13 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
+from airflow.exceptions import (
+    AirflowConfigException,
+    DagNotFound,
+    ParamValidationError,
+    TaskNotFound,
+    UnknownExecutorException,
+)
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
@@ -327,20 +334,35 @@ class ConcurrencyMap:
     Counts of task instances used to enforce concurrency limits while selecting task instances.
 
     ``dag_run_active_tasks_map`` maps (dag_id, run_id) to the number of running and queued task instances
-    of every Dag run, from ``load``. Per-task counts, for ``max_active_tis_per_dag`` and
-    ``max_active_tis_per_dagrun``, are read through ``get_task_counts``, which loads them per Dag on first
-    use. Task instances selected to be queued are counted with ``add_selected_task_instance``.
+    of every Dag run, from ``load``. ``queue_active_tasks_map`` maps the (executor, queue) pairs passed to
+    ``load``, for ``[scheduler] max_active_tasks_per_queue``, to their number of running and queued task
+    instances. Per-task counts, for ``max_active_tis_per_dag`` and ``max_active_tis_per_dagrun``, are read
+    through ``get_task_counts``, which loads them per Dag on first use. Task instances selected to be queued
+    are counted with ``add_selected_task_instance``.
     """
 
     def __init__(self):
         self.dag_run_active_tasks_map: Counter[tuple[str, str]] = Counter()
+        self.queue_active_tasks_map: Counter[tuple[ExecutorName, str | None]] = Counter()
         self._task_counts: Counter[tuple[str, str]] = Counter()
         self._task_dagrun_counts: Counter[tuple[str, str, str]] = Counter()
         self._dags_with_task_counts: set[str] = set()
 
-    def load(self, *, session: Session) -> None:
-        """Load the running and queued task instances per Dag run, and forget the per-task counts."""
+    def load(
+        self,
+        *,
+        session: Session,
+        executor_queues: Collection[tuple[ExecutorName, str | None]] = (),
+        executor_names: Collection[ExecutorName] = (),
+    ) -> None:
+        """
+        Load the running and queued task instances per Dag run and per queue, and forget the per-task counts.
+
+        Only the (executor, queue) pairs in ``executor_queues`` are counted. The executor of a task instance
+        is resolved among ``executor_names`` as the scheduler does, the first one being the default.
+        """
         self.dag_run_active_tasks_map.clear()
+        self.queue_active_tasks_map.clear()
         self._task_counts.clear()
         self._task_dagrun_counts.clear()
         self._dags_with_task_counts.clear()
@@ -351,6 +373,30 @@ class ConcurrencyMap:
         )
         for dag_id, run_id, count in session.execute(query):
             self.dag_run_active_tasks_map[dag_id, run_id] = count
+        if not executor_queues:
+            return
+        resolved: dict[str | None, ExecutorName | None] = {}
+        for executor, queue, count in session.execute(
+            select(TI.executor, TI.queue, func.count("*"))
+            .with_hint(TI, "USE INDEX (ti_state)", dialect_name="mysql")
+            .where(
+                TI.state.in_(EXECUTION_STATES),
+                TI.queue.in_({queue for _, queue in executor_queues if queue is not None}),
+            )
+            .group_by(TI.executor, TI.queue)
+        ):
+            if executor not in resolved:
+                try:
+                    resolved[executor] = ExecutorLoader.resolve_executor_name(
+                        executor, executor_names=executor_names
+                    )
+                except UnknownExecutorException:
+                    # For example an executor removed from the configuration: its task instances run nowhere.
+                    resolved[executor] = None
+            if (executor_name := resolved[executor]) is not None:
+                # Several values of the executor column, such as NULL and the default executor's alias,
+                # resolve to the same executor.
+                self.queue_active_tasks_map[executor_name, queue] += count
 
     def load_task_counts(self, dag_ids: Collection[str], *, session: Session) -> None:
         """
@@ -383,10 +429,14 @@ class ConcurrencyMap:
             self.load_task_counts((dag_id,), session=session)
         return self._task_counts[dag_id, task_id], self._task_dagrun_counts[dag_id, run_id, task_id]
 
-    def add_selected_task_instance(self, task_instance: TI) -> None:
+    def add_selected_task_instance(
+        self, task_instance: TI, executor_name: ExecutorName | None = None
+    ) -> None:
         """Count a task instance selected to be queued, which the database does not count yet."""
         dag_id, task_id, run_id = task_instance.dag_id, task_instance.task_id, task_instance.run_id
         self.dag_run_active_tasks_map[dag_id, run_id] += 1
+        if executor_name is not None:
+            self.queue_active_tasks_map[executor_name, task_instance.queue] += 1
         self._task_counts[dag_id, task_id] += 1
         self._task_dagrun_counts[dag_id, run_id, task_id] += 1
 
@@ -491,6 +541,49 @@ def _has_default_asset_event_grouping(timetable: Timetable) -> bool:
     Custom grouping must be implemented by overriding the method in a subclass.
     """
     return type(timetable).group_asset_events is Timetable.group_asset_events
+
+
+def _parse_max_active_tasks_per_queue(
+    executor_names: Collection[ExecutorName], *, multi_team: bool
+) -> dict[tuple[ExecutorName, str | None], int]:
+    """
+    Read ``[scheduler] max_active_tasks_per_queue``: a JSON object of executors to their queue limits.
+
+    An executor is named as in ``[core] executor`` (alias, module path or class name) and resolved among
+    ``executor_names``.
+    """
+    option = "[scheduler] max_active_tasks_per_queue"
+    configured = conf.getjson("scheduler", "max_active_tasks_per_queue", fallback={})
+    if not isinstance(configured, dict):
+        raise AirflowConfigException(
+            f"{option} must be a JSON object of executors to JSON objects of queue names to limits"
+        )
+    if configured and multi_team:
+        # A task instance without an executor runs on the default executor of its team, which the counts
+        # would have to resolve through its Dag bundle.
+        raise AirflowConfigException(f"{option} is not supported with [core] multi_team")
+    limits: dict[tuple[ExecutorName, str | None], int] = {}
+    for executor, queue_limits in configured.items():
+        try:
+            executor_name = ExecutorLoader.resolve_executor_name(executor, executor_names=executor_names)
+        except UnknownExecutorException:
+            raise AirflowConfigException(f"Unknown executor {executor!r} in {option}") from None
+        if not isinstance(queue_limits, dict):
+            raise AirflowConfigException(
+                f"The limits of executor {executor!r} in {option} must be a JSON object of queue names to limits"
+            )
+        for queue, limit in queue_limits.items():
+            if not queue or isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+                raise AirflowConfigException(
+                    f"Invalid limit {limit!r} for queue {queue!r} of executor {executor!r} in {option}: "
+                    "expected a queue name and an integer greater than or equal to 0"
+                )
+            if (executor_name, queue) in limits:
+                raise AirflowConfigException(
+                    f"The limit of queue {queue!r} of executor {executor!r} is set twice in {option}"
+                )
+            limits[executor_name, queue] = limit
+    return limits
 
 
 def _select_current_dr_task_concurrency() -> Select[str, str, int]:
@@ -920,6 +1013,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
+        self._max_active_tasks_per_queue = _parse_max_active_tasks_per_queue(
+            self._executor_names(), multi_team=self._multi_team
+        )
 
         # Daemon thread per check, not a pool: only one check is ever in flight per executor, and a
         # hung check can't block process exit the way a pool worker would.
@@ -1494,7 +1590,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             pool_to_team_name = Pool.get_name_to_team_name_mapping(list(pools.keys()), session=session)
 
         concurrency_map = ConcurrencyMap()
-        concurrency_map.load(session=session)
+        concurrency_map.load(
+            session=session,
+            executor_queues=self._max_active_tasks_per_queue,
+            executor_names=self._executor_names(),
+        )
 
         executor_slots_available: dict[ExecutorName, int] = {}
         for executor in self.executors:
@@ -1511,6 +1611,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         starved_dag_runs: set[tuple[str, str]] = set()
         starved_tasks: set[tuple[str, str]] = set()
         starved_tasks_task_dagrun_concurrency: set[tuple[str, str, str]] = set()
+        starved_executor_queues: set[tuple[ExecutorName, str | None]] = {
+            executor_queue
+            for executor_queue, limit in self._max_active_tasks_per_queue.items()
+            if concurrency_map.queue_active_tasks_map[executor_queue] >= limit
+        }
 
         pool_num_starving_tasks: dict[str, int] = Counter()
         num_refill_queries = 0
@@ -1520,6 +1625,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             num_starved_dag_runs = len(starved_dag_runs)
             num_starved_tasks = len(starved_tasks)
             num_starved_tasks_task_dagrun_concurrency = len(starved_tasks_task_dagrun_concurrency)
+            num_starved_executor_queues = len(starved_executor_queues)
 
             query = self._build_schedulable_tis_query(
                 starved_pools,
@@ -1527,6 +1633,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 starved_tasks,
                 starved_tasks_task_dagrun_concurrency,
                 max_tis,
+                starved_executor_queues=starved_executor_queues,
                 excluded_ti_ids=[ti.id for ti in executable_tis],
             )
 
@@ -1714,6 +1821,23 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         # But we need to check for None to make mypy happy.
                         assert executor_obj.name
 
+                    executor_queue = (executor_obj.name, task_instance.queue)
+                    queue_limit = self._max_active_tasks_per_queue.get(executor_queue)
+                    if (
+                        queue_limit is not None
+                        and concurrency_map.queue_active_tasks_map[executor_queue] >= queue_limit
+                    ):
+                        self.log.info(
+                            "Not executing %s since queue %s of executor %s has reached its "
+                            "max_active_tasks_per_queue limit of %s",
+                            task_instance,
+                            task_instance.queue,
+                            executor_obj.name,
+                            queue_limit,
+                        )
+                        starved_executor_queues.add(executor_queue)
+                        continue
+
                     if executor_slots_available[executor_obj.name] <= 0:
                         self.log.debug(
                             "Not scheduling %s since its executor %s does not currently have any more "
@@ -1735,7 +1859,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
                 executable_tis.append(task_instance)
                 open_slots -= task_instance.pool_slots
-                concurrency_map.add_selected_task_instance(task_instance)
+                concurrency_map.add_selected_task_instance(task_instance, executor_obj.name)
 
                 pool_stats["open"] = open_slots
 
@@ -1748,6 +1872,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 or len(starved_dag_runs) > num_starved_dag_runs
                 or len(starved_tasks) > num_starved_tasks
                 or len(starved_tasks_task_dagrun_concurrency) > num_starved_tasks_task_dagrun_concurrency
+                or len(starved_executor_queues) > num_starved_executor_queues
             )
 
             if len(executable_tis) >= max_tis or not found_new_filters:
@@ -1797,13 +1922,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         starved_tasks_task_dagrun_concurrency: set[tuple[str, str, str]],
         max_tis: int,
         *,
+        starved_executor_queues: Collection[tuple[ExecutorName, str | None]] = (),
         excluded_ti_ids: Collection[UUID] = (),
     ) -> Select[TI]:
         """
         Build a query that fetches SCHEDULED TIs eligible for execution this cycle.
 
-        Applies current starvation exclusions so that saturated pools, Dag runs, or tasks
-        don't re-appear in the candidate set.  Row-number windowing enforces
+        Applies current starvation exclusions so that saturated pools, Dag runs, tasks, or queues of an
+        executor don't re-appear in the candidate set.  Row-number windowing enforces
         ``max_active_tasks`` per DagRun.  The returned query is ready to be wrapped
         with ``with_row_locks`` and executed by the caller; no session is required here.
         It keeps at most ``CANDIDATE_BATCHES * max_tis`` candidates, so with the caller's ``SKIP LOCKED``
@@ -1851,6 +1977,23 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             query = query.where(
                 tuple_(TI.dag_id, TI.run_id, TI.task_id).not_in(starved_tasks_task_dagrun_concurrency)
             )
+
+        if starved_executor_queues:
+            # A NULL queue or executor would make the condition unknown and NOT would drop the row: COALESCE
+            # keeps it true or false. Queue names are never empty, and an empty executor is the default one.
+            blocked = []
+            for executor_name, queue in starved_executor_queues:
+                names = {
+                    executor_name.alias,
+                    executor_name.module_path,
+                    executor_name.module_path.split(".")[-1],
+                } - {None}
+                if executor_name == self.executor.name:
+                    names.add("")
+                blocked.append(
+                    and_(func.coalesce(TI.queue, "") == queue, func.coalesce(TI.executor, "").in_(names))
+                )
+            query = query.where(not_(or_(*blocked)))
 
         if excluded_ti_ids:
             # Selected TIs stay SCHEDULED in the database until the selection loop marks them QUEUED.
@@ -6088,6 +6231,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 _executor_to_workloads[executor_obj].append(workload)
 
         return _executor_to_workloads
+
+    def _executor_names(self) -> list[ExecutorName]:
+        """Return the names of the scheduler's executors, the default one first."""
+        return [executor.name for executor in self.executors if executor.name]
 
     def _try_to_load_executor(
         self, workload: SchedulerWorkload, session, team_name=NOTSET

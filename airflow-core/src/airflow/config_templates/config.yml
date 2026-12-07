@@ -2979,6 +2979,27 @@ scheduler:
       type: integer
       example: ~
       default: "16"
+    max_active_tasks_per_queue:
+      description: |
+        Maximum number of task instances running or queued at the same time in each queue of an
+        executor, as a JSON object mapping executors, named as in ``[core] executor`` (alias, module path
+        or class name), to JSON objects mapping queue names to integers greater than or equal to 0.
+        Queues not listed have no limit. Empty by default.
+
+        Only the task instances of the executor count: with several executors, a queue of the same name
+        used by another executor has its own count. Task instances over the limit stay scheduled instead
+        of being queued. With the Celery executor, for example, set the limit of each Celery queue to the
+        number of worker slots consuming it (workers times ``[celery] worker_concurrency``): the tasks then
+        wait in the scheduler rather than in the broker, where ``[scheduler] task_queued_timeout`` would
+        requeue or fail them. Task instances without a queue use ``[operators] default_queue``.
+
+        The scheduler counts the task instances of each queue in the database while it holds the
+        critical section lock, so the limit applies to all the schedulers together. Use the same value
+        on every scheduler. Deferred task instances do not count. Not supported with ``[core] multi_team``.
+      version_added: 3.5.0
+      type: string
+      example: '{"CeleryExecutor": {"default": 20, "gpu": 2}}'
+      default: "{{}}"
     use_row_level_locking:
       description: |
         Should the scheduler issue ``SELECT ... FOR UPDATE`` in relevant queries.
