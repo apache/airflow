@@ -60,7 +60,10 @@ jobs:
   build-info:
     timeout-minutes: 10
     name: "Build info"
-    runs-on: ["ubuntu-slim"]
+    # Selective checks pick the runners of the later jobs, so this one names its RunsOn label itself
+    # (the family and image of RUNS_ON_AMD_RUNNER_TEMPLATE in breeze's global_constants.py).
+    runs-on: "runs-on=${{ github.run_id }}/env=flex/family=m8a+m8i+m7a+m7i+m6i\
+      /image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16"
     if: contains(fromJSON('[
       "ashb",
       "eladkal",
