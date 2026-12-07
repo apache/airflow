@@ -18,9 +18,11 @@
 ---
 name: 'Attest PROD image'
 description: >-
-  Signs the provenance of a released multi-platform PROD image, and the SBOM of each of its platforms,
-  with Sigstore, through GitHub artifact attestations, and pushes them to the registry. They can be
-  verified with "gh attestation verify oci://<image> -R apache/airflow".
+  Signs the provenance of a released multi-platform PROD image, the SBOM of each of its platforms and
+  the VEX statements of vex-statements.json with Sigstore, through GitHub artifact attestations, and
+  pushes them to the registry. They can be verified with
+  "gh attestation verify oci://<image> -R apache/airflow". The VEX statements are also attached for
+  Docker Scout, which does not read the signed ones.
   The job needs the id-token: write and attestations: write permissions and a registry login.
 inputs:
   image:
@@ -101,3 +103,56 @@ runs:
         predicate-path: ${{ steps.subject.outputs.arm64-sbom }}
         push-to-registry: true
         create-storage-record: false
+    - name: "Prepare the VEX statements of ${{ inputs.image }}"
+      id: vex
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ steps.subject.outputs.digest }}
+        STATEMENTS: ${{ github.action_path }}/vex-statements.json
+        TO_OPENVEX: ${{ github.action_path }}/vex.jq
+      run: |
+        set -euo pipefail
+        vex="$(mktemp -d "${RUNNER_TEMP}/vex.XXXXXX")/airflow.vex.json"
+        jq -f "${TO_OPENVEX}" --arg repo "${IMAGE%:*}" --arg tag "${IMAGE##*:}" --arg digest "${DIGEST}" \
+          --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${STATEMENTS}" > "${vex}"
+        echo "path=${vex}" >> "${GITHUB_OUTPUT}"
+    - name: "Attest the VEX statements of ${{ inputs.image }}"
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ steps.subject.outputs.digest }}
+        predicate-type: https://openvex.dev/ns/v0.2.0
+        predicate-path: ${{ steps.vex.outputs.path }}
+        push-to-registry: true
+        create-storage-record: false
+    # Docker Scout reads VEX statements only from attestations it can find through its own CLI. Without
+    # --referrer, "attestation add" would rewrite the image index and change the digest the provenance
+    # above was signed for; a referrer leaves the image untouched. The images are published by now, so
+    # Scout not picking up the statements must not fail the release.
+    - name: "Install Docker Scout CLI"
+      shell: bash
+      continue-on-error: true
+      env:
+        SCOUT_VERSION: "1.30.0"
+        SCOUT_SHA256: "bd8d24896d2aa0f9e01d25830ac53cfd416a3254f8fbfce2cb10bcd7a1afe152"
+      run: |
+        set -euo pipefail
+        archive="${RUNNER_TEMP}/docker-scout.tar.gz"
+        curl -fsSL -o "${archive}" \
+          "https://github.com/docker/scout-cli/releases/download/v${SCOUT_VERSION}/docker-scout_${SCOUT_VERSION}_linux_amd64.tar.gz"
+        echo "${SCOUT_SHA256}  ${archive}" | sha256sum --check --strict
+        mkdir -p "${HOME}/.docker/cli-plugins"
+        tar -xzf "${archive}" -C "${HOME}/.docker/cli-plugins" docker-scout
+        chmod +x "${HOME}/.docker/cli-plugins/docker-scout"
+        docker scout version
+    - name: "Attach the VEX statements of ${{ inputs.image }} for Docker Scout"
+      shell: bash
+      continue-on-error: true
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ steps.subject.outputs.digest }}
+        VEX: ${{ steps.vex.outputs.path }}
+      run: >
+        docker scout attestation add --referrer --org "${IMAGE%%/*}"
+        --predicate-type https://openvex.dev/ns/v0.2.0 --file "${VEX}" "${IMAGE%:*}@${DIGEST}"
