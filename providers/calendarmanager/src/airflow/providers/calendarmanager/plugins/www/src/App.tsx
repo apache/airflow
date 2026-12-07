@@ -107,7 +107,7 @@ export function App() {
       </Heading>
       <Hint>
         Name a schedule, pick its days and times, and use the name in a Dag. Signed in as {info.user}
-        {info.can_edit ? "." : ", read-only: editing needs permission to edit Airflow Variables."}
+        {info.can_edit ? "." : ", read-only: editing needs the editor permission."}
       </Hint>
       {!info.shared_storage && (
         <Note role="note">

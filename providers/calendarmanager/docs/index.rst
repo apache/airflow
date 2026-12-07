@@ -65,8 +65,9 @@ builds, previews and saves named schedules and holiday rules that Dags then use 
 Airflow version compatibility
 -----------------------------
 
-The timetables need Airflow 3.0 or later. The Timetable designer page is a React plugin, which Airflow supports from
-3.1: on 3.0 the timetables and the page's API work, but the page does not appear in the UI.
+This provider needs Airflow 3.4 or later. It keeps schedules and holidays in its own tables of the metadata
+database, which Airflow 3.4 finds from the provider's metadata, and the Timetable designer page is a React plugin.
+Run ``airflow db migrate`` after installing or upgrading it, so that the tables exist.
 
 .. THE REMAINDER OF THE FILE IS AUTOMATICALLY GENERATED. IT WILL BE OVERWRITTEN AT RELEASE TIME!
 
@@ -107,12 +108,12 @@ For the minimum Airflow version supported, see ``Requirements`` below.
 Requirements
 ------------
 
-The minimum Apache Airflow version supported by this provider distribution is ``3.0.0``.
+The minimum Apache Airflow version supported by this provider distribution is ``3.4.0``.
 
 ==========================================  ==================
 PIP package                                 Version required
 ==========================================  ==================
-``apache-airflow``                          ``>=3.0.0``
+``apache-airflow``                          ``>=3.4.0``
 ``apache-airflow-providers-common-compat``  ``>=1.22.0``
 ``pendulum``                                ``>=3.0.0``
 ``python-dateutil``                         ``>=2.8.0``

@@ -57,7 +57,7 @@ Requirements
 ==========================================  ==================
 PIP package                                 Version required
 ==========================================  ==================
-``apache-airflow``                          ``>=3.0.0``
+``apache-airflow``                          ``>=3.4.0``
 ``apache-airflow-providers-common-compat``  ``>=1.22.0``
 ``pendulum``                                ``>=3.0.0``
 ``python-dateutil``                         ``>=2.8.0``

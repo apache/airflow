@@ -65,7 +65,9 @@ def test_info_says_where_things_are_saved_and_who_may_edit(client, volume):
     assert body["shared_storage"] is True
     assert body["storage"] == store.backend()
     expected = (
-        str(volume) if store.backend() == "files" else "the Airflow Variable 'timetable_designer_schedules'"
+        str(volume)
+        if store.backend() == "files"
+        else "the table 'calendarmanager_schedule' in the Airflow metadata database"
     )
     assert body["stored_in"] == expected
 

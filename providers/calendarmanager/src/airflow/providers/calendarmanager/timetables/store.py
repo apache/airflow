@@ -15,32 +15,35 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-What the Timetable designer page saves: named schedules and the holiday list, two JSON documents.
+What the Timetable designer page saves: named schedules and the holiday list.
 
   schedules   {"schedules": {name: {timezone, observe_dst, times, rule, skip_holidays, ...}}}
   holidays    {"holidays": [{name, rule}, ...]}      (rules, see holiday_rules.py)
 
 Where they are kept (``[calendarmanager] store``):
 
-  database (the default)  two Airflow Variables in the metadata database, `timetable_designer_schedules` and
-                          `timetable_designer_holidays`. Nothing to mount and nothing in Git. The API server and the
-                          scheduler read the Variable table directly. Airflow 3 blocks direct database access while
-                          a Dag file is parsed (Dag processor) and in tasks (workers), so there the Variables are read
-                          through the Task SDK, which asks the Dag processor or the execution API. Writes come only
-                          from the page (API server), as one locked read-modify-write transaction.
+  database (the default)  the provider's own tables in the Airflow metadata database, ``calendarmanager_schedule`` (one
+                          row per schedule) and ``calendarmanager_holiday`` (one row per holiday), created by
+                          ``airflow db migrate``. The API server and the scheduler read them directly. Airflow 3 blocks
+                          direct database access in the process that parses a Dag file and in tasks, so there nothing
+                          is read: a Dag names its schedule, and the scheduler and the Dag processor's main process,
+                          which may use the database, look the definition up. Writes come only from the page (API
+                          server), in one transaction, and every change is also written to Airflow's audit log.
   files                   custom_schedules.json / custom_holidays.json in the data directory (paths.py), written
                           atomically under a lock. Chosen when ``data_dir`` is set and ``store``
                           is not; every Airflow component must mount that directory.
 
-A Dag refers to a schedule by name (`NamedScheduleTimetable("month_end_close")`); the timetable reads the saved definition
-and holiday rules on every evaluation (a process re-reads the database at most every ``[calendarmanager] refresh_seconds``,
-5 by default), so a change made in the UI reaches the Dag without deploying code.
+A Dag refers to a schedule by name (`NamedScheduleTimetable("month_end_close")`); the timetable reads the saved
+definition and holiday rules on every evaluation (a process re-reads the database at most every
+``[calendarmanager] refresh_seconds``, 5 by default), so a change made in the UI reaches the Dag without deploying
+code.
 """
 
 from __future__ import annotations
 
 import calendar
 import contextlib
+import copy
 import datetime
 import json
 import logging
@@ -66,11 +69,7 @@ SCHEDULES_FILE = "custom_schedules.json"
 HOLIDAYS_FILE = "custom_holidays.json"
 BACKENDS = ("database", "files")
 FILES = {"schedules": SCHEDULES_FILE, "holidays": HOLIDAYS_FILE}
-VARIABLES = {"schedules": "timetable_designer_schedules", "holidays": "timetable_designer_holidays"}
-VARIABLE_DESCRIPTIONS = {
-    "schedules": "Timetable designer: the saved schedules. Edit them on Browse > Timetable designer.",
-    "holidays": "Timetable designer: the holiday rules. Edit them on Browse > Timetable designer.",
-}
+TABLES = {"schedules": "calendarmanager_schedule", "holidays": "calendarmanager_holiday"}
 BLOCKED_DB_PREFIX = "airflow-db-not-allowed"  # what Airflow 3 sets the connection to where it blocks the ORM
 NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 RULE_TYPES = ("dates", "weekly", "monthly", "business")
@@ -157,7 +156,7 @@ def location(kind: str) -> str:
     """Where a document is kept, in words, for messages."""
     if backend() == "files":
         return str(scheduling_dir() / FILES[kind])
-    return f"the Airflow Variable {VARIABLES[kind]!r}"
+    return f"the table {TABLES[kind]!r} in the Airflow metadata database"
 
 
 def refresh_seconds() -> float:
@@ -174,17 +173,6 @@ def orm_allowed() -> bool:
     except Exception:  # pragma: no cover - only the Task SDK is installed
         return False
     return not str(getattr(settings, "SQL_ALCHEMY_CONN", "") or "").startswith(BLOCKED_DB_PREFIX)
-
-
-def _variable_row(session, key: str, *, for_update: bool = False):
-    from sqlalchemy import select
-
-    from airflow.models.variable import Variable
-
-    query = select(Variable).where(Variable.key == key)
-    if for_update:
-        query = query.with_for_update()
-    return session.scalars(query).first()
 
 
 @contextlib.contextmanager
@@ -213,40 +201,113 @@ def _own_session():
         session.close()
 
 
-def _variable_text(key: str) -> str | None:
-    """Return the Variable's value (decrypted), or None when it does not exist."""
-    if orm_allowed():
-        with _own_session() as session:
-            row = _variable_row(session, key)
-            return None if row is None else row.val
-    from airflow.sdk import Variable
-
-    return Variable.get(key, default=None)
+def can_read() -> bool:
+    """Return whether this process can read the saved schedules: not the process that parses a Dag file."""
+    return backend() == "files" or orm_allowed()
 
 
-def _update_variable(kind: str, change: Callable[[dict], dict]) -> None:
-    """Read-modify-write the Variable in one transaction, with its row locked (on PostgreSQL and MySQL)."""
+def _dump(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def _utc(value: datetime.datetime) -> datetime.datetime:
+    return value.replace(tzinfo=datetime.UTC) if value.tzinfo is None else value.astimezone(datetime.UTC)
+
+
+def _schedule_from_row(row) -> dict[str, Any]:
+    return {
+        "description": row.description,
+        "timezone": row.timezone,
+        "observe_dst": row.observe_dst,
+        "times": json.loads(row.times),
+        "business_hours": json.loads(row.business_hours) if row.business_hours else None,
+        "rule": json.loads(row.rule),
+        "skip_holidays": row.skip_holidays,
+        "updated_at": _utc(row.updated_at).isoformat(timespec="seconds"),
+        "updated_by": row.updated_by,
+    }
+
+
+def _schedule_columns(stored: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "description": stored.get("description", ""),
+        "timezone": stored["timezone"],
+        "observe_dst": stored["observe_dst"],
+        "skip_holidays": stored["skip_holidays"],
+        "times": _dump(stored.get("times", [])),
+        "business_hours": None if stored.get("business_hours") is None else _dump(stored["business_hours"]),
+        "rule": _dump(stored["rule"]),
+        "updated_at": datetime.datetime.fromisoformat(stored["updated_at"]),
+        "updated_by": stored["updated_by"],
+    }
+
+
+def _read_tables(session, kind: str, *, for_update: bool = False) -> dict:
+    """Return the stored document of a kind, built from its table (rows locked for the writer that asks)."""
+    from sqlalchemy import select
+
+    from airflow.providers.calendarmanager.models.tables import HolidayModel, ScheduleModel
+
+    if kind == "schedules":
+        query = select(ScheduleModel).order_by(ScheduleModel.name)
+    else:
+        query = select(HolidayModel).order_by(HolidayModel.position)
+    rows = session.scalars(query.with_for_update() if for_update else query).all()
+    if kind == "schedules":
+        return {"schedules": {row.name: _schedule_from_row(row) for row in rows}}
+    return {"holidays": [{"name": row.name, "rule": json.loads(row.rule)} for row in rows]}
+
+
+def _audit(session, event: str, user: str, details: Any) -> None:
+    """Record a change in Airflow's audit log (Browse > Audit Logs), in the transaction of the change."""
+    from airflow.models.log import Log
+
+    session.add(Log(event=f"calendarmanager.{event}", owner=user, extra=_dump(details)))
+
+
+def _write_tables(session, kind: str, before: dict, after: dict, user: str) -> None:
+    from sqlalchemy import delete
+
+    from airflow.providers.calendarmanager.models.tables import HolidayModel, ScheduleModel
+
+    if kind == "holidays":
+        old, new = before.get("holidays") or [], after.get("holidays") or []
+        if old == new:
+            return
+        session.execute(delete(HolidayModel))
+        session.add_all(
+            HolidayModel(position=position, name=holiday["name"], rule=_dump(holiday["rule"]))
+            for position, holiday in enumerate(new)
+        )
+        _audit(session, "save_holidays", user, {"holidays": new})
+        return
+    old_schedules, new_schedules = before.get("schedules") or {}, after.get("schedules") or {}
+    removed = sorted(old_schedules.keys() - new_schedules.keys())
+    if removed:
+        session.execute(delete(ScheduleModel).where(ScheduleModel.name.in_(removed)))
+        _audit(session, "delete_schedule", user, {"names": removed})
+    for name in sorted(new_schedules):
+        if old_schedules.get(name) != new_schedules[name]:
+            session.merge(ScheduleModel(name=name, **_schedule_columns(new_schedules[name])))
+            _audit(session, "save_schedule", user, {"name": name, **new_schedules[name]})
+
+
+def _update_tables(kind: str, change: Callable[[dict], dict], user: str) -> None:
+    """Read-modify-write the stored document in one transaction, with its rows locked (PostgreSQL and MySQL)."""
     if not orm_allowed():
         raise ScheduleError("Schedules and holidays can only be changed from the Timetable designer page.")
     from sqlalchemy.exc import IntegrityError
 
-    from airflow.models.variable import Variable
-
-    key = VARIABLES[kind]
     for attempt in range(3):
         try:
             with _own_session() as session:
-                row = _variable_row(session, key, for_update=True)
-                document = _parse(row.val if row is not None else None, kind)
-                text = json.dumps(change(document), separators=(",", ":"), sort_keys=True)
-                if row is None:
-                    session.add(Variable(key=key, val=text, description=VARIABLE_DESCRIPTIONS[kind]))
-                else:
-                    row.set_val(text)
+                before = _read_tables(session, kind, for_update=True)
+                after = change(copy.deepcopy(before))
+                _write_tables(session, kind, before, after, user)
             return
         except (
             IntegrityError
-        ):  # another writer created the Variable first: read theirs and apply the change to it
+        ):  # another writer inserted the same row first: read theirs and apply the change to it
             if attempt == 2:
                 raise
 
@@ -285,17 +346,23 @@ def _snapshot(kind: str) -> tuple[Hashable, str | None]:
         with _cache_lock:
             _text_cache[("files", path)] = (token, text, 0.0)
         return token, text
-    key = VARIABLES[kind]
+    if (
+        not orm_allowed()
+    ):  # the process parsing a Dag file or running a task: it cannot read, and nothing needs it
+        return ("database", kind, "blocked"), None
     now = time.monotonic()
     with _cache_lock:
-        hit = _text_cache.get(("database", key))
+        hit = _text_cache.get(("database", kind))
     if hit and now - hit[2] < refresh_seconds():
         return hit[0], hit[1]
-    variable_text = _variable_text(key)
-    token = ("database", key, variable_text)
+    with _own_session() as session:
+        document = _read_tables(session, kind)
+    empty = not (document.get("schedules") or document.get("holidays"))
+    text = None if empty else _dump(document)
+    token = ("database", kind, text)
     with _cache_lock:
-        _text_cache[("database", key)] = (token, variable_text, now)
-    return token, variable_text
+        _text_cache[("database", kind)] = (token, text, now)
+    return token, text
 
 
 def version(kind: str) -> Hashable:
@@ -303,13 +370,20 @@ def version(kind: str) -> Hashable:
     return _snapshot(kind)[0]
 
 
+def reload() -> None:
+    """Forget what this process remembers, so the next read asks the database (or the file) again."""
+    with _cache_lock:
+        _text_cache.clear()
+        _cache.clear()
+
+
 def _forget(kind: str) -> None:
     """After a write in this process: read the new content at once instead of after the refresh interval."""
     with _cache_lock:
-        _text_cache.pop(("database", VARIABLES[kind]), None)
+        _text_cache.pop(("database", kind), None)
 
 
-def _update(kind: str, change: Callable[[dict], dict]) -> None:
+def _update(kind: str, change: Callable[[dict], dict], user: str = "unknown") -> None:
     """
     Apply a change to a stored document, serialized against other writers.
 
@@ -322,7 +396,7 @@ def _update(kind: str, change: Callable[[dict], dict]) -> None:
             with _locked(os.path.dirname(path)):
                 write_json_atomic(path, change(_read_doc(path)))
         else:
-            _update_variable(kind, change)
+            _update_tables(kind, change, user)
         _forget(kind)
 
 
@@ -572,16 +646,16 @@ def save_schedule(raw: dict[str, Any], user: str = "unknown") -> dict[str, Any]:
         document["schedules"][definition["name"]] = stored
         return document
 
-    _update("schedules", change)
+    _update("schedules", change, user)
     definition.update(updated_at=stored["updated_at"], updated_by=user)
     return definition
 
 
-def delete_schedule(name: str) -> None:
-    delete_schedules([name])
+def delete_schedule(name: str, user: str = "unknown") -> None:
+    delete_schedules([name], user)
 
 
-def delete_schedules(names: Any) -> list[str]:
+def delete_schedules(names: Any, user: str = "unknown") -> list[str]:
     """Delete several saved schedules in one write: all of them, or none when any of them does not exist."""
     if (
         not isinstance(names, list)
@@ -608,7 +682,7 @@ def delete_schedules(names: Any) -> list[str]:
             del schedules[n]
         return document
 
-    _update("schedules", change)
+    _update("schedules", change, user)
     return wanted
 
 
@@ -631,13 +705,13 @@ def get_holidays() -> list[dict[str, Any]]:
     ]
 
 
-def save_holidays(raw: Any) -> list[dict[str, Any]]:
+def save_holidays(raw: Any, user: str = "unknown") -> list[dict[str, Any]]:
     """Replace the whole holiday list. An empty list means no holidays: every Monday-Friday is a business day."""
     try:
         holidays = holiday_rules.validate_holidays(raw)
     except holiday_rules.HolidayError as e:
         raise ScheduleError(str(e)) from None
-    _update("holidays", lambda _document: {"holidays": holidays})
+    _update("holidays", lambda _document: {"holidays": holidays}, user)
     return get_holidays()
 
 

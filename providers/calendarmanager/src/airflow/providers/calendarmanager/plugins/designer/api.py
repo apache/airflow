@@ -21,8 +21,8 @@ The API behind the Timetable designer page: list / save / delete named schedules
 zones and common holiday definitions, preview the run days of a schedule being edited, and serve the page's JavaScript.
 
 Airflow does not authenticate FastAPI apps that plugins add, so every route here depends on the logged-in user:
-reading needs any login, changing anything needs the right to edit Airflow Variables (the editor level of Airflow's
-own permission model). Everything is stored through store.py: in the metadata database (Airflow Variables) by default.
+reading needs any login, changing anything needs the editor permission (the one that allows editing Airflow
+Variables). Everything is stored through store.py: in the provider's tables in the metadata database by default.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def user_name(user: Any) -> str:
 
 
 def can_edit(user: Any) -> bool:
-    """Editing needs what editing an Airflow Variable needs: the editor level of Airflow's own permissions."""
+    """Editing needs the editor level of Airflow's own permissions: the one that allows editing Airflow Variables."""
     try:
         return bool(get_auth_manager().is_authorized_variable(method="PUT", user=user))
     except Exception:  # an auth manager that cannot answer must not grant access
@@ -85,14 +85,15 @@ def read_access(user: GetUserDep) -> Any:
 def write_access(user: GetUserDep) -> Any:
     if not can_edit(user):
         raise HTTPException(
-            403, "You need permission to edit Airflow Variables to change schedules or holidays."
+            403,
+            "You need the editor permission (the one for editing Airflow Variables) to change schedules or holidays.",
         )
     return user
 
 
 # FastAPI's recommended dependency style (as Airflow's own API uses): the dependency is part of the parameter's type.
 Reader = Annotated[Any, Depends(read_access)]  # any logged-in user
-Writer = Annotated[Any, Depends(write_access)]  # a user who may edit Airflow Variables
+Writer = Annotated[Any, Depends(write_access)]  # a user with the editor permission
 JsonBody = Annotated[dict[str, Any], Body()]
 
 
@@ -167,14 +168,14 @@ def create_app() -> FastAPI:
         return {**saved, "description_text": store.describe(saved)}
 
     @app.delete("/api/schedules/{name}")
-    def delete_schedule(name: str, _: Writer):
-        store.delete_schedule(name)
+    def delete_schedule(name: str, user: Writer):
+        store.delete_schedule(name, user=user_name(user))
         return {"deleted": name}
 
     @app.post("/api/schedules/delete")
-    def delete_schedules(body: JsonBody, _: Writer):
+    def delete_schedules(body: JsonBody, user: Writer):
         """Delete several saved timetables at once: all of them, or none if any is missing."""
-        return {"deleted": store.delete_schedules(body.get("names"))}
+        return {"deleted": store.delete_schedules(body.get("names"), user=user_name(user))}
 
     @app.get("/api/timetables")
     def all_timetables(user: Reader):
@@ -184,6 +185,7 @@ def create_app() -> FastAPI:
         Every saved timetable with the Dags that use it, Dags naming a timetable that is not saved, and Dags using the
         timetables defined in code. Only Dags the user may read are named; the others are counted.
         """
+        store.reload()  # opening the tab reads the database again, not what this process remembers
         saved = store.list_schedules()
         try:
             found, usage_error = usage.timetable_usage(), None
@@ -216,8 +218,8 @@ def create_app() -> FastAPI:
         return {"holidays": store.get_holidays()}
 
     @app.put("/api/holidays")
-    def put_holidays(body: JsonBody, _: Writer):
-        return {"holidays": store.save_holidays(body.get("holidays"))}
+    def put_holidays(body: JsonBody, user: Writer):
+        return {"holidays": store.save_holidays(body.get("holidays"), user=user_name(user))}
 
     @app.get("/api/holidays/catalog")
     def holiday_catalog(_: Reader):

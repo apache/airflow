@@ -108,7 +108,7 @@ describe("All timetables tab", () => {
     fakeServer({
       schedules: [weekdays, spare],
       fail: {
-        "POST schedules/delete": { status: 403, detail: "You need permission to edit Airflow Variables." },
+        "POST schedules/delete": { status: 403, detail: "You need the editor permission." },
       },
     });
     const table = await openTab();
@@ -119,7 +119,7 @@ describe("All timetables tab", () => {
         within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete 2 timetables" }),
       ),
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("permission to edit Airflow Variables");
+    expect(await screen.findByRole("alert")).toHaveTextContent("editor permission");
     expect(
       within(screen.getByRole("table", { name: "Saved timetables" })).getByText("weekdays"),
     ).toBeInTheDocument();

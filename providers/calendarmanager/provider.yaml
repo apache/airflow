@@ -46,6 +46,9 @@ plugins:
   - name: timetable_designer
     plugin-class: airflow.providers.calendarmanager.plugins.timetable_designer.TimetableDesignerPlugin
 
+db-managers:
+  - airflow.providers.calendarmanager.models.db.CalendarManagerDBManager
+
 config:
   calendarmanager:
     description: |
@@ -53,9 +56,9 @@ config:
     options:
       store:
         description: |
-          Where the Timetable designer saves schedules and holiday rules: ``database`` (two Airflow
-          Variables in the metadata database) or ``files`` (JSON files in ``data_dir``). Empty chooses
-          ``files`` when ``data_dir`` is set and ``database`` otherwise.
+          Where the Timetable designer saves schedules and holiday rules: ``database`` (the provider's
+          tables in the metadata database, created by ``airflow db migrate``) or ``files`` (JSON files in
+          ``data_dir``). Empty chooses ``files`` when ``data_dir`` is set and ``database`` otherwise.
         version_added: 0.1.0
         type: string
         example: database

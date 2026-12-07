@@ -206,7 +206,7 @@ def test_there_are_no_holidays_until_someone_adds_them_and_none_again_when_clear
 def test_bad_holiday_lists_are_refused_and_nothing_is_written(volume, bad):
     with pytest.raises(store.ScheduleError):
         store.save_holidays(bad)
-    assert stored("holidays") is None
+    assert not (stored("holidays") or {}).get("holidays")  # nothing was written (no file, or an empty table)
 
 
 def test_holidays_never_run_out_because_they_are_rules(volume):

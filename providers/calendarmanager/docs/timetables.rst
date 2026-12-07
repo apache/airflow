@@ -110,10 +110,3 @@ Example Dags
     :language: python
     :start-after: [START howto_timetable_business_day]
     :end-before: [END howto_timetable_business_day]
-
-Checking saved schedules
-------------------------
-
-``airflow/providers/calendarmanager/example_dags/timetable_designer_checks.py`` creates one paused Dag,
-``ttd_test__<name>``, for every schedule saved on the Timetable designer page. Copy it into the Dags folder to use
-it. Each run's task checks that the run is at one of the schedule's times, on one of its days and in its time zone.

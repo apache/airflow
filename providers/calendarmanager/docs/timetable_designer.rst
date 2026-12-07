@@ -75,34 +75,38 @@ files, and only Dags the viewer may read are named.
 Where schedules are stored
 --------------------------
 
-By default saving writes two Airflow Variables in the metadata database, ``timetable_designer_schedules`` and
-``timetable_designer_holidays`` (JSON, encrypted when Airflow has a Fernet key). ``NamedScheduleTimetable`` stores
-only the schedule's name in the serialized Dag and reads the saved definition when it is evaluated, so a change takes
-effect at the next Dag parse or scheduling pass, with nothing to deploy.
+By default saving writes the provider's own tables in the Airflow metadata database: ``calendarmanager_schedule``
+(one row per schedule) and ``calendarmanager_holiday`` (one row per holiday). ``airflow db migrate`` creates them, so
+run it after installing or upgrading the provider. Because they are ordinary tables, you can query them with SQL.
+
+``NamedScheduleTimetable`` stores only the schedule's name in the serialized Dag and reads the saved definition when
+it is evaluated, so a change takes effect at the next scheduling pass, with nothing to deploy. Every change is also
+written to Airflow's audit log (**Browse > Audit Logs**) with the user, the event (``calendarmanager.save_schedule``,
+``calendarmanager.delete_schedule`` or ``calendarmanager.save_holidays``) and the new definition.
 
 =================================  ======================================================  =========================
 Process                            Reads                                                   Writes
 =================================  ======================================================  =========================
-API server (the page)              the Variable table, directly                            yes, one locked transaction
-Scheduler                          the Variable table, on a session of its own             no
-Dag processor, parsing a Dag file  through the Task SDK (direct database access is         no
-                                   blocked there)
-Worker, running a task             through the Task SDK                                    no
+API server (the page)              the tables, directly                                    yes, one transaction
+Scheduler                          the tables, on a session of its own                     no
+Dag processor, main process        the tables, to describe each Dag's schedule             no
+Process that parses a Dag file     nothing: Airflow blocks database access there           no
+Worker, running a task             nothing: Airflow blocks database access there           no
 =================================  ======================================================  =========================
 
-A process re-reads the Variables at most every ``[calendarmanager] refresh_seconds`` (5 by default). Do not also
-define these two keys in a secrets backend or as ``AIRFLOW_VAR_...`` environment variables: the Task SDK would read
-those instead. With a secrets backend, keep ``[secrets] use_cache = True`` or exclude ``timetable_designer_*`` from
-its lookup.
+A process re-reads the tables at most every ``[calendarmanager] refresh_seconds`` (5 by default); the **All
+timetables** tab always reads them when it is opened. Because the process that parses a Dag file cannot read the
+tables, it cannot tell whether a schedule exists: a Dag that names a schedule that was never saved loads, has no runs,
+and shows up under *Dags naming a timetable that is not saved* on that tab.
 
-To use files instead, set ``[calendarmanager] data_dir`` to a directory that the API server, scheduler, Dag processor and
-workers all mount: saving then writes ``custom_schedules.json`` and ``custom_holidays.json`` there, atomically under a
-file lock. ``[calendarmanager] store`` (``database`` or ``files``) chooses explicitly.
+To keep schedules in files instead, set ``[calendarmanager] data_dir`` to a directory that the API server, scheduler,
+Dag processor and workers all mount: saving then writes ``custom_schedules.json`` and ``custom_holidays.json`` there,
+atomically under a file lock. ``[calendarmanager] store`` (``database`` or ``files``) chooses explicitly.
 
 Permissions
 -----------
 
-Every route of the page's API needs a login, and changing anything needs the permission to edit Airflow Variables;
+Every route of the page's API needs a login, and changing anything needs the editor permission (the one that allows editing Airflow Variables);
 other users get a read-only page. Schedule names are limited to letters, digits, ``_``, ``.`` and ``-``.
 
 Deployment

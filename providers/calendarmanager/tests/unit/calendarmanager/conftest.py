@@ -89,15 +89,24 @@ def _forget_cached():
     store._text_cache.clear()
 
 
-def _delete_variables():
+def _clear_tables():
+    """Create the provider's tables when the test database lacks them, and empty them."""
     from sqlalchemy import delete
 
-    from airflow.models.variable import Variable
-    from airflow.providers.calendarmanager.timetables import store
+    from airflow import settings
+    from airflow.providers.calendarmanager.models.tables import (
+        HolidayModel,
+        ScheduleModel,
+        calendarmanager_metadata,
+    )
     from airflow.utils.session import create_session
 
+    calendarmanager_metadata.create_all(
+        settings.engine
+    )  # a no-op where `airflow db migrate` already made them
     with create_session() as session:
-        session.execute(delete(Variable).where(Variable.key.in_(list(store.VARIABLES.values()))))
+        session.execute(delete(ScheduleModel))
+        session.execute(delete(HolidayModel))
 
 
 def use_database(monkeypatch, request) -> None:
@@ -106,8 +115,8 @@ def use_database(monkeypatch, request) -> None:
     monkeypatch.setenv("AIRFLOW__CALENDARMANAGER__STORE", "database")
     monkeypatch.setenv(
         "AIRFLOW__CALENDARMANAGER__REFRESH_SECONDS", "0"
-    )  # tests change the Variables and read them back at once
-    _delete_variables()
+    )  # tests change the tables and read them back at once
+    _clear_tables()
     _forget_cached()
 
 
@@ -129,19 +138,26 @@ def volume(request, tmp_path, monkeypatch) -> pathlib.Path:
 
 
 def stored(kind: str):
-    """The saved document ('schedules' or 'holidays') exactly as stored, or None when nothing was ever saved."""
+    """The saved document ('schedules' or 'holidays') exactly as stored, or None when a file was never written."""
     from airflow.providers.calendarmanager.timetables import store
 
     if store.backend() == "files":
         path = pathlib.Path(getattr(store, f"{kind}_path")())
         return json.loads(path.read_text()) if path.exists() else None
-    text = store._variable_text(store.VARIABLES[kind])
-    return None if text is None else json.loads(text)
+    with store._own_session() as session:
+        return store._read_tables(session, kind)
 
 
 def store_raw(kind: str, text: str) -> None:
-    """Replace the stored document with `text` behind the page's back (a hand edit, or an edit in Airflow's UI)."""
-    from airflow.models.variable import Variable
+    """
+    Replace the stored document with `text` behind the page's back (a hand edit of the file, or of the tables).
+
+    In the tables an entry that is not an object cannot be represented, so it is left out, and a field that is
+    missing gets a default; values that are not valid (a time zone that does not exist) are stored as they are.
+    """
+    from sqlalchemy import delete
+
+    from airflow.providers.calendarmanager.models.tables import HolidayModel, ScheduleModel
     from airflow.providers.calendarmanager.timetables import store
     from airflow.utils.session import create_session
 
@@ -151,13 +167,32 @@ def store_raw(kind: str, text: str) -> None:
         later = os.stat(path).st_mtime_ns + 5_000_000_000  # a new modification time even on a coarse clock
         os.utime(path, ns=(later, later))
         return
-    key = store.VARIABLES[kind]
+    document = json.loads(text)
     with create_session() as session:
-        row = store._variable_row(session, key)
-        if row is None:
-            session.add(Variable(key=key, val=text))
+        if kind == "schedules":
+            session.execute(delete(ScheduleModel))
+            for name, d in document.get("schedules", {}).items():
+                if isinstance(d, dict):
+                    session.add(
+                        ScheduleModel(
+                            name=name,
+                            description=d.get("description", ""),
+                            timezone=d.get("timezone", "UTC"),
+                            observe_dst=d.get("observe_dst", True),
+                            skip_holidays=d.get("skip_holidays", False),
+                            times=json.dumps(d.get("times", [])),
+                            business_hours=json.dumps(d["business_hours"])
+                            if d.get("business_hours")
+                            else None,
+                            rule=json.dumps(d.get("rule", {})),
+                            updated_at=pendulum.now("UTC"),
+                            updated_by="edited by hand",
+                        )
+                    )
         else:
-            row.set_val(text)
+            session.execute(delete(HolidayModel))
+            for position, h in enumerate(document.get("holidays", [])):
+                session.add(HolidayModel(position=position, name=h["name"], rule=json.dumps(h["rule"])))
     _forget_cached()
 
 

@@ -47,6 +47,7 @@ from airflow.providers.calendarmanager.timetables.dst_safe import MAX_SEARCH_DAY
 from airflow.providers.calendarmanager.timetables.holidays import HolidaysTimetable
 from airflow.providers.calendarmanager.timetables.store import (
     ScheduleNotFound,
+    can_read,
     describe,
     get_schedule,
     holiday_days,
@@ -83,7 +84,10 @@ class NamedScheduleTimetable(HolidaysTimetable):
         kwargs.pop("check_holiday", None)
         kwargs.pop("timezone", None)
         initial = self._fixed
-        if initial is None:
+        # The process that parses a Dag file may not read the database, so it cannot tell whether the schedule exists;
+        # the scheduler and the Dag processor's main process look it up when they need it.
+        readable = can_read()
+        if initial is None and readable:
             try:
                 initial = get_schedule(name)
             except ScheduleNotFound:

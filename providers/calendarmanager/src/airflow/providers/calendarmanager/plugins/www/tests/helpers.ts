@@ -34,7 +34,7 @@ export const editor: Info = {
   user: "test_user",
   can_edit: true,
   storage: "database",
-  stored_in: "the Airflow Variable 'timetable_designer_schedules'",
+  stored_in: "the table 'calendarmanager_schedule' in the Airflow metadata database",
   shared_storage: true,
 };
 export const viewer: Info = { ...editor, user: "viewer", can_edit: false };

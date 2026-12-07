@@ -39,12 +39,13 @@ def get_provider_info():
                 "plugin-class": "airflow.providers.calendarmanager.plugins.timetable_designer.TimetableDesignerPlugin",
             }
         ],
+        "db-managers": ["airflow.providers.calendarmanager.models.db.CalendarManagerDBManager"],
         "config": {
             "calendarmanager": {
                 "description": "Settings of the Calendar Manager timetables and the Timetable designer page.\n",
                 "options": {
                     "store": {
-                        "description": "Where the Timetable designer saves schedules and holiday rules: ``database`` (two Airflow\nVariables in the metadata database) or ``files`` (JSON files in ``data_dir``). Empty chooses\n``files`` when ``data_dir`` is set and ``database`` otherwise.\n",
+                        "description": "Where the Timetable designer saves schedules and holiday rules: ``database`` (the provider's\ntables in the metadata database, created by ``airflow db migrate``) or ``files`` (JSON files in\n``data_dir``). Empty chooses ``files`` when ``data_dir`` is set and ``database`` otherwise.\n",
                         "version_added": "0.1.0",
                         "type": "string",
                         "example": "database",
