@@ -1110,8 +1110,8 @@ exclude_also = [
 baseline = "ty-baseline.json"
 
 [tool.ty.environment]
+python = ".venv"
 extra-paths = [
-    "./.venv/lib/python3.12/site-packages",
     "./airflow-core/src",
     "./devel-common/src",
     "./task-sdk/src",
