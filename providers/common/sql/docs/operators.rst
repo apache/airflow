@@ -208,6 +208,51 @@ The below example demonstrates how to instantiate the SQLThresholdCheckOperator 
 
 If the value returned by the query, is within the thresholds, the task passes. Otherwise, it fails.
 
+.. _howto/operator:check-metrics:
+
+Data quality check metrics
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The check operators above, together with ``SQLCheckOperator``, ``SQLIntervalCheckOperator`` and
+``BranchSQLOperator``, send a metric for every check they run through Airflow's metrics, so check results
+can be charted and alerted on next to Airflow's own metrics. Nothing is sent unless metrics are turned on
+(``[metrics] statsd_on`` or ``[metrics] otel_on``). To stop only these metrics, add ``common_sql`` to
+``[metrics] metrics_block_list``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - Metric
+     - Type
+     - Description
+   * - ``common_sql.check_results``
+     - Counter
+     - Results of the checks, one per check per task attempt, with the ``outcome`` tag set to ``passed`` or
+       ``failed``. On every run both outcomes are sent, the other one with a count of 0, so that both series
+       exist from the first run.
+   * - ``common_sql.check_status``
+     - Gauge
+     - Last result of the check: 1 when it passed, 0 when it failed.
+   * - ``common_sql.check_value``
+     - Gauge
+     - Last measured value of the check, such as a null count, a ratio or the value a threshold check
+       compares. Sent only when the value is a number; checks of a boolean expression
+       (``SQLTableCheckOperator``, ``SQLCheckOperator``, ``BranchSQLOperator``) do not send it.
+
+All three carry the tags ``dag_id``, ``task_id``, ``check_name``, ``check_type`` and ``severity``, plus
+``table`` and ``column`` when the check has them. The number of series is bounded by the checks defined in
+the Dags, as for the ``dag_id`` and ``task_id`` tags of Airflow's own metrics: no tag depends on the data.
+
+``common_sql.check_results`` also carries ``final_attempt``: ``false`` when the attempt failed on its checks and
+the task will be retried, ``true`` otherwise. A check that fails on every attempt of a task with
+``retries=2`` is counted three times; filter on ``final_attempt="true"`` to count it once.
+
+With plain StatsD, which drops tags, the metrics are also sent under names that carry the main tags, as
+for Airflow's own metrics: ``common_sql.check_results.<dag_id>.<task_id>.<check_name>.<outcome>``,
+``common_sql.check_status.<dag_id>.<task_id>.<check_name>`` and
+``common_sql.check_value.<dag_id>.<task_id>.<check_name>``. Dots inside a value become ``__``.
+
 .. _howto/operator:SQLInsertRowsOperator:
 
 Insert rows into Table
