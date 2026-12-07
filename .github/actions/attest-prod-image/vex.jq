@@ -16,10 +16,13 @@
 # under the License.
 #
 # Turns vex-statements.json into an OpenVEX 0.2.0 document for one released image. Every statement
-# names the image by its tag and by its digest: scanners match the product against the image they
-# analyse, and the statement only covers the subcomponents it lists, never the whole image.
-# Arguments: $repo (apache/airflow), $tag, $digest (sha256:...) and $timestamp (RFC 3339).
-[("pkg:docker/\($repo)@\($tag)"), ("pkg:docker/\($repo)@\($digest)")] as $images
+# names the image by its tag, by the digest of the multi-platform image and by the digest of each
+# platform image: scanners match the product against the image they analyse, which is usually one
+# platform image, and the other tags of the same image share its digests. A statement only covers
+# the subcomponents it lists, never the whole image.
+# Arguments: $repo (apache/airflow), $tag, $digest (sha256:...), $platform_digests (JSON array of
+# sha256:... digests) and $timestamp (RFC 3339).
+[("pkg:docker/\($repo)@\($tag)"), (($digest, $platform_digests[]) | "pkg:docker/\($repo)@\(.)")] as $images
 | {
     "@context": "https://openvex.dev/ns/v0.2.0",
     "@id": "https://openvex.dev/docs/public/vex-\($digest | ltrimstr("sha256:"))",

@@ -114,7 +114,10 @@ runs:
       run: |
         set -euo pipefail
         vex="$(mktemp -d "${RUNNER_TEMP}/vex.XXXXXX")/airflow.vex.json"
+        platform_digests=$(docker buildx imagetools inspect "${IMAGE%:*}@${DIGEST}" --raw \
+          | jq -c '[.manifests[] | select(.platform.os == "linux") | .digest]')
         jq -f "${TO_OPENVEX}" --arg repo "${IMAGE%:*}" --arg tag "${IMAGE##*:}" --arg digest "${DIGEST}" \
+          --argjson platform_digests "${platform_digests}" \
           --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${STATEMENTS}" > "${vex}"
         echo "path=${vex}" >> "${GITHUB_OUTPUT}"
     - name: "Attest the VEX statements of ${{ inputs.image }}"
