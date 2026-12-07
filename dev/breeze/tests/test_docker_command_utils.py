@@ -1406,20 +1406,20 @@ NAMES_BY_ID = {
     "sha256:in-use": ["airflow-alias:latest", f"{AIRFLOW_IMAGE_NAME}:latest"],
     "sha256:old-branch": ["ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest"],
     "sha256:old-python": ["ghcr.io/apache/airflow/main/ci/python3.10:latest"],
-    "sha256:release": [
-        "apache/airflow:3.4.0rc1",
-        "apache/airflow:3.4.0rc1-python3.13",
-        "[fd00::1]:5000/apache/airflow:3.4.0rc1",
+    "sha256:multi-tag": [
+        "ghcr.io/apache/airflow/main/ci/python3.12:latest",
+        "ghcr.io/apache/airflow/main/ci/python3.12:before-upgrade",
+        "[fd00::1]:5000/apache/airflow/main/ci/python3.12:latest",
     ],
     "sha256:same-repository": [f"{AIRFLOW_IMAGE_NAME}:before-rebase"],
-    "sha256:with-container": ["apache/airflow:3.3.2"],
-    "sha256:digest-only": ["apache/airflow:<none>"],
+    "sha256:with-container": ["ghcr.io/apache/airflow/main/ci/python3.13:latest"],
+    "sha256:digest-only": ["ghcr.io/apache/airflow/main/ci/python3.12:<none>"],
 }
 UNIQUE_SIZES = {
     "sha256:in-use": "11.07GB",
     "sha256:old-branch": "10.22GB",
     "sha256:old-python": "9.94GB",
-    "sha256:release": "3.23GB",
+    "sha256:multi-tag": "3.23GB",
     "sha256:same-repository": "1.2GB",
     "sha256:with-container": "3.21GB",
     "sha256:digest-only": "3.1GB",
@@ -1430,7 +1430,7 @@ IMAGES_COMMAND = [
     "images",
     "--no-trunc",
     "--filter",
-    "label=org.apache.airflow.image",
+    "label=org.apache.airflow.image=airflow-ci",
     "--filter",
     "dangling=false",
     "--format",
@@ -1491,7 +1491,8 @@ def test_report_unused_airflow_images_lists_every_name_of_other_images_no_contai
     ]
     assert mock_console_print.call_args_list == [
         mock.call(
-            "\n[warning]Other Airflow images that no container uses take at least 24.6GB:[/]", highlight=False
+            "\n[warning]Other Airflow CI images that no container uses take at least 24.6GB:[/]",
+            highlight=False,
         ),
         mock.call(
             "   10.2GB  ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest",
@@ -1502,8 +1503,9 @@ def test_report_unused_airflow_images_lists_every_name_of_other_images_no_contai
             "    9.9GB  ghcr.io/apache/airflow/main/ci/python3.10:latest", highlight=False, soft_wrap=True
         ),
         mock.call(
-            r"    3.2GB  apache/airflow:3.4.0rc1 apache/airflow:3.4.0rc1-python3.13 "
-            r"'\[fd00::1]:5000/apache/airflow:3.4.0rc1'",
+            r"    3.2GB  ghcr.io/apache/airflow/main/ci/python3.12:latest "
+            r"ghcr.io/apache/airflow/main/ci/python3.12:before-upgrade "
+            r"'\[fd00::1]:5000/apache/airflow/main/ci/python3.12:latest'",
             highlight=False,
             soft_wrap=True,
         ),
@@ -1521,7 +1523,7 @@ def test_report_unused_airflow_images_lists_every_name_of_other_images_no_contai
 
 
 TWO_OLD_CI_IMAGES_REPORT = [
-    "\n[warning]Other Airflow images that no container uses take at least 20.0GB:[/]",
+    "\n[warning]Other Airflow CI images that no container uses take at least 20.0GB:[/]",
     "   10.0GB  ghcr.io/apache/airflow/main/ci/python3.10:latest",
     "   10.0GB  ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest",
     "[info]To remove an image, pass every name on its line to `docker rmi`.[/]\n",
@@ -1541,7 +1543,7 @@ TWO_OLD_CI_IMAGES_REPORT = [
             {
                 "sha256:old-branch": "10GB",
                 "sha256:old-python": "10.01GB",
-                "sha256:release": "N/A",
+                "sha256:multi-tag": "N/A",
                 "sha256:same-repository": None,
             },
             TWO_OLD_CI_IMAGES_REPORT,

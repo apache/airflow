@@ -257,7 +257,7 @@ To clean up the Docker environment:
    Airflow image. With ``--all``, it also removes the tagged images that have this label. After
    ``breeze ci-image build`` or ``breeze ci-image pull`` without ``--run-in-parallel`` or
    ``--prepare-buildx-cache``, and after the automatic CI image build of commands such as ``breeze shell``,
-   Breeze lists the other tagged ones that no container uses when the layers that no other image shares
+   Breeze lists the other tagged CI images that no container uses when the layers that no other image shares
    add up to more than 20 GB.
 
 If you run into disk space errors, consider pruning your Docker images with the ``docker system prune --all``

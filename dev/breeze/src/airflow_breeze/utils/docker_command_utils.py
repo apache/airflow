@@ -1004,7 +1004,7 @@ def parse_docker_size(size: str) -> int:
 
 def report_unused_airflow_images(airflow_image_name: str, docker_host: str | None = None) -> None:
     """
-    Print the other tagged Airflow images that no container uses, when the layers that no other image shares
+    Print the other tagged Airflow CI images that no container uses, when the layers that no other image shares
     add up to more than ``UNUSED_AIRFLOW_IMAGES_REPORT_THRESHOLD_BYTES``.
 
     The names come from ``docker images``, because ``docker system df`` prints only the first tag of an image.
@@ -1024,7 +1024,7 @@ def report_unused_airflow_images(airflow_image_name: str, docker_host: str | Non
             "images",
             "--no-trunc",
             "--filter",
-            f"label={AIRFLOW_IMAGE_LABEL_KEY}",
+            f"label={AIRFLOW_CI_IMAGE_LABEL}",
             "--filter",
             "dangling=false",
             "--format",
@@ -1074,7 +1074,7 @@ def report_unused_airflow_images(airflow_image_name: str, docker_host: str | Non
         return
     gigabyte = DOCKER_SIZE_UNITS["GB"]
     console_print(
-        f"\n[warning]Other Airflow images that no container uses take at least {total / gigabyte:.1f}GB:[/]",
+        f"\n[warning]Other Airflow CI images that no container uses take at least {total / gigabyte:.1f}GB:[/]",
         highlight=False,
     )
     for image_id, size in sorted(size_by_id.items(), key=lambda item: item[1], reverse=True):

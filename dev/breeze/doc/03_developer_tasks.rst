@@ -636,7 +636,7 @@ step.
 Tagged images, such as CI images for other Python versions or branches, are not removed without ``--all``.
 After ``breeze ci-image build`` or ``breeze ci-image pull`` without ``--run-in-parallel`` or
 ``--prepare-buildx-cache``, and after the automatic CI image build of commands such as ``breeze shell``,
-Breeze lists the other tagged Airflow images that no container uses when the layers that no other image
+Breeze lists the other tagged Airflow CI images that no container uses when the layers that no other image
 shares add up to more than 20 GB, so you can remove the ones you no longer need with ``docker rmi``.
 
 Breeze will ask you to confirm each step, unless you specify ``--answer yes`` flag.
