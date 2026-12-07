@@ -202,6 +202,48 @@ class TestKafkaBaseHook:
         assert passed_config["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
         assert connection == (True, "Connection successful.")
 
+    @pytest.mark.parametrize(
+        ("bootstrap_servers", "expect_google_token"),
+        [
+            pytest.param(
+                "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092",
+                True,
+                id="managed-kafka-host",
+            ),
+            pytest.param(
+                "SASL_SSL://bootstrap.c1.europe-west1.managedkafka.p1.cloud.goog:9092, "
+                "bootstrap.c1.europe-west1.managedkafka.p1.cloud.goog:9093",
+                True,
+                id="managed-kafka-hosts-list",
+            ),
+            pytest.param(
+                "bootstrap.c1.us-central1.managedkafka.p1.cloud.goog.example.com:9092",
+                False,
+                id="other-domain-ending",
+            ),
+            pytest.param("managedkafka.cloud.goog.example.com:9092", False, id="other-domain-prefix"),
+            pytest.param("managedkafka-cloud.goog:9092", False, id="no-managedkafka-label"),
+            pytest.param("kafka.example.com:9092/managedkafka.cloud.goog", False, id="text-after-port"),
+            pytest.param(
+                "bootstrap.c1.us-central1.managedkafka.p1.cloud.goog:9092,kafka.example.com:9092",
+                False,
+                id="mixed-hosts-list",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    def test_get_conn_managed_kafka_oauth_only_for_managed_kafka_hosts(
+        self, mock_get_connection, managed_kafka_hook, hook, bootstrap_servers, expect_google_token
+    ):
+        mock_get_connection.return_value.extra_dejson = {"bootstrap.servers": bootstrap_servers}
+        result = hook.get_conn
+        if expect_google_token:
+            assert result["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
+        else:
+            assert "oauth_cb" not in result
+            managed_kafka_hook.assert_not_called()
+
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_get_conn_msk_iam_provisioned(self, mock_get_connection, hook):
         config = {

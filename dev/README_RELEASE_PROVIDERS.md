@@ -370,14 +370,9 @@ Other MCP-compatible agentic clients should work as long as the GitHub MCP serve
 the framework loads `SKILL.md` files from the `.claude/skills/` discovery path.
 
 The skill source of truth lives in [`.agents/skills/prepare-providers-documentation/SKILL.md`](../.agents/skills/prepare-providers-documentation/SKILL.md).
-Both Claude Code and OpenAI Codex CLI discover project-local skills via a symlink at
-`.claude/skills/prepare-providers-documentation`. If your local checkout doesn't have that symlink
-(the `.claude/` directory is gitignored), set it up once:
-
-```shell script
-mkdir -p .claude/skills
-ln -s ../../.agents/skills/prepare-providers-documentation .claude/skills/prepare-providers-documentation
-```
+Agents that look in `.claude/skills/` find it through the symlink
+`.claude/skills/prepare-providers-documentation`, which is part of the repository, so a fresh clone
+needs no setup.
 
 Before invoking the skill, set the environment variable ``RELEASE_DATE`` to the date of the release,
 usually current or next day - depending on when you plan to start the release. This can be updated
@@ -1737,6 +1732,18 @@ But you can use any of the installation methods you prefer (you can even install
 downloaded from the SVN).
 
 For values for <provider>==<VERSION>rc<X>, refer to the PR/email from Release Manager. For example, in order to test keycloak provider, [PR-60496](https://github.com/apache/airflow/issues/60496) lists ""Provider keycloak: 0.5.0rc1". Hence use "apache-airflow-providers-keycloak==0.5.0rc1" in below steps.
+
+### Testing with an AI agent
+
+If you work with an AI agent that uses [Apache Magpie](https://github.com/apache/magpie), its
+`release-verify-rc` skill follows the Airflow procedure in
+[`.apache-magpie-overrides/release-verify-rc.md`](../.apache-magpie-overrides/release-verify-rc.md).
+Ask it to check your own changes in the release candidate, or to test the wave: every change in the
+testing issue that can run locally, whoever wrote it. The agent picks the changes it can test, downloads
+the RC distributions from PyPI, writes a check for each change, and hands you one Breeze command to run.
+When the checks pass, it drafts the comment for the testing issue and the ticked boxes. Nothing is posted
+until you approve it. Please test and tick your own changes first. If you also tested someone else's
+change, you can tick their box as well, and your comment says how you tested it.
 
 ### Installing in your local virtualenv
 

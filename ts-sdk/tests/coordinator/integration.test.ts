@@ -133,7 +133,16 @@ function makeStartupDetails(
     dag_rel_path: "test.py",
     bundle_info: { name: "test", version: null },
     start_date: "2026-04-23T00:00:00Z",
-    ti_context: tiContext,
+    ti_context: {
+      ...tiContext,
+      dag_run: {
+        dag_id: dagId,
+        run_id: runId,
+        run_after: "2026-04-23T00:00:00Z",
+        run_type: "manual",
+        ...(tiContext["dag_run"] as Record<string, unknown> | undefined),
+      },
+    },
     sentry_integration: "",
   };
 }
@@ -289,7 +298,16 @@ describe("coordinator runtime integration", () => {
       runId: "r1",
       tryNumber: 1,
       mapIndex: -1,
-      conf: {},
+      dagRun: {
+        dagId: "test_dag",
+        runId: "r1",
+        logicalDate: null,
+        dataIntervalStart: null,
+        dataIntervalEnd: null,
+        runAfter: new Date("2026-04-23T00:00:00Z"),
+        runType: "manual",
+        conf: {},
+      },
     });
     expect(result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task succeeded")).toBe(
       true,
@@ -309,7 +327,7 @@ describe("coordinator runtime integration", () => {
   it("hands a handler the Dag run conf", async () => {
     let observedConf: unknown = null;
     testDag.task("read_conf", async () => {
-      observedConf = getContext<{ date: string; regions: string[] }>().conf;
+      observedConf = getContext<{ date: string; regions: string[] }>().dagRun.conf;
     })();
 
     const conf = { date: "2026-01-01", regions: ["eu", "us"] };
@@ -321,10 +339,28 @@ describe("coordinator runtime integration", () => {
     expect(observedConf).toEqual(conf);
   });
 
+  it("hands a handler the Dag run's runAfter and runType", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_run_after", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_run_after", "test_dag", "r1", {
+        dag_run: { run_after: "2026-01-02T03:04:05Z", run_type: "scheduled" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({
+      dagRun: { runAfter: new Date("2026-01-02T03:04:05Z"), runType: "scheduled" },
+    });
+  });
+
   it("hands a handler an empty conf when the Dag run has none", async () => {
     let observedConf: unknown = undefined;
     testDag.task("read_null_conf", async () => {
-      observedConf = getContext().conf;
+      observedConf = getContext().dagRun.conf;
     })();
 
     const result = await driveSupervisor(
@@ -333,6 +369,55 @@ describe("coordinator runtime integration", () => {
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(observedConf).toEqual({});
+  });
+
+  it("hands a handler the Dag run dates", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_dates", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_dates", "test_dag", "r1", {
+        dag_run: {
+          logical_date: "2026-01-02T00:00:00Z",
+          data_interval_start: "2026-01-01T00:00:00Z",
+          data_interval_end: "2026-01-02T00:00:00Z",
+        },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({
+      dagRun: {
+        logicalDate: new Date("2026-01-02T00:00:00Z"),
+        dataIntervalStart: new Date("2026-01-01T00:00:00Z"),
+        dataIntervalEnd: new Date("2026-01-02T00:00:00Z"),
+      },
+    });
+  });
+
+  it("logs and drops a Dag run date it cannot parse", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_bad_date", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_bad_date", "test_dag", "r1", {
+        dag_run: { logical_date: "not-a-date" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({ dagRun: { logicalDate: null } });
+    expect(
+      result.logRecords.some(
+        (r) =>
+          r["event"] === "[ts-sdk.runtime] Ignoring unparsable date-time in run context" &&
+          r["value"] === "not-a-date",
+      ),
+    ).toBe(true);
   });
 
   it("times out when the terminal task response cannot be written", async () => {
@@ -1022,6 +1107,24 @@ describe("coordinator runtime integration", () => {
 
     const setXComReqs = result.runtimeRequests.filter((r) => r.type === "SetXCom");
     expect(setXComReqs).toHaveLength(0);
+  });
+
+  it("fails the task without pushing when the handler returns a value JSON cannot carry", async () => {
+    testDag.task("dated", async () => ({ fetchedAt: new Date(0) }))();
+
+    const result = await driveSupervisor(makeStartupDetails("dated"));
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(result.runtimeRequests.filter((r) => r.type === "SetXCom")).toHaveLength(0);
+    expect(
+      result.logRecords.some(
+        (r) =>
+          r["event"] === "[ts-sdk.runtime] Task failed" &&
+          String(r["error"]).includes(
+            "SetXCom request holds a Date at value.fetchedAt, which JSON cannot carry",
+          ),
+      ),
+    ).toBe(true);
   });
 
   describe("triggerDagRun", () => {

@@ -227,6 +227,7 @@ class ShellParams:
     load_example_dags: bool = False
     mount_sources: str = MOUNT_SELECTED
     mount_ui_dist: bool = False
+    mount_uv_lock: bool = True
     mysql_version: str = ALLOWED_MYSQL_VERSIONS[0]
     no_db_cleanup: bool = False
     num_runs: str = ""
@@ -264,6 +265,7 @@ class ShellParams:
     upgrade_boto: bool = False
     upgrade_sqlalchemy: bool = False
     use_airflow_version: str | None = None
+    use_pinned_os_deps_images: bool = True
     use_distributions_from_dist: bool = False
     terminal_multiplexer: str = ALLOWED_TERMINAL_MULTIPLEXERS[0]
     use_uv: bool = False
@@ -446,7 +448,7 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DEBUG_PORTS_PATH)
         if self.mount_sources == MOUNT_SELECTED:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH)
-            if not self.force_lowest_dependencies:
+            if self.mount_uv_lock and not self.force_lowest_dependencies:
                 compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH)
         elif self.mount_sources == MOUNT_ALL:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH)

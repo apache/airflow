@@ -122,7 +122,7 @@ from airflow.sdk.execution_time.comms import (
     _new_encoder,
     _RequestFrame,
 )
-from airflow.sdk.execution_time.context import AssetStateStoreAccessors, set_current_team_name
+from airflow.sdk.execution_time.context import _TriggerAssetStateStoreAccessors, set_current_team_name
 from airflow.sdk.execution_time.request_handlers import (
     handle_clear_asset_state_store_by_name,
     handle_clear_asset_state_store_by_uri,
@@ -158,6 +158,7 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.log.task_log_address import prepare_task_log_contexts, render_task_log_filename
 from airflow.utils.log.trigger_log import (
     TRIGGER_LOG_HELD_FILE_NAME,
+    get_callback_trigger_log_relative_path,
     get_trigger_log_relative_path,
     list_trigger_log_files,
 )
@@ -730,6 +731,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
 
+    # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
+    watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
+
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
     # FinishedTriggers message
     cancelling_triggers: set[int] = attrs.field(factory=set, init=False)
@@ -1181,12 +1185,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             self._mark_recovered(trigger_id, after_failures)
 
     def _mark_recovered(self, trigger_id: int, after_failures: int) -> None:
-        log.info(
-            "Trigger recovered",
-            trigger_id=trigger_id,
-            trigger_kind=self.trigger_kinds.get(trigger_id),
-            after_failures=after_failures,
-        )
+        fields = {"trigger_kind": self.trigger_kinds.get(trigger_id), "after_failures": after_failures}
+        log.info("Trigger recovered", trigger_id=trigger_id, **fields)
+        if isinstance(factory := self.logger_cache.get(trigger_id), WatcherLoggingFactory):
+            from airflow.sdk.log import logging_processors  # noqa: SDK001
+
+            # The file only: the line is on stdout already.
+            factory(logging_processors(json_output=True)).log_to_file(
+                logging.INFO, "Trigger recovered", **fields
+            )
         self.recovered_triggers.add(trigger_id)
 
     def handle_recovered_triggers(self) -> None:
@@ -1293,18 +1300,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger.assets:
                 watched_assets = {a.name: a.uri for a in trigger.assets}
+            if watched_assets is not None:
+                self.watched_assets[trigger.id] = watched_assets
+            else:
+                self.watched_assets.pop(trigger.id, None)
 
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
-                callback_data = callback.data or {}
-                context = (callback_data.get("kwargs") or {}).get("context") or {}
-                dag_run_data = context.get("dag_run") or {}
-                dag_id = callback_data.get("dag_id") or dag_run_data.get("dag_id") or "unknown"
-                run_id = dag_run_data.get("dag_run_id") or "unknown"
-                # One directory per callback: with delete_local_logs, remote handlers delete the
-                # log file's parent directory after upload, which must not hold other callbacks' logs.
                 self.logger_cache[trigger.id] = TriggerLoggingFactory(
-                    log_path=f"triggerer_callbacks/{dag_id}/{run_id}/{callback.id}/callback.log",
+                    log_path=get_callback_trigger_log_relative_path(callback),
                     trigger_id=trigger.id,
                     on_error=self._warn_trigger_log_error,
                 )
@@ -1333,6 +1337,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # This is to handle 2 to 3 upgrade where TI.dag_version_id can be none
             log.warning(
                 "TaskInstance associated with Trigger has no associated Dag Version, skipping the trigger",
+                trigger_id=trigger.id,
                 ti_id=trigger.task_instance.id,
             )
             return None
@@ -1375,6 +1380,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             except TaskNotFound:
                 log.warning(
                     "Task not found in resolved Dag version; building plain workload",
+                    trigger_id=trigger.id,
                     task_id=trigger.task_instance.task_id,
                     dag_id=trigger.task_instance.dag_id,
                 )
@@ -1383,7 +1389,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # it means we need to load the SerializedDagModel so we can build a RuntimeTaskInstance later on which
             # will allow us to build a context on which we will render the templated fields.
             if task is not None and task.start_from_trigger:
-                log.info("Start from trigger enabled for task %s", task.task_id)
+                log.info("Start from trigger enabled for task %s", task.task_id, trigger_id=trigger.id)
 
                 return workloads.RunTrigger(
                     id=trigger.id,
@@ -1444,7 +1450,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             for new_trigger_id in new_trigger_ids:
                 # Check it didn't vanish in the meantime
                 if new_trigger_id not in new_triggers:
-                    log.warning("Trigger disappeared before we could start it", id=new_trigger_id)
+                    log.warning("Trigger disappeared before we could start it", trigger_id=new_trigger_id)
                     continue
 
                 new_trigger_orm = new_triggers[new_trigger_id]
@@ -1462,7 +1468,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                             "TaskInstance of Trigger is None. It was likely updated by another trigger job. "
                             "Skipping trigger instantiation."
                         ),
-                        id=new_trigger_id,
+                        trigger_id=new_trigger_id,
                     )
                     continue
 
@@ -1505,6 +1511,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
         for trigger_id in self.trigger_kinds.keys() - requested_trigger_ids - known_trigger_ids:
             del self.trigger_kinds[trigger_id]
+            self.watched_assets.pop(trigger_id, None)
         self.failure_tracker.forget(
             self.failure_tracker.failures.keys() - requested_trigger_ids - known_trigger_ids
         )
@@ -1593,6 +1600,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger_id := event.pop("trigger_id", None):
                 log = get_logger(trigger_id)
+                if watched_assets := self.watched_assets.get(trigger_id):
+                    event["watched_assets"] = watched_assets
+                if log is fallback_log:
+                    # No log file for this trigger, so the id has to go to the triggerer's output.
+                    event["trigger_id"] = trigger_id
             else:
                 # Log message about the TriggerRunner itself -- just output it
                 log = fallback_log
@@ -1924,13 +1936,18 @@ class TriggerRunner:
             workload = self.to_create.popleft()
             trigger_id = workload.id
             if trigger_id in self.triggers:
-                self.log.warning("Trigger %s had insertion attempted twice", trigger_id)
+                self.log.warning("Trigger had insertion attempted twice", trigger_id=trigger_id)
                 continue
             try:
                 trigger_class = self.get_trigger_by_classpath(workload.classpath)
             except BaseException as e:
                 # Either the trigger code or the path to it is bad. Fail the trigger.
-                self.log.error("Trigger failed to load code", error=e, classpath=workload.classpath)
+                self.log.error(
+                    "Trigger failed to load code",
+                    error=e,
+                    classpath=workload.classpath,
+                    trigger_id=trigger_id,
+                )
                 self.failed_triggers.append((trigger_id, e))
                 continue
 
@@ -1972,7 +1989,7 @@ class TriggerRunner:
             trigger_instance.timeout_after = workload.timeout_after
 
             if isinstance(trigger_instance, BaseEventTrigger) and workload.watched_assets:
-                trigger_instance.asset_state_store = AssetStateStoreAccessors(
+                trigger_instance.asset_state_store = _TriggerAssetStateStoreAccessors(
                     inlets=[Asset(name=name, uri=uri) for name, uri in workload.watched_assets.items()]
                 )
             if workload.queued_at is not None:
@@ -2112,10 +2129,10 @@ class TriggerRunner:
                 try:
                     req_encoder.encode(entry.event)
                 except Exception as e:
-                    logger.error(
-                        "Trigger %s returned non-serializable result %r. Cancelling trigger.",
-                        entry.trigger_id,
+                    self.log.error(
+                        "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
+                        trigger_id=entry.trigger_id,
                     )
                     # The dropped event's seq (if any) is never confirmed, so
                     # the bound shared-stream advance times out as failed and

@@ -29,7 +29,7 @@
 # The FIPS-validated variants require a paid Docker subscription and cannot be mirrored or made the
 # default, but you can build a FIPS-compliant image by pointing the build at one:
 #   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.10-debian13-fips-dev"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:e1c528dee57ce33c3192099679a1690a1541030f5137df3587d3ed0454a172b6"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
 # CI_OS_DEPS_IMAGE: the image the OS dependencies are installed on. By default that is BASE_IMAGE and
 # the build installs them from the apt repositories. Breeze passes the pinned OS-dependencies image
@@ -79,7 +79,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -345,6 +346,39 @@ function refresh_ldconfig_after_dpkg() {
         > /etc/apt/apt.conf.d/99airflow-ldconfig
 }
 
+function drop_superseded_dpkg_status_records_after_dpkg() {
+    # The hardened base images record their packages in per-package files under
+    # /var/lib/dpkg/status.d, which image scanners read alongside /var/lib/dpkg/status. When apt
+    # upgrades one of those packages, dpkg records the new version in status and leaves the status.d
+    # file in place, so scanners report the version the image no longer has - with its fixed CVEs -
+    # next to the installed one. A record is dropped only when dpkg tracks every package it lists, so
+    # packages apt never touched keep theirs. The hook covers every apt run - this build's and those
+    # of images extending it.
+    mkdir -p /usr/local/sbin
+    cat > /usr/local/sbin/airflow-drop-superseded-dpkg-status-records <<"DROP_RECORDS"
+#!/bin/sh
+[ -d /var/lib/dpkg/status.d ] || exit 0
+for record in /var/lib/dpkg/status.d/*; do
+    [ -f "${record}" ] || continue
+    superseded=no
+    for package in $(sed -n 's/^Package: //p' "${record}"); do
+        if ! grep -qx "Package: ${package}" /var/lib/dpkg/status; then
+            superseded=no
+            break
+        fi
+        superseded=yes
+    done
+    if [ "${superseded}" = yes ]; then
+        rm -f "${record}"
+    fi
+done
+DROP_RECORDS
+    chmod 0755 /usr/local/sbin/airflow-drop-superseded-dpkg-status-records
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/airflow-drop-superseded-dpkg-status-records ]; then /usr/local/sbin/airflow-drop-superseded-dpkg-status-records; fi"; };' \
+        > /etc/apt/apt.conf.d/99airflow-dpkg-status-records
+}
+
 function restore_debian_base_files() {
     # The hardened base images ship a minimal /etc, but Debian maintainer scripts assume the files
     # a stock Debian has: sasl2-bin chowns its run directory to the "sasl" group from base-passwd,
@@ -395,6 +429,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -418,11 +454,14 @@ function install_debian_dev_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -715,11 +754,14 @@ function install_debian_runtime_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -823,6 +865,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
@@ -848,20 +895,25 @@ function install_database_clients() {
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
 }
 
-function apt_clean() {
-    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
-    rm -rf /var/lib/apt/lists/* /var/log/*
+function remove_dropped_dev_packages() {
+    # Packages earlier versions of this script installed and no longer do. A rerun on a pinned
+    # OS-dependencies image still has them, and gdb pulls in Debian's libpython3.13 (on trixie even
+    # gdb-minimal depends on gdb).
+    local package
+    local -a installed=()
+    for package in gdb gdb-minimal; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${package}" 2>/dev/null)" == ii* ]]; then
+            installed+=("${package}")
+        fi
+    done
+    if (( ${#installed[@]} )); then
+        apt-get purge -y "${installed[@]}"
+    fi
 }
 
-if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-    get_runtime_apt_deps
-    install_debian_runtime_dependencies
-    install_docker_cli
-    apt_clean
-else
+function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
-    check_no_system_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         link_python
         hold_hardened_python
@@ -878,7 +930,28 @@ else
         install_nodejs
     fi
     install_docker_cli
+    # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
+    # package since dropped from the dependencies - and a system libpython it pulled in - is still
+    # there until it is purged and apt has removed what nothing needs any more. Checking only now also
+    # covers every apt install above, not just the base dependencies.
+    remove_dropped_dev_packages
+    apt-get autoremove -y --purge
+    check_no_system_python
     apt_clean
+}
+
+function apt_clean() {
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
+    rm -rf /var/lib/apt/lists/* /var/log/*
+}
+
+if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    get_runtime_apt_deps
+    install_debian_runtime_dependencies
+    install_docker_cli
+    apt_clean
+else
+    install_dev_os_dependencies
 fi
 install_database_clients
 
@@ -1062,6 +1135,56 @@ common::get_colors
 declare -a packages
 
 : "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
+INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
+pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
+
+if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
+    echo
+    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
+    echo
+    exit 1
+fi
+
+install_from_hardened_repository() {
+    if [[ -f "${pgdg_sources_list}" ]]; then
+        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
+        return 1
+    fi
+    local name
+    local client=""
+    while read -r name; do
+        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
+            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
+        fi
+    done < <(apt-cache pkgnames postgresql-client-)
+    if [[ -z "${client}" ]]; then
+        return 1
+    fi
+    local -a hardened_packages=("${client}")
+    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
+        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
+            return 1
+        fi
+        hardened_packages+=("libpq-dev")
+    fi
+    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
+    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
+}
+
+remove_hardened_postgres_clients() {
+    local -a installed=()
+    local package version
+    while read -r package version; do
+        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
+            installed+=("${package}")
+        fi
+    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
+        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
+    if [[ ${#installed[@]} -gt 0 ]]; then
+        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
+        apt-get remove --purge -y "${installed[@]}"
+    fi
+}
 
 install_postgres_client() {
     echo
@@ -1079,10 +1202,18 @@ install_postgres_client() {
         exit 1
     fi
 
+    apt-get update
+    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
+        apt-get autoremove -yqq --purge
+        apt-get clean && rm -rf /var/lib/apt/lists/*
+        return
+    fi
+    remove_hardened_postgres_clients
+
     common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
 
     echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        /etc/apt/sources.list.d/pgdg.list
+        "${pgdg_sources_list}"
     # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
     # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
     # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
@@ -1297,21 +1428,24 @@ function common::install_packaging_tools() {
             pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
         fi
     fi
+    # make sure that the venv/user in .local exists
+    mkdir -p "${HOME}/.local/bin"
+    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
+    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
+    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
+        return
+    fi
     if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
         echo
         echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
         echo
         uv tool install prek --with uv
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     else
         echo
         echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
         echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
         echo
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     fi
 }
 
@@ -2427,11 +2561,16 @@ EOF
 # The content below is automatically copied from scripts/docker/entrypoint_exec.sh
 COPY <<"EOF" /entrypoint_exec.sh
 #!/usr/bin/env bash
-. /opt/airflow/scripts/in_container/_in_container_script_init.sh
+{
+    # shellcheck source=scripts/in_container/_in_container_script_init.sh
+    . /opt/airflow/scripts/in_container/_in_container_script_init.sh
 
-. /opt/airflow/scripts/in_container/configure_environment.sh
+    # shellcheck source=scripts/in_container/configure_environment.sh
+    . /opt/airflow/scripts/in_container/configure_environment.sh
 
-. /opt/airflow/scripts/in_container/run_init_script.sh
+    # shellcheck source=scripts/in_container/run_init_script.sh
+    . /opt/airflow/scripts/in_container/run_init_script.sh
+} >&2
 
 if [[ -S /root/.breeze-ssh/agent.sock ]]; then
     export SSH_AUTH_SOCK="/root/.breeze-ssh/agent.sock"
@@ -2502,7 +2641,7 @@ ARG ADDITIONAL_DEV_APT_COMMAND=""
 ARG ADDITIONAL_DEV_ENV_VARS=""
 # No libenchant-2-dev: pyenchant finds libenchant-2-2 through the ldconfig cache, and on trixie the
 # -dev package's build dependencies pull in a second Python from the hardened images' repository.
-ARG ADDITIONAL_DEV_APT_DEPS="bash-completion dumb-init git gdb graphviz krb5-user \
+ARG ADDITIONAL_DEV_APT_DEPS="bash-completion dumb-init git graphviz krb5-user \
     less libenchant-2-2 libgeos-dev libpq-dev net-tools \
     netcat-openbsd openssh-server postgresql-client rsync tmux \
     unzip vim xxd"
@@ -2517,7 +2656,7 @@ ENV DEV_APT_COMMAND=${DEV_APT_COMMAND} \
 # Empty takes the Python of BASE_IMAGE, breeze passes the patchlevel of the image it builds on.
 ARG AIRFLOW_PYTHON_VERSION=""
 ENV AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION}
-ENV GOLANG_MAJOR_MINOR_VERSION="1.27.3"
+ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
@@ -2528,6 +2667,8 @@ ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
 ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
 ENV INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE}
+ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
+ENV INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
 
 # The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
 # scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
@@ -2577,7 +2718,7 @@ RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && chmod +x /usr/local/bin/helm
 
 # Install mprocs - a modern process manager for managing multiple Airflow components
-ARG MPROCS_VERSION="0.10.3"
+ARG MPROCS_VERSION="0.11.0"
 
 RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && PLATFORM="$(uname -m)" \
@@ -2673,8 +2814,8 @@ COPY --from=scripts common.sh install_packaging_tools.sh install_additional_depe
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
-ARG AIRFLOW_PREK_VERSION="0.5.10"
+ARG AIRFLOW_UV_VERSION=0.13.13
+ARG AIRFLOW_PREK_VERSION="0.6.0"
 
 # UV_LINK_MODE=copy is needed since we are using cache mounted from the host
 ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \

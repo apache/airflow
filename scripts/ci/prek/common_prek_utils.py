@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile, _TemporaryFileWrapper
+from tempfile import NamedTemporaryFile, TemporaryDirectory, _TemporaryFileWrapper
 from typing import Any
 
 AIRFLOW_ROOT_PATH = Path(__file__).parents[3].resolve()
@@ -926,10 +926,12 @@ GIT_REPO_OVERRIDE_VARIABLES = (
 
 def git_env_without_repo_overrides() -> dict[str, str]:
     """
-    Return an environment for git commands that must not act on the repo being committed.
+    Return an environment for commands whose git calls must not act on the repo being committed.
 
     ``git commit`` exports ``GIT_INDEX_FILE`` (and friends) to hooks; a child ``git worktree add``
-    would otherwise check out into the committing repo's index instead of its own.
+    would otherwise check out into the committing repo's index instead of its own. From a linked
+    worktree it also exports ``GIT_DIR``, and the ``git init --bare`` that ``go`` runs to fetch an
+    uncached module would reinitialize the committing repo as a bare one.
     """
     return {k: v for k, v in os.environ.items() if k not in GIT_REPO_OVERRIDE_VARIABLES}
 
@@ -961,6 +963,78 @@ def get_remote_for_main() -> str:
                 origin_remote = name
 
     return apache_remote or origin_remote or "origin"
+
+
+def get_commit_base_ref(*paths: str) -> str | None:
+    """
+    Return the ref the checked commit is based on, or ``None`` if it is unknown.
+
+    prek passes ``--from-ref`` to hooks as ``PRE_COMMIT_FROM_REF``. Without it,
+    staged changes to *paths* mean a commit is being made on top of ``HEAD``.
+    Otherwise the checked-out tree is already committed (as when CI checks a list
+    of files), so comparing it with ``HEAD`` would always find it unchanged.
+    Without *paths*, no staged change counts.
+    """
+    if from_ref := os.environ.get("PRE_COMMIT_FROM_REF"):
+        return from_ref
+    if not paths:
+        return None
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", *paths], capture_output=True, check=False
+    )
+    return "HEAD" if staged.returncode == 1 else None
+
+
+def changed_since_merge_base(ref: str, *paths: str) -> bool:
+    """
+    Return whether *paths* differ in the work tree from the merge base with *ref*.
+
+    Uncommitted changes count. When the merge base is not available (as in a
+    shallow checkout) or *ref* is unknown, this returns ``False``.
+    """
+    result = subprocess.run(
+        ["git", "diff", "--quiet", "--merge-base", ref, "--", *paths], capture_output=True, check=False
+    )
+    return result.returncode == 1
+
+
+def resolve_commit(ref: str) -> str | None:
+    """Return the commit *ref* points to, or ``None`` if it does not resolve to one."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+@contextmanager
+def temporary_worktree(ref: str) -> Generator[Path, None, None]:
+    """
+    Check *ref* out in a temporary, detached worktree, and remove it afterwards.
+
+    Git runs with :func:`git_env_without_repo_overrides`, so a hook run by
+    ``git commit`` does not check out into the committing repo's index.
+    """
+    git_env = git_env_without_repo_overrides()
+    with TemporaryDirectory() as temp_dir:
+        worktree_path = Path(temp_dir).joinpath("worktree")
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", worktree_path, ref],
+            capture_output=True,
+            check=True,
+            env=git_env,
+        )
+        try:
+            yield worktree_path
+        finally:
+            subprocess.run(
+                ["git", "worktree", "remove", "--force", worktree_path],
+                capture_output=True,
+                check=False,
+                env=git_env,
+            )
 
 
 def env_without_github_tokens(env: dict[str, str] | None = None) -> dict[str, str]:

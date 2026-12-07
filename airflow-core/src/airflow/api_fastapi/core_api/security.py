@@ -28,7 +28,7 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
 from sqlalchemy import and_, exists, false, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, joinedload, selectinload
 from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -82,7 +82,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.log import Log
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.team import Team, dag_bundle_team_association_table
-from airflow.models.trigger import Trigger
+from airflow.models.trigger import Trigger, TriggerKind
 from airflow.models.xcom import XComModel
 from airflow.utils.session import create_session_async
 
@@ -1324,6 +1324,15 @@ class PermittedTriggerFilter(OrmClause[None]):
             )
         )
 
+    def permits(self, trigger: Trigger) -> bool:
+        """Whether :meth:`to_orm` keeps the trigger; needs its ``asset_watchers`` loaded."""
+        used_by_ref = trigger.used_by_ref or {}
+        if used_by_ref.get("ti_id") is not None:
+            return trigger.dag_id in self.task_dag_ids
+        if used_by_ref.get("callback_id") is not None:
+            return trigger.dag_id in self.callback_dag_ids
+        return any(watcher.asset_id in self.asset_ids for watcher in trigger.asset_watchers)
+
 
 def readable_triggers_filter(user: GetUserDep, auth_manager: AuthManagerDep) -> PermittedTriggerFilter:
     # Checked without a Dag id, then narrowed to the readable Dags, as GET /dags/~/dagRuns/~/taskInstances does.
@@ -1359,6 +1368,76 @@ def requires_access_trigger(method: Literal["GET"]) -> Callable[[PermittedTrigge
 
     def inner(readable_triggers: ReadableTriggersFilterDep) -> None:
         _requires_access(is_authorized_callback=lambda: readable_triggers.can_read_what_uses_triggers)
+
+    return inner
+
+
+def get_readable_trigger(
+    trigger_id: int, readable_triggers: ReadableTriggersFilterDep, session: SessionDep
+) -> Trigger:
+    """Load the trigger the path names if the caller can see it, as GET /triggers/{trigger_id} would show it."""
+    requires_access_trigger(method="GET")(readable_triggers)
+    # Checked in Python: in SQL the filter binds every readable Dag and asset to read one row.
+    trigger = session.scalars(
+        select(Trigger)
+        .where(Trigger.id == trigger_id, Trigger.still_used_expression())
+        .options(
+            defer(Trigger.encrypted_kwargs),
+            joinedload(Trigger.triggerer_job),
+            selectinload(Trigger.asset_watchers),
+            selectinload(Trigger.callback),
+        )
+    ).one_or_none()
+    if trigger is None or trigger.kind is None or not readable_triggers.permits(trigger):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"The trigger with ID `{trigger_id}` was not found")
+    return trigger
+
+
+# Shared by a route's access check and its handler: FastAPI loads the trigger once per request.
+ReadableTriggerDep = Annotated[Trigger, Depends(get_readable_trigger)]
+
+
+def requires_access_trigger_logs(
+    method: Literal["GET"],
+) -> Callable[[Trigger, PermittedTriggerFilter, BaseUser, Session], None]:
+    """
+    Let in a caller who can see the trigger and read the task logs of a Dag it runs for.
+
+    That is its task instance's or callback's Dag; for an asset watcher, a Dag of the trigger's team scheduled
+    on one of its readable assets.
+    """
+
+    def inner(
+        trigger: ReadableTriggerDep,
+        readable_triggers: ReadableTriggersFilterDep,
+        user: GetUserDep,
+        session: SessionDep,
+    ) -> None:
+        # Imported here, as that module imports this one.
+        from airflow.api_fastapi.common.parameters.trigger import select_scheduled_dag_ids
+
+        if trigger.kind in (TriggerKind.TASK, TriggerKind.CALLBACK):
+            dag_ids = {trigger.dag_id} if trigger.dag_id is not None else set()
+            same_team_only = False
+        else:
+            asset_ids = {w.asset_id for w in trigger.asset_watchers} & readable_triggers.asset_ids
+            dag_ids = {dag_id for _, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))}
+            same_team_only = conf.getboolean("core", "multi_team")
+        dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
+        if not any(
+            get_auth_manager().is_authorized_dag(
+                method=method,
+                access_entity=DagAccessEntity.TASK_LOGS,
+                details=DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)),
+                user=user,
+            )
+            for dag_id in sorted(dag_ids)
+            if not same_team_only or dag_teams.get(dag_id) == trigger.team_name
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Reading a trigger's logs needs task log access to a Dag it runs for",
+            )
 
     return inner
 

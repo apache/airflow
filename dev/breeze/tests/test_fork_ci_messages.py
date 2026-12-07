@@ -17,14 +17,13 @@
 from __future__ import annotations
 
 import functools
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from airflow_breeze.utils.fork_ci_messages import (
-    _STATE_TEXTS,
-    _STATUS_DESCRIPTIONS,
     CI_CHANGE_MARKER,
     CI_MODIFICATION_MARKER,
     CI_PASSED_REVOKED_DESCRIPTION,
@@ -38,15 +37,18 @@ from airflow_breeze.utils.fork_ci_messages import (
     MAX_LISTED_FAILED_JOBS,
     OPEN_PR_LIMIT_URL,
     OVERLAP_LISTED,
-    STATES_WITH_JOB_COUNTS,
+    STATUS_STATES,
+    TURNS,
     BaseCheck,
     FailedJob,
     JobCounts,
     Marker,
+    TurnCase,
     cancelled_jobs_status,
     ci_change_approval_comment,
     ci_modification_note_comment,
     ci_passed_description,
+    find_turn_case,
     gate_modified_close_comment,
     inactivity_close_comment,
     is_fork_ci_passed_description,
@@ -54,18 +56,19 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
-    released_comment,
     render_marker,
     split_job_counts,
     state_comment,
     status_description,
     strip_failed_job_list,
     tamper_close_comment,
-    ungated_comment,
     workflow_disabled_comment,
 )
 
 MARKER = Marker(state="awaiting_push", sha="abc123", since=datetime(2026, 10, 15, 10, 0, tzinfo=UTC))
+TURN_PHRASES = ("**Author's turn: ", "**Maintainers' turn: ", "**No action needed: ")
+CURRENT_BASE = BaseCheck("d" * 40, 3, merged=True)
+OLD_BASE = BaseCheck("d" * 40, MAX_BEHIND_COMMITS, merged=True)
 
 
 @pytest.mark.parametrize(
@@ -78,6 +81,8 @@ MARKER = Marker(state="awaiting_push", sha="abc123", since=datetime(2026, 10, 15
         pytest.param(replace(MARKER, jobs="123:SUCCESS"), id="jobs"),
         pytest.param(replace(MARKER, failed_run="123:2"), id="failed-run"),
         pytest.param(replace(MARKER, gate_checked=True), id="gate-checked"),
+        pytest.param(replace(MARKER, changes_ci=True), id="changes-ci"),
+        pytest.param(replace(MARKER, changes_ci=False), id="no-ci-change"),
     ],
 )
 def test_marker_round_trip(marker):
@@ -100,6 +105,16 @@ def test_marker_from_before_the_base_check_has_no_base():
 
     assert marker is not None
     assert marker.base is None
+
+
+def test_marker_with_a_non_boolean_changes_ci_counts_as_not_listed():
+    marker = parse_marker(
+        '<!-- fork-ci-gate: {"changes_ci": "false", "sha": "a", "since": "2026-10-15T10:00:00+00:00", '
+        '"state": "running"} -->'
+    )
+
+    assert marker is not None
+    assert marker.changes_ci is None
 
 
 @pytest.mark.parametrize(
@@ -128,22 +143,26 @@ def test_base_check_is_current(base, current):
                 "`v3-1-test` at [`dddddddddd`](https://github.com/apache/airflow/commit/" + "d" * 40,
                 "3 commits",
             ],
-            ["Rebase needed"],
+            ["git rebase"],
             id="current",
         ),
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS),
-            ["Rebase needed", "too far behind", "git rebase upstream/v3-1-test"],
+            [
+                "**Author's turn: rebase and push**",
+                "the tested base is 200 commits behind",
+                "git rebase upstream/v3-1-test",
+            ],
             [],
             id="far-behind",
         ),
         pytest.param(
-            "green_unverified",
+            "needs_project_ci",
             BaseCheck("d", 4, ("a.py", "b.py")),
-            ["Rebase needed", "`a.py`, `b.py`."],
             [],
-            id="overlap",
+            ["tested this branch", "git rebase"],
+            id="needs-project-ci",
         ),
         pytest.param(
             "green",
@@ -153,7 +172,18 @@ def test_base_check_is_current(base, current):
             id="overlap-shortened",
         ),
         pytest.param(
-            "green", BaseCheck("d", 4, None), ["Rebase needed", "too many files"], [], id="unchecked"
+            "green",
+            BaseCheck("d", 4, None),
+            ["the base branch changed too many files since to check", "git rebase upstream/v3-1-test"],
+            [],
+            id="unchecked",
+        ),
+        pytest.param(
+            "green",
+            BaseCheck("d", MAX_BEHIND_COMMITS, None),
+            ["the tested base is 200 commits behind"],
+            ["changed too many files since to check"],
+            id="far-behind-unchecked",
         ),
         pytest.param(
             "green",
@@ -163,13 +193,13 @@ def test_base_check_is_current(base, current):
                 + "d" * 40,
                 "as project CI would, 3 commits",
             ],
-            ["Rebase needed", "as it is"],
+            ["git rebase", "as it is"],
             id="merged",
         ),
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, merged=True),
-            ["merged with", "Rebase needed", "too far behind", "git rebase upstream/v3-1-test"],
+            ["merged with", "the tested base is 200 commits behind", "git rebase upstream/v3-1-test"],
             [],
             id="merged-far-behind",
         ),
@@ -190,7 +220,7 @@ def test_state_comment_says_which_base_was_tested(state, base, expected, unexpec
     ("state", "author_draft", "asks_to_mark_ready"),
     [
         pytest.param("green", True, True, id="green-author-draft"),
-        pytest.param("green_unverified", True, True, id="unverified-author-draft"),
+        pytest.param("needs_project_ci", True, True, id="needs-project-ci-author-draft"),
         pytest.param("green", False, False, id="green-ready"),
         pytest.param("failed", True, False, id="failed-author-draft"),
     ],
@@ -200,10 +230,116 @@ def test_state_comment_asks_the_author_to_mark_a_green_draft_ready(state, author
         Marker(state, "a", MARKER.since), fork="u/airflow", run_url=None, author_draft=author_draft
     )
 
-    assert ("mark it ready for review" in text.lower()) is asks_to_mark_ready
-    assert ("Close or finish one of your other open pull requests first" in text) is asks_to_mark_ready
+    assert ("**Author's turn: mark it ready for review**" in text) is asks_to_mark_ready
+    assert ("GitHub refuses to mark a pull request ready while you are at the" in text) is asks_to_mark_ready
+    assert ("close or finish one of your other open pull requests first" in text) is asks_to_mark_ready
     assert (OPEN_PR_LIMIT_URL in text) is asks_to_mark_ready
-    assert "ask a maintainer to mark it ready" not in text
+    assert ("A maintainer cannot mark it ready for you either." in text) is asks_to_mark_ready
+
+
+@pytest.mark.parametrize(
+    ("state", "author_draft", "startup_failure", "base", "expected_headline"),
+    [
+        pytest.param("setup_required", False, False, None, "Author's turn: enable CI in your fork"),
+        pytest.param("awaiting_push", False, False, None, "Author's turn: push a new commit"),
+        pytest.param("running", False, False, None, "No action needed: CI is running in the fork"),
+        pytest.param("failed", False, False, None, "Author's turn: fix the failed jobs"),
+        pytest.param("failed", True, False, None, "Author's turn: fix the failed jobs", id="failed-draft"),
+        pytest.param(
+            "failed", False, True, None, "Author's turn: check your fork's Actions settings", id="startup"
+        ),
+        pytest.param("green", False, False, CURRENT_BASE, "Maintainers' turn: review"),
+        pytest.param("green", False, False, None, "Maintainers' turn: review", id="green-not-compared"),
+        pytest.param("green", False, False, OLD_BASE, "Author's turn: rebase and push", id="green-old"),
+        pytest.param(
+            "green", True, False, CURRENT_BASE, "Author's turn: mark it ready for review", id="green-draft"
+        ),
+        pytest.param("green", True, False, OLD_BASE, "Author's turn: rebase and push", id="green-draft-old"),
+        pytest.param(
+            "needs_project_ci", False, False, OLD_BASE, "Maintainers' turn: review and add `use project ci`"
+        ),
+        pytest.param(
+            "needs_project_ci",
+            True,
+            False,
+            CURRENT_BASE,
+            "Author's turn: mark it ready for review",
+            id="needs_project_ci-draft",
+        ),
+        pytest.param("released", False, False, None, "No action needed: moved to project CI"),
+        pytest.param("ungated", False, False, None, "No action needed: the base branch uses project CI"),
+        pytest.param("closed", False, False, None, "Author's turn: enable CI in your fork, then reopen"),
+        pytest.param(
+            "gate_modified", False, False, None, "Author's turn: remove the change to the fork CI gate"
+        ),
+        pytest.param(
+            "gate_bypassed",
+            False,
+            False,
+            None,
+            "Maintainers' turn: check the project CI run that should not have run",
+        ),
+    ],
+)
+def test_every_state_comment_opens_with_whose_turn_it_is(
+    state, author_draft, startup_failure, base, expected_headline
+):
+    marker = Marker(state, "abc123", MARKER.since, base=base)
+
+    comment = state_comment(
+        marker,
+        fork="u/airflow",
+        run_url="https://run",
+        base_ref="v3-1-test",
+        author_draft=author_draft,
+        startup_failure=startup_failure,
+    )
+
+    paragraphs = comment.split("\n\n")
+    assert paragraphs[0] == render_marker(marker)
+    assert paragraphs[1] == f"**{expected_headline}**"
+    assert paragraphs[2].startswith("**Author:** ")
+    assert sum(paragraph.startswith("**Maintainers:** ") for paragraph in paragraphs) == 1
+    assert comment.index("**Maintainers:** ") < comment.index("<details><summary>More</summary>")
+    assert comment.endswith(f"</details>{FOOTER}")
+    case = find_turn_case(state, author_draft=author_draft, startup_failure=startup_failure, base=base)
+    description = status_description(case, JobCounts(5))
+    assert split_job_counts(description)[0] == expected_headline
+
+
+def test_ci_passed_asks_for_the_rebase_the_comment_asks_for():
+    comment = state_comment(
+        Marker("green", "abc123", MARKER.since, base=OLD_BASE), run_url=None, base_ref="v3-1-test"
+    )
+
+    description = rebase_needed_description(OLD_BASE)
+
+    assert description == "Author's turn: rebase and push - the tested base is 200 commits behind"
+    assert "**Author's turn: rebase and push**" in comment
+
+
+def test_state_comment_does_not_print_a_missing_fork_into_its_commands():
+    with pytest.raises(ValueError, match="need it"):
+        state_comment(Marker("setup_required", "a", MARKER.since), run_url=None)
+
+
+@pytest.mark.parametrize(
+    ("failed_run", "fork", "startup_failure", "expected_commands"),
+    [
+        pytest.param(
+            "123:2", "u/airflow", False, ["gh run rerun 123 --failed -R u/airflow"], id="listed-run"
+        ),
+        pytest.param(None, "u/airflow", False, [], id="jobs-not-read"),
+        pytest.param("123:2", "u/airflow", True, [], id="run-did-not-start"),
+        pytest.param("123:2", None, False, [], id="fork-unknown"),
+    ],
+)
+def test_failed_state_comment_gives_the_rerun_command(failed_run, fork, startup_failure, expected_commands):
+    marker = Marker("failed", "abc123", MARKER.since, failed_run=failed_run)
+
+    comment = state_comment(marker, fork=fork, run_url="https://run", startup_failure=startup_failure)
+
+    assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
 
 
 @pytest.mark.parametrize("startup_failure", [False, True])
@@ -266,11 +402,13 @@ def test_strip_failed_job_list_leaves_the_comment_without_the_list():
             True,
             id="merged-base",
         ),
+        pytest.param(rebase_needed_description(BaseCheck("a" * 40, 300)), True, id="rebase-needed"),
         pytest.param(
-            rebase_needed_description(BaseCheck("a" * 40, 300), base_ref="main"), True, id="rebase-needed"
+            "Rebase on main and push: base is 300 commits behind", True, id="rebase-needed-before-the-turn"
         ),
         pytest.param(CI_PASSED_REVOKED_DESCRIPTION, True, id="revoked"),
         pytest.param("Project CI passed for this commit", False, id="project-ci"),
+        pytest.param("Author's turn: mark it ready for review", False, id="another-turn"),
         pytest.param(None, False, id="none"),
     ],
 )
@@ -300,13 +438,6 @@ def test_parse_marker_malformed(body):
 @pytest.mark.parametrize(
     "text",
     [
-        *(
-            pytest.param(
-                state_comment(Marker(state, "a", MARKER.since), fork="u/airflow", run_url=None), id=state
-            )
-            for state in _STATE_TEXTS
-        ),
-        pytest.param(released_comment(MARKER), id="released"),
         pytest.param(nudge_comment(fork="u/airflow"), id="nudge"),
         pytest.param(inactivity_close_comment(days=7, fork="u/airflow"), id="inactivity"),
         pytest.param(tamper_close_comment(run_url="https://x"), id="tamper"),
@@ -314,10 +445,14 @@ def test_parse_marker_malformed(body):
             workflow_disabled_comment(fork="u/airflow", workflow_state="disabled_manually"), id="disabled"
         ),
         pytest.param(gate_modified_close_comment(change="it changes `x`"), id="gate-modified"),
-        pytest.param(ungated_comment(MARKER, base_ref="v2-10-test"), id="ungated"),
+        pytest.param(ci_change_approval_comment(ci_files=[".github/workflows/x.yml"]), id="ci-change"),
+        pytest.param(ci_modification_note_comment(ci_files=["Dockerfile.ci"], gated=True), id="ci-note"),
     ],
 )
-def test_every_comment_ends_with_footer(text):
+def test_every_notice_opens_with_whose_turn_it_is_and_ends_with_footer(text):
+    first_line = next(part for part in text.split("\n\n") if not part.startswith("<!--"))
+
+    assert first_line.startswith(TURN_PHRASES)
     assert text.endswith(FOOTER)
 
 
@@ -332,30 +467,70 @@ def test_every_comment_ends_with_footer(text):
 def test_setup_texts_give_the_exact_command(text):
     assert "gh repo sync u/fork --branch main" in text
     assert "gh workflow enable ci-amd.yml -R u/fork" in text
+    assert "Sync your fork's `main` so that it has the current version of the workflow" in text
+    assert "`breeze ci audit`" in text
 
 
 @pytest.mark.parametrize(
-    ("state", "job_counts", "expected"),
+    "text",
     [
-        pytest.param("green", JobCounts(130), "Fork CI passed - see Details (130 jobs passed)", id="counted"),
-        pytest.param("running", JobCounts(1), "Fork CI running - see Details (1 job passed)", id="one-job"),
         pytest.param(
-            "failed",
+            state_comment(Marker("setup_required", "a", MARKER.since), fork="u/fork", run_url=None),
+            id="setup-required",
+        ),
+        pytest.param(
+            state_comment(Marker("awaiting_push", "a", MARKER.since), run_url=None), id="awaiting-push"
+        ),
+        pytest.param(
+            state_comment(
+                Marker("failed", "a", MARKER.since), fork="u/fork", run_url=None, startup_failure=True
+            ),
+            id="startup-failure",
+        ),
+        pytest.param(state_comment(Marker("ungated", "a", MARKER.since), run_url=None), id="ungated"),
+        pytest.param(nudge_comment(fork="u/fork"), id="nudge"),
+        pytest.param(inactivity_close_comment(days=7, fork="u/fork"), id="inactivity"),
+        pytest.param(
+            workflow_disabled_comment(fork="u/fork", workflow_state="disabled_manually"), id="disabled"
+        ),
+    ],
+)
+def test_push_texts_give_the_empty_commit_command(text):
+    assert re.findall(r"^git .*$", text, re.MULTILINE) == [
+        'git commit --allow-empty --only -m "Trigger CI"',
+        "git push",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("case", "job_counts", "expected"),
+    [
+        pytest.param(
+            TurnCase("green"), JobCounts(130), "Maintainers' turn: review (130 jobs passed)", id="counted"
+        ),
+        pytest.param(
+            TurnCase("running"),
+            JobCounts(1),
+            "No action needed: CI is running in the fork (1 job passed)",
+            id="one-job",
+        ),
+        pytest.param(
+            TurnCase("failed"),
             JobCounts(97, 31),
-            "Fork CI failed - see Details (97 jobs passed, 31 cancelled)",
+            "Author's turn: fix the failed jobs (97 jobs passed, 31 cancelled)",
             id="with-cancelled",
         ),
-        pytest.param("green", None, "Fork CI passed - see Details", id="not-counted"),
+        pytest.param(TurnCase("green"), None, "Maintainers' turn: review", id="not-counted"),
         pytest.param(
-            "setup_required",
+            TurnCase("setup_required"),
             JobCounts(3, 1),
-            "Fork CI not set up - see the pull request comment",
+            "Author's turn: enable CI in your fork",
             id="state-without-a-run",
         ),
     ],
 )
-def test_status_description_counts_jobs(state, job_counts, expected):
-    assert status_description(state, job_counts) == expected
+def test_status_description_counts_jobs(case, job_counts, expected):
+    assert status_description(case, job_counts) == expected
 
 
 @pytest.mark.parametrize(
@@ -397,14 +572,13 @@ def test_cancelled_jobs_status(cancelled, expected):
 def test_status_descriptions_fit_github_limit():
     base_ref = "providers-cncf-kubernetes/v10-22"
     descriptions = [
-        *_STATUS_DESCRIPTIONS.values(),
-        *(status_description(state, JobCounts(99999, 99999)) for state in STATES_WITH_JOB_COUNTS),
+        *(status_description(case, JobCounts(99999, 99999)) for case in TURNS if case.state in STATUS_STATES),
         CI_PASSED_REVOKED_DESCRIPTION,
         ci_passed_description(BaseCheck("d" * 40, 199), base_ref=base_ref),
         ci_passed_description(BaseCheck("d" * 40, 199, merged=True), base_ref=base_ref),
         *(
-            rebase_needed_description(BaseCheck("d" * 40, 9999, overlap), base_ref=base_ref)
-            for overlap in ((), ("a",) * 300, None)
+            rebase_needed_description(BaseCheck("d" * 40, behind, overlap))
+            for behind, overlap in ((9999, ()), (199, ("a",) * 300), (199, None))
         ),
     ]
     assert all(len(description) < 140 for description in descriptions)
@@ -442,6 +616,12 @@ def test_ci_file_comments_list_the_files(build_comment, marker):
     assert "\n@someone" not in comment
     assert "- and 4 more" in comment
     assert f"`{paths[-1]}`" not in comment
+
+
+def test_ci_change_approval_comment_says_project_ci_verifies_the_change():
+    comment = ci_change_approval_comment(ci_files=[".github/workflows/ci-amd.yml"])
+
+    assert "CI in your fork cannot verify this change" in comment
 
 
 @pytest.mark.parametrize("gated", [True, False])
