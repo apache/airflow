@@ -102,6 +102,11 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     def _connect(self) -> None:
         """Do not register a session up front; each call opens it in this filesystem's own pool."""
 
+    @classmethod
+    def _strip_protocol(cls, path):
+        # SMB never allows a backslash in a name; it is a path separator, as "/" is.
+        return super()._strip_protocol(path).replace("\\", "/")
+
     def ls(self, path, detail=True, **kwargs):
         return super().ls(path, detail=detail, **{**kwargs, **self._session_kwargs})
 

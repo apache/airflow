@@ -155,6 +155,7 @@ class TestIsolatedSMBFileSystem:
             pytest.param("_open", ("/share/dir/a.csv", "wb", -1, False), id="open-without-autocommit"),
             pytest.param("_open", ("/share/dir/a.csv", "ab"), id="open-for-append"),
             pytest.param("_open", ("/share/dir/a.csv", "xb"), id="open-exclusive"),
+            pytest.param("_open", ("/share\\dir\\a.csv", "wb"), id="open-with-backslashes"),
             pytest.param("cp_file", ("/share/a.csv", "/share/dir/a.csv"), id="cp_file"),
             pytest.param("mv", ("/share/a.csv", "/share/dir/a.csv"), id="mv"),
         ],
