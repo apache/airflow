@@ -451,7 +451,7 @@ class TestResolveBodyClass:
 
 
 class TestLazyCadwynImport:
-    """``cadwyn_core`` must stay off the worker import path, and ``cadwyn`` and FastAPI off all of it.
+    """``cadwyn_core`` must stay off the worker import path, and ``cadwyn`` and FastAPI must never load.
 
     The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn_core``
     is only needed on the foreign-language-SDK migration path, so its import is deferred. Each check

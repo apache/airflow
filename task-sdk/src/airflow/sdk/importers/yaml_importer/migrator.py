@@ -159,6 +159,7 @@ class DagDocumentMigrator:
                 continue
             for change in version.changes:
                 for instruction in change.alter_request_by_schema_instructions.get(DagDocument, ()):
+                    # TODO: Replace this loop with Cadwyn's ``migrate_request()``.
                     instruction(info)  # type: ignore[arg-type]
         return info.body
 

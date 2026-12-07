@@ -150,6 +150,8 @@ class SchemaVersionMigrator:
                 break
             for change in version.changes:
                 for instr in change.alter_response_by_schema_instructions.get(model, ()):
+                    # TODO: Replace this loop and the one in ``upgrade`` with Cadwyn's
+                    # ``migrate_response(from_version=...)`` and ``migrate_request(to_version=...)``.
                     instr(info)  # type: ignore[arg-type]
         # Re-validate against the versioned class so schema(X).field(Y).didnt_exist
         # instructions take effect: those alter the class shape, not the dict, so
