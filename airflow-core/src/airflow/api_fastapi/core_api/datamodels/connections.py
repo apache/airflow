@@ -55,6 +55,25 @@ def _sensitive_extra_keys() -> frozenset[str]:
     return frozenset(keys)
 
 
+@cache
+def sensitive_standard_fields() -> dict[str, frozenset[str]]:
+    """
+    Return, per connection type, the standard fields its provider declares as holding a secret.
+
+    Some hooks read a secret from a standard field, for example a connection string kept in
+    ``schema``. Providers list those fields under ``sensitive-fields``. Read from provider
+    metadata, without importing any hook.
+    """
+    from airflow.providers_manager import ProvidersManager
+
+    return {
+        conn_config["connection-type"]: frozenset(fields)
+        for provider in ProvidersManager().providers.values()
+        for conn_config in provider.data.get("connection-types", [])
+        if (fields := conn_config.get("sensitive-fields"))
+    }
+
+
 def restore_provider_sensitive_extra(extra: Any, stored_extra: Any) -> Any:
     """
     Put back the stored value of provider-declared sensitive ``extra`` fields submitted as the mask.
@@ -94,6 +113,15 @@ class ConnectionResponse(BaseModel):
         if v is None:
             return None
         return str(redact(v, field_info.field_name))
+
+    @model_validator(mode="after")
+    def redact_provider_sensitive_fields(self) -> ConnectionResponse:
+        """Mask the standard fields the connection type's provider declares sensitive."""
+        for field in sensitive_standard_fields().get(self.conn_type, ()):
+            attribute = "schema_" if field == "schema" else field
+            if getattr(self, attribute):
+                setattr(self, attribute, _MASK)
+        return self
 
     @model_validator(mode="after")
     def redact_provider_sensitive_extra(self) -> ConnectionResponse:

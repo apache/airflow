@@ -494,6 +494,15 @@
                         },
                         "additionalProperties": false
                     },
+                    "sensitive-fields": {
+                        "description": "Standard connection fields that hold a secret for this connection type (for example a connection string kept in 'schema'). Their values are masked like the password when the connection is returned by the REST API.",
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["host", "login", "schema"]
+                        },
+                        "uniqueItems": true
+                    },
                     "external-services": {
                         "description": "Representative, non-exhaustive list of upstream provider/service names this connection type is known to reach over the network (e.g. 'Anthropic', 'AWS Bedrock', 'Ollama') -- examples, not an exhaustive compatibility matrix. Hooks that resolve the destination from a caller-supplied model identifier (as with pydantic-ai) can reach any service the model id names, so the list can never be complete. Not to be confused with the top-level 'integrations' key, which describes framework integrations and drives docs/logo/tag generation.",
                         "type": "array",

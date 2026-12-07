@@ -35,6 +35,7 @@ from airflow.api_fastapi.core_api.datamodels.common import (
 from airflow.api_fastapi.core_api.datamodels.connections import (
     ConnectionBody,
     restore_provider_sensitive_extra,
+    sensitive_standard_fields,
 )
 from airflow.api_fastapi.core_api.services.public.common import BulkService
 from airflow.models.connection import Connection
@@ -56,6 +57,14 @@ def update_orm_from_pydantic(
     if update_mask:
         fields_to_update = fields_to_update.intersection(update_mask)
     conn_data = pydantic_conn.model_dump(by_alias=True)
+    # A field masked in responses is sent back as the mask; keep the stored value then, unless the
+    # connection changes to a type that would hand it to another hook.
+    if conn_data["conn_type"] == stored_conn_type or "conn_type" not in fields_to_update:
+        fields_to_update -= {
+            field
+            for field in sensitive_standard_fields().get(stored_conn_type, ())
+            if conn_data[field] == "***"
+        }
     for key, val in conn_data.items():
         if key in fields_to_update:
             setattr(orm_conn, key, val)

@@ -400,6 +400,21 @@ Connection form metadata is defined declaratively under ``connection-types`` in 
             workspace: My workspace gid
             project: My project gid
 
+**sensitive-fields** — standard connection fields that hold a secret for this connection type. The
+password is always masked when a connection is returned by the REST API; list here any other
+standard field your hook reads a secret from, so it is masked too:
+
+.. code-block:: yaml
+
+    connection-types:
+      - hook-class-name: airflow.providers.myservice.hooks.myservice.MyServiceHook
+        connection-type: myservice
+        sensitive-fields:
+          - schema
+        ui-field-behaviour:
+          relabeling:
+            schema: Connection String
+
 Field schema types follow `JSON Schema <https://json-schema.org/>`_ conventions.
 
 For a full reference of supported ``conn-fields`` schema options, see
