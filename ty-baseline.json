@@ -8987,6 +8987,24 @@
         "lineCount": 1
       },
       {
+        "rule": "not-subscriptable",
+        "startColumn": 15,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 8,
+        "endColumn": 59,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 33,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
         "rule": "missing-union-attribute",
         "startColumn": 16,
         "endColumn": 36,
@@ -20415,6 +20433,12 @@
         "lineCount": 1
       },
       {
+        "rule": "missing-union-attribute",
+        "startColumn": 31,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
         "rule": "invalid-argument-type",
         "startColumn": 67,
         "endColumn": 71,
@@ -23521,6 +23545,26 @@
         "lineCount": 1
       }
     ],
+    "dev/breeze/tests/test_release_prod_image_attestations.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 56,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 40,
+        "lineCount": 1
+      }
+    ],
     "dev/breeze/tests/test_release_validator.py": [
       {
         "rule": "import-not-found",
@@ -24151,6 +24195,68 @@
         "lineCount": 1
       }
     ],
+    "dev/mypy/src/airflow_mypy/plugins/decorators.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 15,
+        "lineCount": 1
+      }
+    ],
+    "dev/mypy/src/airflow_mypy/plugins/outputs.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 15,
+        "lineCount": 1
+      }
+    ],
+    "dev/mypy/src/airflow_mypy/plugins/sqlalchemy_version.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 21,
+        "lineCount": 1
+      }
+    ],
+    "dev/mypy/tests/test_plugins.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 21,
+        "lineCount": 1
+      }
+    ],
     "dev/prepare_bulk_issues.py": [
       {
         "rule": "import-not-found",
@@ -24402,6 +24508,68 @@
         "rule": "invalid-assignment",
         "startColumn": 12,
         "endColumn": 48,
+        "lineCount": 1
+      }
+    ],
+    "devel-common/src/sphinx_exts/airflow_llms_txt.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 11,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 23,
         "lineCount": 1
       }
     ],
@@ -24832,12 +25000,6 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 16,
-        "lineCount": 1
-      },
-      {
-        "rule": "redundant-condition",
-        "startColumn": 17,
-        "endColumn": 22,
         "lineCount": 1
       }
     ],
@@ -26027,6 +26189,116 @@
         "lineCount": 1
       }
     ],
+    "devel-common/tests/unit/sphinx_exts/test_airflow_llms_txt.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 11,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 34,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ],
     "devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py": [
       {
         "rule": "import-not-found",
@@ -26072,6 +26344,14 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 23,
+        "lineCount": 1
+      }
+    ],
+    "devel-common/tests/unit/sphinx_exts/test_redirects.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 25,
         "lineCount": 1
       }
     ],
@@ -35332,12 +35612,6 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 43,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 29,
         "lineCount": 1
       },
       {
@@ -46234,6 +46508,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 15,
+        "endColumn": 25,
         "lineCount": 1
       },
       {
@@ -85103,6 +85383,18 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 31,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 30,
         "lineCount": 1
       },
@@ -85115,6 +85407,24 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 59,
         "lineCount": 1
       },
@@ -85122,6 +85432,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 43,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 54,
         "lineCount": 1
       },
       {
@@ -87712,6 +88028,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 43,
         "lineCount": 1
       },
       {
@@ -94087,6 +94409,26 @@
         "lineCount": 1
       }
     ],
+    "providers/microsoft/azure/tests/system/microsoft/azure/example_msgraph_retry_after.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 52,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 56,
+        "lineCount": 1
+      }
+    ],
     "providers/microsoft/azure/tests/system/microsoft/azure/example_powerbi.py": [
       {
         "rule": "import-not-found",
@@ -94650,6 +94992,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 17,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 49,
         "lineCount": 1
       },
       {
@@ -95327,6 +95675,12 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 56,
         "lineCount": 1
       },
@@ -95658,6 +96012,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 17,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 49,
         "lineCount": 1
       },
       {
@@ -97630,6 +97990,14 @@
         "rule": "missing-attribute",
         "startColumn": 24,
         "endColumn": 36,
+        "lineCount": 1
+      }
+    ],
+    "providers/openlineage/src/airflow/providers/openlineage/utils/spark.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 38,
         "lineCount": 1
       }
     ],
