@@ -271,9 +271,16 @@ class TestPool:
             assert "FROM task_instance" in statements[0]
             assert "JOIN slot_pool" not in statements[0]
 
-    def test_slots_stats_without_scheduled(self, dag_maker, session):
+    @pytest.mark.parametrize(
+        ("include_scheduled", "expected_scheduled"),
+        [
+            pytest.param(True, 1, id="include_scheduled"),
+            pytest.param(False, 0, id="exclude_scheduled"),
+        ],
+    )
+    def test_slots_stats_include_scheduled(self, include_scheduled, expected_scheduled, dag_maker, session):
         set_default_pool_slots(5)
-        with dag_maker(dag_id="test_slots_stats_without_scheduled", session=session):
+        with dag_maker(dag_id="test_slots_stats_include_scheduled", session=session):
             EmptyOperator(task_id="running")
             EmptyOperator(task_id="queued", pool_slots=2)
             EmptyOperator(task_id="scheduled")
@@ -283,13 +290,13 @@ class TestPool:
             ti.state = states[ti.task_id]
         session.flush()
 
-        assert Pool.slots_stats(include_scheduled=False, session=session) == {
+        assert Pool.slots_stats(include_scheduled=include_scheduled, session=session) == {
             "default_pool": {
                 "open": 2,
                 "queued": 2,
                 "total": 5,
                 "running": 1,
-                "scheduled": 0,
+                "scheduled": expected_scheduled,
                 "deferred": 0,
             }
         }

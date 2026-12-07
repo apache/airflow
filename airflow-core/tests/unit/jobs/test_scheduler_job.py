@@ -2479,6 +2479,8 @@ class TestSchedulerJob:
         pools, _, _ = self.job_runner._acquire_pool_capacity(32, session=session)
 
         assert pools["a"]["scheduled"] == 0
+        assert pools["a"]["open"] == 3
+        assert pools["a"]["running"] == 1
 
     def test_find_executable_task_instances_pool(self, dag_maker):
         dag_id = "SchedulerJobTest.test_find_executable_task_instances_pool"
