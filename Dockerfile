@@ -71,7 +71,7 @@ ARG AIRFLOW_VERSION="3.4.0"
 # build fails if a version passed here does not match it. Breeze passes the Python patchlevel that
 # "breeze ci upgrade" last moved, so a new patch release also rebuilds the legacy flavor.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:e1c528dee57ce33c3192099679a1690a1541030f5137df3587d3ed0454a172b6"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
 # DEV_OS_DEPS_IMAGE / RUNTIME_OS_DEPS_IMAGE: the images the build and the final image install their OS
 # dependencies on. By default both are BASE_IMAGE and the build installs them from the apt repositories.
@@ -87,7 +87,7 @@ ARG AIRFLOW_PYTHON_VERSION=""
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
+ARG AIRFLOW_UV_VERSION=0.13.13
 ARG AIRFLOW_USE_UV="false"
 ARG AIRFLOW_IMAGE_REPOSITORY="https://github.com/apache/airflow"
 ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/main/docs/docker-stack/README.md"
@@ -416,6 +416,39 @@ function refresh_ldconfig_after_dpkg() {
         > /etc/apt/apt.conf.d/99airflow-ldconfig
 }
 
+function drop_superseded_dpkg_status_records_after_dpkg() {
+    # The hardened base images record their packages in per-package files under
+    # /var/lib/dpkg/status.d, which image scanners read alongside /var/lib/dpkg/status. When apt
+    # upgrades one of those packages, dpkg records the new version in status and leaves the status.d
+    # file in place, so scanners report the version the image no longer has - with its fixed CVEs -
+    # next to the installed one. A record is dropped only when dpkg tracks every package it lists, so
+    # packages apt never touched keep theirs. The hook covers every apt run - this build's and those
+    # of images extending it.
+    mkdir -p /usr/local/sbin
+    cat > /usr/local/sbin/airflow-drop-superseded-dpkg-status-records <<"DROP_RECORDS"
+#!/bin/sh
+[ -d /var/lib/dpkg/status.d ] || exit 0
+for record in /var/lib/dpkg/status.d/*; do
+    [ -f "${record}" ] || continue
+    superseded=no
+    for package in $(sed -n 's/^Package: //p' "${record}"); do
+        if ! grep -qx "Package: ${package}" /var/lib/dpkg/status; then
+            superseded=no
+            break
+        fi
+        superseded=yes
+    done
+    if [ "${superseded}" = yes ]; then
+        rm -f "${record}"
+    fi
+done
+DROP_RECORDS
+    chmod 0755 /usr/local/sbin/airflow-drop-superseded-dpkg-status-records
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/airflow-drop-superseded-dpkg-status-records ]; then /usr/local/sbin/airflow-drop-superseded-dpkg-status-records; fi"; };' \
+        > /etc/apt/apt.conf.d/99airflow-dpkg-status-records
+}
+
 function restore_debian_base_files() {
     # The hardened base images ship a minimal /etc, but Debian maintainer scripts assume the files
     # a stock Debian has: sasl2-bin chowns its run directory to the "sasl" group from base-passwd,
@@ -491,6 +524,7 @@ function install_debian_dev_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
@@ -790,6 +824,7 @@ function install_debian_runtime_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
@@ -900,6 +935,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
@@ -1458,21 +1498,24 @@ function common::install_packaging_tools() {
             pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
         fi
     fi
+    # make sure that the venv/user in .local exists
+    mkdir -p "${HOME}/.local/bin"
+    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
+    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
+    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
+        return
+    fi
     if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
         echo
         echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
         echo
         uv tool install prek --with uv
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     else
         echo
         echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
         echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
         echo
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     fi
 }
 
@@ -2649,7 +2692,7 @@ while true; do
     fi
   fi
 
-  find "${DIRECTORY}"/logs -type d -empty -delete || true
+  find "${DIRECTORY}"/logs -mindepth 1 -type d -empty -delete || true
 
   retention_days="${RETENTION_DAYS}"
 

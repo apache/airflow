@@ -754,6 +754,42 @@ class TestSchedulerJob:
             any_order=True,
         )
 
+    @pytest.mark.parametrize(
+        ("multi_team", "expected_team_tags"),
+        [
+            pytest.param("true", {"team_name": "testing"}, id="with_team"),
+            pytest.param("false", {}, id="without_team"),
+        ],
+    )
+    @mock.patch("airflow._shared.observability.metrics.stats.incr")
+    def test_process_executor_events_failure_metrics_team_name(
+        self, mock_incr, multi_team, expected_team_tags, dag_maker, session, team_bundle
+    ):
+        with dag_maker("failure_dag", bundle_name="testing", session=session):
+            EmptyOperator(task_id="task")
+        ti = dag_maker.create_dagrun(run_id="test_run").get_task_instance("task", session=session)
+        ti.state = State.QUEUED
+        session.merge(ti)
+        session.commit()
+
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+
+        with conf_vars({("core", "multi_team"): multi_team}):
+            self.job_runner = SchedulerJobRunner(job=Job(), executors=[executor])
+            self.job_runner._process_executor_events(executor=executor, session=session)
+
+        expected_tags = {
+            "dag_id": "failure_dag",
+            "task_id": "task",
+            "run_type": "manual",
+            **expected_team_tags,
+        }
+        mock_incr.assert_any_call("ti_failures", tags=expected_tags)
+        mock_incr.assert_any_call(
+            "operator_failures", tags={**expected_tags, "operator_name": "EmptyOperator"}
+        )
+
     @pytest.mark.parametrize("executor_state", [State.SUCCESS, State.FAILED])
     @pytest.mark.parametrize(
         ("missing_definition", "max_tries", "expected_max_tries", "retry_eligible"),
@@ -2470,6 +2506,28 @@ class TestSchedulerJob:
         assert tis[2].key in res_keys
         assert tis[3].key in res_keys
         session.rollback()
+
+    def test_selection_logs_the_candidates_at_debug_level(self, dag_maker, session, caplog):
+        with dag_maker(dag_id="selection_logs", session=session):
+            EmptyOperator(task_id="t1")
+            EmptyOperator(task_id="t2")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dr.get_task_instances(session=session):
+            ti.state = State.SCHEDULED
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with caplog.at_level(logging.DEBUG, logger="airflow.jobs.scheduler_job_runner"):
+            queued_tis = self.job_runner._select_task_instances_to_queue(
+                32, make_pool_stats(), set(), session=session
+            )
+
+        assert len(queued_tis) == 2
+        assert {"event": "2 tasks up for execution", "log_level": "info"} in caplog
+        assert {"event": re.compile(r"^Tasks up for execution:\n"), "log_level": "debug"} in caplog
+        run_counts = re.compile(r"^Dag run .+ has \d+/\d+ running and queued tasks$")
+        assert {"event": run_counts, "log_level": "debug"} in caplog
+        assert {"event": run_counts, "log_level": "info"} not in caplog
 
     @conf_vars({("core", "multi_team"): "true"})
     def test_find_executable_task_instances_pool_team_enforcement(self, dag_maker, session):
@@ -6150,6 +6208,7 @@ class TestSchedulerJob:
             self.job_runner._purge_task_instances_without_heartbeats([ti], session=session)
 
         mock_incr.assert_any_call("task_instances_without_heartbeats_killed", tags=expected_tags)
+        mock_incr.assert_any_call("ti_failures", tags={**expected_tags, "run_type": "manual"})
 
     @staticmethod
     def mock_failure_callback(context):

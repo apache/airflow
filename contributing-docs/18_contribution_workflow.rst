@@ -158,9 +158,9 @@ Set up your checkout and fork once:
    GitHub Actions must also be enabled in your fork and allow all actions: ``Tests (AMD)`` uses
    actions from other repositories. When your fork's Actions settings block the workflow, its run
    ends in "Startup failure" before any job runs, and the fork CI monitor reports
-   ``Fork CI / Tests (AMD)`` as failed with "could not start". Open the run in your fork for GitHub's
-   error, which can also be an invalid workflow file, fix the settings under
-   **Settings > Actions > General** in your fork, and push again.
+   ``Fork CI / Tests (AMD)`` as failed with "Author's turn: check your fork's Actions settings".
+   Open the run in your fork for GitHub's error, which can also be an invalid workflow file, fix
+   the settings under **Settings > Actions > General** in your fork, and push a new commit.
 
    Keep the workflow enabled for as long as you have open pull requests. If it gets disabled, from
    your fork's Actions tab or by GitHub after 60 days without activity in your fork, the fork CI
@@ -190,9 +190,12 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it about every 5 minutes and keeps one comment on the pull request up to date with the
-current state and what to do next. It posts a new comment only when you need to act, for example
-to push again after you enabled the workflow. The `pull request lifecycle
+checks it about every 5 minutes and keeps one comment on the pull request up to date. Its first
+line says whose turn it is and the one thing to do, for example **Author's turn: rebase and push**,
+**Maintainers' turn: review** or **No action needed: CI is running in the fork**. A line for you,
+with the exact command when there is one, and a line for maintainers follow; the details are under
+**More**. The monitor posts a new comment only when you need to act, for example to push again
+after you enabled the workflow. The `pull request lifecycle
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#pull-request-lifecycle>`__
 diagram shows each step and who acts next.
 
@@ -200,7 +203,9 @@ The checks of your pull request:
 
 * ``Fork CI / Tests (AMD)`` is the result of the ``Tests (AMD)`` run in your fork for the latest
   commit and links to it: red when the workflow is not set up or the run failed, yellow while the
-  monitor waits for your push or the run is in progress, green when it passed.
+  monitor waits for your push or the run is in progress, green when it passed. Its description is
+  the first line of the comment, so it says whose turn it is too. A green check can still be your
+  turn, for example to rebase or to mark your draft ready for review.
 * ``Fork CI job / <job name>`` shows each finished job of that run and links to it in your fork.
   These are for information only.
 * ``CI run started`` turns green once the monitor sees the run in your fork, usually within 5 to
@@ -208,6 +213,14 @@ The checks of your pull request:
 * ``CI passed`` is the check that merging requires. It is set when the fork run is green, your
   branch is close enough to the target branch (see below) and the pull request does not change
   CI files (see below).
+
+Pushing a branch that did not change starts no run in your fork. When the comment asks you to push
+without changing anything, for example after you enabled the workflow, it gives
+``git commit --allow-empty --only -m "Trigger CI"``, which makes an empty commit and leaves out the
+changes you staged, and ``git push``.
+When the comment lists the jobs that failed, it also gives the
+``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
+failure that does not come from your change. The monitor picks up the result of the re-run.
 
 Draft state and labels:
 
@@ -237,10 +250,14 @@ Changes to CI files
 
 If your pull request changes files that decide which CI jobs run and where (anything under
 ``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
-``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a green fork run is not enough, because
-that run used the files you changed. The pull request is labelled ``needs project ci`` instead of
-``ready for maintainer review``, ``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not
-reported. A maintainer reviews the CI change and adds ``use project ci`` to run project CI for it.
+``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
+because that run would use the files you changed. As soon as the monitor sees such a commit, the
+pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
+``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not reported, whatever fork CI does.
+If the pull request is your draft, it gets ``needs project ci`` only after you mark it ready for
+review. If your fork runs CI, its job checks still show, for information only. A maintainer
+reviews the CI change and adds ``use project ci``. Project CI then starts on the next push, or
+when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 

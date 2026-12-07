@@ -674,7 +674,7 @@ repos:
         require_serial: true
         additional_dependencies: ['packaging>=25', 'requests>=2.31.0', 'rich>=13.6.0']
   - repo: https://github.com/adamchainz/blacken-docs
-    rev: fda77690955e9b63c6687d8806bafd56a526e45f  # frozen: 1.20.0
+    rev: a4325452c78e8296e792485f8d447ead5d9f8f09  # frozen: 1.21.0
     hooks:
       - id: blacken-docs
         name: Run black on docs
@@ -833,7 +833,7 @@ repos:
           - --skip=providers/.*/src/airflow/providers/*/*.rst,providers/*/docs/changelog.rst,docs/*/commits.rst,providers/*/docs/commits.rst,providers/*/*/docs/commits.rst,docs/apache-airflow/tutorial/pipeline_example.csv,*.min.js,*.lock,INTHEWILD.md,*.svg
           - --exclude-file=.codespellignorelines
   - repo: https://github.com/woodruffw/zizmor-pre-commit
-    rev: 06a39750ec31860bb44f2acf67182c40016cd1e7  # frozen: v1.32.0
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1
     hooks:
       - id: zizmor
         name: Run zizmor to check for github workflow syntax errors
@@ -845,7 +845,7 @@ repos:
         require_serial: true
         entry: zizmor
   - repo: https://github.com/lycheeverse/lychee
-    rev: d119b686aba77707bb4fc2037bdce3eea0ccaee6  # frozen: nightly
+    rev: f10ac2774dac100dfdbf014647487520a8ffe08d  # frozen: nightly
     hooks:
       # Use the upstream `lychee-docker` variant rather than the script-based
       # `lychee` hook because the prebuilt lychee binaries that the script
@@ -963,7 +963,7 @@ repos:
         types_or: [python, pyi]
         args: [--fix]
         require_serial: true
-        additional_dependencies: ['ruff==0.17.3']
+        additional_dependencies: ['ruff==0.17.6']
         exclude: ^airflow-core/tests/unit/dags/test_imports\.py$|^performance/tests/test_.*\.py$
       - id: ruff-format
         name: Run 'ruff format'
@@ -1484,6 +1484,25 @@ repos:
           ^scripts/ci/prek/generate_agent_skills\.py$
         pass_filenames: false
         additional_dependencies: ['pyyaml', 'rich>=13.6.0']
+      - id: check-agent-skills
+        name: Check agent skills have a valid header and their symlinks
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        priority: 1000
+        entry: ./scripts/ci/prek/check_agent_skills.py
+        language: python
+        files: >
+          (?x)
+          ^\.agents/skills/|
+          ^\.claude/skills/|
+          ^\.github/skills/|
+          ^\.gitignore$|
+          ^scripts/ci/prek/check_agent_skills\.py$
+        # The default `types: [file]` never matches a symlink, so a commit that only adds or
+        # changes a relay symlink would skip the hook.
+        types: []
+        pass_filenames: false
+        additional_dependencies: ['pyyaml', 'rich>=13.6.0']
       - id: check-documented-commands
         name: Check documented breeze and prek commands exist
         env:
@@ -1905,6 +1924,15 @@ repos:
         language: python
         pass_filenames: true
         files: ^(airflow-core|providers)/.*\.py$|^scripts/ci/prek/known_provide_session_positional\.txt$|^scripts/ci/prek/check_provide_session_kwargs\.py$
+      - id: check-no-new-unspecced-mocks
+        name: Check that no new mocks without spec/autospec are added to tests
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_unspecced_mocks.py
+        language: python
+        pass_filenames: true
+        require_serial: true
+        files: ^(airflow-core|airflow-ctl|airflow-ctl-tests|airflow-e2e-tests|chart|dev|devel-common|docker-tests|kubernetes-tests|performance|providers|scripts|shared|task-sdk|task-sdk-integration-tests)/(.*/)?tests/.*\.py$
       - id: check-no-new-airflow-core-utils-modules
         name: Check that no new modules are added under airflow-core/src/airflow/utils
         env:
