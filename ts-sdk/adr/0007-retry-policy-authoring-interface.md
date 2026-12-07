@@ -27,21 +27,26 @@ Proposed.
 
 What a retry policy is, where it runs, and how its decision becomes the task's state are in
 [`airflow-core/adr/lang-sdk/0021`](../../airflow-core/adr/lang-sdk/0021-retry-policies-across-lang-sdks.md).
-This ADR records the TypeScript spelling of them. The `python` module comes from core ADR-0019,
-which this ADR extends.
+This ADR records the TypeScript spelling of them. The `@apache-airflow/ts-sdk/python` entry point
+comes from core ADR-0019, which this ADR extends.
 
 ## Decision
 
-1. **`retryPolicy` is a `DagSpec` and `TaskSpec` field.** On `DagSpec` it applies to every task
-   that sets none. It is hand-written, like `DagSpec.queue`, and the serializer sets
-   `has_retry_policy` on each task that ends up with a policy.
+1. **`retryPolicy` is a `DagSpec` and `TaskSpec` field.** On `DagSpec` it applies to every task that
+   sets no policy. It is hand-written, like `DagSpec.queue`, and the serializer sets
+   `has_retry_policy` on each task that ends up with a policy. `TaskSpec` has no `hasRetryPolicy`
+   key. `RetryPolicy.none()` on a `TaskSpec` opts the task out of the Dag's policy (core ADR-0021
+   decision 3). It returns a `NoRetryPolicy`, which is not a `RetryPolicy`, so `DagSpec` and
+   `RetryPolicy.chain` reject it at compile time, and throw on it for an untyped caller.
 2. **A policy is a function, a rule policy, a chain, or a `PythonRetryPolicyRef`.** The function
    takes the thrown value and a `RetryContext`, and may be async. It receives `unknown`, since
    JavaScript can throw any value.
 3. **Decisions are built by `RetryDecision`.** `RetryDecision.retry`, `fail`, `reschedule` and
    `default` return plain objects tagged by `action`. Delays and the reschedule timeout are seconds,
    as elsewhere in the SDK. `reschedule` throws when it has neither `maxReschedules` nor
-   `rescheduleTimeout`.
+   `rescheduleTimeout`, as Python does. Every builder throws when `maxReschedules` is not an
+   integer of at least 1, `rescheduleTimeout` is not a finite number above 0, or `delay` is not a
+   finite number of at least 0.
 4. **`RetryPolicy.rules` and `RetryRule.on` build a rule policy.**
    `RetryRule.on(ErrorClass | ErrorClass[], decision)` matches with `instanceof`. With
    `{ matchSubclasses: false }` it matches only when the error's constructor is the class itself.
@@ -49,14 +54,14 @@ which this ADR extends.
    matches nothing returns `default`.
 5. **`RetryPolicy.chain` composes policies.** The first decision other than `default` wins, and a
    policy that throws counts as `default`, as core ADR-0021 decision 4 says. A chain can hold
-   functions, rule policies, chains and Python references.
+   functions, rule policies, chains and Python references, and throws when it gets none.
 6. **`FailTaskError` fails the task without consulting the policy.** Any subclass does too.
 7. **A TaskHandler takes no policy.** A stub TaskHandler gets no retry policy for now (core
    ADR-0021 decision 9). `TaskHandler`'s constructor has no options parameter, and it throws when an
    untyped caller passes a fourth argument.
 8. **The runtime reports a thrown value's type as core ADR-0021 decision 7 says.** `error_types` is
-   the prototype chain by `constructor.name`, ending at `Error`. A thrown value that is not an
-   `Error` gets `[typeof value]`, such as `["string"]`.
+   the prototype chain by `constructor.name`, ending at `Error`, skipping a class whose name is
+   empty. A thrown value that is not an `Error` gets `[typeof value]`, such as `["string"]`.
 9. **Everything is exported from `@apache-airflow/ts-sdk`.** The code lives in an internal `retry`
    module, and the package root re-exports it (core ADR-0021 decision 13). The builders hang off
    `RetryDecision`, `RetryRule` and `RetryPolicy`, so the root gets no generic names such as `on`
@@ -71,13 +76,13 @@ interface DagSpec {
   /* ... */
 }
 interface TaskSpec {
-  readonly retryPolicy?: RetryPolicy;
+  readonly retryPolicy?: RetryPolicy | NoRetryPolicy;
   /* ... */
 }
 class FailTaskError extends Error {}
 
 type RetryDecision =
-  | { readonly action: "default" }
+  | { readonly action: "default"; readonly reason?: string }   // set by the runtime for a supervisor reply
   | { readonly action: "retry"; readonly delay?: number; readonly reason?: string }
   | { readonly action: "fail"; readonly reason?: string }
   | {
@@ -109,6 +114,7 @@ interface RetryContext {
 type RetryPolicyFn = (error: unknown, ctx: RetryContext) => RetryDecision | Promise<RetryDecision>;
 type RetryPolicy = RetryPolicyFn | RulesPolicy | ChainPolicy | PythonRetryPolicyRef;
 type ErrorClass = abstract new (...args: never[]) => Error;
+interface NoRetryPolicy { /* opaque */ }
 
 const RetryRule: {
   on(
@@ -121,6 +127,7 @@ const RetryRule: {
 const RetryPolicy: {
   rules(...rules: RetryRule[]): RulesPolicy;
   chain(...policies: RetryPolicy[]): ChainPolicy;
+  none(): NoRetryPolicy;                // task only: opts out of the Dag's policy
 };
 
 // @apache-airflow/ts-sdk/python
@@ -131,7 +138,7 @@ function retryPolicyRef(path: string, kwargs?: JsonObject): PythonRetryPolicyRef
 
 ```ts
 import { Dag, FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "@apache-airflow/ts-sdk";
-import { python } from "@apache-airflow/ts-sdk/python";
+import { retryPolicyRef } from "@apache-airflow/ts-sdk/python";
 
 const LLM = "airflow.providers.common.ai.policies.retry.LLMRetryPolicy";
 
@@ -141,9 +148,12 @@ export const dag = new Dag("orders_sync", {
     RetryPolicy.rules(
       RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
       RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
-      RetryRule.on(ClusterBusyError, RetryDecision.reschedule({ delay: 300, maxReschedules: 12 })),
+      RetryRule.on(
+        ClusterBusyError,
+        RetryDecision.reschedule({ delay: 300, maxReschedules: 12, rescheduleTimeout: 3600 }),
+      ),
     ),
-    python.retryPolicyRef(LLM, { llm_conn_id: "pydanticai_default", include_traceback: true }),
+    retryPolicyRef(LLM, { llm_conn_id: "pydanticai_default", include_traceback: true }),
   ),
 });
 
@@ -155,24 +165,42 @@ const fetchOrders = dag.task(
   },
   {
     retries: 5,
-    retryPolicy: (error) =>
-      error instanceof RateLimitError
-        ? RetryDecision.retry({ delay: error.retryAfter, reason: "rate limited" })
-        : RetryDecision.default(),
+    retryPolicy: async (error, ctx) => {
+      if (!(error instanceof RateLimitError)) return RetryDecision.default();
+      if (ctx.tryNumber > 2 && (await quota.exhausted())) {
+        return RetryDecision.fail("quota exhausted");
+      }
+      return RetryDecision.retry({ delay: error.retryAfter, reason: "rate limited" });
+    },
   },
 );
 
 const load = dag.task("load", async (orders: Orders) => warehouse.write(orders), {
   retries: 3,
   // A policy that needs Python objects as arguments is built by a factory in the deployment.
-  retryPolicy: python.retryPolicyRef("my_policies.orders_classifier"),
+  retryPolicy: retryPolicyRef("my_policies.orders_classifier"),
+});
+
+const publish = dag.task("publish", async () => feed.publish(), {
+  retryPolicy: RetryPolicy.rules(
+    RetryRule.on(HttpError, RetryDecision.retry({ delay: 60 }), { matchSubclasses: false }),
+    RetryRule.otherwise(RetryDecision.fail()),
+  ),
+});
+
+const audit = dag.task("audit", async () => ledger.check(), {
+  retries: 2,
+  retryPolicy: RetryPolicy.none(),
 });
 
 load(fetchOrders());
+publish();
+audit();
 ```
 
-`fetch_orders` uses its own function. `load` uses the Python factory. A third task with no
-`retryPolicy` would use the Dag's chain.
+`fetch_orders` uses its own async function, `load` the Python factory and `publish` its own rules.
+`audit` opts out of the Dag's chain and uses only its `retries`. A task with no `retryPolicy` would
+use the Dag's chain.
 
 ## Consequences
 
