@@ -17,49 +17,26 @@
 """
 In-process bidirectional migration for supervisor schema bodies.
 
-:class:`SchemaVersionMigrator` walks a :class:`~cadwyn_core.VersionBundle`
-itself rather than going through Cadwyn's HTTP runner so the supervisor
-can downgrade outgoing bodies and upgrade incoming bodies without a
-network round-trip. The downgrade path additionally re-validates against
-the cadwyn-generated versioned class so declarative
-``schema(X).field(Y).didnt_exist`` instructions actually drop fields on
-the wire.
+:class:`SchemaVersionMigrator` migrates bodies with Cadwyn's
+:func:`~cadwyn_core.migrate_response` and :func:`~cadwyn_core.migrate_request`,
+so the supervisor can downgrade outgoing bodies and upgrade incoming bodies
+without an HTTP round-trip.
 """
 
 from __future__ import annotations
 
-import copy
 import functools
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import attrs
 
 if TYPE_CHECKING:
-    from cadwyn_core import SchemaGenerator, VersionBundle
+    from cadwyn_core import VersionBundle
     from pydantic import BaseModel
-
-
-@attrs.define
-class _BodyInfo:
-    """
-    Duck-type stand-in for Cadwyn's ``RequestInfo`` / ``ResponseInfo``.
-
-    ``cadwyn_core.structure.data._AlterDataInstruction.__call__`` only reads
-    and writes ``info.body``; the by-schema transformers we drive never
-    touch Starlette's Request/Response. Calling them with any object that
-    has a ``body`` attribute is supported Cadwyn API:
-    https://docs.cadwyn.dev/9.1/theory/design_decisions/#supported-api
-    """
-
-    body: dict[str, Any]
 
 
 def _validate_schema_version(instance: SchemaVersionMigrator, _, value: str) -> str:
     return instance.resolve_version(value)
-
-
-def _calculate_version_values(migrator: SchemaVersionMigrator) -> frozenset[str]:
-    return frozenset(v.value for v in migrator._bundle.versions)
 
 
 @attrs.define(kw_only=True)
@@ -68,8 +45,8 @@ class SchemaVersionMigrator:
     Bidirectional in-process migrator for supervisor schema bodies.
 
     Each foreign runtime is pinned to a specific dated lang-SDK supervisor
-    schema version; this class walks Cadwyn's ``VersionChange`` chain in-process
-    to bridge the two::
+    schema version; this class migrates bodies along Cadwyn's ``VersionChange``
+    chain to bridge the two::
 
         head shape  --- downgrade(msg, lang_sdk) --->  lang-SDK wire
         head shape  <-- upgrade(msg, lang_sdk)   ---   lang-SDK wire
@@ -79,40 +56,14 @@ class SchemaVersionMigrator:
     note::
         Use ``bundle.versions[0].value`` to get the latest dated entry. Cadwyn
         keeps versions in newest-to-oldest order.
-
-    A message whose Pydantic type is not mentioned by any ``schema(...)``
-    instruction in the bundle is passed through as-is: Cadwyn keys its
-    instruction dicts by message type, so the lookup misses and no
-    transformer runs.
     """
 
     _bundle: VersionBundle
     _supervisor_version: str = attrs.field(validator=_validate_schema_version)
 
-    # Caches over the bundle (which is immutable for the migrator's lifetime).
-    # ``generate_versioned_models`` walks the full version graph;
-    # ``_version_values`` mirrors cadwyn's internal lookup set without reaching
-    # into its private attribute.
-    _versioned_models: dict[str, SchemaGenerator] = attrs.field(init=False, default=None)
-    _version_values: frozenset[str] = attrs.field(
-        init=False,
-        default=attrs.Factory(_calculate_version_values, takes_self=True),
-    )
-
-    def _versioned_class(self, version: str, model: type[BaseModel]) -> type[BaseModel]:
-        """Get the Cadwyn-generated class for *model* at *version*."""
-        # Imported here, not at module scope, so importing this module (and the parent ``schema``
-        # package the Task SDK supervisor pulls in) does not import ``cadwyn_core``.
-        # Only the foreign-language-SDK migration path reaches this; a pure-Python worker never does.
-        from cadwyn_core import generate_versioned_models
-
-        if self._versioned_models is None:
-            self._versioned_models = generate_versioned_models(self._bundle)
-        return self._versioned_models[version][model]
-
     def resolve_version(self, v: str) -> str:
         """Validate *v* is present in the bundle."""
-        if v not in self._version_values:
+        if v not in self._bundle.version_values:
             raise ValueError(f"Version {v!r} not found in supervisor schema bundle")
         return v
 
@@ -141,23 +92,17 @@ class SchemaVersionMigrator:
         """
         if (target_version := self.resolve_version(target_version)) == self._supervisor_version:
             return msg
-        model = type(msg)
-        info = _BodyInfo(msg.model_dump(**cast("dict[str, Any]", {**dump_opts, "mode": "json"})))
-        for version in self._bundle.versions:
-            if version.value > self._supervisor_version:
-                continue
-            if version.value <= target_version:
-                break
-            for change in version.changes:
-                for instr in change.alter_response_by_schema_instructions.get(model, ()):
-                    # TODO: Replace this loop and the one in ``upgrade`` with Cadwyn's
-                    # ``migrate_response(from_version=...)`` and ``migrate_request(to_version=...)``.
-                    instr(info)  # type: ignore[arg-type]
-        # Re-validate against the versioned class so schema(X).field(Y).didnt_exist
-        # instructions take effect: those alter the class shape, not the dict, so
-        # without this round-trip the dropped field would still appear on the wire.
-        versioned_class = self._versioned_class(target_version, model)
-        return versioned_class.model_validate(info.body)
+
+        # Imported here so importing this module does not import cadwyn_core.
+        from cadwyn_core import migrate_response
+
+        return migrate_response(
+            self._bundle,
+            type(msg),
+            body=msg.model_dump(**dump_opts, mode="json"),
+            version=target_version,
+            from_version=self._supervisor_version,
+        ).body
 
     def upgrade(
         self,
@@ -186,17 +131,17 @@ class SchemaVersionMigrator:
         """
         if (source_version := self.resolve_version(source_version)) == self._supervisor_version:
             return model.model_validate(body).model_dump()
-        info = _BodyInfo(copy.deepcopy(body))
-        for version in self._bundle.reversed_versions:
-            if version.value <= source_version:
-                continue
-            if version.value > self._supervisor_version:
-                continue
-            for change in version.changes:
-                for instr in change.alter_request_by_schema_instructions.get(model, ()):
-                    instr(info)  # type: ignore[arg-type]
-        versioned_class = self._versioned_class(self._supervisor_version, model)
-        return versioned_class.model_validate(info.body).model_dump()
+
+        # Imported here so importing this module does not import cadwyn_core.
+        from cadwyn_core import migrate_request
+
+        return migrate_request(
+            self._bundle,
+            model,
+            body=body,
+            version=source_version,
+            to_version=self._supervisor_version,
+        ).body.model_dump()
 
 
 @functools.cache
