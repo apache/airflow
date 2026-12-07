@@ -40,7 +40,11 @@ from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.db_callback_request import DbCallbackRequest
-from airflow.models.trigger import RecordedFailure, handle_event_submit
+from airflow.models.trigger import (
+    UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD,
+    RecordedFailure,
+    handle_event_submit,
+)
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
@@ -160,6 +164,13 @@ def test_fetch_assignments_maps_surviving_rows_to_their_triggerer(session):
     assert Trigger.fetch_assignments(set()) == {}
 
 
+def _travel_past_cleanup_grace_period():
+    return time_machine.travel(
+        timezone.utcnow() + UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + datetime.timedelta(seconds=1),
+        tick=False,
+    )
+
+
 def test_clean_unused(session, dag_maker):
     """
     Tests that unused triggers (those with no task instances referencing them)
@@ -213,7 +224,8 @@ def test_clean_unused(session, dag_maker):
     session.commit()
 
     # Run clear operation
-    Trigger.clean_unused()
+    with _travel_past_cleanup_grace_period():
+        Trigger.clean_unused()
     session.expire_all()
     results = session.scalars(select(Trigger)).all()
     assert len(results) == 4
@@ -235,11 +247,37 @@ def test_clean_unused_releases_trigger_held_by_task_instance_without_state(sessi
     ti.trigger_id = trigger.id
     session.commit()
 
-    Trigger.clean_unused()
+    with _travel_past_cleanup_grace_period():
+        Trigger.clean_unused()
     session.expire_all()
 
     assert session.scalar(select(func.count()).select_from(Trigger)) == 0
     assert session.get(TaskInstance, ti.id).trigger_id is None
+
+
+@pytest.mark.parametrize(
+    ("age", "expected_remaining"),
+    [
+        pytest.param(UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD, 1, id="within-grace-period"),
+        pytest.param(
+            UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + datetime.timedelta(seconds=1),
+            0,
+            id="past-grace-period",
+        ),
+    ],
+)
+def test_clean_unused_keeps_unreferenced_triggers_within_grace_period(session, age, expected_remaining):
+    with time_machine.travel(
+        datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), tick=False
+    ) as clock:
+        session.add(Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}))
+        session.commit()
+        clock.shift(age)
+
+        Trigger.clean_unused()
+
+    session.expire_all()
+    assert session.scalar(select(func.count()).select_from(Trigger)) == expected_remaining
 
 
 @pytest.mark.parametrize("reference_type", ["task-instance", "asset-watcher", "callback"])
@@ -290,7 +328,8 @@ def test_delete_unused_batch_rechecks_new_references(session, create_task_instan
 
     event.listen(session.bind, "before_cursor_execute", add_reference_before_delete)
     try:
-        Trigger._delete_unused_batch(1, session=session)
+        with _travel_past_cleanup_grace_period():
+            Trigger._delete_unused_batch(1, session=session)
         session.commit()
     finally:
         event.remove(session.bind, "before_cursor_execute", add_reference_before_delete)
@@ -311,7 +350,8 @@ def test_clean_unused_deletes_one_batch_per_call(session):
     session.commit()
 
     for expected_remaining in [3, 1, 0]:
-        Trigger.clean_unused()
+        with _travel_past_cleanup_grace_period():
+            Trigger.clean_unused()
         session.expire_all()
         assert session.scalar(select(func.count()).select_from(Trigger)) == expected_remaining
 
@@ -353,7 +393,8 @@ def test_clean_unused_deletes_at_most_one_batch(
     event.listen(session.bind, "after_cursor_execute", capture_delete_rowcount)
     event.listen(session.__class__, "after_commit", count_commit)
     try:
-        Trigger.clean_unused()
+        with _travel_past_cleanup_grace_period():
+            Trigger.clean_unused()
     finally:
         event.remove(session.bind, "after_cursor_execute", capture_delete_rowcount)
         event.remove(session.__class__, "after_commit", count_commit)
@@ -389,7 +430,8 @@ def test_clean_unused_runs_in_the_caller_transaction(session):
     session.add(Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}))
     session.commit()
 
-    Trigger.clean_unused(session=session)
+    with _travel_past_cleanup_grace_period():
+        Trigger.clean_unused(session=session)
     assert session.scalar(select(func.count()).select_from(Trigger)) == 0
     session.rollback()
 
@@ -415,7 +457,10 @@ def test_clean_unused_raises_database_errors_to_the_caller_without_retrying(sess
 
     event.listen(session.bind, "before_cursor_execute", fail_delete)
     try:
-        with pytest.raises(OperationalError, match="injected cleanup failure"):
+        with (
+            _travel_past_cleanup_grace_period(),
+            pytest.raises(OperationalError, match="injected cleanup failure"),
+        ):
             Trigger.clean_unused(session=session)
     finally:
         event.remove(session.bind, "before_cursor_execute", fail_delete)

@@ -62,6 +62,17 @@ if TYPE_CHECKING:
     from airflow.models.dagbag import DBDagBag
     from airflow.triggers.base import BaseTrigger, TriggerEvent
 
+UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD = datetime.timedelta(minutes=1)
+"""How old an unreferenced trigger must be before cleanup deletes it.
+
+A trigger is inserted in the same transaction that points its deferred task instance at it. Under
+MySQL's READ COMMITTED, a cleanup DELETE can reach the newly committed trigger row while its
+"no task instance references it" subquery still reads a snapshot from before that commit. The trigger
+is then deleted and ``ON DELETE CASCADE`` removes the deferred task instance with it.
+
+:meta private:
+"""
+
 TRIGGER_FAIL_REPR = "__fail__"
 """String value to represent trigger failure.
 
@@ -371,7 +382,12 @@ class Trigger(Base):
 
     @classmethod
     def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
-        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
+        unreferenced = (
+            cls.created_date < timezone.utcnow() - UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD,
+            ~cls.assets.any(),
+            ~cls.callback.has(),
+            ~cls.task_instance.has(),
+        )
         ids = select(cls.id).where(*unreferenced).order_by(cls.id).limit(batch_size)
         ids = with_row_locks(ids, session, of=cls, skip_locked=True, key_share=False)
         ids_list = list(session.scalars(ids))

@@ -124,7 +124,13 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import JobTeam, Team
-from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, handle_event_submit
+from airflow.models.trigger import (
+    TRIGGER_FAIL_REPR,
+    UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD,
+    Trigger,
+    TriggerFailureReason,
+    handle_event_submit,
+)
 from airflow.observability.metrics import stats_utils
 from airflow.partition_mappers.base import is_rollup
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
@@ -5074,6 +5080,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         session.execute(
             delete(Trigger)
             .where(
+                Trigger.created_date < timezone.utcnow() - UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD,
                 ~exists(
                     select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)
                 ),

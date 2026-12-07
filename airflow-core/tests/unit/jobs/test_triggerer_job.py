@@ -48,6 +48,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -96,7 +97,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.trigger import RecordedFailure
+from airflow.models.trigger import UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD, RecordedFailure
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -917,7 +918,11 @@ def test_clean_unused_retries_failed_batches_in_new_transactions(jobless_supervi
     event.listen(session.bind, "before_cursor_execute", fail_first_two_deletes)
     event.listen(session.__class__, "after_begin", count_begin)
     try:
-        jobless_supervisor.clean_unused()
+        with time_machine.travel(
+            timezone.utcnow() + UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + datetime.timedelta(seconds=1),
+            tick=False,
+        ):
+            jobless_supervisor.clean_unused()
     finally:
         event.remove(session.bind, "before_cursor_execute", fail_first_two_deletes)
         event.remove(session.__class__, "after_begin", count_begin)
@@ -947,7 +952,11 @@ def test_clean_unused_recovers_after_the_database_connection_drops(jobless_super
 
     event.listen(session.bind, "before_cursor_execute", terminate_connection_before_delete)
     try:
-        jobless_supervisor.clean_unused()
+        with time_machine.travel(
+            timezone.utcnow() + UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + datetime.timedelta(seconds=1),
+            tick=False,
+        ):
+            jobless_supervisor.clean_unused()
     finally:
         event.remove(session.bind, "before_cursor_execute", terminate_connection_before_delete)
         killer_engine.dispose()
