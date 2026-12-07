@@ -891,6 +891,7 @@ jobs:
       needs.build-info.outputs.run-unit-tests == 'true' &&
       needs.build-info.outputs.run-providers-branch-tip-compatibility-tests == 'true'
     with:
+      merge-with: ${{ needs.build-info.outputs.merge-with }}
       runners: ${{ needs.build-info.outputs.runner-type }}
       platform: ${{ needs.build-info.outputs.platform }}
       # yamllint disable rule:line-length
