@@ -877,10 +877,10 @@ class KubernetesPodOperator(BaseOperator):
 
         self.execute_async(context)
 
-    def _create_and_start_pod(self, context: Context) -> k8s.V1Pod:
+    def _create_and_start_pod(self, context: Context, pod_request_obj: k8s.V1Pod) -> k8s.V1Pod:
         if self.pod is None:
             self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
-                pod_request_obj=self.pod_request_obj,
+                pod_request_obj=pod_request_obj,
                 context=context,
             )
         pod = self.pod
@@ -902,7 +902,9 @@ class KubernetesPodOperator(BaseOperator):
             )
         return pod
 
-    def _await_pod_start_with_retry(self, context: Context, pod: k8s.V1Pod) -> k8s.V1Pod:
+    def _await_pod_start_with_retry(
+        self, context: Context, pod: k8s.V1Pod, pod_request_obj: k8s.V1Pod
+    ) -> k8s.V1Pod:
         """
         Wait for pod startup, recreating the pod if it disappears (404) before running.
 
@@ -935,7 +937,7 @@ class KubernetesPodOperator(BaseOperator):
                 )
                 time.sleep(backoff)
                 self.pod = None
-                pod = self._create_and_start_pod(context)
+                pod = self._create_and_start_pod(context, pod_request_obj)
         return pod
 
     def execute_sync(self, context: Context):
@@ -951,8 +953,9 @@ class KubernetesPodOperator(BaseOperator):
                     context=context,
                     operator=self,
                 )
-            pod = self._create_and_start_pod(context)
-            pod = self._await_pod_start_with_retry(context, pod)
+            pod_request_obj = self.pod_request_obj
+            pod = self._create_and_start_pod(context, pod_request_obj)
+            pod = self._await_pod_start_with_retry(context, pod, pod_request_obj)
 
             self.await_init_containers_completion(pod=pod)
             if self.callbacks:
