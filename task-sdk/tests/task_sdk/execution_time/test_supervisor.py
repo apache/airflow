@@ -4990,7 +4990,11 @@ class TestHandleRequest:
 @pytest.mark.parametrize(
     ("test_method", "excluded_message_types"),
     [
-        (TestHandleRequest.test_worker_outcome_retained_when_direct_api_fails, {TaskState, RetryTask}),
+        (
+            TestHandleRequest.test_worker_outcome_retained_when_direct_api_fails,
+            # These are reported from wait(), not by their request handlers.
+            {TaskState, RetryTask, DeferTask, AwaitInputTask, RescheduleTask},
+        ),
         (TestHandleRequest.test_update_task_state_replays_pending_terminal_state_call, {TaskState}),
     ],
 )
@@ -5730,6 +5734,39 @@ def test_suspension_is_reported_only_after_the_log_upload(mocker, msg, handler, 
     assert events == ["upload", "report"]
     report.assert_called_once_with(TI_ID, msg)
     proc.client.task_instances.finish.assert_not_called()
+
+
+def test_upload_before_suspension_report_keeps_heartbeating(mocker):
+    """The server sees the task instance running until the suspension is reported.
+
+    A slow upload must therefore not let its heartbeat time out and fail a task that only deferred.
+    """
+    proc = ActivitySubprocess(
+        process_log=mocker.MagicMock(),
+        id=TI_ID,
+        pid=12345,
+        stdin=mocker.MagicMock(),
+        client=mocker.Mock(spec=sdk_client.Client),
+        process=mocker.MagicMock(),
+    )
+    proc._exit_code = 0
+    mocker.patch.object(ActivitySubprocess, "_monitor_subprocess")
+    mocker.patch.object(supervisor, "MIN_HEARTBEAT_INTERVAL", 0)
+    heartbeat_sent = threading.Event()
+    proc.client.task_instances.heartbeat.side_effect = lambda *args, **kwargs: heartbeat_sent.set()
+    heartbeat_seen_during_upload = []
+    mocker.patch.object(
+        ActivitySubprocess,
+        "_upload_logs",
+        autospec=True,
+        side_effect=lambda self: heartbeat_seen_during_upload.append(heartbeat_sent.wait(timeout=30)),
+    )
+    msg = DeferTask(next_method="execute_complete", classpath="my-classpath")
+    proc._handle_suspended_task(msg, mocker.Mock(), 1)
+
+    assert proc.wait() == 0
+    assert heartbeat_seen_during_upload == [True]
+    proc.client.task_instances.defer.assert_called_once_with(TI_ID, msg)
 
 
 def test_remote_logging_conn_sets_process_context(monkeypatch, mocker):

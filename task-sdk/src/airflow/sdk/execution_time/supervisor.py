@@ -1818,7 +1818,7 @@ class ActivitySubprocess(WatchedSubprocess):
             # local log once it is stored. Reporting the suspension only after the upload keeps the resumed
             # part from starting, on this worker, while the upload can still delete the file it writes to.
             self._wait_completed = True
-            self._upload_logs()
+            self._upload_logs_while_heartbeating()
             self.update_task_state_if_needed()
             return self._exit_code
 
@@ -1959,6 +1959,32 @@ class ActivitySubprocess(WatchedSubprocess):
                 upload_to_remote(self.process_log, self.ti)
         except Exception:
             self.process_log.exception("Failed to upload remote logs", ti_id=self.id, pid=self.pid)
+
+    def _upload_logs_while_heartbeating(self) -> None:
+        """
+        Upload the logs while heartbeating for the task instance.
+
+        Until its suspension is reported, the server sees the task instance as running, so a slow
+        upload must not let the heartbeat time out and fail a task that only suspended.
+        """
+        uploaded = threading.Event()
+
+        def heartbeat() -> None:
+            while True:
+                last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
+                # Same cadence as _monitor_subprocess.
+                interval = max(0, min(HEARTBEAT_TIMEOUT - last_heartbeat_ago * 0.75, MIN_HEARTBEAT_INTERVAL))
+                if uploaded.wait(timeout=interval):
+                    return
+                self._send_heartbeat_if_needed()
+
+        heartbeater = threading.Thread(target=heartbeat, name="heartbeat-during-log-upload", daemon=True)
+        heartbeater.start()
+        try:
+            self._upload_logs()
+        finally:
+            uploaded.set()
+            heartbeater.join()
 
     def _monitor_subprocess(self):
         """
