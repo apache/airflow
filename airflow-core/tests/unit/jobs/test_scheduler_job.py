@@ -118,7 +118,7 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.models.team import Team
-from airflow.models.trigger import Trigger
+from airflow.models.trigger import UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD, Trigger
 from airflow.partition_mappers.base import (
     PartitionMapper as CorePartitionMapper,
     RollupMapper as CoreRollupMapper,
@@ -12210,7 +12210,10 @@ class TestSchedulerJob:
         assert session.scalars(select(Trigger.classpath)).one() == classpath
 
         # Unreferenced trigger should be removed.
-        self.job_runner._remove_unreferenced_triggers(session=session)
+        with time_machine.travel(
+            timezone.utcnow() + UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + timedelta(seconds=1), tick=False
+        ):
+            self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalars(select(Trigger.classpath)).one_or_none() == expected_classpath
 
     @pytest.mark.need_serialized_dag(False)
@@ -12228,8 +12231,38 @@ class TestSchedulerJob:
         session.add(unreferenced)
         session.flush()
 
-        self.job_runner._remove_unreferenced_triggers(session=session)
+        with time_machine.travel(
+            timezone.utcnow() + UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + timedelta(seconds=1), tick=False
+        ):
+            self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalar(select(func.count()).select_from(Trigger)) == 0
+
+    @pytest.mark.parametrize(
+        ("age", "expected_remaining"),
+        [
+            pytest.param(UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD, 1, id="within-grace-period"),
+            pytest.param(
+                UNREFERENCED_TRIGGER_CLEANUP_GRACE_PERIOD + timedelta(seconds=1), 0, id="past-grace-period"
+            ),
+        ],
+    )
+    def test_delete_unreferenced_triggers_keeps_triggers_within_grace_period(
+        self, session, age, expected_remaining
+    ):
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with time_machine.travel(
+            datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), tick=False
+        ) as clock:
+            session.add(
+                Trigger(classpath="airflow.providers.standard.triggers.file.FileDeleteTrigger", kwargs={})
+            )
+            session.flush()
+            clock.shift(age)
+
+            self.job_runner._remove_unreferenced_triggers(session=session)
+
+        assert session.scalar(select(func.count()).select_from(Trigger)) == expected_remaining
 
     @patch("airflow.serialization.serialized_objects.SerializedDAG.create_dagrun")
     def test_misconfigured_dags_doesnt_crash_scheduler(self, mock_create, session, dag_maker, caplog):
