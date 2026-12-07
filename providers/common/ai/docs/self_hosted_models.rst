@@ -251,11 +251,6 @@ these servers exposes) itself, and returns the parsed JSON body, so the model
 reads the real response. See :ref:`howto/toolset:custom` for how to write a
 toolset.
 
-The example does not wrap ``HttpHook.run`` in ``HookToolset``, because the
-model could then set the headers, the body and the request options on every
-call, and it would only see the ``Response`` object, not its body. See
-:ref:`hook-toolset-restricted`.
-
 Because the tool fixes the endpoint, the ``system_prompt`` does not need to
 tell the model where to look.
 
