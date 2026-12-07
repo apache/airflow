@@ -47,7 +47,9 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    as a cron timezone, is a required positional argument.
 5. **`DagDef` gets `schedule(String)` and `schedule(Timetable)` overloads.** `config("schedule", ...)`
    accepts the same two types, and the generated schema field, the config value check and the
-   serializer are widened to match.
+   serializer are widened to match. A string is sent as the string, which the Dag processor turns
+   into a timetable (core ADR-0019 decision 8). An empty or blank string is still rejected at
+   build time.
 6. **On the annotation surface, `@Airflow.Schedule` marks a static, no-argument method that returns
    a `Timetable`**, since annotation attributes take only constants. The `schedule` attribute of
    `@Airflow.Dag` keeps taking a cron expression or preset. The processor rejects a class that sets
@@ -64,6 +66,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    `last` is called. `extra(key, value)` is repeatable, as in Python.
 10. **Durations are `java.time.Duration`; datetimes are `OffsetDateTime` or `Instant`.**
     `LocalDateTime` is not accepted, since it has no offset.
+11. **`DagRun` (core ADR-0019 decision 12) gets `partitionKey: String?` and `partitionDate:
+    OffsetDateTime?`**, null when the run has no partition.
 
 ## Signatures
 
@@ -424,7 +428,9 @@ public class CronReport { /* ... */ }
 ## Consequences
 
 - Existing `config("schedule", "...")` calls and `@Airflow.Dag(schedule = "...")` attributes keep
-  working.
+  working. The serializer sends a string or unset schedule as the string or null instead of the
+  timetable envelopes it writes today. The `create_cron_data_intervals` part of its TODO for #67938
+  goes away; the `[core] default_timezone` part stays.
 - `@Airflow.Schedule` is generated with the other annotations in `sdk/build.gradle.kts`, and the
   annotation processor adds it to its supported annotation types.
 - `outletEvents` for an asset outside the task's outlets, and `add` on a non-alias accessor,
