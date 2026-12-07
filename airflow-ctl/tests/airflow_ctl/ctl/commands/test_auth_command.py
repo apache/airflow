@@ -665,7 +665,7 @@ class TestCliAuthCommands:
         assert message in captured.err
 
     @patch("airflowctl.ctl.utils.device_login.time.sleep", autospec=True)
-    @patch("airflowctl.api.client.keyring")
+    @patch("airflowctl.api.client.keyring", autospec=True)
     def test_login_with_device_code(self, mock_keyring, mock_sleep, monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("AIRFLOW_HOME", str(tmp_path))
         mock_keyring.get_password.return_value = None

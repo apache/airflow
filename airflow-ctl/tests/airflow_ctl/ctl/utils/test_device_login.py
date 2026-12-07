@@ -62,11 +62,14 @@ class FakeClock:
 @pytest.fixture
 def clock():
     fake = FakeClock()
-    with (
-        mock.patch("airflowctl.ctl.utils.device_login.time.monotonic", side_effect=fake.monotonic),
-        mock.patch("airflowctl.ctl.utils.device_login.time.sleep", side_effect=fake.sleep),
-    ):
+    with mock.patch("airflowctl.ctl.utils.device_login.time", autospec=True) as mock_time:
+        mock_time.monotonic.side_effect = fake.monotonic
+        mock_time.sleep.side_effect = fake.sleep
         yield fake
+
+
+def _request_token() -> str:
+    raise NotImplementedError
 
 
 def _make_request_token(*outcomes: str | httpx.HTTPStatusError) -> mock.Mock:
@@ -77,7 +80,7 @@ def _make_request_token(*outcomes: str | httpx.HTTPStatusError) -> mock.Mock:
         return outcome
 
     remaining = list(outcomes)
-    return mock.Mock(side_effect=request_token)
+    return mock.create_autospec(_request_token, side_effect=request_token)
 
 
 @pytest.mark.parametrize(
@@ -168,7 +171,9 @@ def test_wait_for_device_token_raises_other_errors(clock, error):
     ],
 )
 def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_polls):
-    request_token = mock.Mock(side_effect=_status_error(400, json={"detail": "authorization_pending"}))
+    request_token = mock.create_autospec(
+        _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
+    )
 
     with pytest.raises(
         AirflowCtlDeviceCodeLoginException,
