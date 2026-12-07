@@ -306,6 +306,7 @@ class KubernetesPodOperator(BaseOperator):
     POD_CHECKED_KEY = "already_checked"
     POST_TERMINATION_TIMEOUT = 120
     MAX_REDEFER_ATTEMPTS = 3
+    POD_STARTUP_NOT_FOUND_RETRIES = 3
 
     template_fields: Sequence[str] = (
         "image",
@@ -876,6 +877,64 @@ class KubernetesPodOperator(BaseOperator):
 
         self.execute_async(context)
 
+    def _create_and_start_pod(self, context: Context) -> None:
+        if self.pod is None:
+            self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
+                pod_request_obj=self.pod_request_obj,
+                context=context,
+            )
+        # push to xcom now so that if there is an error we still have the values
+        ti = context["ti"]
+        metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
+        ti.xcom_push(key="pod_name", value=metadata.name)
+        ti.xcom_push(key="pod_namespace", value=metadata.namespace)
+
+        # get remote pod for use in cleanup methods
+        self.remote_pod = self.find_pod(cast("str", metadata.namespace), context=context)
+        for callback in self.callbacks:
+            callback.on_pod_creation(
+                pod=self.remote_pod,
+                client=self.client,
+                mode=ExecutionMode.SYNC,
+                context=context,
+                operator=self,
+            )
+
+    def _await_pod_start_with_retry(self, context: Context) -> None:
+        """
+        Wait for pod startup, recreating the pod if it disappears (404) before running.
+
+        A standalone pod preempted by higher-priority pods (such as DaemonSets on newly scaled nodes)
+        is deleted by Kubernetes before reaching Running and will not be recreated automatically.
+        """
+        for attempt in range(self.POD_STARTUP_NOT_FOUND_RETRIES + 1):
+            try:
+                self.await_pod_start(pod=cast("k8s.V1Pod", self.pod))
+                return
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
+                metadata = cast("k8s.V1ObjectMeta", cast("k8s.V1Pod", self.pod).metadata)
+                if attempt >= self.POD_STARTUP_NOT_FOUND_RETRIES:
+                    raise PodLaunchFailedException(
+                        f"Pod {metadata.namespace}/{metadata.name} was not found (404) while waiting to start "
+                        f"after {self.POD_STARTUP_NOT_FOUND_RETRIES + 1} attempts; it may have been preempted "
+                        "by higher-priority pods (such as DaemonSets) or deleted."
+                    ) from exc
+                backoff = 2**attempt
+                self.log.warning(
+                    "Pod %s/%s was not found (404) before starting (possibly preempted by a higher-priority "
+                    "pod such as a DaemonSet). Recreating pod in %ds (attempt %d/%d).",
+                    metadata.namespace,
+                    metadata.name,
+                    backoff,
+                    attempt + 1,
+                    self.POD_STARTUP_NOT_FOUND_RETRIES,
+                )
+                time.sleep(backoff)
+                self.pod = None
+                self._create_and_start_pod(context)
+
     def execute_sync(self, context: Context):
         result = None
         try:
@@ -889,29 +948,8 @@ class KubernetesPodOperator(BaseOperator):
                     context=context,
                     operator=self,
                 )
-            if self.pod is None:
-                self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
-                    pod_request_obj=self.pod_request_obj,
-                    context=context,
-                )
-            # push to xcom now so that if there is an error we still have the values
-            ti = context["ti"]
-            metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
-            ti.xcom_push(key="pod_name", value=metadata.name)
-            ti.xcom_push(key="pod_namespace", value=metadata.namespace)
-
-            # get remote pod for use in cleanup methods
-            self.remote_pod = self.find_pod(cast("str", metadata.namespace), context=context)
-            for callback in self.callbacks:
-                callback.on_pod_creation(
-                    pod=self.remote_pod,
-                    client=self.client,
-                    mode=ExecutionMode.SYNC,
-                    context=context,
-                    operator=self,
-                )
-
-            self.await_pod_start(pod=self.pod)
+            self._create_and_start_pod(context)
+            self._await_pod_start_with_retry(context)
 
             self.await_init_containers_completion(pod=self.pod)
             if self.callbacks:
