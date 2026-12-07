@@ -548,6 +548,15 @@ class _RingProgress(NamedTuple):
     pass_oldest: datetime | None
 
 
+class _Pick(NamedTuple):
+    """What :meth:`_PartitionRing.advance` needs to know about the last :meth:`_PartitionRing.pick`."""
+
+    fresh: list[int]
+    rotation: list[int]
+    end_at: int | None
+    next_end: int | None
+
+
 class _PartitionRing:
     """
     Order in which one scheduler visits pending :class:`AssetPartitionDagRun` rows: a rotation by id.
@@ -578,7 +587,7 @@ class _PartitionRing:
         self._ring: list[int] = []
         # The Dags whose rows _ring holds; None after a full read, so that pick() rebuilds it.
         self._ring_dags: frozenset[str] | None = None
-        self._last_pick: tuple[list[int], list[int], int | None, int | None] = ([], [], None, None)
+        self._last_pick = _Pick([], [], None, None)
         self._fresh_added: list[int] = []
         self._ended: _PartitionPass | None = None
         # Progress, saved by commit() and restored by rewind().
@@ -760,13 +769,13 @@ class _PartitionRing:
         if not wrapped and position >= end:
             end_at = len(rotation)
             next_end = ring[-1]
-        self._last_pick = (fresh, rotation, end_at, next_end)
+        self._last_pick = _Pick(fresh, rotation, end_at, next_end)
         return picked
 
     @property
     def rotated(self) -> bool:
         """Whether the last :meth:`pick` found rows to rotate over, besides the rows not seen before."""
-        return bool(self._last_pick[1])
+        return bool(self._last_pick.rotation)
 
     def _update_ring(self, dags: frozenset[str]) -> None:
         if self._ring_dags is not None and dags > self._ring_dags:
@@ -790,8 +799,9 @@ class _PartitionRing:
         A pass ends in the tick whose tried rows reach its end, the highest id when it started; the rows
         it tries after the end belong to the next pass.
         """
-        fresh, rotation, end_at, next_end = self._last_pick
-        rotation = rotation[: max(0, tried - len(fresh))]
+        last = self._last_pick
+        fresh, end_at = last.fresh, last.end_at
+        rotation = last.rotation[: max(0, tried - len(fresh))]
         if done := set(fresh[:tried]).union(rotation):
             self.fresh = [apdr_id for apdr_id in self.fresh if apdr_id not in done]
         if not rotation:
@@ -800,11 +810,16 @@ class _PartitionRing:
             return
         next_pass = set(rotation[end_at:]) if end_at is not None and len(rotation) >= end_at else None
         next_oldest: datetime | None = None
+        # The rotation after the end skips the rows this tick took before it: the ones it went past
+        # belong to the next pass too, which does not visit them again.
+        passed = rotation[-1] if next_pass else None
         for apdr in claimed:
-            if next_pass and apdr.id in next_pass:
+            if next_pass and (apdr.id in next_pass or (passed is not None and apdr.id < passed)):
                 if next_oldest is None or apdr.created_at < next_oldest:
                     next_oldest = apdr.created_at
-            elif self._pass_oldest is None or apdr.created_at < self._pass_oldest:
+            if (not next_pass or apdr.id not in next_pass) and (
+                self._pass_oldest is None or apdr.created_at < self._pass_oldest
+            ):
                 self._pass_oldest = apdr.created_at
         self._pass_loops += 1
         if next_pass is None:
@@ -815,7 +830,7 @@ class _PartitionRing:
         # With no row tried after the end, the next tick starts from the lowest id: starting from the
         # highest would end this pass again.
         self.cursor = rotation[-1] if next_pass else 0
-        self.pass_end = next_end
+        self.pass_end = last.next_end
         self._pass_started_at = now
         self._pass_loops = 0
         self._pass_oldest = next_oldest

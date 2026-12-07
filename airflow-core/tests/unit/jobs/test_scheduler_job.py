@@ -20400,6 +20400,27 @@ class TestPartitionRing:
 
         assert ring.pass_end == 2
 
+    def test_a_row_the_next_pass_skips_after_the_end_counts_towards_its_oldest(self):
+        base = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+        apdrs = {
+            19: AssetPartitionDagRun(id=19, target_dag_id="a", partition_key="k19", created_at=base),
+            20: AssetPartitionDagRun(
+                id=20, target_dag_id="b", partition_key="k20", created_at=base + timedelta(hours=1)
+            ),
+        }
+        ring = _PartitionRing(rng=_make_rng_starting_at(0))
+        ring.refresh([(19, "a"), (20, "b")], max_id=20, now=0.0)
+        reported = []
+        # Dag b becomes eligible after the first pass started, so row 20 comes after its end. The loop
+        # that wraps takes row 19 before the end and row 20 after it, so the next pass skips row 19 and
+        # ends in the following loop without visiting it again.
+        for now, eligible in enumerate([{"a"}] + [{"a", "b"}] * 3, start=1):
+            picked = ring.pick(eligible, limit=8, fresh_limit=1)
+            ring.advance(len(picked), [apdrs[apdr_id] for apdr_id in picked], now=float(now))
+            reported.append(ring.commit())
+
+        assert [pass_.oldest_created_at for pass_ in reported if pass_] == [base] * 3
+
     @pytest.mark.parametrize("read", ["tail-read", "full-read"])
     def test_a_rotation_that_fits_in_one_loop_takes_one_loop_after_the_row_at_the_cursor_leaves(
         self, read: str
