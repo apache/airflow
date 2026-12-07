@@ -1119,15 +1119,17 @@ paths:
 
         path can exist in several bundles, so every folder is paired with its bundle
 
-        name to keep them apart. Dags located directly at the bundle root have no
-        folder
+        name to keep them apart. Dags located directly at the bundle root are
 
-        and are not represented here. The result powers the folder navigation tree
-        in
+        represented by an empty ``folder`` string so root-only bundles appear
 
-        the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
+        alongside multi-folder bundles and bundle roots stay distinguishable. The
 
-        groups it under its bundle when more than one bundle is present.
+        result powers the folder navigation tree in the UI, which reconstructs the
+
+        hierarchy by splitting each path on ``/`` and groups it under its bundle
+
+        when more than one bundle is present.
 
 
         Stale Dags are left out to match the Dag list, which hides them by default:
