@@ -17,9 +17,17 @@
 # under the License.
 from __future__ import annotations
 
+import io
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+from sqlalchemy.orm import Session
+
+from airflow.jobs.job import Job
+from airflow.models.trigger import Trigger
 from airflow.utils.log.file_task_handler import FileTaskHandler, fetch_logs_from_service
 from airflow.utils.state import TaskInstanceState
 
@@ -124,6 +132,85 @@ class TestFileTaskHandlerLogServer:
         assert "trigger" in sources[0]
         assert streams == []
         mock_fetch.assert_not_called()
+
+    @pytest.mark.parametrize("current_status", [200, 404])
+    @patch("airflow.utils.session.create_session", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_last_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
+    @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
+    @patch.object(FileTaskHandler, "_read_from_local", autospec=True, return_value=([], []))
+    def test_read_from_logs_server_reads_previous_triggerer_job_on_restart(
+        self,
+        _mock_local,
+        mock_fetch,
+        mock_job_ids,
+        mock_dead_jobs,
+        mock_create_session,
+        current_status,
+    ):
+        """When triggerer restarted in place, read the previous job's log from the live triggerer."""
+        mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
+        self.ti.trigger = MagicMock(spec=Trigger)
+        self.ti.trigger.created_date = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+        self.ti.triggerer_job = MagicMock(spec=Job, id=4, hostname="trig-a")
+        mock_job_ids.return_value = [4, 3]
+        mock_dead_jobs.return_value = {3: "trig-a"}
+
+        def fake_fetch(url, rel_path):
+            resp = MagicMock(spec=requests.Response)
+            if rel_path.endswith(".trigger.4.log"):
+                resp.status_code = current_status
+                resp.headers = {"Content-Length": "10"} if current_status == 200 else {}
+                resp.raw = io.BytesIO(b"job 4 line\n")
+            else:
+                resp.status_code = 200
+                resp.headers = {"Content-Length": "10"}
+                resp.raw = io.BytesIO(b"job 3 line\n")
+            return resp
+
+        mock_fetch.side_effect = fake_fetch
+
+        sources, streams = self.handler._read_from_logs_server(self.ti, "dag/run/task/1.log")
+
+        expected_stream_count = 2 if current_status == 200 else 1
+        assert len(streams) == expected_stream_count
+        assert len(sources) == expected_stream_count
+        assert any("1.log.trigger.3.log" in s for s in sources)
+
+    @patch("airflow.utils.session.create_session", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_last_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
+    @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
+    def test_read_from_logs_server_reports_error_reading_previous_triggerer_job(
+        self,
+        mock_fetch,
+        mock_job_ids,
+        mock_dead_jobs,
+        mock_create_session,
+    ):
+        """When reading a previous triggerer job fails, record the error in sources."""
+        mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
+        self.ti.trigger = MagicMock(spec=Trigger)
+        self.ti.trigger.created_date = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+        self.ti.triggerer_job = MagicMock(spec=Job, id=4, hostname="trig-a")
+        mock_job_ids.return_value = [4, 3]
+        mock_dead_jobs.return_value = {3: "trig-a"}
+
+        def fake_fetch(url, rel_path):
+            if rel_path.endswith(".trigger.3.log"):
+                raise ConnectionError("connection refused")
+            resp = MagicMock(spec=requests.Response)
+            resp.status_code = 200
+            resp.headers = {"Content-Length": "10"}
+            resp.raw = io.BytesIO(b"job 4 line\n")
+            return resp
+
+        mock_fetch.side_effect = fake_fetch
+
+        sources, streams = self.handler._read_from_logs_server(self.ti, "dag/run/task/1.log")
+
+        assert len(streams) == 1
+        assert any("Could not read served logs: connection refused" in s for s in sources)
 
 
 class TestFileTaskHandlerReadFromLocal:

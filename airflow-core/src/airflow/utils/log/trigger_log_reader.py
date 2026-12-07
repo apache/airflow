@@ -163,8 +163,15 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 tail_lines=tail_lines,
                 session=session,
             )
-        return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+        return _read_task_trigger_tail(
+            trigger,
+            try_log=try_log,
+            prefix=prefix,
+            live=live,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            session=session,
         )
     if kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
         path = get_callback_trigger_log_relative_path(callback)
@@ -292,6 +299,58 @@ def _get_live_path(trigger: Trigger, job_id: int, *, session: Session) -> str | 
 def _read_tail(*, tail_lines: int, **read: Any) -> list[StructuredLogMessage]:
     sources, lines, size = _read_sources(tail_lines=tail_lines, max_bytes=READ_MAX_BYTES, **read)
     if size > READ_MAX_BYTES:
+        sources.append(_NOT_READ_PAST_CAP)
+    return _build_tail(sources, lines, tail_lines=tail_lines)
+
+
+def _read_task_trigger_tail(
+    trigger: Trigger,
+    *,
+    try_log: str,
+    prefix: str,
+    live: str | None,
+    owner: tuple[int, str | None] | None,
+    live_late: bool,
+    tail_lines: int,
+    session: Session,
+) -> list[StructuredLogMessage]:
+    """Read a task trigger's tail, also checking the last dead triggerer job on any live host."""
+    sources, lines, size = _read_sources(
+        stored=prefix,
+        local=[prefix],
+        live=live,
+        owner=owner,
+        live_late=live_late,
+        tail_lines=tail_lines,
+        max_bytes=READ_MAX_BYTES,
+    )
+    job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
+    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(job_ids, session=session)
+    found = sum(1 for _ in _merge_lines(lines)) if dead_on_live_host else 0
+    ends: dict[int, datetime.datetime] | None = None
+    for job_id, hostname in dead_on_live_host.items():
+        if owner is not None and job_id == owner[0]:
+            continue
+        if size >= READ_MAX_BYTES:
+            sources.append(_NOT_READ_PAST_CAP)
+            break
+        if found >= tail_lines:
+            if ends is None:
+                ends = _get_triggerer_job_ends(job_ids, session=session)
+            if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
+                break
+        older_path = FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id)
+        older_lines, older_source = _read_live_tail_lines(
+            older_path, hostname, tail_lines=tail_lines, missing_ok=True, timeout=None
+        )
+        if older_lines:
+            sources.append(older_source)
+            lines.append(older_lines)
+            found = sum(1 for _ in _merge_lines(lines))
+            size += sum(len(line) + 1 for line in older_lines)
+        elif older_source and _is_unread(older_source):
+            sources.append(older_source)
+    if size > READ_MAX_BYTES and _NOT_READ_PAST_CAP not in sources:
         sources.append(_NOT_READ_PAST_CAP)
     return _build_tail(sources, lines, tail_lines=tail_lines)
 

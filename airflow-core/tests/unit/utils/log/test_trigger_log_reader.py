@@ -461,6 +461,64 @@ def test_a_task_trigger_log_is_named_as_the_task_log_handler_names_it(
     no_remote.assert_called_once_with(f"{TRY_LOG}.trg.", tail_lines=10)
 
 
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_reads_a_killed_triggerers_file_through_the_restarted_triggerer(
+    fetch, task_trigger, triggerer_jobs, dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [4, 3]
+    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    served = {
+        _url(f"{TRY_LOG}.trigger.3.log"): [_line(1, "job 3")],
+        _url(f"{TRY_LOG}.trigger.4.log"): [_line(2, "job 4")],
+    }
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(*served[url]) if url in served else _response(404, "")
+    )
+
+    messages = _read(trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages) == ["job 3", "job 4"]
+    assert messages[0].sources == [
+        _url(f"{TRY_LOG}.trigger.4.log"),
+        _url(f"{TRY_LOG}.trigger.3.log"),
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_skips_older_triggerer_when_ended_before_tail(
+    fetch, task_trigger, triggerer_jobs, dead_jobs_on_live_hosts, triggerer_job_ends
+):
+    triggerer_jobs.return_value = [4, 3]
+    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    triggerer_job_ends.return_value = {3: _at(1)}
+    fetch.return_value = _live(_line(2, "job 4, a"), _line(3, "job 4, b"))
+
+    messages = _read(tail_lines=2, trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages) == ["job 4, a", "job 4, b"]
+    assert fetch.call_count == 1
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_reports_unreadable_killed_triggerers_file(
+    fetch, task_trigger, triggerer_jobs, dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [4, 3]
+    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+
+    def answer(url, relative_path, **_):
+        if url == _url(f"{TRY_LOG}.trigger.3.log"):
+            raise requests.ConnectionError("refused")
+        return _live(_line(2, "job 4"))
+
+    fetch.side_effect = answer
+
+    messages = _read(trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages)[0] == "job 4"
+    assert _events(messages)[1].startswith(f"Could not read {_url(f'{TRY_LOG}.trigger.3.log')}:")
+
+
 def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
     data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
     callback = mock.Mock(spec=Callback, id="0199", data=data)
