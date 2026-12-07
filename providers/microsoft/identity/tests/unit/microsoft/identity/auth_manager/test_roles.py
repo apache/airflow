@@ -24,6 +24,7 @@ from airflow.providers.microsoft.identity.auth_manager.roles import (
     OidcAuthManagerRole,
     ResourceGrant,
     ResourceKind,
+    filter_granted_ids,
     get_claim,
     get_claim_values,
     get_grant_role,
@@ -498,6 +499,78 @@ class TestGetGrantRole:
         mapping = {"g": [ResourceGrant(CONNECTIONS, pattern, ADMIN, None)]}
 
         assert get_grant_role(["g"], mapping, CONNECTIONS, resource_id, None) == expected
+
+
+class TestFilterGrantedIds:
+    RESOURCE_IDS = [
+        "finance_daily",
+        "finance_",
+        "finance",
+        "Finance_daily",
+        "my_finance_daily",
+        "finance_daily\n",
+        "audit_report",
+        "audit_report_2",
+        "payroll_export",
+        "etl_1",
+        "etl_10",
+        "etl_b",
+        "etl.daily",
+        "etlxdaily",
+        "",
+    ]
+
+    @pytest.mark.parametrize("min_role", list(OidcAuthManagerRole))
+    @pytest.mark.parametrize("team_name", [None, "team_a", "team_b"])
+    @pytest.mark.parametrize("kind", list(ResourceKind))
+    @pytest.mark.parametrize(
+        "grant_groups",
+        [
+            ["finance ops"],
+            ["finance auditors"],
+            ["finance ops", "finance auditors", "payroll admins"],
+            ["team a finance"],
+            ["finance ops", "team a finance"],
+            ["patterns"],
+            ["unknown group", "finance auditors"],
+            ["unknown group"],
+            [],
+        ],
+    )
+    def test_matches_get_grant_role(self, grant_groups, kind, team_name, min_role):
+        mapping = {
+            **GRANT_MAPPING,
+            "patterns": [
+                ResourceGrant(kind, pattern, OP, team_name)
+                for pattern in ("etl_?", "etl_[ab]", "etl_[!ab]", "etl.daily", "finance_daily")
+            ],
+        }
+        expected = {
+            resource_id
+            for resource_id in self.RESOURCE_IDS
+            if (role := get_grant_role(grant_groups, mapping, kind, resource_id, team_name)) is not None
+            and role >= min_role
+        }
+
+        assert (
+            filter_granted_ids(grant_groups, mapping, kind, self.RESOURCE_IDS, team_name, min_role)
+            == expected
+        )
+
+    def test_filter_granted_ids(self):
+        resource_ids = ["finance_daily", "finance_export", "audit_report", "payroll_export", "hr"]
+
+        assert filter_granted_ids(
+            ["finance auditors", "payroll admins"], GRANT_MAPPING, DAGS, resource_ids, None, VIEWER
+        ) == {"finance_daily", "finance_export", "audit_report", "payroll_export"}
+        assert filter_granted_ids(
+            ["finance auditors", "payroll admins"], GRANT_MAPPING, DAGS, resource_ids, None, USER
+        ) == {"payroll_export"}
+        assert (
+            filter_granted_ids(["finance auditors"], GRANT_MAPPING, DAGS, resource_ids, "team_a", VIEWER)
+            == set()
+        )
+        assert filter_granted_ids(["finance auditors"], GRANT_MAPPING, DAGS, [], None, VIEWER) == set()
 
 
 class TestGetHighestGrantRole:

@@ -22,7 +22,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import Enum, IntEnum
 from typing import Any, NamedTuple
 
@@ -273,6 +274,41 @@ def get_grant_role(
         if grant.kind == kind and grant.team == team_name and fnmatch.fnmatchcase(resource_id, grant.pattern)
     ]
     return max(roles) if roles else None
+
+
+def filter_granted_ids(
+    grant_groups: Sequence[str],
+    mapping: Mapping[str, list[ResourceGrant]],
+    kind: ResourceKind,
+    resource_ids: Iterable[str],
+    team_name: str | None,
+    min_role: OidcAuthManagerRole,
+) -> set[str]:
+    """
+    Return the resources of one team on which the user's grants of a kind give at least a role.
+
+    Same answer as comparing :func:`get_grant_role` of each resource with ``min_role``, but the grants
+    are selected once and their patterns matched as a single regular expression.
+
+    :param grant_groups: case-folded claim values of the user that have grants
+    :param mapping: mapping returned by :func:`parse_resource_role_mapping`
+    :param kind: kind of the resources
+    :param resource_ids: Dag IDs, connection IDs, variable keys or pool names of the resources
+    :param team_name: team of the resources, if any
+    :param min_role: lowest role a grant must give to count
+    """
+    patterns = sorted(
+        {
+            grant.pattern
+            for group in grant_groups
+            for grant in mapping.get(group, ())
+            if grant.kind == kind and grant.team == team_name and grant.role >= min_role
+        }
+    )
+    if not patterns:
+        return set()
+    match = re.compile("|".join(fnmatch.translate(pattern) for pattern in patterns)).match
+    return {resource_id for resource_id in resource_ids if match(resource_id)}
 
 
 def get_highest_grant_role(
