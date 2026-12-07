@@ -577,55 +577,6 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
 
 
 @pytest.mark.parametrize(
-    ("relative_path", "list_method", "unused_list_method", "blobs", "expected_logs"),
-    [
-        pytest.param(
-            "trigger_id=1/triggerer_job_id=2/",
-            "get_blobs_list_recursive",
-            "get_blobs_list",
-            {
-                "remote/log/location/trigger_id=1/triggerer_job_id=2/trigger.log": "current",
-                "remote/log/location/trigger_id=1/triggerer_job_id=2/rotated/trigger.log.1": "rotated",
-            },
-            ["rotated", "current"],
-            id="directory",
-        ),
-        pytest.param(
-            "1.log",
-            "get_blobs_list",
-            "get_blobs_list_recursive",
-            {"remote/log/location/1.log": "Log line"},
-            ["Log line"],
-            id="file",
-        ),
-    ],
-)
-def test_read_lists_blobs(tmp_path, relative_path, list_method, unused_list_method, blobs, expected_logs):
-    """A watcher's rotated parts sit under ``rotated/`` and must be read as blobs, not as a prefix."""
-    mock_hook = mock.MagicMock()
-    mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
-    mock_hook.blob_service_client.account_name = "storage-account"
-    getattr(mock_hook, list_method).return_value = list(blobs)
-    mock_hook.read_file.side_effect = lambda container, name: blobs[name]
-    subject = WasbRemoteLogIO(
-        remote_base="remote/log/location",
-        base_log_folder=tmp_path,
-        delete_local_copy=False,
-        wasb_container="wasb-container",
-    )
-
-    with mock.patch.object(WasbRemoteLogIO, "hook", new=mock_hook):
-        messages, logs = subject.read(relative_path, None)
-
-    getattr(mock_hook, list_method).assert_called_once_with(
-        container_name="wasb-container", prefix=os.path.join("remote/log/location", relative_path)
-    )
-    getattr(mock_hook, unused_list_method).assert_not_called()
-    assert logs == expected_logs
-    assert not any("Unable to read remote blob" in m for m in messages)
-
-
-@pytest.mark.parametrize(
     ("relative_path", "list_method"),
     [
         pytest.param("trigger_id=1/triggerer_job_id=2/", "get_blobs_list_recursive", id="directory"),
