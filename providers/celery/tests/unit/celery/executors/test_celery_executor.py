@@ -483,6 +483,23 @@ def test_operation_timeout_config():
     assert celery_executor_utils.OPERATION_TIMEOUT == 1
 
 
+def test_bulk_state_fetcher_reads_failed_task_state_from_db_backend(tmp_path):
+    db_app = Celery("test_db_backend", broker="memory://", backend=f"db+sqlite:///{tmp_path}/results.db")
+    db_app.backend.mark_as_failure("failed-task", ValueError("fail"))
+    db_app.backend.mark_as_done("succeeded-task", None)
+
+    fetcher = celery_executor_utils.BulkStateFetcher(1, celery_app=db_app)
+    result = fetcher.get_many(
+        [db_app.AsyncResult(task_id) for task_id in ("failed-task", "succeeded-task", "unknown-task")]
+    )
+
+    assert result == {
+        "failed-task": ("FAILURE", None),
+        "succeeded-task": ("SUCCESS", None),
+        "unknown-task": ("PENDING", None),
+    }
+
+
 class MockWorkload:
     """
     A picklable object used to mock workloads sent to Celery. Can't use the mock library

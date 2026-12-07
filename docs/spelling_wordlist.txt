@@ -223,6 +223,7 @@ bq
 bteq
 bugfix
 bugfixes
+BuildKit
 buildType
 burstable
 busybox
@@ -1240,6 +1241,7 @@ objectstorage
 observability
 Obtainability
 obtainability
+OCI
 od
 OData
 odbc
@@ -1289,6 +1291,7 @@ os
 OSS
 oss
 ot
+Otari
 OTel
 otel
 OTLP
@@ -1537,6 +1540,7 @@ responder
 reStructuredText
 resultset
 resumable
+resync
 retryable
 Reusability
 rfc
@@ -1585,6 +1589,7 @@ sanitization
 sas
 Sasl
 sasl
+SBOM
 sbx
 scala
 scalability
@@ -1659,6 +1664,7 @@ slackclient
 SlackHook
 SlackResponse
 slas
+SLSA
 smtp
 SNI
 SnowflakeHook
@@ -1687,6 +1693,7 @@ sparkr
 SparkSession
 SparkSQL
 sparksql
+SPDX
 SpeechClient
 spegno
 sphinx_exts
@@ -1729,6 +1736,7 @@ StatefulSets
 statics
 StatsD
 statsd
+Stav
 stderr
 stdin
 stdlib
@@ -1885,6 +1893,7 @@ Toolsets
 toolsets
 tooltip
 tooltips
+toto
 tpt
 traceback
 tracebacks
@@ -2005,6 +2014,7 @@ Vertica
 vertica
 Vespa
 vespa
+VEX
 Vianet
 videointelligence
 viewport
