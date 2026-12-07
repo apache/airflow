@@ -482,7 +482,10 @@ or ``len`` to check for configuration entries, or :ref:`read the conf into a str
 typed fields.
 
 A value the task returns becomes its ``return_value`` XCom. A function that returns only ``error`` pushes nothing.
-A nil pointer or nil interface stores null, and a nil slice or map is pushed as an empty list or mapping.
+A nil pointer or nil interface stores null. A nil slice or map is pushed as an empty one, which stores an empty
+list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose type has its own ``MarshalJSON``
+or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
+stores null.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
@@ -605,11 +608,14 @@ retries, which makes it a good place to record an external job id or a checkpoin
         return waitForSparkJob(actx, jobID)
     }
 
-The store has ``Get``, ``UnmarshalJSONValue`` (decodes an object or array into a pointer), ``Set``, ``Delete``
+The store has ``Get``, ``UnmarshalJSONValue`` (decodes the value into a pointer), ``Set``, ``Delete``
 and ``Clear``.
 
-* A value must be JSON, and not ``nil``. A ``time.Time``, a non-finite float or a ``[]byte`` is refused before it
-  is sent, so store a time as ``value.Format(time.RFC3339)``.
+* A value must be JSON, and not ``nil``. It is stored as ``encoding/json`` writes it, so a ``time.Time`` becomes
+  an RFC 3339 string and a ``[]byte`` a base64 string, and ``UnmarshalJSONValue`` reads them back. A float stays
+  a float, even a whole number such as ``5.0``, except in the cases that
+  `PushXCom <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#XComClient.PushXCom>`__ describes. A
+  non-finite float is refused before it is sent.
 * ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
 * ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
@@ -673,7 +679,8 @@ applies to a value read with ``TaskStateStore().Get`` and to the values in ``act
   An integer arrives as ``int64``, or as ``uint64`` when it is above ``math.MaxInt64``. This also applies to
   values in nested maps and arrays. To get a typed Go value, round-trip the value through ``json.Marshal`` and
   ``json.Unmarshal``. A task input from ``airflow.Inputs`` or a TaskFlow argument is already decoded into its
-  parameter type.
+  parameter type. In a parameter of type ``any``, ``map[string]any`` or ``[]any``, every number is a ``float64``,
+  integers included.
 
 .. _go-sdk/build:
 
