@@ -62,8 +62,11 @@ Install the ``pdf`` extra to parse PDF files via
 
     pip install "apache-airflow-providers-common-ai[pdf]"
 
-Each page with extractable text becomes a separate document. Empty pages are
-skipped. ``page_number`` is included in the document metadata.
+Each page with extractable text becomes a separate document, with ``page_number``
+in its metadata. A page with no text layer, such as a scanned page, is listed in a
+warning, and ``on_empty_page`` decides what happens to it: ``"skip"`` (default)
+leaves it out, ``"keep"`` returns it with empty ``text`` and ``has_text: False`` so a
+later task can OCR it, and ``"fail"`` fails the task.
 
 DOCX parsing
 ------------
@@ -336,3 +339,7 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``on_empty_page``
+     - What to do with a PDF page that has no text layer: ``"skip"``
+       (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
+       ``"fail"``. See `PDF parsing`_.
