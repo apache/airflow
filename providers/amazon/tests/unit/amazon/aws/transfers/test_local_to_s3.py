@@ -60,19 +60,6 @@ class TestFileToS3Operator:
         assert operator.encrypt == CONFIG["encrypt"]
         assert operator.gzip == CONFIG["gzip"]
 
-    def test_init_with_dest_s3_extra_args(self):
-        extra_args = {"ContentType": "application/pdf"}
-        operator = LocalFilesystemToS3Operator(
-            task_id="file_to_s3_extra_args",
-            dag=self.dag,
-            filename=self.testfile1,
-            dest_key=self.dest_key,
-            dest_bucket=self.dest_bucket,
-            dest_s3_extra_args=extra_args,
-            **CONFIG,
-        )
-        assert operator.dest_s3_extra_args == extra_args
-
     def test_execute_exception(self):
         operator = LocalFilesystemToS3Operator(
             task_id="file_to_s3_operatro_exception",
@@ -102,6 +89,7 @@ class TestFileToS3Operator:
 
         content_type = conn.head_object(Bucket=self.dest_bucket, Key=self.dest_key)["ContentType"]
         assert content_type == "application/pdf"
+
     @mock_aws
     def test_execute(self):
         conn = boto3.client("s3")

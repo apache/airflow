@@ -64,7 +64,9 @@ class LocalFilesystemToS3Operator(BaseOperator):
     :param acl_policy: String specifying the canned ACL policy for the file being
         uploaded to the S3 bucket.
     :param dest_s3_extra_args: Optional extra arguments (e.g. ContentType, CacheControl,
-        Metadata) passed to the S3Hook and on to S3 during the upload.
+        Metadata) passed to the S3Hook and on to S3 during the upload. Note that
+        ``encrypt`` and ``acl_policy`` set ``ServerSideEncryption`` and ``ACL`` on top
+        of these values, so they take precedence when both are provided.
     """
 
     template_fields: Sequence[str] = ("filename", "dest_key", "dest_bucket", "aws_conn_id")
@@ -98,9 +100,7 @@ class LocalFilesystemToS3Operator(BaseOperator):
         self.dest_s3_extra_args = dest_s3_extra_args or {}
 
     def execute(self, context: Context):
-        s3_hook = S3Hook(
-            aws_conn_id=self.aws_conn_id, verify=self.verify, extra_args=self.dest_s3_extra_args
-        )
+        s3_hook = S3Hook(aws_conn_id=self.aws_conn_id, verify=self.verify, extra_args=self.dest_s3_extra_args)
         s3_bucket, s3_key = s3_hook.get_s3_bucket_key(
             self.dest_bucket, self.dest_key, "dest_bucket", "dest_key"
         )
