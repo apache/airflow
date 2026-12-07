@@ -466,56 +466,77 @@ class TestKeda:
         assert jmespath.search("spec.maxReplicaCount", docs[0]) == 5
 
     @staticmethod
-    def _env_names(doc):
+    def _get_env_names(doc):
         return jmespath.search("spec.template.spec.containers[].env[].name", doc) or []
 
-    @pytest.mark.parametrize("protocol", ["postgresql", "mysql"])
-    def test_named_worker_keda_connection_resolves_to_generated_secret(self, protocol):
-        pgbouncer_enabled = protocol == "postgresql"
-        port = 5432 if pgbouncer_enabled else 3306
-        docs = prepare_k8s_lookup_dict(
-            render_chart(
-                values={
-                    "executor": "CeleryExecutor",
-                    "pgbouncer": {"enabled": pgbouncer_enabled},
-                    "data": {"metadataConnection": {"protocol": protocol, "host": "db", "port": port}},
-                    "workers": {
-                        "celery": {
-                            "enableDefault": pgbouncer_enabled,
-                            "keda": {"enabled": False},
-                            "sets": [
-                                {
-                                    "name": "fast",
-                                    "keda": {"enabled": True, "usePgbouncer": False},
-                                }
-                            ],
-                        }
-                    },
-                },
-                show_only=[
-                    "templates/workers/worker-deployment.yaml",
-                    "templates/workers/worker-kedaautoscaler.yaml",
-                    "templates/secrets/metadata-connection-secret.yaml",
-                ],
-            )
-        )
-        trigger = docs["ScaledObject", "release-name-worker-fast"]["spec"]["triggers"][0]
-        env_field = "connectionFromEnv" if pgbouncer_enabled else "connectionStringFromEnv"
-        assert trigger["metadata"][env_field] == "KEDA_DB_CONN"
-        ref = jmespath.search(
+    @staticmethod
+    def _get_worker_env_names(doc):
+        return jmespath.search("spec.template.spec.containers[?name=='worker'].env[].name", doc) or []
+
+    @staticmethod
+    def _get_worker_keda_secret_ref(doc):
+        return jmespath.search(
             "spec.template.spec.containers[?name=='worker'].env[] | "
             "[?name=='KEDA_DB_CONN'].valueFrom.secretKeyRef | [0]",
-            docs["StatefulSet", "release-name-worker-fast"],
+            doc,
         )
-        assert ref == {"name": "release-name-metadata", "key": "kedaConnection"}
-        secret_data = docs["Secret", ref["name"]]["data"]
-        assert ref["key"] in secret_data
-        connection = b64decode(secret_data[ref["key"]]).decode()
-        if pgbouncer_enabled:
-            assert "@db:5432/postgres" in connection
-            assert "@release-name-pgbouncer" in b64decode(secret_data["connection"]).decode()
-        else:
-            assert "@tcp(db:3306)/postgres" in connection
+
+    def test_named_worker_keda_db_connection_bypasses_pgbouncer(self):
+        docs = render_chart(
+            values={
+                "executor": "CeleryExecutor",
+                "pgbouncer": {"enabled": True},
+                "data": {"metadataConnection": {"host": "db"}},
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "sets": [{"name": "fast", "keda": {"enabled": True, "usePgbouncer": False}}],
+                    },
+                },
+            },
+            show_only=[
+                "templates/workers/worker-deployment.yaml",
+                "templates/workers/worker-kedaautoscaler.yaml",
+                "templates/secrets/metadata-connection-secret.yaml",
+            ],
+        )
+        worker, autoscaler, metadata_secret = docs
+        assert jmespath.search("spec.triggers[0].metadata.connectionFromEnv", autoscaler) == "KEDA_DB_CONN"
+        assert self._get_worker_keda_secret_ref(worker) == {
+            "name": metadata_secret["metadata"]["name"],
+            "key": "kedaConnection",
+        }
+        secret_data = metadata_secret["data"]
+        assert "@db:5432/postgres" in b64decode(secret_data["kedaConnection"]).decode()
+        assert "@release-name-pgbouncer" in b64decode(secret_data["connection"]).decode()
+
+    def test_named_worker_keda_db_connection_mysql(self):
+        docs = render_chart(
+            values={
+                "executor": "CeleryExecutor",
+                "data": {"metadataConnection": {"protocol": "mysql", "host": "db", "port": 3306}},
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "sets": [{"name": "fast", "keda": {"enabled": True}}],
+                    },
+                },
+            },
+            show_only=[
+                "templates/workers/worker-deployment.yaml",
+                "templates/workers/worker-kedaautoscaler.yaml",
+                "templates/secrets/metadata-connection-secret.yaml",
+            ],
+        )
+        worker, autoscaler, metadata_secret = docs
+        assert (
+            jmespath.search("spec.triggers[0].metadata.connectionStringFromEnv", autoscaler) == "KEDA_DB_CONN"
+        )
+        assert self._get_worker_keda_secret_ref(worker) == {
+            "name": metadata_secret["metadata"]["name"],
+            "key": "kedaConnection",
+        }
+        assert "@tcp(db:3306)/postgres" in b64decode(metadata_secret["data"]["kedaConnection"]).decode()
 
     @pytest.mark.parametrize("enable_default", [False, True], ids=["named-only", "with-default"])
     @pytest.mark.parametrize("reverse_sets", [False, True], ids=["bypass-first", "bypass-last"])
@@ -544,8 +565,8 @@ class TestKeda:
         )
         direct_worker = docs["StatefulSet", "release-name-worker-direct"]
         pooled_worker = docs["StatefulSet", "release-name-worker-pooled"]
-        assert "KEDA_DB_CONN" in self._env_names(direct_worker)
-        assert "KEDA_DB_CONN" not in self._env_names(pooled_worker)
+        assert "KEDA_DB_CONN" in self._get_worker_env_names(direct_worker)
+        assert "KEDA_DB_CONN" not in self._get_worker_env_names(pooled_worker)
         assert "kedaConnection" in docs["Secret", "release-name-metadata"]["data"]
         scheduler = docs["Deployment", "release-name-scheduler"]
         checksum = 'spec.template.metadata.annotations."checksum/metadata-secret"'
@@ -557,21 +578,24 @@ class TestKeda:
             assert jmespath.search(checksum, docs["StatefulSet", "release-name-worker"]) == shared_checksum
 
     @pytest.mark.parametrize(
-        "keda",
+        ("pgbouncer_enabled", "keda"),
         [
-            {"enabled": False, "usePgbouncer": False},
-            {"enabled": True, "usePgbouncer": True},
-            {"enabled": True, "usePgbouncer": False, "authenticationRef": {"name": "db-auth"}},
+            (True, {"enabled": False, "usePgbouncer": False}),
+            (True, {"enabled": True, "usePgbouncer": True}),
+            (True, {"enabled": True, "usePgbouncer": False, "authenticationRef": {"name": "db-auth"}}),
+            (False, {"enabled": True, "usePgbouncer": False}),
         ],
-        ids=["disabled", "pgbouncer", "external-auth"],
+        ids=["disabled", "pgbouncer", "external-auth", "no-pgbouncer"],
     )
-    def test_named_worker_without_keda_db_env_does_not_add_secret_key(self, keda):
+    def test_named_worker_without_keda_db_env_does_not_add_secret_key(self, pgbouncer_enabled, keda):
         docs = prepare_k8s_lookup_dict(
             render_chart(
                 values={
                     "executor": "CeleryExecutor",
-                    "pgbouncer": {"enabled": True},
-                    "workers": {"celery": {"sets": [{"name": "fast", "keda": keda}]}},
+                    "pgbouncer": {"enabled": pgbouncer_enabled},
+                    "workers": {
+                        "celery": {"keda": {"enabled": True}, "sets": [{"name": "fast", "keda": keda}]}
+                    },
                 },
                 show_only=[
                     "templates/workers/worker-deployment.yaml",
@@ -580,7 +604,7 @@ class TestKeda:
             )
         )
         worker = docs["StatefulSet", "release-name-worker-fast"]
-        assert "KEDA_DB_CONN" not in self._env_names(worker)
+        assert "KEDA_DB_CONN" not in self._get_worker_env_names(worker)
         assert "kedaConnection" not in docs["Secret", "release-name-metadata"]["data"]
 
     def test_worker_keda_db_conn_not_leaked_to_other_components(self):
@@ -599,11 +623,11 @@ class TestKeda:
             ],
         )
         worker, scheduler, api_server, dag_processor, triggerer = docs
-        assert "KEDA_DB_CONN" in self._env_names(worker)
-        assert "KEDA_DB_CONN" not in self._env_names(scheduler)
-        assert "KEDA_DB_CONN" not in self._env_names(api_server)
-        assert "KEDA_DB_CONN" not in self._env_names(dag_processor)
-        assert "KEDA_DB_CONN" not in self._env_names(triggerer)
+        assert "KEDA_DB_CONN" in self._get_worker_env_names(worker)
+        assert "KEDA_DB_CONN" not in self._get_env_names(scheduler)
+        assert "KEDA_DB_CONN" not in self._get_env_names(api_server)
+        assert "KEDA_DB_CONN" not in self._get_env_names(dag_processor)
+        assert "KEDA_DB_CONN" not in self._get_env_names(triggerer)
 
     def test_triggerer_keda_db_conn_not_leaked_to_other_components(self):
         docs = render_chart(
@@ -619,9 +643,9 @@ class TestKeda:
             ],
         )
         triggerer, worker, scheduler = docs
-        assert "KEDA_DB_CONN" in self._env_names(triggerer)
-        assert "KEDA_DB_CONN" not in self._env_names(worker)
-        assert "KEDA_DB_CONN" not in self._env_names(scheduler)
+        assert "KEDA_DB_CONN" in self._get_env_names(triggerer)
+        assert "KEDA_DB_CONN" not in self._get_env_names(worker)
+        assert "KEDA_DB_CONN" not in self._get_env_names(scheduler)
 
     @pytest.mark.parametrize(
         "values",
@@ -652,5 +676,5 @@ class TestKeda:
             ],
         )
         worker, triggerer = docs
-        assert "KEDA_DB_CONN" not in self._env_names(worker)
-        assert "KEDA_DB_CONN" in self._env_names(triggerer)
+        assert "KEDA_DB_CONN" not in self._get_worker_env_names(worker)
+        assert "KEDA_DB_CONN" in self._get_env_names(triggerer)
