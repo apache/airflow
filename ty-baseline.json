@@ -21840,14 +21840,14 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 87,
-        "endColumn": 99,
+        "startColumn": 78,
+        "endColumn": 90,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 82,
-        "endColumn": 94,
+        "startColumn": 77,
+        "endColumn": 89,
         "lineCount": 1
       },
       {
@@ -21948,14 +21948,14 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 87,
-        "endColumn": 99,
+        "startColumn": 78,
+        "endColumn": 90,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 82,
-        "endColumn": 94,
+        "startColumn": 77,
+        "endColumn": 89,
         "lineCount": 1
       }
     ],
@@ -22226,6 +22226,18 @@
         "rule": "invalid-argument-type",
         "startColumn": 29,
         "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 29,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 49,
+        "endColumn": 57,
         "lineCount": 1
       },
       {
@@ -22597,6 +22609,14 @@
         "lineCount": 12
       }
     ],
+    "dev/breeze/src/airflow_breeze/utils/verification_plan.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 61,
+        "endColumn": 89,
+        "lineCount": 1
+      }
+    ],
     "dev/breeze/tests/conftest.py": [
       {
         "rule": "import-not-found",
@@ -22809,6 +22829,12 @@
         "startColumn": 5,
         "endColumn": 41,
         "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 36,
+        "lineCount": 1
       }
     ],
     "dev/breeze/tests/test_ci_minutes_estimate.py": [
@@ -22884,6 +22910,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 39,
         "lineCount": 1
       },
       {
@@ -23143,6 +23175,12 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 40,
         "lineCount": 1
       }
@@ -23160,6 +23198,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 42,
         "lineCount": 1
       }
     ],
@@ -23334,6 +23378,20 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 40,
+        "lineCount": 1
+      }
+    ],
+    "dev/breeze/tests/test_production_image_commands.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 54,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 36,
         "lineCount": 1
       }
     ],
@@ -23529,7 +23587,19 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 39,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 36,
         "lineCount": 1
       },
       {
@@ -23767,6 +23837,14 @@
         "lineCount": 1
       }
     ],
+    "dev/breeze/tests/test_setup_commands.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 43,
+        "lineCount": 1
+      }
+    ],
     "dev/breeze/tests/test_shell_params.py": [
       {
         "rule": "import-not-found",
@@ -23995,6 +24073,12 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 36,
         "lineCount": 1
       },
@@ -24022,6 +24106,12 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 36,
         "lineCount": 1
       },
       {
@@ -27613,6 +27703,12 @@
     ],
     "providers/alibaba/src/airflow/providers/alibaba/cloud/log/oss_task_handler.py": [
       {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
         "rule": "incompatible-method-override",
         "startColumn": 8,
         "endColumn": 29,
@@ -27806,6 +27902,12 @@
       }
     ],
     "providers/alibaba/tests/unit/alibaba/cloud/log/test_oss_task_handler.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 24,
+        "lineCount": 1
+      },
       {
         "rule": "import-not-found",
         "startColumn": 5,
@@ -29240,6 +29342,18 @@
       }
     ],
     "providers/amazon/src/airflow/providers/amazon/aws/operators/rds.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 20,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 24,
+        "lineCount": 1
+      },
       {
         "rule": "import-not-found",
         "startColumn": 9,
@@ -32830,6 +32944,14 @@
         "rule": "import-not-found",
         "startColumn": 9,
         "endColumn": 35,
+        "lineCount": 1
+      }
+    ],
+    "providers/amazon/tests/system/amazon/aws/example_rds_resync_integration.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 47,
         "lineCount": 1
       }
     ],
@@ -39143,6 +39265,18 @@
       {
         "rule": "import-not-found",
         "startColumn": 5,
+        "endColumn": 20,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
         "endColumn": 9,
         "lineCount": 1
       },
@@ -42743,6 +42877,32 @@
         "lineCount": 1
       }
     ],
+    "providers/amazon/tests/unit/amazon/aws/waiters/test_rds.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 7,
+        "endColumn": 12,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 43,
+        "lineCount": 1
+      }
+    ],
     "providers/anthropic/src/airflow/providers/anthropic/hooks/anthropic.py": [
       {
         "rule": "missing-module-member",
@@ -43898,6 +44058,12 @@
       }
     ],
     "providers/apache/hdfs/src/airflow/providers/apache/hdfs/log/hdfs_task_handler.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 17,
+        "endColumn": 26,
+        "lineCount": 1
+      },
       {
         "rule": "incompatible-mutable-override",
         "startColumn": 8,
@@ -92187,6 +92353,18 @@
         "startColumn": 46,
         "endColumn": 62,
         "lineCount": 1
+      },
+      {
+        "rule": "missing-module-member",
+        "startColumn": 64,
+        "endColumn": 78,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 57,
+        "lineCount": 1
       }
     ],
     "providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py": [
@@ -109595,6 +109773,12 @@
         "lineCount": 1
       },
       {
+        "rule": "unsupported-base",
+        "startColumn": 35,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
         "rule": "missing-attribute",
         "startColumn": 16,
         "endColumn": 29,
@@ -114543,6 +114727,14 @@
         "lineCount": 1
       }
     ],
+    "scripts/ci/prek/check_agent_skills.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 4,
+        "endColumn": 17,
+        "lineCount": 1
+      }
+    ],
     "scripts/ci/prek/check_airflow_bug_report_template.py": [
       {
         "rule": "missing-union-attribute",
@@ -116798,8 +116990,20 @@
       },
       {
         "rule": "missing-union-attribute",
-        "startColumn": 12,
-        "endColumn": 25,
+        "startColumn": 4,
+        "endColumn": 17,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 4,
+        "endColumn": 17,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 4,
+        "endColumn": 17,
         "lineCount": 1
       },
       {
@@ -116810,8 +117014,8 @@
       },
       {
         "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 21,
+        "startColumn": 4,
+        "endColumn": 17,
         "lineCount": 1
       },
       {
@@ -123222,6 +123426,14 @@
         "rule": "invalid-argument-type",
         "startColumn": 41,
         "endColumn": 66,
+        "lineCount": 1
+      }
+    ],
+    "task-sdk/tests/task_sdk/definitions/test_context.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 18,
+        "endColumn": 25,
         "lineCount": 1
       }
     ],
