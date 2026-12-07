@@ -32,9 +32,11 @@ if TYPE_CHECKING:
     from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 
 _SLOW_DOWN_INCREMENT = 5
+# The API server, Keycloak or a proxy in front of them is restarting or overloaded.
+_TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
 
-def find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
+def _find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
     """Return the ``error`` or ``detail`` string of a ``400`` from the token endpoint, or ``None``."""
     if error.response.status_code != 400:
         return None
@@ -93,10 +95,10 @@ def wait_for_device_token(
             interval += _SLOW_DOWN_INCREMENT
             continue
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 503:
+            if e.response.status_code in _TRANSIENT_STATUS_CODES:
                 interval += _SLOW_DOWN_INCREMENT
                 continue
-            error = find_oauth_error(e)
+            error = _find_oauth_error(e)
             if error == "authorization_pending":
                 continue
             if error == "slow_down":

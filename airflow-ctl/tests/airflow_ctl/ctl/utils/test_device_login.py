@@ -23,7 +23,7 @@ import pytest
 
 from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 from airflowctl.ctl.utils.device_login import (
-    find_oauth_error,
+    _find_oauth_error,
     show_device_code,
     wait_for_device_token,
 )
@@ -99,7 +99,7 @@ def _make_request_token(*outcomes: str | httpx.HTTPError) -> mock.Mock:
     ],
 )
 def test_find_oauth_error(error, expected):
-    assert find_oauth_error(error) == expected
+    assert _find_oauth_error(error) == expected
 
 
 def test_show_device_code(capsys):
@@ -130,7 +130,9 @@ def test_wait_for_device_token(clock):
     [
         pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
         pytest.param(httpx.ConnectError("connection refused"), id="connection-error"),
+        pytest.param(_status_error(502, text="Bad Gateway"), id="proxy-bad-gateway"),
         pytest.param(_status_error(503, json={"detail": "Keycloak is unavailable"}), id="outage"),
+        pytest.param(_status_error(504, text="Gateway Timeout"), id="proxy-gateway-timeout"),
     ],
 )
 def test_wait_for_device_token_polls_less_often_after_transient_error(clock, error):
