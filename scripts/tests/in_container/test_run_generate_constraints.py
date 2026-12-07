@@ -40,8 +40,13 @@ def _config(
     )
 
 
-def _file(*, yanked: bool = False, requires_python: str | None = ">=3.11") -> dict:
-    return {"yanked": yanked, "requires_python": requires_python}
+def _file(
+    *, yanked: bool = False, requires_python: str | None = ">=3.11", uploaded: str | None = None
+) -> dict:
+    pypi_file: dict = {"yanked": yanked, "requires_python": requires_python}
+    if uploaded is not None:
+        pypi_file["upload_time_iso_8601"] = f"{uploaded}T12:00:00.000000Z"
+    return pypi_file
 
 
 class _FakeResponse:
@@ -260,6 +265,72 @@ class TestFindNewestVersionInPypi:
                 "1.0.0",
                 id="file-with-broken-requires-python-is-not-excluded",
             ),
+            pytest.param(
+                {"1.22.0": [_file(uploaded="2026-12-01")], "2.0.0rc1": [_file(uploaded="2026-11-20")]},
+                True,
+                "1.22.0",
+                id="candidate-uploaded-before-the-last-release-is-passed-over",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-11-20")],
+                    "2.0.0rc2": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc2",
+                id="candidate-uploaded-after-the-last-release-wins",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01"), _file(uploaded="2026-12-03", yanked=True)],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc1",
+                id="release-upload-time-ignores-uninstallable-files",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "1.23.0": [_file(uploaded="2026-12-05", yanked=True)],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc1",
+                id="yanked-release-does-not-make-a-candidate-stale",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-04")],
+                },
+                True,
+                "1.23.0rc1",
+                id="candidate-uploaded-before-a-newer-pending-candidate-is-passed-over",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0": [_file(uploaded="2026-12-05")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-06")],
+                },
+                True,
+                "2.0.0rc1",
+                id="released-candidate-does-not-block-a-later-candidate",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-04", yanked=True)],
+                },
+                True,
+                "2.0.0rc1",
+                id="yanked-candidate-does-not-block-an-earlier-candidate",
+            ),
             pytest.param({"1.0.0": [_file(yanked=True)]}, False, None, id="nothing-installable-is-unpinned"),
             pytest.param({"1.0.0rc1": [_file()]}, False, None, id="only-a-candidate-is-unpinned"),
         ],
@@ -293,6 +364,11 @@ class TestFindNewestVersionInPypi:
                 {"1.0.0": [_file()], "1.1.0rc1": [_file(yanked=True)]},
                 "1.0.0",
                 id="yanked-candidate-is-dropped",
+            ),
+            pytest.param(
+                {"1.0.0": [_file(uploaded="2026-12-01")], "1.1.0rc1": [_file(uploaded="2026-11-20")]},
+                "1.0.0",
+                id="kept-candidate-overtaken-by-a-later-release-is-dropped",
             ),
         ],
     )
