@@ -175,6 +175,15 @@ dependencies = [
     "llama-index-embeddings-openai>=0.6.0",
     "llama-index-llms-openai>=0.6.8",
 ]
+# The LlamaIndex Postgres vector store, so the LlamaIndex operators can embed into and retrieve from
+# Postgres with pgvector. 0.10.0 is the release whose hybrid search, metadata filters and
+# delete-by-document were checked. It requires sqlalchemy<2.1, while Airflow uses SQLAlchemy 2.1 on
+# Python 3.14+, so it is limited to older Pythons until it supports 2.1.
+"llamaindex-postgres" = [
+    "dataclasses-json>=0.6.7; python_version < '3.14'",
+    "llama-index-core>=0.14.5; python_version < '3.14'",
+    "llama-index-vector-stores-postgres>=0.10.0; python_version < '3.14'",
+]
 "pdf" = ["pypdf>=4.0.0"]
 # python-docx 1.1.1 added grid_cols_before/grid_cols_after but pins lxml<=4.9.2, which does
 # not build on 3.12, so 1.1.2 is the first release that works.
