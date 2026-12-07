@@ -37,11 +37,11 @@ on:  # yamllint disable-line rule:truthy
         type: string
         required: true
       amdRunners:
-        description: "Amd64 runners (e.g. [\"ubuntu-22.04\", \"ubuntu-24.04\"])"
+        description: "Amd64 runner labels as a JSON list (the merge job runs on them too)"
         type: string
         required: true
       armRunners:
-        description: "Arm64 runners (e.g. [\"ubuntu-22.04\", \"ubuntu-24.04\"])"
+        description: "Arm64 runner labels as a JSON list"
         type: string
         required: true
     secrets:
@@ -84,6 +84,9 @@ jobs:
         uses: ./.github/actions/breeze
       - name: Free space
         run: breeze ci free-space --answer yes
+        # A self-hosted runner is a fresh instance sized for the build; this cleanup is for the
+        # shared public runners only.
+        if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
       - name: "Login to hub.docker.com"
@@ -158,7 +161,8 @@ jobs:
   merge-images:
     timeout-minutes: 5
     name: "Merge: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-    runs-on: ["ubuntu-22.04"]
+    # regctl below is the linux-amd64 build.
+    runs-on: ${{ fromJSON(inputs.amdRunners) }}
     needs: [build-images]
     # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
     permissions:
@@ -183,6 +187,9 @@ jobs:
         uses: ./.github/actions/breeze
       - name: Free space
         run: breeze ci free-space --answer yes
+        # A self-hosted runner is a fresh instance sized for the build; this cleanup is for the
+        # shared public runners only.
+        if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
       - name: "Login to hub.docker.com"
