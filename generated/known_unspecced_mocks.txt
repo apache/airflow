@@ -823,7 +823,7 @@ providers/google/tests/unit/google/cloud/hooks/test_vision.py::39
 providers/google/tests/unit/google/cloud/hooks/test_workflows.py::16
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_agent_engine.py::4
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_auto_ml.py::3
-providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_batch_prediction_job.py::37
+providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_batch_prediction_job.py::36
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_custom_job.py::32
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_dataset.py::10
 providers/google/tests/unit/google/cloud/hooks/vertex_ai/test_endpoint_service.py::7

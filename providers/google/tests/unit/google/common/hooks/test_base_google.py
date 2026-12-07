@@ -984,19 +984,35 @@ class TestGoogleBaseHook:
             assert client_options.api_endpoint == api_endpoint_override
             assert client_options.universe_domain is None
 
-    def test_get_client_options_with_api_endpoint_override_and_with_global_universe_domain(self, caplog):
+    def test_get_client_options_with_api_endpoint_override_and_with_global_universe_domain(self):
         api_endpoint_override = "test_api_endpoint"
         env_value = "test_universe_domain"
         with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}):
             client_options = self.instance.get_client_options(api_endpoint_override=api_endpoint_override)
 
-            assert (
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
-                in caplog.text
-            )
             assert isinstance(client_options, ClientOptions)
             assert client_options.universe_domain == env_value
             assert client_options.api_endpoint is None
+
+    def test_get_client_options_keeps_api_endpoint_on_universe_domain(self):
+        """A regional endpoint built on the configured universe domain must not be dropped."""
+        env_value = "apis-example.goog"
+        with patch.dict(os.environ, {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}):
+            client_options = self.instance.get_client_options(
+                api_endpoint_override=f"u-us-prp1-aiplatform.{env_value}:443"
+            )
+
+            assert client_options.api_endpoint == f"u-us-prp1-aiplatform.{env_value}:443"
+            assert client_options.universe_domain == env_value
+
+    @pytest.mark.parametrize(
+        ("env_value", "expected"),
+        [(None, "googleapis.com"), ("", "googleapis.com"), ("apis-example.goog", "apis-example.goog")],
+    )
+    def test_get_universe_domain(self, env_value, expected):
+        env = {} if env_value is None else {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": env_value}
+        with patch.dict(os.environ, env, clear=True):
+            assert self.instance.get_universe_domain() == expected
 
 
 class TestProvideAuthorizedGcloud:

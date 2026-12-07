@@ -149,9 +149,18 @@ class TestBatchPredictionJobWithDefaultProjectIdHook:
     def test_get_api_endpoint(self, mock_is_default_universe, region, expected_endpoint):
         assert self.hook._get_api_endpoint(region=region) == expected_endpoint
 
-    @mock.patch.object(BatchPredictionJobHook, "is_default_universe", return_value=False)
-    def test_get_api_endpoint_non_default_universe(self, mock_is_default_universe):
-        assert self.hook._get_api_endpoint(region="global") is None
+    @pytest.mark.parametrize(
+        ("region", "expected_endpoint"),
+        [
+            ("global", "aiplatform.apis-example.goog:443"),
+            ("us", "us-aiplatform.apis-example.goog:443"),
+            ("us-central1", "us-central1-aiplatform.apis-example.goog:443"),
+            (None, None),
+        ],
+    )
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "apis-example.goog"})
+    def test_get_api_endpoint_non_default_universe(self, region, expected_endpoint):
+        assert self.hook._get_api_endpoint(region=region) == expected_endpoint
 
     @mock.patch(BATCH_PREDICTION_JOB_STRING.format("BatchPredictionJobHook.get_job_service_client"))
     def test_delete_batch_prediction_job(self, mock_client) -> None:

@@ -84,19 +84,16 @@ class TestAgentEngineHookWithDefaultProjectId:
         assert result == mock_client.return_value.agent_engines
 
     @pytest.mark.parametrize(
-        ("location", "is_default_universe", "expected"),
+        ("location", "universe_domain", "expected"),
         [
-            (GCP_LOCATION, True, f"{GCP_LOCATION}-aiplatform.googleapis.com:443"),
-            ("global", True, None),
-            (GCP_LOCATION, False, None),
+            (GCP_LOCATION, "googleapis.com", f"{GCP_LOCATION}-aiplatform.googleapis.com:443"),
+            ("global", "googleapis.com", None),
+            (GCP_LOCATION, "apis-example.goog", f"{GCP_LOCATION}-aiplatform.apis-example.goog:443"),
         ],
     )
-    def test_get_api_endpoint(self, location, is_default_universe, expected):
-        self.hook.is_default_universe = mock.create_autospec(
-            AgentEngineHook.is_default_universe, return_value=is_default_universe
-        )
-
-        assert self.hook._get_api_endpoint(location=location) == expected
+    def test_get_api_endpoint(self, location, universe_domain, expected):
+        with mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}):
+            assert self.hook._get_api_endpoint(location=location) == expected
 
     @mock.patch(AGENT_ENGINE_STRING.format("ReasoningEngineExecutionServiceClient"), autospec=True)
     def test_get_reasoning_engine_execution_service_client(self, mock_client):

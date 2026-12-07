@@ -251,8 +251,8 @@ class AgentEngineHook(GoogleBaseHook, BaseManagedAgentHook):
         ).agent_engines
 
     def _get_api_endpoint(self, location: str | None = None) -> str | None:
-        if location and location != "global" and self.is_default_universe():
-            return f"{location}-aiplatform.googleapis.com:443"
+        if location and location != "global":
+            return f"{location}-aiplatform.{self.get_universe_domain()}:443"
         return None
 
     def get_reasoning_engine_execution_service_client(

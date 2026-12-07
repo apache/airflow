@@ -444,6 +444,11 @@ class GoogleBaseHook(BaseHook):
         return False
 
     @staticmethod
+    def get_universe_domain() -> str:
+        """Return the configured universe domain, ``googleapis.com`` in the Google default universe."""
+        return os.getenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN") or "googleapis.com"
+
+    @staticmethod
     def get_high_value_cookie_domain() -> str:
         domain = os.getenv("GOOGLE_CLOUD_HIGH_VALUE_COOKIE_DOMAIN")
         return "google.com" if domain in (None, "") else domain
@@ -460,9 +465,12 @@ class GoogleBaseHook(BaseHook):
                 return ClientOptions(
                     api_endpoint=api_endpoint_override,
                 )
-            self.log.info(
-                "Ignoring api_endpoint_override because the universe domain is not Google default universe."
-            )
+            # Regional endpoints built on the configured universe domain (for example by the Vertex AI
+            # hooks) stay valid there; endpoints on another domain would leave the universe.
+            if api_endpoint_override.split(":")[0].endswith(f".{global_universe_domain}"):
+                return ClientOptions(
+                    api_endpoint=api_endpoint_override, universe_domain=global_universe_domain
+                )
         if global_universe_domain:
             return ClientOptions(
                 universe_domain=global_universe_domain,

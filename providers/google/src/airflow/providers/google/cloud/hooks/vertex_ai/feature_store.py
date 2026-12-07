@@ -67,11 +67,10 @@ class FeatureStoreHook(GoogleBaseHook):
         location: str | None = None,
         custom_endpoint: str | None = None,
     ) -> str | None:
-        if self.is_default_universe():
-            if custom_endpoint:
-                return custom_endpoint
-            if location and location != "global":
-                return f"{location}-aiplatform.googleapis.com:443"
+        if custom_endpoint and self.is_default_universe():
+            return custom_endpoint
+        if location and location != "global":
+            return f"{location}-aiplatform.{self.get_universe_domain()}:443"
         return None
 
     def get_feature_online_store_admin_service_client(

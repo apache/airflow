@@ -71,8 +71,8 @@ class PipelineJobHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if region and region != "global" and self.is_default_universe():
-            return f"{region}-aiplatform.googleapis.com:443"
+        if region and region != "global":
+            return f"{region}-aiplatform.{self.get_universe_domain()}:443"
         return None
 
     def get_pipeline_service_client(

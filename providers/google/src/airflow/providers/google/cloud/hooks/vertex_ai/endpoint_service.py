@@ -44,12 +44,13 @@ class EndpointServiceHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if not region or region == "global" or not self.is_default_universe():
+        if not region or region == "global":
             return None
+        universe_domain = self.get_universe_domain()
         if "-" in region:
-            return f"{region}-aiplatform.googleapis.com:443"
+            return f"{region}-aiplatform.{universe_domain}:443"
         # Multi-region locations ("us", "eu") are served only from their regional endpoint (REP) hosts.
-        return f"aiplatform.{region}.rep.googleapis.com:443"
+        return f"aiplatform.{region}.rep.{universe_domain}:443"
 
     def get_endpoint_service_client(self, region: str | None = None) -> EndpointServiceClient:
         """Return EndpointServiceClient."""
