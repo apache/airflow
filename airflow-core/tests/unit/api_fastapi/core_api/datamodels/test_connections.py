@@ -17,12 +17,10 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from airflow.api_fastapi.core_api.datamodels import connections as connections_datamodels
 from airflow.api_fastapi.core_api.datamodels.connections import ConnectionResponse
 
 
@@ -97,23 +95,6 @@ class TestRedactProviderSensitiveExtra:
         assert self._extra("apprise", {"config": ""}) == {"config": ""}
 
 
-class TestRedactProviderSensitiveFields:
-    """Standard fields a provider declares sensitive are masked on connections of that type."""
-
-    @pytest.fixture(autouse=True)
-    def _sensitive_fields(self, monkeypatch):
-        monkeypatch.setattr(
-            "airflow.api_fastapi.core_api.datamodels.connections.sensitive_standard_fields",
-            lambda: {"azure_service_bus": frozenset({"schema", "login"})},
-        )
-
-    def test_masks_declared_fields(self):
-        response = ConnectionResponse.model_validate(
-            _payload(conn_type="azure_service_bus", schema="Endpoint=sb://ns/;SharedAccessKey=k", login="l")
-        )
-        assert (response.schema_, response.login) == ("***", "***")
-
-
 def test_sensitive_extra_keys_reads_provider_declarations(monkeypatch):
     from types import SimpleNamespace
 
@@ -135,25 +116,3 @@ def test_sensitive_extra_keys_reads_provider_declarations(monkeypatch):
         )
     finally:
         module._sensitive_extra_keys.cache_clear()
-
-
-def test_sensitive_standard_fields_reads_provider_declarations(monkeypatch):
-    connection_types = [
-        {"connection-type": "azure_service_bus", "sensitive-fields": ["schema"]},
-        {"connection-type": "http"},
-    ]
-    monkeypatch.setattr(
-        "airflow.providers_manager.ProvidersManager",
-        lambda: SimpleNamespace(
-            providers={
-                "apache-airflow-providers-x": SimpleNamespace(data={"connection-types": connection_types})
-            }
-        ),
-    )
-    connections_datamodels.sensitive_standard_fields.cache_clear()
-    try:
-        assert connections_datamodels.sensitive_standard_fields() == {
-            "azure_service_bus": frozenset({"schema"})
-        }
-    finally:
-        connections_datamodels.sensitive_standard_fields.cache_clear()

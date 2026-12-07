@@ -916,14 +916,13 @@ def get_provider_info():
                 "hook-class-name": "airflow.providers.microsoft.azure.hooks.asb.BaseAzureServiceBusHook",
                 "hook-name": "Azure Service Bus",
                 "connection-type": "azure_service_bus",
-                "sensitive-fields": ["schema"],
                 "ui-field-behaviour": {
-                    "hidden-fields": ["port", "host", "extra", "login", "password"],
-                    "relabeling": {"schema": "Connection String"},
+                    "hidden-fields": ["port", "host", "extra", "login", "schema"],
+                    "relabeling": {"password": "Connection String"},
                     "placeholders": {
                         "fully_qualified_namespace": "<Resource group>.servicebus.windows.net (for Azure AD authentication)",
                         "credential": "credential",
-                        "schema": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                        "password": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
                     },
                 },
                 "conn-fields": {

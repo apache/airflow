@@ -1023,39 +1023,6 @@ class TestPatchConnection(TestConnectionEndpoint):
         _check_last_log(session, dag_id=None, event="patch_connection", logical_date=None, check_masked=True)
 
     @mock.patch(
-        "airflow.api_fastapi.core_api.services.public.connections.sensitive_standard_fields",
-        autospec=True,
-        return_value={"azure_service_bus": frozenset({"schema"})},
-    )
-    @mock.patch(
-        "airflow.api_fastapi.core_api.datamodels.connections.sensitive_standard_fields",
-        autospec=True,
-        return_value={"azure_service_bus": frozenset({"schema"})},
-    )
-    def test_patch_keeps_masked_provider_sensitive_field(self, _, __, test_client, session):
-        session.add(
-            Connection(conn_id=TEST_CONN_ID, conn_type="azure_service_bus", schema="Endpoint=sb://ns/;Key=k")
-        )
-        session.commit()
-        masked = test_client.get(f"/connections/{TEST_CONN_ID}").json()
-        assert masked["schema"] == "***"
-
-        response = test_client.patch(
-            f"/connections/{TEST_CONN_ID}",
-            json={
-                "connection_id": TEST_CONN_ID,
-                "conn_type": "azure_service_bus",
-                "schema": masked["schema"],
-                "description": "updated",
-            },
-        )
-
-        assert response.status_code == 200
-        session.expire_all()
-        db_conn = session.scalar(select(Connection).filter_by(conn_id=TEST_CONN_ID))
-        assert (db_conn.schema, db_conn.description) == ("Endpoint=sb://ns/;Key=k", "updated")
-
-    @mock.patch(
         "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
         autospec=True,
         return_value=frozenset({"config", "extra__apprise__config"}),

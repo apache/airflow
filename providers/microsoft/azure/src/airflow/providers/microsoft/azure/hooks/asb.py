@@ -86,14 +86,14 @@ class BaseAzureServiceBusHook(BaseHook):
     def get_ui_field_behaviour(cls) -> dict[str, Any]:
         """Return custom field behaviour."""
         return {
-            "hidden_fields": ["port", "host", "extra", "login", "password"],
-            "relabeling": {"schema": "Connection String"},
+            "hidden_fields": ["port", "host", "extra", "login", "schema"],
+            "relabeling": {"password": "Connection String"},
             "placeholders": {
                 "fully_qualified_namespace": (
                     "<Resource group>.servicebus.windows.net (for Azure AD authentication)"
                 ),
                 "credential": "credential",
-                "schema": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                "password": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
             },
         }
 
@@ -129,7 +129,8 @@ class AdminClientHook(BaseAzureServiceBusHook):
         This uses the connection string in connection details.
         """
         conn = self.get_connection(self.conn_id)
-        connection_string: str = str(conn.schema)
+        # Connections created before the connection string moved to ``password`` keep it in ``schema``.
+        connection_string = conn.password or conn.schema
         if connection_string:
             client = ServiceBusAdministrationClient.from_connection_string(connection_string)
         else:
@@ -443,7 +444,7 @@ class MessageHook(BaseAzureServiceBusHook):
     def get_conn(self) -> ServiceBusClient:
         """Create and returns ServiceBusClient by using the connection string in connection details."""
         conn = self.get_connection(self.conn_id)
-        connection_string: str = str(conn.schema)
+        connection_string = conn.password or conn.schema
         if connection_string:
             client = ServiceBusClient.from_connection_string(connection_string, logging_enable=True)
         else:

@@ -49,7 +49,8 @@ Connection String (optional)
     Specify the Azure Service bus connection string ID used for the initial connection.
     Please find the documentation on how to generate connection string in azure service bus
     `Get connection string`_
-    Use the key ``connection_string`` to pass in the Connection ID .
+    It is stored in the connection's password field. Connections that keep it in the schema
+    field still work, but moving it to the password field keeps it masked like any other password.
     It can be left out to fall back on DefaultAzureCredential_.
 
 Fully Qualified Namespace (optional)
