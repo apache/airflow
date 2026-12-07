@@ -1,0 +1,105 @@
+ .. Licensed to the Apache Software Foundation (ASF) under one
+    or more contributor license agreements.  See the NOTICE file
+    distributed with this work for additional information
+    regarding copyright ownership.  The ASF licenses this file
+    to you under the Apache License, Version 2.0 (the
+    "License"); you may not use this file except in compliance
+    with the License.  You may obtain a copy of the License at
+
+ ..   http://www.apache.org/licenses/LICENSE-2.0
+
+ .. Unless required by applicable law or agreed to in writing,
+    software distributed under the License is distributed on an
+    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+    KIND, either express or implied.  See the License for the
+    specific language governing permissions and limitations
+    under the License.
+
+.. _howto/toolset:http:
+
+Calling an HTTP endpoint: ``HttpToolset``
+=========================================
+
+Give an agent one fixed HTTP ``GET`` endpoint, such as a status page, an internal
+metadata service or a read-only REST resource. The host and credentials come from an
+Airflow HTTP connection; the model only decides the query parameters you allow.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_http_toolset.py
+    :language: python
+    :start-after: [START howto_toolset_http]
+    :end-before: [END howto_toolset_http]
+
+What the model can and cannot set
+---------------------------------
+
+The toolset has one tool, named by ``name`` (with ``tool_prefix`` in front, if set). Its
+arguments are exactly the properties of ``query_schema``, sent as query parameters. With
+``query_schema=None`` the tool takes no arguments. Any other argument, such as ``headers``,
+``proxies``, ``verify`` or ``endpoint``, is rejected as invalid.
+
+The model cannot change the method (always ``GET``), the endpoint, the request headers
+or any request option. ``headers`` are set in the Dag and are not part of the tool schema.
+Settings on the connection, such as its authentication, ``timeout`` and ``proxies``, apply
+as they do for any ``HttpHook``.
+
+Redirects are never followed. This overrides ``allow_redirects`` on the connection. A custom
+header such as an API key would otherwise follow a redirect to another origin, because
+``requests`` removes only the ``Authorization`` header there. A ``3xx`` response is handled
+like any other response that is not ``2xx``.
+
+Set the ``timeout`` extra on the connection. There is no default timeout, so a server that
+never answers blocks the call, and with it the other blocking tool calls in the same worker
+process.
+
+What comes back
+---------------
+
+- A JSON response comes back parsed, so the model sees the body and not a
+  ``<Response [200]>`` object.
+- A text response (``text/*``, XML, YAML) comes back as text.
+- The whole body is downloaded before it is cut, so ``max_response_bytes`` limits what the
+  model receives, not the download.
+- Text is cut at ``max_response_bytes`` (64 KiB by default) on a UTF-8 character boundary,
+  ending with ``[... cut at 64.0KB]``. A JSON body larger than the limit is returned as
+  its serialized text, cut the same way, so it may no longer be valid JSON.
+- A response that is neither text nor JSON, such as an image, is refused with a message
+  the model can read.
+- A response that is not ``2xx``, including a ``3xx``, goes
+  back to the model as a retry with the status code and the start of the body. It counts
+  against ``max_retries``.
+- A failure to reach the server at all fails the task; it is not handed to the model.
+
+Under :doc:`durable execution <../durable_execution>`, a call that completed is not made
+again when the task retries; its recorded response is replayed, so a status endpoint
+returns the old value.
+
+Parameters
+----------
+
+``http_conn_id``
+    The HTTP connection to call. Templated when the toolset is passed to ``AgentOperator``
+    or ``@task.agent``.
+``endpoint``
+    The path on the connection's host, for example ``"api/v1/status"``. It may carry a fixed
+    query string, but none of its parameters may also be a property of ``query_schema``;
+    that raises ``ValueError``.
+``name``
+    The tool's name, a valid Python identifier.
+``description``
+    What the tool returns, as the model reads it.
+``query_schema``
+    A JSON Schema ``object`` for the query parameters the model may pass. Default ``None``:
+    no arguments.
+``headers``
+    Request headers set by the Dag author, never shown to the model.
+``max_response_bytes``
+    The most bytes of a response body handed to the model. Default 64 KiB.
+``tool_prefix``
+    A prefix for the tool name, needed when the agent has another toolset with the same
+    tool name.
+``max_retries``
+    How many times the model may correct a failed call. Default ``None``, the agent's
+    ``retries``. See :ref:`toolset-retry-budget`.
+
+``HttpToolset`` needs the HTTP provider: ``pip install 'apache-airflow-providers-common-ai[http]'``.
+Without it, importing the name raises ``AirflowOptionalProviderFeatureException``.

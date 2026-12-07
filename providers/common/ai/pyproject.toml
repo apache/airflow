@@ -182,6 +182,10 @@ dependencies = [
 "git" = [
     "apache-airflow-providers-git"
 ]
+# HttpToolset calls an endpoint through HttpHook and an HTTP connection.
+"http" = [
+    "apache-airflow-providers-http"
+]
 # The Claude Agent SDK adapter in airflow.providers.common.ai.tools.claude_agent_sdk.
 "claude-agent-sdk" = ["claude-agent-sdk>=0.2.160"]
 # The OpenAI Codex adapter in airflow.providers.common.ai.tools.openai_codex. ``mcp`` and
@@ -200,6 +204,7 @@ dev = [
     "apache-airflow-providers-common-compat",
     "apache-airflow-providers-common-sql",
     "apache-airflow-providers-git",
+    "apache-airflow-providers-http",
     "apache-airflow-providers-modal",
     "apache-airflow-providers-standard",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)

@@ -46,6 +46,10 @@ with is resolved in the worker and is not part of any of that.
        It cannot write.
      - ``path``, the root every requested path is checked against;
        ``max_read_bytes``, ``max_output_bytes``
+   * - :doc:`HttpToolset <http>`
+     - One fixed HTTP ``GET`` endpoint on an HTTP connection, returning the response body
+     - ``endpoint``, ``query_schema`` (the only arguments the model may pass), ``headers``,
+       ``max_response_bytes``
    * - :doc:`DataFusionToolset <datafusion>`
      - SQL over Parquet, CSV and Avro files and Iceberg tables, run in the worker
      - The tables you register in ``datasource_configs``, ``allow_writes`` (off by
@@ -91,6 +95,7 @@ toolset to log its calls, the other converts a toolset for a LangChain agent.
     Airflow hooks as tools <hook>
     SQL databases <sql>
     Files on object storage <object_storage>
+    HTTP endpoints <http>
     Files with DataFusion <datafusion>
     MCP servers <mcp>
     Agent Skills <skills>
@@ -109,6 +114,7 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         AgentSkillsToolset,
         DataFusionToolset,
         HookToolset,
+        HttpToolset,
         ManagedAgentToolset,
         MCPToolset,
         ObjectStorageToolset,
@@ -116,9 +122,10 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         SQLToolset,
     )
 
-``SQLToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional extras. If the
-extra is not installed, they raise ``AirflowOptionalProviderFeatureException``. For
-``SQLToolset`` and ``DataFusionToolset`` this happens on the first access to the name.
+``SQLToolset``, ``HttpToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional
+extras. If the extra is not installed, they raise ``AirflowOptionalProviderFeatureException``.
+For ``SQLToolset``, ``HttpToolset`` and ``DataFusionToolset`` this happens on the first
+access to the name.
 ``MCPToolset`` imports without its extra; it raises only when the toolset first connects
 to the MCP server.
 
