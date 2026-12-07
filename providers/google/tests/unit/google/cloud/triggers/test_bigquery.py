@@ -520,6 +520,7 @@ class TestBigQueryCheckTrigger:
         """Test that BigQuery Triggers fire the correct event in case of an error."""
         # Set the status to a value other than success or pending
 
+        check_trigger.location = TEST_LOCATION
         mock_job_status.return_value = {
             "status": "error",
             "message": "The conn_id `bq_default` isn't defined",
@@ -529,6 +530,9 @@ class TestBigQueryCheckTrigger:
         actual = await generator.asend(None)
         assert (
             TriggerEvent({"status": "error", "message": "The conn_id `bq_default` isn't defined"}) == actual
+        )
+        mock_job_status.assert_called_once_with(
+            job_id=TEST_JOB_ID, project_id=TEST_GCP_PROJECT_ID, location=TEST_LOCATION
         )
 
     @pytest.mark.asyncio
@@ -982,11 +986,15 @@ class TestBigQueryValueCheckTrigger:
         """
         Tests BigQueryValueCheckTrigger only fires once the query execution reaches a successful state.
         """
+        value_check_trigger.location = TEST_LOCATION
         mock_job_status.return_value = {"status": "error", "message": "dummy"}
 
         generator = value_check_trigger.run()
         actual = await generator.asend(None)
         assert TriggerEvent({"status": "error", "message": "dummy", "records": None}) == actual
+        mock_job_status.assert_called_once_with(
+            job_id=TEST_JOB_ID, project_id=TEST_GCP_PROJECT_ID, location=TEST_LOCATION
+        )
 
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.get_job_status")
@@ -1005,20 +1013,6 @@ class TestBigQueryValueCheckTrigger:
         generator = trigger.run()
         actual = await generator.asend(None)
         assert TriggerEvent({"status": "error", "message": "Test exception"}) == actual
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("trigger_fixture", ["check_trigger", "value_check_trigger"])
-@mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.get_job_status", autospec=True)
-async def test_check_triggers_forward_location_to_job_status(mock_job_status, trigger_fixture, request):
-    """The job runs in a non-default region, so the status lookup must be scoped to that region."""
-    trigger = request.getfixturevalue(trigger_fixture)
-    trigger.location = "asia-east1"
-    mock_job_status.return_value = {"status": "error", "message": "stop polling"}
-
-    await trigger.run().asend(None)
-
-    assert mock_job_status.call_args.kwargs.get("location") == "asia-east1"
 
 
 class TestBigQueryTableExistenceTrigger:
