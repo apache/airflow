@@ -586,10 +586,10 @@ metrics:
 
   - name: "common_sql.check_results"
     description: "Number of results of the data quality checks run by the SQL check operators of
-    the common.sql provider, one per check per task attempt. Metric with dag_id, task_id,
-    check_name, check_type, severity, table and column (when the check has them), outcome
-    (``passed`` or ``failed``) and final_attempt (``false`` when the attempt failed and the task
-    will be retried, else ``true``) tagging."
+    the common.sql provider (not BranchSQLOperator), one per check per task attempt. Metric with
+    dag_id, task_id, check_name, check_type, severity, table and column (when the check has them),
+    outcome (``passed`` or ``failed``) and final_attempt (``false`` when the attempt failed and the
+    task will be retried, else ``true``) tagging."
     type: "counter"
     legacy_name: "common_sql.check_results.{dag_id}.{task_id}.{check_name}.{outcome}"
     name_variables: ["dag_id", "task_id", "check_name", "outcome"]

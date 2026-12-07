@@ -302,19 +302,18 @@ class BaseSQLOperator(BaseOperator):
             final_attempt = "true" if self._is_final_attempt(context) else "false"
             for result in self.check_results:
                 tags = _check_metric_tags(self.dag_id, self.task_id, result)
-                # Both outcomes are sent on every run, the other one with a count of 0, so the
-                # series of both exist from the first run: rate()/increase() in Prometheus do not
-                # count the first sample of a new series, and the first failure would be lost.
-                Stats.incr(
-                    "common_sql.check_results",
-                    count=1 if result.success else 0,
-                    tags={**tags, "outcome": "passed", "final_attempt": final_attempt},
-                )
-                Stats.incr(
-                    "common_sql.check_results",
-                    count=0 if result.success else 1,
-                    tags={**tags, "outcome": "failed", "final_attempt": final_attempt},
-                )
+                outcome = "passed" if result.success else "failed"
+                # Every combination of outcome and final_attempt is sent on every run, all but
+                # the actual one with a count of 0, so all series of a check exist after its first
+                # run: increase() in Prometheus does not count the first sample of a new series,
+                # and a later first failure would be lost otherwise.
+                for counted_outcome in ("passed", "failed"):
+                    for counted_final_attempt in ("true", "false"):
+                        Stats.incr(
+                            "common_sql.check_results",
+                            count=int(counted_outcome == outcome and counted_final_attempt == final_attempt),
+                            tags={**tags, "outcome": counted_outcome, "final_attempt": counted_final_attempt},
+                        )
                 Stats.gauge("common_sql.check_status", 1 if result.success else 0, tags=tags)
                 value = _check_value_as_number(result)
                 if value is not None:
@@ -1110,7 +1109,10 @@ class SQLTableCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(records)
-        self._emit_check_metrics(context)
+        if records or not self.accept_none:
+            # With no rows and accept_none=True nothing was checked and the task passes,
+            # so sending these results as failed checks would only raise false alarms.
+            self._emit_check_metrics(context)
 
         if not records:
             # accept_none prevents an error from being thrown if there are no records in the table
@@ -1853,8 +1855,9 @@ class BranchSQLOperator(BaseSQLOperator, SkipMixin):
             )
 
         # Save check results before raising exception, to be used by listeners
+        # No check metrics here: choosing a branch is not a data quality result, and the
+        # false branch would look like a failed check.
         self.check_results = self._build_check_results(query_result)
-        self._emit_check_metrics(context)
 
         self.skip_all_except(context["ti"], self.follow_branch)
 
