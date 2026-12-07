@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
@@ -340,14 +341,23 @@ class ObjectStoragePath(ProxyUPath):
         """Size in bytes of the file at this path."""
         return self.fs.size(self.path)
 
+    def _join_contained(self, dst_dir: ObjectStoragePath) -> ObjectStoragePath:
+        """Return ``dst_dir / self.key``, refusing object keys that resolve outside ``dst_dir``."""
+        target = dst_dir / self.key
+        base = os.path.normcase(os.path.abspath(dst_dir.path))
+        resolved = os.path.normcase(os.path.abspath(target.path))
+        if resolved != base and not resolved.startswith(base.rstrip(os.sep) + os.sep):
+            raise ValueError(f"Object key {self.key!r} resolves outside the destination directory {dst_dir}")
+        return target
+
     def _cp_file(self, dst: ObjectStoragePath, **kwargs):
         """Copy a single file from this path to another location by streaming the data."""
         # create the directory or bucket if required
         if dst.key.endswith(self.sep) or not dst.key:
             dst.mkdir(exist_ok=True, parents=True)
-            dst = dst / self.key
+            dst = self._join_contained(dst)
         elif dst.is_dir():
-            dst = dst / self.key
+            dst = self._join_contained(dst)
 
         # streaming copy
         with self.open("rb") as f1, dst.open("wb") as f2:

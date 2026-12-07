@@ -522,3 +522,52 @@ class TestBackwardsCompatibility:
         assert get_fs("file")
         with pytest.raises(AttributeError):
             get_fs("file", storage_options={"foo": "bar"})
+
+
+class TestCopyToLocalDestination:
+    @pytest.fixture
+    def src_dir(self):
+        _FakeRemoteFileSystem.store.clear()
+        _FakeRemoteFileSystem.pseudo_dirs[:] = [""]
+        attach("fake", fs=_FakeRemoteFileSystem())
+        yield ObjectStoragePath("fake://bkt/data")
+        _STORE_CACHE.clear()
+        _FakeRemoteFileSystem.store.clear()
+        _FakeRemoteFileSystem.pseudo_dirs[:] = [""]
+
+    @staticmethod
+    def _put(key: str, data: bytes):
+        _FakeRemoteFileSystem().pipe_file(key, data)
+
+    @pytest.mark.parametrize("scheme", ["", "local://"])
+    def test_copy_dir_refuses_key_outside_destination(self, tmp_path, src_dir, scheme):
+        dst_dir = tmp_path / "out"
+        outside = tmp_path / "escaped.txt"
+        (dst_dir / "data").mkdir(parents=True)
+        self._put("bkt/data/ok.txt", b"ok")
+        self._put("bkt/data/../../escaped.txt", b"bad")
+
+        listing = ["bkt/data/ok.txt", "bkt/data/../../escaped.txt"]
+        with mock.patch.object(
+            _FakeRemoteFileSystem, "expand_path", autospec=True, return_value=["bkt/data", *listing]
+        ):
+            with pytest.raises(ValueError, match="resolves outside the destination directory"):
+                src_dir.copy(ObjectStoragePath(f"{scheme}{dst_dir}/"), recursive=True)
+
+        assert not outside.exists()
+
+    @pytest.mark.parametrize("scheme", ["", "local://"])
+    def test_copy_dir_copies_regular_keys(self, tmp_path, src_dir, scheme):
+        dst_dir = tmp_path / "out"
+        (dst_dir / "data/sub").mkdir(parents=True)
+        self._put("bkt/data/sub/ok.txt", b"ok")
+
+        with mock.patch.object(
+            _FakeRemoteFileSystem,
+            "expand_path",
+            autospec=True,
+            return_value=["bkt/data", "bkt/data/sub/ok.txt"],
+        ):
+            src_dir.copy(ObjectStoragePath(f"{scheme}{dst_dir}/"), recursive=True)
+
+        assert (dst_dir / "data/sub/ok.txt").read_bytes() == b"ok"
