@@ -42,6 +42,7 @@ from sqlalchemy import (
     literal,
     select,
     text,
+    update,
 )
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.declarative import DeclarativeMeta
@@ -2610,9 +2611,30 @@ class TestBundleManifestCleanup:
 
     teardown_method = setup_method
 
+    @staticmethod
+    def _clean_manifests(cutoff, *, skip_archive=True):
+        with create_session() as session:
+            _cleanup_table(
+                **config_dict["dag_bundle_manifest"].__dict__,
+                clean_before_timestamp=cutoff,
+                dry_run=False,
+                verbose=False,
+                confirm=False,
+                skip_archive=skip_archive,
+                session=session,
+            )
+
+    @staticmethod
+    def _get_surviving_manifests():
+        with create_session() as session:
+            return set(
+                session.execute(select(DagBundleManifest.bundle_name, DagBundleManifest.bundle_version)).all()
+            )
+
     def test_only_unreferenced_old_manifests_are_purged(self, dag_maker):
-        old = pendulum.now(tz="UTC").subtract(days=30)
-        cutoff = pendulum.now(tz="UTC").subtract(days=1)
+        now = pendulum.now(tz="UTC")
+        old = now.subtract(days=30)
+        cutoff = now.subtract(days=1)
         with dag_maker("bundle_manifest_cleanup_probe"):
             PythonOperator(task_id="probe", python_callable=print)
         dag_run = dag_maker.create_dagrun()
@@ -2622,41 +2644,58 @@ class TestBundleManifestCleanup:
         with create_session() as session:
             session.add_all(
                 [
-                    DagBundleManifest(
-                        bundle_name="b", bundle_version="unreferenced", manifest={}, created_at=old
-                    ),
-                    DagBundleManifest(bundle_name="b", bundle_version="pinned", manifest={}, created_at=old),
-                    DagBundleManifest(
-                        bundle_name="b", bundle_version="versioned", manifest={}, created_at=old
-                    ),
-                    DagBundleManifest(bundle_name="b", bundle_version="current", manifest={}, created_at=old),
-                    DagBundleManifest(
-                        bundle_name="b",
-                        bundle_version="recent",
-                        manifest={},
-                        created_at=pendulum.now(tz="UTC"),
-                    ),
+                    DagBundleManifest(bundle_name=bundle, bundle_version=version, manifest={}, created_at=old)
+                    for bundle in ("b", "other")
+                    for version in ("unreferenced", "pinned", "versioned", "current")
+                ]
+                + [
+                    DagBundleManifest(bundle_name="b", bundle_version="recent", manifest={}, created_at=now),
                     DagBundleManifestRef(bundle_name="b", version="current", payload={}, revision=1),
                     DagBundleManifestRef(bundle_name="unversioned", version=None, payload={}, revision=1),
                 ]
             )
             session.commit()
 
+        self._clean_manifests(cutoff)
+
+        # A version is kept whichever bundle the Dag run, Dag version or reference names.
+        assert self._get_surviving_manifests() == {
+            ("b", "pinned"),
+            ("b", "versioned"),
+            ("b", "current"),
+            ("b", "recent"),
+            ("other", "pinned"),
+            ("other", "versioned"),
+            ("other", "current"),
+        }
+
+    def test_manifest_is_purged_once_the_release_reference_moves_off_it(self):
+        now = pendulum.now(tz="UTC")
+        old = now.subtract(days=30)
         with create_session() as session:
-            _cleanup_table(
-                **config_dict["dag_bundle_manifest"].__dict__,
-                clean_before_timestamp=cutoff,
-                dry_run=False,
-                verbose=False,
-                confirm=False,
-                skip_archive=True,
-                session=session,
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name="b", bundle_version="first", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="b", bundle_version="second", manifest={}, created_at=old),
+                    DagBundleManifestRef(bundle_name="x", version="first", payload={}, revision=1),
+                    DagBundleManifestRef(bundle_name="y", version="second", payload={}, revision=1),
+                ]
             )
+            session.commit()
+
+        self._clean_manifests(now.subtract(days=1))
+        assert self._get_surviving_manifests() == {("b", "first"), ("b", "second")}
 
         with create_session() as session:
-            surviving = set(session.scalars(select(DagBundleManifest.bundle_version)).all())
+            session.execute(
+                update(DagBundleManifestRef)
+                .where(DagBundleManifestRef.bundle_name == "x")
+                .values(version="second", revision=2)
+            )
+            session.commit()
 
-        assert surviving == {"pinned", "versioned", "current", "recent"}
+        self._clean_manifests(now.subtract(days=1))
+        assert self._get_surviving_manifests() == {("b", "second")}
 
 
 def _delete_test_timestamp():
