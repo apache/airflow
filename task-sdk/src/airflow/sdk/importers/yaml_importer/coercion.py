@@ -29,7 +29,7 @@ import pendulum
 from dateutil.relativedelta import relativedelta
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
 
 def coerce_temporal(mapping: dict[str, Any], target: type) -> dict[str, Any]:
@@ -90,16 +90,19 @@ class FieldCoercer(dict):
     # Short-hand duration format (e.g. 5m, 1h).
     _SHORT_DURATION_RE = re.compile(r"^(?=\d)(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
+    _signature: inspect.Signature | None = None
+    """The signature of the target, to bind a call to; None if it has none."""
+
     @classmethod
     @functools.cache
-    def for_target(cls, target: type) -> FieldCoercer:
-        """Build the coercer for *target*'s constructor arguments."""
+    def for_target(cls, target: Callable[..., Any]) -> FieldCoercer:
+        """Build the coercer for *target*'s arguments; a class's are its constructor's."""
         coercer = cls()
         try:
-            params = inspect.signature(target).parameters
+            coercer._signature = inspect.signature(target)
         except (TypeError, ValueError):
             return coercer
-        for name, param in params.items():
+        for name, param in coercer._signature.parameters.items():
             annotation = str(param.annotation)
             if allowed := cls._match_datetime_annotation(annotation):
                 coercer[name] = functools.partial(cls._to_datetime, allowed=allowed)
@@ -115,6 +118,46 @@ class FieldCoercer(dict):
     def coerce(self, name: str, value: Any) -> Any:
         """Coerce *value* for argument *name*."""
         return self[name](value)
+
+    def coerce_call(
+        self, args: Sequence[Any], kwargs: Mapping[str, Any]
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """
+        Coerce the arguments of a call to the target, positional ones included.
+
+        The call is bound to the target's signature, so a positional argument is
+        coerced by the parameter it fills, and each item of ``*args`` or
+        ``**kwargs`` by that parameter's annotation. The result is ready to call
+        the target with.
+
+        If the call cannot be bound (the target has no signature, or the call
+        does not fit it), keyword arguments are coerced by name and positional
+        ones are left as they are, so calling the target reports the problem.
+        """
+
+        def _bind() -> inspect.BoundArguments | None:
+            if self._signature is None:
+                return None
+            try:
+                return self._signature.bind_partial(*args, **kwargs)
+            except TypeError:
+                return None
+
+        if (bound := _bind()) is None:
+            return tuple(args), {name: self.coerce(name, value) for name, value in kwargs.items()}
+        for name, value in bound.arguments.items():
+            bound.arguments[name] = self._coerce_bound(bound.signature.parameters[name], value)
+        return bound.args, bound.kwargs
+
+    def _coerce_bound(self, param: inspect.Parameter, value: Any) -> Any:
+        """Coerce the value bound to *param*; each item of a ``*args`` or ``**kwargs`` one."""
+        match param.kind:
+            case inspect.Parameter.VAR_POSITIONAL:
+                return tuple(self.coerce(param.name, item) for item in value)
+            case inspect.Parameter.VAR_KEYWORD:
+                return {key: self.coerce(param.name, item) for key, item in value.items()}
+            case _:
+                return self.coerce(param.name, value)
 
     @classmethod
     def _match_datetime_annotation(cls, annotation: str) -> frozenset[str]:
