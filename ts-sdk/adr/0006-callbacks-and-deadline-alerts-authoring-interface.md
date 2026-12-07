@@ -159,10 +159,10 @@ dag.task(async function load() { /* ... */ }, {
   cycle and one ref can appear more than once in a spec. Today it throws "refers back to itself"
   for a repeated plain object.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
-  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
-  `RetryTask` carry the failure message in their new `error`.
-- `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
-  `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
+  sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
+  carry the failure message in their new `error`.
+- `capabilities.yaml` marks `dag-callbacks`, the `dag-definition` entry of `task-callbacks` and
+  `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
+  `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
   its group and tier, and is marked supported.
