@@ -211,6 +211,7 @@ Dependent package                                                               
 ============================================================================================================  ==============
 `apache-airflow-providers-common-sql <https://airflow.apache.org/docs/apache-airflow-providers-common-sql>`_  ``common.sql``
 `apache-airflow-providers-git <https://airflow.apache.org/docs/apache-airflow-providers-git>`_                ``git``
+`apache-airflow-providers-http <https://airflow.apache.org/docs/apache-airflow-providers-http>`_              ``http``
 `apache-airflow-providers-modal <https://airflow.apache.org/docs/apache-airflow-providers-modal>`_            ``modal``
 ============================================================================================================  ==============
 
@@ -251,6 +252,7 @@ Extra                 Dependencies
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
+``http``              ``apache-airflow-providers-http``
 ``claude-agent-sdk``  ``claude-agent-sdk>=0.2.160``
 ``openai-codex``      ``openai-codex>=0.163.0``, ``mcp>=2.2.0``, ``uvicorn>=0.31.1``
 ====================  =======================================================================================================================================
