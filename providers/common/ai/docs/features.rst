@@ -189,7 +189,7 @@ These configure ``@task.agent`` and ``AgentOperator``.
    * - :doc:`Agent memory <memory>`
      - Pydantic AI's ``Memory`` capability keeps notes the agent writes in one Dag run
        and reads in the next.
-     - ``memory``
+     - ``memory``, ``memory-git``
    * - :ref:`Prompt caching <agent-prompt-caching>`
      - Marks the repeated start of each request for caching on Anthropic, and on the
        Bedrock and OpenRouter models that support it, so later requests pay less for it;

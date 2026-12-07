@@ -54,6 +54,9 @@ extra's lower bound.
 
 ``pydantic-ai-harness`` is pre-1.0, and its API can change between minor releases.
 
+To :ref:`keep memory in a Git repository <howto/memory:git>`, install the ``memory-git``
+extra instead. It adds the Git provider, and the worker needs ``git`` 2.31 or newer.
+
 How it works
 ------------
 
@@ -81,6 +84,9 @@ the worker's local disk is not there for the next run:
       - Tasks run on several machines, one task at a time writes the memory, and you want
         the storage credentials to come from an Airflow connection. It can be built in the
         Dag file.
+    * - ``FileStore(".", workspace=GitWorkspace(repo_url, branch=..., conn_id=...))``
+      - You want every note to have history, a diff and an author, and to review or revert
+        what the agent wrote. It can be built in the Dag file.
     * - ``InMemoryStore()``
       - Tests. It is lost when the task's process exits.
 
@@ -154,6 +160,127 @@ sees those tools. ``ObjectStorageWorkspace`` holds the agent's own notes, and th
 reaches it only through the four ``Memory`` tools. They can use the same connection, but
 do not point them at the same prefix.
 
+.. _howto/memory:git:
+
+Keep memory in a Git repository
+-------------------------------
+
+.. note::
+
+    ``GitWorkspace`` is experimental; see :doc:`stability`.
+
+:class:`~airflow.providers.common.ai.workspaces.git.GitWorkspace` keeps the agent's files in
+a Git repository. Pass it to ``FileStore`` as its ``workspace``. Every note the agent
+writes becomes a commit, so you can read the history, see the diff of each change, and
+revert one. The credentials come from a :doc:`Git connection <apache-airflow-providers-git:connections/git>`.
+The store is created in the Dag file and passed to ``AgentOperator``; no connection is
+looked up and nothing is cloned until the task runs:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_memory.py
+    :language: python
+    :start-after: [START howto_agent_memory_git]
+    :end-before: [END howto_agent_memory_git]
+
+Import it from ``airflow.providers.common.ai.workspaces.git``.
+
+What ends up in the repository, and when:
+
+- Each write or delete that changes a file is one commit, pushed before the memory tool
+  returns. A write that leaves a file as it was makes no commit. Reading never touches the
+  network after the first operation.
+- The notes are Markdown files in a directory named after the agent, ``main`` unless you
+  set ``agent_name`` on ``Memory``.
+- The repository also holds a ``.memory-operations.json`` file, in the directory you gave
+  ``FileStore``: its records of its writes, which keep a write that a retried task repeats
+  from being applied twice. It holds operation ids, paths and content hashes, not the notes.
+  It is committed together with the note that the write changes, and you can skip it when
+  you review.
+- The commit message is ``Update agent memory: <path>``, or ``Delete agent memory: <path>``.
+  Inside a task it ends with the trailers ``Airflow-Dag-Id``, ``Airflow-Task-Id``,
+  ``Airflow-Run-Id``, ``Airflow-Try-Number`` and, for a mapped task, ``Airflow-Map-Index``.
+  Filter on them with ``git log --format='%(trailers:key=Airflow-Run-Id)'``. Author and
+  committer are ``Airflow <airflow@localhost>`` unless you set ``author_name`` and
+  ``author_email``.
+
+When the push is refused:
+
+- If someone else pushed to the branch first, the backend does not merge. It resets its
+  checkout to the remote, and ``Memory`` reads the file again and applies the edit again on
+  top of what the other writer wrote, up to 16 times. Text is never merged, so a
+  repository never gets conflict markers.
+- If the remote refuses for any other reason, for example a ``pre-receive`` hook on the
+  server, or if the network fails, the write fails and the memory tool reports that it could
+  not update the file. The checkout goes back to the last state known to match the remote: it
+  never keeps a commit that was not pushed. A write whose outcome was not confirmed, for
+  example a push that timed out, can already be on the remote; the next write is then
+  refused as not a fast-forward, the checkout is updated, and a write that has a receipt is
+  recognized as done. For a protected branch, push to another one with ``push_branch``.
+
+Retries and durable execution:
+
+- A write that finished before a task retry is still in the repository, and the retry does
+  not apply it again, because the receipt was pushed with the note. A write that was
+  interrupted before its push is applied again. A write cancelled during its push finishes
+  or is rolled back, and is replayed or applied again on the retry.
+
+``push_branch`` and review:
+
+- ``GitWorkspace(url, branch="main", push_branch="agent-memory-proposals")`` reads from
+  ``main`` and pushes every write to ``agent-memory-proposals``, creating it from ``main`` on
+  the first write. The branch ``main`` is not changed, so you review the notes in a pull
+  request from ``agent-memory-proposals`` into ``main``.
+- When ``push_branch`` already exists, the checkout starts from it, so later runs see the
+  notes that are not merged yet. Delete the branch after you merge it, for example with
+  your host's option to delete the head branch; the next run then starts from ``main``
+  again and sees your edits.
+
+Requirements and limits:
+
+- ``branch`` must exist in the repository, and the connection's token or key needs the right
+  to push to the repository. The backend never creates a branch, and refuses an empty
+  repository.
+- Use an ``https://`` URL with a token, or an SSH URL with a key, on the connection; the
+  URL must not carry a password or a token. SSH and GitHub App connections use the Git provider's own
+  handling and have no end-to-end test here.
+- A path with a part that starts with ``.git``, in any letter case, such as ``.git``,
+  ``.gitignore`` or ``.gitattributes``, is refused and not listed. A path that leads outside
+  the checkout, through a symbolic link as well, is refused. Hooks in the repository are
+  never run.
+- On a file system that does not tell letter case or Unicode normalization apart, such as the
+  default one on macOS, a write or a delete of ``Notes.md`` is refused when ``notes.md`` exists,
+  because git tracks the name it was given and the change would never be committed. The error
+  names the existing spelling. A case-sensitive file system, as in most Linux worker images, is
+  not affected. If the repository itself holds two names that such a file system treats as one,
+  such as ``README.md`` and ``readme.md``, the clone is refused, whether or not their content is
+  the same. The error names both possible causes (such names, or a checkout that was not clean
+  right after cloning), because one of the two would never match what git tracks.
+- When a write or the first clone fails for a reason other than a git command, the error the
+  model sees names the type of the exception only. The detail, which can hold the full text of
+  an exception of a provider or library, is logged at debug level; do not enable debug logging
+  on a log that others can read.
+- Git does not keep empty directories, so a directory that only ``make_dir`` created is
+  gone the next time the repository is cloned. The memory files are not affected.
+- Use one ``GitWorkspace`` for one ``FileStore``: two stores sharing a backend can have an
+  operation interrupted by the other's reset to the remote.
+- The checkout is shallow, in a temporary directory of the worker. It is removed when the
+  process exits; if the task is killed, it can stay behind. Every task that does not
+  share the process makes its own clone.
+- The checkout is not refreshed while the task runs. A note that someone else pushed during
+  the task is not read until a write of yours is refused and the checkout is updated.
+- Every push can take a second or two. High contention on one branch can use up the 16
+  retries, and the tool then asks the model to try again.
+- A command that talks to the remote is stopped after 300 seconds. Until then it holds the
+  lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
+  of other toolsets in the same process wait for it. The command and its child processes are
+  killed with the help of ``ps`` or ``pgrep``; on a worker image without them, a hung
+  transport process could outlive the command. That case is untested.
+- While a command that talks to the remote runs, the connection's token is in the
+  environment variables of the worker process, because the Git provider puts it there. A
+  process that another thread of the same worker starts in that time, such as an MCP server
+  or a tool of your own, inherits it.
+- ``repo_url``, ``branch``, ``push_branch`` and ``conn_id`` are not rendered as templates,
+  because ``Memory`` is not a toolset. Write them literally.
+
 One memory per customer
 -----------------------
 
@@ -183,12 +310,17 @@ What to watch for
   injection that reaches the agent once can persist in its notes. Set
   ``inject_memory=False`` when less-trusted input reaches the agent, so the model reads
   memory only when it calls a tool.
+- A note written by a prompt injection can be reverted in Git: find the commit in the
+  history and revert it. Nothing detects the note for you.
 - Do not put secrets in prompts to an agent with memory: anything the model sees, it can
   write to the store.
 - Namespaces separate customers in the agent's tools. They are not access control on
   the database: anyone with the connection's credentials can read every namespace.
 - Write each ``FileStore`` directory from one place at a time. ``FileStore`` serializes its
   own operations, so two stores, or two processes, writing one directory can drop updates.
+  With ``GitWorkspace``, two tasks that push to the same branch do not drop each other's
+  notes: the later push is refused and its edit is applied again on top of the other one,
+  up to 16 times (see :ref:`howto/memory:git`).
   Mapped tasks that write one directory can lose write receipts even with different
   namespaces, because the receipts for the whole directory are kept in one write-receipt
   file; a tool call that is sent again can then be applied twice. A note itself is lost only

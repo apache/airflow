@@ -139,6 +139,16 @@ dependencies = [
 # pydantic-ai-harness pins pydantic-ai-slim to the exact same minor version. It is pre-1.0, so
 # it stays an opt-in extra.
 "memory" = ["pydantic-ai-harness>=0.66.0"]
+# Agent memory kept in a Git repository, for GitWorkspace. It adds the git provider, which brings
+# GitHook and GitPython. 1.0.0 is the first release of the provider that hands a token to git
+# through a credential helper instead of putting it in the repository url, so the token never
+# reaches .git/config or an error message. That helper needs git 2.31 or newer on the worker.
+# 1.0.1 closes the ssh askpass helper before ssh runs it, which ssh key connections need.
+# The harness floor is the one of the `memory` extra.
+"memory-git" = [
+    "apache-airflow-providers-git>=1.0.1",
+    "pydantic-ai-harness>=0.66.0",
+]
 # Shield capabilities such as InputGuard, OutputGuard, ToolGuard, and CostTracking.
 "shields" = ["pydantic-ai-shields>=0.3.4"]
 # Agent Skills (agentskills.io) support. pydantic-ai-harness's Skills capability discovers the
