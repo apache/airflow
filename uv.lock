@@ -4843,6 +4843,10 @@ mcp = [
 memory = [
     { name = "pydantic-ai-harness" },
 ]
+memory-git = [
+    { name = "apache-airflow-providers-git" },
+    { name = "pydantic-ai-harness" },
+]
 modal = [
     { name = "apache-airflow-providers-modal" },
     { name = "modal" },
@@ -4932,6 +4936,7 @@ requires-dist = [
     { name = "apache-airflow-providers-common-sql", marker = "extra == 'common-sql'", editable = "providers/common/sql" },
     { name = "apache-airflow-providers-common-sql", marker = "extra == 'sql'", editable = "providers/common/sql" },
     { name = "apache-airflow-providers-git", marker = "extra == 'git'", editable = "providers/git" },
+    { name = "apache-airflow-providers-git", marker = "extra == 'memory-git'", editable = "providers/git" },
     { name = "apache-airflow-providers-git", marker = "extra == 'skills'", editable = "providers/git" },
     { name = "apache-airflow-providers-http", marker = "extra == 'http'", editable = "providers/http" },
     { name = "apache-airflow-providers-modal", marker = "extra == 'modal'", editable = "providers/modal" },
@@ -4959,6 +4964,7 @@ requires-dist = [
     { name = "pyarrow", marker = "python_full_version >= '3.14' and extra == 'parquet'", specifier = ">=22.0.0" },
     { name = "pyarrow", marker = "python_full_version < '3.14' and extra == 'parquet'", specifier = ">=18.0.0" },
     { name = "pydantic-ai-harness", marker = "extra == 'memory'", specifier = ">=0.69.0" },
+    { name = "pydantic-ai-harness", marker = "extra == 'memory-git'", specifier = ">=0.69.0" },
     { name = "pydantic-ai-harness", extras = ["codemode"], marker = "extra == 'code-mode'", specifier = ">=0.35.0" },
     { name = "pydantic-ai-harness", extras = ["skills"], marker = "extra == 'skills'", specifier = ">=0.69.0" },
     { name = "pydantic-ai-shields", marker = "extra == 'shields'", specifier = ">=0.3.4" },
@@ -4976,7 +4982,7 @@ requires-dist = [
     { name = "typesafe-sdk", marker = "extra == 'typesafe'", specifier = ">=0.6.0" },
     { name = "uvicorn", marker = "extra == 'openai-codex'", specifier = ">=0.31.1" },
 ]
-provides-extras = ["anthropic", "bedrock", "google", "openai", "typesafe", "mcp", "modal", "opensandbox", "boat", "openshell", "code-mode", "memory", "shields", "skills", "islo", "avro", "parquet", "sql", "common-sql", "langchain", "llamaindex", "pdf", "docx", "git", "http", "claude-agent-sdk", "openai-codex"]
+provides-extras = ["anthropic", "bedrock", "google", "openai", "typesafe", "mcp", "modal", "opensandbox", "boat", "openshell", "code-mode", "memory", "memory-git", "shields", "skills", "islo", "avro", "parquet", "sql", "common-sql", "langchain", "llamaindex", "pdf", "docx", "git", "http", "claude-agent-sdk", "openai-codex"]
 
 [package.metadata.requires-dev]
 dev = [
