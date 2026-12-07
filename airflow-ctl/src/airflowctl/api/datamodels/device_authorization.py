@@ -47,7 +47,7 @@ class DeviceAuthorization(BaseModel):
     @field_validator("verification_uri", "verification_uri_complete")
     @classmethod
     def _check_web_url(cls, value: str | None) -> str | None:
-        # The user is sent to this URL to enter their credentials, so only a web page is acceptable.
+        # Users type their credentials on this page, so it must be a web URL.
         if value is not None:
             url = urlsplit(value)
             if url.scheme not in ("https", "http") or not url.netloc:

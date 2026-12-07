@@ -53,6 +53,7 @@ OR, when the auth manager of the API server offers browser login (for example to
 This opens the login page of the API server in your browser and waits for the login to complete.
 The browser redirects back to airflowctl on ``127.0.0.1``, so it must run on the same machine.
 Pass ``--no-browser`` to only print the login URL, for example to open it in another browser.
+Browser login, like the device code login below, needs an API server running Airflow 3.5 or later.
 
 When the browser cannot run on the same machine, for example over SSH or in a container, and the
 auth manager offers it, log in with a code instead:
@@ -61,12 +62,12 @@ auth manager offers it, log in with a code instead:
 
   airflowctl auth login --device-code --api-url <api_url>
 
-airflowctl prints a URL and a code. Open the URL on any device, enter the code and log in;
-airflowctl waits until you approve the login, for ``--timeout`` seconds (300 by default) or until
-the code expires, whichever comes first.
+airflowctl prints a URL and a code. Open the URL on any device, enter the code and log in.
+airflowctl waits up to ``--timeout`` seconds (300 by default) for you to approve the login, or less
+if the code expires first.
 Only approve a code that you started yourself.
 
-To print a token with a device code login instead of storing it, for example in a script:
+To print the token instead of storing it, for example to set ``AIRFLOW_CLI_TOKEN``:
 
 .. code-block:: bash
 

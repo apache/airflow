@@ -55,6 +55,7 @@ DEVICE_AUTHORIZATION = {
     "expires_in": 600,
     "interval": 5,
 }
+NOT_OFFERED = "http://localhost:8080 does not offer device code login (--device-code)."
 AUTHORIZATION_CODE = AuthorizationCode(
     code="code", code_verifier="verifier", redirect_uri="http://127.0.0.1:1234/callback"
 )
@@ -726,19 +727,26 @@ class TestCliAuthCommands:
         assert mock_wait_for_device_token.call_args.kwargs["timeout"] == expected_timeout
 
     @pytest.mark.parametrize(
-        "metadata",
+        ("metadata", "message"),
         [
-            pytest.param({**DEVICE_CODE_METADATA, "grant_types_supported": ["password"]}, id="no-grant"),
-            pytest.param({**DEVICE_CODE_METADATA, "device_authorization_endpoint": None}, id="no-endpoint"),
-            pytest.param({**DEVICE_CODE_METADATA, "token_endpoint": None}, id="no-token-endpoint"),
+            pytest.param(
+                {**DEVICE_CODE_METADATA, "grant_types_supported": ["password"]}, NOT_OFFERED, id="no-grant"
+            ),
+            pytest.param(
+                {**DEVICE_CODE_METADATA, "device_authorization_endpoint": None}, NOT_OFFERED, id="no-endpoint"
+            ),
+            pytest.param(
+                {**DEVICE_CODE_METADATA, "token_endpoint": None}, NOT_OFFERED, id="no-token-endpoint"
+            ),
             pytest.param(
                 {**DEVICE_CODE_METADATA, "device_authorization_endpoint": "https://evil.example.com/device"},
+                "https://evil.example.com/device is not an endpoint of http://localhost:8080.",
                 id="foreign-device-endpoint",
             ),
-            pytest.param(SSO_METADATA, id="browser-only"),
+            pytest.param(SSO_METADATA, NOT_OFFERED, id="browser-only"),
         ],
     )
-    def test_device_code_not_offered(self, metadata, capsys):
+    def test_device_code_not_offered(self, metadata, message, capsys):
         token_requests: list[dict] = []
 
         with pytest.raises(SystemExit):
@@ -750,7 +758,10 @@ class TestCliAuthCommands:
             )
 
         assert token_requests == []
-        assert "WDJB-MJHT" not in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "WDJB-MJHT" not in err
+        # rich wraps long lines.
+        assert message in " ".join(err.split())
 
     @patch("airflowctl.ctl.commands.auth_command.get_authorization_code", autospec=True)
     def test_browser_login_not_offered_suggests_device_code(self, mock_get_authorization_code, capsys):

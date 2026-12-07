@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 
 _SLOW_DOWN_INCREMENT = 5
-# The API server, Keycloak or a proxy in front of them is restarting or overloaded.
+# A proxy, the API server or its identity provider answers these while it restarts or is overloaded.
 _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
 
@@ -82,7 +82,7 @@ def wait_for_device_token(
         raise AirflowCtlDeviceCodeLoginException(
             f"The server asks to poll every {interval} seconds, longer than the {wait:g} second timeout."
         )
-    response_lost = False
+    poll_failed = False
     while True:
         if time.monotonic() + interval > deadline:
             raise AirflowCtlDeviceCodeLoginException(f"No login completed within {wait:g} seconds.")
@@ -90,12 +90,13 @@ def wait_for_device_token(
         try:
             return request_token()
         except httpx.TransportError:
-            # RFC 8628 section 3.5: poll less often after a connection timeout or failure, instead of giving up.
-            response_lost = True
+            # RFC 8628 section 3.5: after a connection timeout or failure, poll less often and keep going.
+            poll_failed = True
             interval += _SLOW_DOWN_INCREMENT
             continue
         except httpx.HTTPStatusError as e:
             if e.response.status_code in _TRANSIENT_STATUS_CODES:
+                poll_failed = True
                 interval += _SLOW_DOWN_INCREMENT
                 continue
             error = _find_oauth_error(e)
@@ -110,10 +111,10 @@ def wait_for_device_token(
                 raise AirflowCtlDeviceCodeLoginException(
                     "The code expired before the login was approved."
                 ) from e
-            if response_lost and e.response.status_code == 403:
-                # The device code is single-use: a lost response may have carried the token already.
+            if poll_failed and e.response.status_code == 403:
+                # A device code works once, and the failed poll may have used it.
                 raise AirflowCtlDeviceCodeLoginException(
-                    "The server did not answer in time and the code can no longer be used. "
+                    "The code can no longer be used, probably because an earlier poll failed. "
                     "Run the login again."
                 ) from e
             raise

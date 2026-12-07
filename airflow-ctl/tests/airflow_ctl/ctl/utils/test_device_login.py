@@ -162,11 +162,15 @@ def test_wait_for_device_token_stops_on_final_error(clock, error, message):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
 
 
-def test_wait_for_device_token_code_used_by_lost_response(clock):
-    request_token = _make_request_token(
-        httpx.ReadTimeout("timed out"),
-        _status_error(403, json={"detail": "Invalid device code"}),
-    )
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
+        pytest.param(_status_error(504, text="Gateway Timeout"), id="proxy-gateway-timeout"),
+    ],
+)
+def test_wait_for_device_token_code_used_after_failed_poll(clock, failure):
+    request_token = _make_request_token(failure, _status_error(403, json={"detail": "Invalid device code"}))
 
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match="Run the login again"):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
