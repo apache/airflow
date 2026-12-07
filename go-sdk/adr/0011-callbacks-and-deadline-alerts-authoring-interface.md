@@ -118,7 +118,6 @@ func DeadlineReferenceRef(path string, kwargs map[string]any) airflow.DeadlineRe
 
 ```go
 import (
-    "fmt"
     "time"
 
     "github.com/apache/airflow/go-sdk/airflow"
@@ -151,7 +150,7 @@ func pageTask(ctx airflow.CallbackContext) error {
 func escalate(ctx airflow.CallbackContext) error {
     run, _ := ctx.DagRun()
     if d, ok := ctx.MissedDeadline(); ok {
-        return fmt.Errorf("%s missed %s", run.DagID, d.DeadlineTime)
+        ctx.Logger().Error("missed deadline", "dag_id", run.DagID, "deadline", d.DeadlineTime)
     }
     return nil
 }
@@ -201,10 +200,10 @@ func newDag() *airflow.DagRef {
   `email_on_failure` and `email_on_retry`; the serializer writes `has_on_*_callback` from the
   callback fields.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
-  sends `TaskStarted`, with the task's metadata, or `RunStubTaskStartHooks` as its first message,
-  then `RunPythonCallback` and `RunStubTaskEndHooks` as needed. `TaskState` and
-  `RetryTask` carry the failure message in their new `error`.
-- `capabilities.yaml` marks `dag-callbacks`, both `task-callbacks` entries (`dag-definition` and
-  `stub-task-handler`) and `listeners`, through Python listeners, as supported. The new
+  sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
+  carry the failure message in their new `error`.
+- `capabilities.yaml` marks `dag-callbacks`, the `dag-definition` entry of `task-callbacks` and
+  `listeners`, through Python listeners, as supported. The `stub-task-handler` entry of
+  `task-callbacks` stays unsupported. The new
   `deadline-alerts` capability goes into `CAPABILITY_DIMENSIONS` of the compat matrix script with
   its group and tier, and is marked supported.
