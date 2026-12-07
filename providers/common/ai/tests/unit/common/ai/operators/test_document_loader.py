@@ -1354,3 +1354,32 @@ class TestOutputShape:
 
         assert len(result) == 1
         assert result[0]["text"] == "log line"
+
+
+class TestOnFileError:
+    @pytest.fixture
+    def files(self, tmp_path):
+        (tmp_path / "good.txt").write_text("fine")
+        (tmp_path / "bad.json").write_text("{not json")
+        return tmp_path
+
+    def test_skip_keeps_going_and_reports_the_file(self, files):
+        ti = MagicMock(spec=["xcom_push"])
+
+        documents = DocumentLoaderOperator(
+            task_id="test", source_path=str(files), on_file_error="skip"
+        ).execute({"ti": ti})
+
+        assert [doc["text"] for doc in documents] == ["fine"]
+        (call,) = ti.xcom_push.call_args_list
+        assert call.kwargs["key"] == "skipped_files"
+        assert [item["file_path"] for item in call.kwargs["value"]] == [str(files / "bad.json")]
+        assert "JSONDecodeError" in call.kwargs["value"][0]["error"]
+
+    def test_fail_by_default(self, files):
+        with pytest.raises(json.JSONDecodeError):
+            DocumentLoaderOperator(task_id="test", source_path=str(files)).execute({})
+
+    def test_invalid_value(self):
+        with pytest.raises(ValueError, match="on_file_error must be"):
+            DocumentLoaderOperator(task_id="test", source_path="/x", on_file_error="ignore")

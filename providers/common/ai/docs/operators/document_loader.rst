@@ -151,6 +151,10 @@ Directory-mode behavior when ``file_extensions`` is omitted:
   matches an unknown extension is treated as intentional and parsed via
   the explicit ``parser`` argument.
 
+A file that fails to parse fails the task by default. Set
+``on_file_error="skip"`` to leave it out instead: the operator logs a warning and
+pushes the skipped files, with their errors, to XCom under ``skipped_files``.
+
 Loading from bytes
 ------------------
 
@@ -355,3 +359,7 @@ Parameters
      - What to do with a PDF page that has no text layer: ``"skip"``
        (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
        ``"fail"`` (fails the task without retrying). See `PDF parsing`_.
+   * - ``on_file_error``
+     - ``"fail"`` (default) fails the task when a file cannot be parsed.
+       ``"skip"`` leaves the file out and reports it in a warning and in the
+       ``skipped_files`` XCom.

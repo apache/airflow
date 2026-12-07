@@ -20,11 +20,12 @@ import csv
 import glob
 import io
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from airflow.providers.common.compat.sdk import (
+    AirflowException,
     AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -238,6 +239,10 @@ class DocumentLoaderOperator(BaseOperator):
         ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
         ``"fail"`` fails the task without retrying. With ``"skip"`` and ``"keep"``, a
         warning lists such pages. PDF pages with text have ``has_text: True``.
+    :param on_file_error: What to do when a file cannot be parsed. ``"fail"`` (default)
+        fails the task with the parser's error. ``"skip"`` leaves the file out, logs a
+        warning and pushes the skipped files and their errors to XCom under
+        ``skipped_files``, so one corrupt file does not stop the rest.
     """
 
     template_fields: Sequence[str] = (
@@ -273,6 +278,7 @@ class DocumentLoaderOperator(BaseOperator):
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
         on_empty_page: Literal["skip", "keep", "fail"] = "skip",
+        on_file_error: str = "fail",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -284,6 +290,8 @@ class DocumentLoaderOperator(BaseOperator):
             raise ValueError("Provide exactly one of 'source_path' or 'source_bytes'.")
         if source_bytes is not None and file_type is None:
             raise ValueError("'file_type' is required when using 'source_bytes' (e.g. '.pdf').")
+        if on_file_error not in ("fail", "skip"):
+            raise ValueError(f"on_file_error must be 'fail' or 'skip', got {on_file_error!r}.")
         self.source_path = source_path
         self.source_conn_id = source_conn_id
         self.source_bytes = source_bytes
@@ -295,6 +303,7 @@ class DocumentLoaderOperator(BaseOperator):
         self.encoding_errors = encoding_errors
         self.json_text_field = json_text_field
         self.on_empty_page = on_empty_page
+        self.on_file_error = on_file_error
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         # Provision -- whether an argument was supplied at all -- is settled in __init__.
@@ -316,7 +325,10 @@ class DocumentLoaderOperator(BaseOperator):
         if self.source_bytes is not None:
             if TYPE_CHECKING:
                 assert self.file_type is not None
-            documents = self._parse_bytes(self.source_bytes, self.file_type)
+            skipped: list[dict[str, str]] = []
+            documents = self._parse_or_skip(
+                "<bytes>", skipped, self._parse_bytes, self.source_bytes, self.file_type
+            )
             file_count = 1
         else:
             if TYPE_CHECKING:
@@ -326,9 +338,10 @@ class DocumentLoaderOperator(BaseOperator):
                 raise FileNotFoundError(f"No files found matching '{self.source_path}'.")
             file_count = len(files)
             documents = []
+            skipped = []
             for file_path in files:
                 ext = self.file_type or file_path.suffix.lower()
-                parsed = self._parse_file(file_path, ext)
+                parsed = self._parse_or_skip(str(file_path), skipped, self._parse_file, file_path, ext)
                 for doc in parsed:
                     doc["metadata"]["file_name"] = file_path.name
                     doc["metadata"]["file_path"] = str(file_path)
@@ -340,8 +353,33 @@ class DocumentLoaderOperator(BaseOperator):
                 for key, value in self.metadata_fields.items():
                     doc["metadata"].setdefault(key, value)
 
+        if skipped:
+            self.log.warning(
+                "Skipped %d of %d file(s) that could not be parsed: %s", len(skipped), file_count, skipped
+            )
+            if ti := context.get("ti"):
+                ti.xcom_push(key="skipped_files", value=skipped)
         self.log.info("Parsed %d documents from %d file(s)", len(documents), file_count)
         return documents
+
+    def _parse_or_skip(
+        self,
+        source: str,
+        skipped: list[dict[str, str]],
+        parse: Callable[..., list[dict[str, Any]]],
+        *args: Any,
+    ) -> list[dict[str, Any]]:
+        """Run ``parse(*args)``; with ``on_file_error="skip"`` record a failure in ``skipped`` instead of raising."""
+        try:
+            return parse(*args)
+        except AirflowException:
+            # A missing extra, a task timeout and the like are not problems with the file.
+            raise
+        except Exception as e:
+            if self.on_file_error == "fail":
+                raise
+            skipped.append({"file_path": source, "error": repr(e)})
+            return []
 
     def _resolve_files(self, source_path: str) -> list[FilePathT]:
         # A storage URI (``s3://``, ``gs://``, ``file://``, ...) goes through
