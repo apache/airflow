@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Callable, Mapping
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -52,6 +53,7 @@ from airflow.providers.microsoft.identity.auth_manager.roles import (
     OidcAuthManagerRole,
     ResourceGrant,
     ResourceKind,
+    filter_granted_ids,
     get_claim_values,
     get_grant_role,
     get_highest_grant_role,
@@ -68,7 +70,15 @@ from airflow.providers.microsoft.identity.auth_manager.user import OidcAuthManag
 from airflow.providers.microsoft.identity.version_compat import AIRFLOW_V_3_2_PLUS
 
 if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
+    from airflow.api_fastapi.auth.managers.models.batch_apis import (
+        IsAuthorizedConnectionRequest,
+        IsAuthorizedDagRequest,
+        IsAuthorizedPoolRequest,
+        IsAuthorizedVariableRequest,
+    )
     from airflow.api_fastapi.auth.managers.models.resource_details import (
         AccessView,
         AssetAliasDetails,
@@ -101,6 +111,22 @@ VIEWER_ACCESS_VIEW_NAMES = frozenset(
         "WEBSITE",
     }
 )
+
+# Lowest role required on a resource of each kind, to read it (``GET``) and for any other method.
+RESOURCE_MIN_ROLES: dict[ResourceKind, tuple[OidcAuthManagerRole, OidcAuthManagerRole]] = {
+    ResourceKind.DAGS: (OidcAuthManagerRole.VIEWER, OidcAuthManagerRole.USER),
+    ResourceKind.CONNECTIONS: (OidcAuthManagerRole.OP, OidcAuthManagerRole.OP),
+    ResourceKind.VARIABLES: (OidcAuthManagerRole.OP, OidcAuthManagerRole.OP),
+    ResourceKind.POOLS: (OidcAuthManagerRole.VIEWER, OidcAuthManagerRole.OP),
+}
+
+# Attribute of the resource details of each kind that holds the ID matched by grants.
+RESOURCE_ID_ATTRIBUTES: dict[ResourceKind, str] = {
+    ResourceKind.DAGS: "id",
+    ResourceKind.CONNECTIONS: "conn_id",
+    ResourceKind.VARIABLES: "key",
+    ResourceKind.POOLS: "name",
+}
 
 # Menu items not listed here are shown to every role. Keyed by ``MenuItem`` value because older
 # Airflow versions lack some members.
@@ -389,11 +415,12 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
         user: OidcAuthManagerUser,
         details: ConnectionDetails | None = None,
     ) -> bool:
+        read_role, write_role = RESOURCE_MIN_ROLES[ResourceKind.CONNECTIONS]
         return self._is_authorized(
             method=method,
             user=user,
-            read_role=OidcAuthManagerRole.OP,
-            write_role=OidcAuthManagerRole.OP,
+            read_role=read_role,
+            write_role=write_role,
             team_name=_get_team_name(details),
             any_team=method == "GET" and (details is None or details.conn_id is None),
             grant_role=self._get_grant_role(
@@ -423,8 +450,7 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
         else:
             roles = [self._get_role(user, team_name), grant_role]
         role = max((r for r in roles if r is not None), default=None)
-        required_role = OidcAuthManagerRole.VIEWER if method == "GET" else OidcAuthManagerRole.USER
-        return role is not None and role >= required_role
+        return role is not None and role >= self._get_required_role(ResourceKind.DAGS, method)
 
     def is_authorized_backfill(
         self, *, method: ResourceMethod, user: OidcAuthManagerUser, details: BackfillDetails | None = None
@@ -458,11 +484,12 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
     def is_authorized_pool(
         self, *, method: ResourceMethod, user: OidcAuthManagerUser, details: PoolDetails | None = None
     ) -> bool:
+        read_role, write_role = RESOURCE_MIN_ROLES[ResourceKind.POOLS]
         return self._is_authorized(
             method=method,
             user=user,
-            read_role=OidcAuthManagerRole.VIEWER,
-            write_role=OidcAuthManagerRole.OP,
+            read_role=read_role,
+            write_role=write_role,
             team_name=_get_team_name(details),
             grant_role=self._get_grant_role(
                 user,
@@ -489,11 +516,12 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
     def is_authorized_variable(
         self, *, method: ResourceMethod, user: OidcAuthManagerUser, details: VariableDetails | None = None
     ) -> bool:
+        read_role, write_role = RESOURCE_MIN_ROLES[ResourceKind.VARIABLES]
         return self._is_authorized(
             method=method,
             user=user,
-            read_role=OidcAuthManagerRole.OP,
-            write_role=OidcAuthManagerRole.OP,
+            read_role=read_role,
+            write_role=write_role,
             team_name=_get_team_name(details),
             any_team=method == "GET" and (details is None or details.key is None),
             grant_role=self._get_grant_role(
@@ -547,6 +575,110 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
             or menu_item.value in granted
         ]
 
+    def batch_is_authorized_connection(
+        self, requests: Sequence[IsAuthorizedConnectionRequest], *, user: OidcAuthManagerUser
+    ) -> bool:
+        return self._batch_is_authorized(
+            ResourceKind.CONNECTIONS,
+            requests,
+            user=user,
+            is_authorized=lambda request: self.is_authorized_connection(
+                method=request["method"], details=request.get("details"), user=user
+            ),
+        )
+
+    def batch_is_authorized_dag(
+        self, requests: Sequence[IsAuthorizedDagRequest], *, user: OidcAuthManagerUser
+    ) -> bool:
+        return self._batch_is_authorized(
+            ResourceKind.DAGS,
+            requests,
+            user=user,
+            is_authorized=lambda request: self.is_authorized_dag(
+                method=request["method"],
+                access_entity=request.get("access_entity"),
+                details=request.get("details"),
+                user=user,
+            ),
+        )
+
+    def batch_is_authorized_pool(
+        self, requests: Sequence[IsAuthorizedPoolRequest], *, user: OidcAuthManagerUser
+    ) -> bool:
+        return self._batch_is_authorized(
+            ResourceKind.POOLS,
+            requests,
+            user=user,
+            is_authorized=lambda request: self.is_authorized_pool(
+                method=request["method"], details=request.get("details"), user=user
+            ),
+        )
+
+    def batch_is_authorized_variable(
+        self, requests: Sequence[IsAuthorizedVariableRequest], *, user: OidcAuthManagerUser
+    ) -> bool:
+        return self._batch_is_authorized(
+            ResourceKind.VARIABLES,
+            requests,
+            user=user,
+            is_authorized=lambda request: self.is_authorized_variable(
+                method=request["method"], details=request.get("details"), user=user
+            ),
+        )
+
+    def filter_authorized_connections(
+        self,
+        *,
+        conn_ids: set[str],
+        user: OidcAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        required_role = self._get_required_role(ResourceKind.CONNECTIONS, method)
+        return self._filter_authorized(
+            ResourceKind.CONNECTIONS, conn_ids, user=user, required_role=required_role, team_name=team_name
+        )
+
+    def filter_authorized_dag_ids(
+        self,
+        *,
+        dag_ids: set[str],
+        user: OidcAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        # The default implementation starts a thread pool, of no use for checks that make no call.
+        required_role = self._get_required_role(ResourceKind.DAGS, method)
+        return self._filter_authorized(
+            ResourceKind.DAGS, dag_ids, user=user, required_role=required_role, team_name=team_name
+        )
+
+    def filter_authorized_pools(
+        self,
+        *,
+        pool_names: set[str],
+        user: OidcAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        required_role = self._get_required_role(ResourceKind.POOLS, method)
+        return self._filter_authorized(
+            ResourceKind.POOLS, pool_names, user=user, required_role=required_role, team_name=team_name
+        )
+
+    def filter_authorized_variables(
+        self,
+        *,
+        variable_keys: set[str],
+        user: OidcAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        required_role = self._get_required_role(ResourceKind.VARIABLES, method)
+        return self._filter_authorized(
+            ResourceKind.VARIABLES, variable_keys, user=user, required_role=required_role, team_name=team_name
+        )
+
     def get_fastapi_app(self) -> FastAPI | None:
         from airflow.providers.microsoft.identity.auth_manager.routes.login import login_router
 
@@ -597,6 +729,77 @@ class OidcAuthManager(BaseAuthManager[OidcAuthManagerUser]):
         """
         roles = [role for role in (user.role, *user.teams.values()) if role is not None]
         return max(roles) if roles else None
+
+    @staticmethod
+    def _get_required_role(kind: ResourceKind, method: ResourceMethod) -> OidcAuthManagerRole:
+        read_role, write_role = RESOURCE_MIN_ROLES[kind]
+        return read_role if method == "GET" else write_role
+
+    def _filter_authorized(
+        self,
+        kind: ResourceKind,
+        resource_ids: Collection[str],
+        *,
+        user: OidcAuthManagerUser,
+        required_role: OidcAuthManagerRole,
+        team_name: str | None,
+    ) -> set[str]:
+        """
+        Return the resources of one kind and one team on which the user has at least a role.
+
+        Same answer as the ``is_authorized_*`` method of the kind for each resource, but the role of the
+        user in the team and the grants that apply are resolved once for all resources.
+
+        :meta private:
+        """
+        role = self._get_role(user, team_name)
+        if role is not None and role >= required_role:
+            return set(resource_ids)
+        return filter_granted_ids(
+            user.grant_groups,
+            self.get_resource_role_mapping(),
+            kind,
+            resource_ids,
+            team_name,
+            required_role,
+        )
+
+    def _batch_is_authorized(
+        self,
+        kind: ResourceKind,
+        requests: Sequence[Any],
+        *,
+        user: OidcAuthManagerUser,
+        is_authorized: Callable[[Any], bool],
+    ) -> bool:
+        """
+        Return whether every request of a batch on resources of one kind is authorized.
+
+        Requests naming a resource are grouped by required role and team and checked in one pass per
+        group. The others go through ``is_authorized``, the check of a single request.
+
+        :meta private:
+        """
+        id_attribute = RESOURCE_ID_ATTRIBUTES[kind]
+        ids_by_scope: dict[tuple[OidcAuthManagerRole, str | None], set[str]] = defaultdict(set)
+        for request in requests:
+            details = request.get("details")
+            resource_id = getattr(details, id_attribute, None)
+            if resource_id is None:
+                if not is_authorized(request):
+                    return False
+            else:
+                required_role = self._get_required_role(kind, request["method"])
+                ids_by_scope[required_role, _get_team_name(details)].add(resource_id)
+        return all(
+            len(
+                self._filter_authorized(
+                    kind, resource_ids, user=user, required_role=required_role, team_name=team_name
+                )
+            )
+            == len(resource_ids)
+            for (required_role, team_name), resource_ids in ids_by_scope.items()
+        )
 
     def _get_grant_role(
         self,
