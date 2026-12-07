@@ -16,13 +16,14 @@
 # under the License.
 from __future__ import annotations
 
+import pytest
+import yaml
 from chart_utils.helm_template_generator import render_chart
 
-# jwtSecret and the metadata connection password are generated when not supplied, which would
-# make any two renders differ for reasons unrelated to the configuration.
+# jwtSecret is generated when not supplied, which would make any two renders differ for reasons
+# unrelated to the configuration.
 STABLE_VALUES = {
     "jwtSecret": "a-fixed-jwt-secret",
-    "metadataConnection": {"pass": "a-fixed-password"},
     "flower": {"enabled": True, "username": "flower", "password": "a-fixed-password"},
     "pgbouncer": {"enabled": True},
     "otelCollector": {"metricsEnabled": True},
@@ -41,7 +42,7 @@ CHECKSUM_BEARING_TEMPLATES = [
 ]
 
 
-def _checksums(values, show_only):
+def _get_checksums(values, show_only):
     """Every checksum/* pod annotation rendered by the given templates."""
     checksums = {}
     for template in show_only:
@@ -57,23 +58,60 @@ class TestConfigChecksums:
     """The checksum/* annotations must track configuration, not the chart version."""
 
     def test_checksums_ignore_object_labels(self):
-        before = _checksums(STABLE_VALUES, CHECKSUM_BEARING_TEMPLATES)
+        before = _get_checksums(STABLE_VALUES, CHECKSUM_BEARING_TEMPLATES)
         assert {key.split(":")[0] for key in before} == set(CHECKSUM_BEARING_TEMPLATES)
 
-        after = _checksums(
+        after = _get_checksums(
             {**STABLE_VALUES, "labels": {"probe": "xyz"}},
             CHECKSUM_BEARING_TEMPLATES,
         )
 
         assert before == after
 
+    def test_pod_template_kerberos_keytab_checksum_ignores_object_labels(self):
+        values = {
+            **STABLE_VALUES,
+            "executor": "KubernetesExecutor",
+            "kerberos": {"enabled": True, "keytabBase64Content": "dGVzdGtleXRhYg=="},
+            "workers": {"kubernetes": {"kerberosSidecar": {"enabled": True}}},
+        }
+
+        def get_keytab_checksum(chart_values):
+            (configmap,) = render_chart(
+                values=chart_values, show_only=["templates/configmaps/configmap.yaml"]
+            )
+            pod_template = yaml.safe_load(configmap["data"]["pod_template_file.yaml"])
+            return pod_template["metadata"]["annotations"]["checksum/kerberos-keytab"]
+
+        assert get_keytab_checksum(values) == get_keytab_checksum({**values, "labels": {"probe": "xyz"}})
+
     def test_airflow_config_checksum_tracks_a_config_change(self):
         template = ["templates/scheduler/scheduler-deployment.yaml"]
-        before = _checksums(STABLE_VALUES, template)
-        after = _checksums(
+        before = _get_checksums(STABLE_VALUES, template)
+        after = _get_checksums(
             {**STABLE_VALUES, "config": {"core": {"parallelism": 99}}},
             template,
         )
 
         key = "templates/scheduler/scheduler-deployment.yaml:checksum/airflow-config"
         assert before[key] != after[key]
+
+    @pytest.mark.parametrize(
+        ("values_key", "content_key", "checksum"),
+        [
+            ("extraConfigMaps", "data", "checksum/extra-configmaps"),
+            ("extraSecrets", "stringData", "checksum/extra-secrets"),
+        ],
+    )
+    def test_extra_resources_checksum_tracks_every_resource(self, values_key, content_key, checksum):
+        template = ["templates/scheduler/scheduler-deployment.yaml"]
+
+        def render(second_value):
+            resources = {
+                "first-resource": {content_key: "key: value"},
+                "second-resource": {content_key: f"key: {second_value}"},
+            }
+            return _get_checksums({**STABLE_VALUES, values_key: resources}, template)
+
+        key = f"templates/scheduler/scheduler-deployment.yaml:{checksum}"
+        assert render("before")[key] != render("after")[key]

@@ -1287,10 +1287,17 @@ Usage:
 {{- end -}}
 
 {{/*
- Compute a ConfigMap or Secret checksum from its data and stringData, for the checksum/* pod annotations.
+ Compute a ConfigMap or Secret checksum from the name, data and stringData of every document the template renders,
+ for the checksum/* pod annotations.
  The full manifest carries labels, which may change on every chart deployment and
  would restart every Airflow component on upgrade even when no configuration changes.
  */}}
 {{- define "airflow.configMapOrSecretContentHash" -}}
-{{ pick (include (print .ctx.Template.BasePath .name) .ctx | fromYaml) "data" "stringData" | toYaml | sha256sum }}
+{{- $docs := list }}
+{{- range regexSplit "(?m)^---[ \t]*$" (include (print .ctx.Template.BasePath .name) .ctx) -1 }}
+{{- with fromYaml . }}
+{{- $docs = append $docs (dict "name" (dig "metadata" "name" "" .) "data" .data "stringData" .stringData) }}
+{{- end }}
+{{- end }}
+{{- toYaml $docs | sha256sum }}
 {{- end -}}
