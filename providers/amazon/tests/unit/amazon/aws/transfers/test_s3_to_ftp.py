@@ -132,47 +132,89 @@ class TestS3ToFTPOperator:
         ftp_hook.create_directory.side_effect = fake_mkd
         return state
 
+    @pytest.mark.parametrize(
+        ("ftp_path", "keys", "expected"),
+        [
+            pytest.param(
+                "/destination/",
+                [
+                    "source/",
+                    "source/deep/nested/",
+                    "source/empty/",
+                    "source/one.txt",
+                    "source/sub/",
+                    "source/sub/two.txt",
+                ],
+                [
+                    ("mkd", "/destination/deep"),
+                    ("mkd", "/destination/deep/nested"),
+                    ("mkd", "/destination/empty"),
+                    ("mkd", "/destination/sub"),
+                    ("put", "source/one.txt", "/destination/one.txt"),
+                    ("put", "source/sub/two.txt", "/destination/sub/two.txt"),
+                ],
+                id="folder-markers",
+            ),
+            pytest.param(
+                "/destination/",
+                ["source/a/b/one.txt", "source/a/two.txt", "source/c/three.txt", "source/top.txt"],
+                [
+                    ("mkd", "/destination/a"),
+                    ("mkd", "/destination/a/b"),
+                    ("put", "source/a/b/one.txt", "/destination/a/b/one.txt"),
+                    ("put", "source/a/two.txt", "/destination/a/two.txt"),
+                    ("mkd", "/destination/c"),
+                    ("put", "source/c/three.txt", "/destination/c/three.txt"),
+                    ("put", "source/top.txt", "/destination/top.txt"),
+                ],
+                id="files-without-folder-markers",
+            ),
+            pytest.param(
+                "upload/",
+                ["source/sub/", "source/sub/two.txt"],
+                [
+                    ("mkd", "upload"),
+                    ("mkd", "upload/sub"),
+                    ("put", "source/sub/two.txt", "upload/sub/two.txt"),
+                ],
+                id="missing-relative-destination",
+            ),
+        ],
+    )
     @mock.patch.object(S3ToFTPOperator, "_download_from_s3")
     @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.FTPHook")
     @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.S3Hook")
-    def test_execute_creates_folder_markers_as_directories(
-        self, mock_s3_hook_class, mock_ftp_hook_class, mock_download_from_s3
+    def test_execute_creates_destination_directories(
+        self, mock_s3_hook_class, mock_ftp_hook_class, mock_download_from_s3, ftp_path, keys, expected
     ):
-        """A key ending in ``/`` is a folder marker, such as the S3 console creates for each folder.
-        With ``"*"`` each marker is created as a directory, with any missing parents, before any file
-        is transferred, so a file under a marker lands in it. A directory that exists is kept, and
-        the session returns to its working directory."""
+        """With ``"*"`` the directory of each file is created, with any missing parents, before the
+        file is stored, whether or not S3 has a folder marker for it: only the console's *Create
+        folder* writes one, the CLI and ``put_object`` do not. A folder marker, a key ending in
+        ``/``, is created before any file, so an empty folder is kept. A directory that exists is
+        kept, each directory is checked once, and the session returns to its working directory. A
+        relative destination whose first segment is missing is created from that segment down."""
         events: list[tuple[str, ...]] = []
         dirs = {"/", "/home/user", "/destination"}
-        state = self._fake_ftp_server(mock_ftp_hook_class.return_value, dirs=dirs, files=set(), events=events)
+        ftp_hook = mock_ftp_hook_class.return_value
+        state = self._fake_ftp_server(ftp_hook, dirs=dirs, files=set(), events=events)
         mock_download_from_s3.side_effect = lambda s3, ftp, key, path: events.append(("put", key, path))
-        mock_s3_hook_class.return_value.list_keys.return_value = [
-            "source/",
-            "source/deep/nested/",
-            "source/empty/",
-            "source/one.txt",
-            "source/sub/",
-            "source/sub/two.txt",
-        ]
+        mock_s3_hook_class.return_value.list_keys.return_value = keys
         operator = S3ToFTPOperator(
             task_id=TASK_ID,
             s3_bucket=BUCKET,
             s3_key="source/",
-            ftp_path="/destination/",
+            ftp_path=ftp_path,
             s3_filenames="*",
         )
 
         operator.execute(None)
 
-        assert events == [
-            ("mkd", "/destination/deep"),
-            ("mkd", "/destination/deep/nested"),
-            ("mkd", "/destination/empty"),
-            ("mkd", "/destination/sub"),
-            ("put", "source/one.txt", "/destination/one.txt"),
-            ("put", "source/sub/two.txt", "/destination/sub/two.txt"),
-        ]
+        assert events == expected
         assert state["cwd"] == "/home/user"
+        # Every CWD is either a probe or the return to the working directory after one.
+        probes = [call.args[0] for call in ftp_hook.get_conn.return_value.cwd.call_args_list]
+        probes = [path for path in probes if path != "/home/user"]
+        assert len(probes) == len(set(probes))
 
     @pytest.mark.parametrize(
         ("keys", "files", "error", "match"),
