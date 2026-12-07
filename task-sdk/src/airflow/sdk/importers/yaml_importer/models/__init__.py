@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from airflow.sdk import XComArg
     from airflow.sdk.definitions._internal.templater import LiteralValue
-    from airflow.sdk.importers.yaml_importer.protocols import (
+    from airflow.sdk.importers.yaml_importer.models._protocols import (
         ArgumentContext,
         ExpandArgument,
         OperatorArgument,
