@@ -114,6 +114,25 @@ Changelog
 .....
 
 .. warning::
+  **A Common AI toolset error raised inside CodeMode's** ``run_code`` **now fails the attempt**
+
+  With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
+  a retry, so the task could succeed although a toolset could not do its job. These errors now
+  fail the attempt, with their original type unless secret masking replaces the exception with a
+  ``RuntimeError``, even when the snippet catches them:
+
+  * ``SQLToolset`` cannot connect to its database (``SQLToolsetConnectionError``).
+  * A ``SandboxToolset`` backend raises ``SandboxTerminalError``.
+  * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
+    exception. The model used to get these errors back and could work around them in
+    code mode; they now fail the attempt, as they already did for a direct tool call.
+
+  ``AgentOperator`` and ``@task.agent`` add the ``AttemptFailureCapability`` that does this
+  whenever the agent uses ``CodeMode``. A pydantic-ai ``Agent`` you build yourself and run
+  outside the operator needs ``AttemptFailureCapability()`` in its ``capabilities`` to get the
+  same behavior.
+
+.. warning::
   **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``
 
   On Airflow 3.3 and later, an agent task that can retry (``retries`` above 0, or from

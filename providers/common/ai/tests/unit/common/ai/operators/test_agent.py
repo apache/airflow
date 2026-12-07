@@ -81,6 +81,7 @@ from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
+from pydantic_ai_harness.code_mode import CodeMode
 from typing_extensions import TypeAliasType
 
 from airflow.providers.common.ai.durable import AirflowDurability
@@ -90,6 +91,7 @@ from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.exceptions import (
     DurableJournalError,
     SkillsConfigurationError,
+    SQLToolsetConnectionError,
     UnsupportedToolDeferralError,
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
@@ -156,6 +158,7 @@ from unit.common.ai.notifiers import RecordingNotifier
 from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
+from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection
 from unit.common.ai.tool_parts import is_tool_retry
 
 if AIRFLOW_V_3_3_PLUS:
@@ -2278,6 +2281,54 @@ class TestAgentOperatorCapabilities:
 
         declared = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["capabilities"]
         assert sum(isinstance(c, AttemptFailureCapability) for c in declared) == expected_count
+
+    @pytest.mark.parametrize(
+        ("database_reachable", "expected_error"),
+        [
+            pytest.param(False, SQLToolsetConnectionError, id="unreachable-database-fails-the-attempt"),
+            pytest.param(True, None, id="reachable-database-succeeds"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_code_mode_sql_toolset_failure_fails_the_attempt(
+        self, mock_hook_cls, tmp_path, database_reachable, expected_error
+    ):
+        """
+        The operator itself adds ``AttemptFailureCapability`` when the agent uses real ``CodeMode``.
+
+        The snippet catches the tool error, so only that capability can still fail the attempt.
+        """
+        snippet = (
+            "try:\n    rows = query(sql='SELECT count(*) FROM orders')\n"
+            "except Exception as e:\n    rows = 'ignored: ' + str(e)\nrows"
+        )
+
+        def model_fn(messages, info):
+            if any(isinstance(p, ToolReturnPart) for m in messages for p in getattr(m, "parts", [])):
+                return ModelResponse(parts=[TextPart(content="done")])
+            return ModelResponse(parts=[ToolCallPart(tool_name="run_code", args={"code": snippet})])
+
+        mock_hook_cls.get_hook.return_value.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(model_fn), **kw
+        )
+        path = tmp_path / "warehouse.db" if database_reachable else tmp_path / "missing" / "warehouse.db"
+        if database_reachable:
+            create_orders_table(path)
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            toolsets=[SQLToolset("warehouse")],
+            capabilities=[CodeMode()],
+            enable_tool_logging=False,
+        )
+
+        with sqlite_connection("warehouse", path):
+            if expected_error is None:
+                assert op.execute(context=_make_context()) == "done"
+            else:
+                with pytest.raises(expected_error):
+                    op.execute(context=_make_context())
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_capabilities_in_both_places_are_refused(self, mock_hook_cls):
