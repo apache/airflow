@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import inspect
+from contextlib import nullcontext
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -1014,6 +1015,70 @@ class TestIntervalCheckOperator:
         )
         with pytest.raises(AirflowException, match=expected_err_message):
             operator.execute(context=MagicMock())
+
+    @pytest.mark.parametrize(
+        ("ratio_formula", "threshold", "current", "reference", "expected_ratio", "expectation"),
+        [
+            pytest.param(
+                "max_over_min",
+                1.5,
+                -10,
+                -100,
+                "10.0",
+                pytest.raises(AirflowException, match="The following tests have failed"),
+                id="max_over_min-negative-out-of-range",
+            ),
+            pytest.param(
+                "max_over_min", 1.5, -110, -100, "1.1", nullcontext(), id="max_over_min-negative-in-range"
+            ),
+            pytest.param(
+                "max_over_min",
+                1.5,
+                100,
+                -100,
+                "inf",
+                pytest.raises(AirflowException, match="The following tests have failed"),
+                id="max_over_min-sign-change",
+            ),
+            pytest.param(
+                "relative_diff",
+                0.5,
+                -10,
+                -100,
+                "0.9",
+                pytest.raises(AirflowException, match="The following tests have failed"),
+                id="relative_diff-negative-out-of-range",
+            ),
+            pytest.param(
+                "relative_diff", 0.5, -110, -100, "0.1", nullcontext(), id="relative_diff-negative-in-range"
+            ),
+            pytest.param(
+                "relative_diff",
+                0.5,
+                100,
+                -100,
+                "2.0",
+                pytest.raises(AirflowException, match="The following tests have failed"),
+                id="relative_diff-sign-change",
+            ),
+        ],
+    )
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook")
+    def test_execute_negative_metrics(
+        self, mock_get_db_hook, ratio_formula, threshold, current, reference, expected_ratio, expectation
+    ):
+        # execute() fetches the reference row first, then the current row
+        mock_get_db_hook.return_value.get_first.side_effect = [[reference], [current]]
+        operator = self._construct_operator(
+            table="test_table",
+            metric_thresholds={"f1": threshold},
+            ratio_formula=ratio_formula,
+            ignore_zero=True,
+        )
+
+        with expectation:
+            operator.execute(context=MagicMock())
+        assert operator.check_results[0].actual == expected_ratio
 
 
 class TestThresholdCheckOperator:
@@ -2232,13 +2297,13 @@ class TestSQLIntervalCheckOperatorBuildCheckResults:
         assert r.table == "test_table"
         assert r.expected == "< 1.5"
         assert r.actual == "1.1"
-        assert r.content == "max(10, 9) / min(10, 9)"
+        assert r.content == "max(abs(10), abs(9)) / min(abs(10), abs(9))"
         assert r.description == "Ratio of current metric to historical baseline must be below the threshold"
         assert r.params == {
             "threshold": 1.5,
             "days_back": -7,
             "ratio_formula_name": "max_over_min",
-            "ratio_formula": "max({current}, {past}) / min({current}, {past})",
+            "ratio_formula": "max(abs({current}), abs({past})) / min(abs({current}), abs({past}))",
             "date_filter_column": "ds",
             "ignore_zero": True,
             "current_metric": 10,
@@ -2322,15 +2387,15 @@ class TestSQLIntervalCheckOperatorBuildCheckResults:
         assert r.column is None
         assert r.table == "test_table"
         assert r.expected == "< 1.5"
-        # ratio = max(10, 9) / min(10, 9) = 10/9 ≈ 1.111, content substitutes actual values
-        assert r.content == "max(10, 9) / min(10, 9)"
+        # ratio = max(abs(10), abs(9)) / min(abs(10), abs(9)) = 10/9 ≈ 1.111, content substitutes actual values
+        assert r.content == "max(abs(10), abs(9)) / min(abs(10), abs(9))"
         assert r.actual == str(10 / 9)
         assert r.description == "Ratio of current metric to historical baseline must be below the threshold"
         assert r.params == {
             "threshold": 1.5,
             "days_back": -7,
             "ratio_formula_name": "max_over_min",
-            "ratio_formula": "max({current}, {past}) / min({current}, {past})",
+            "ratio_formula": "max(abs({current}), abs({past})) / min(abs({current}), abs({past}))",
             "date_filter_column": "ds",
             "ignore_zero": True,
             "current_metric": 10,
