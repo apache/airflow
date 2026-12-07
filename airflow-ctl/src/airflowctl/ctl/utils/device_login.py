@@ -20,40 +20,22 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import httpx
-from pydantic import BaseModel, Field, field_validator
 from rich.console import Console
 from rich.markup import escape
 
 from airflowctl.exceptions import AirflowCtlDeviceCodeLoginException
 
-DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
-_DEFAULT_INTERVAL = 5
+if TYPE_CHECKING:
+    from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
+
 _SLOW_DOWN_INCREMENT = 5
 
 
-class DeviceAuthorization(BaseModel):
-    """Response of the ``device_authorization_endpoint``."""
-
-    device_code: str
-    user_code: str
-    verification_uri: str
-    verification_uri_complete: str | None = None
-    expires_in: int = Field(gt=0)
-    interval: int = Field(default=_DEFAULT_INTERVAL, gt=0)
-
-    @field_validator("user_code", "verification_uri", "verification_uri_complete")
-    @classmethod
-    def _check_printable(cls, value: str | None) -> str | None:
-        # These are printed to the terminal, so control characters could rewrite what the user sees.
-        if value is not None and not value.isprintable():
-            raise ValueError("must not contain control characters")
-        return value
-
-
 def find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
-    """Return the OAuth error code of a ``400`` from the token endpoint, or ``None``."""
+    """Return the ``error`` or ``detail`` string of a ``400`` from the token endpoint, or ``None``."""
     if error.response.status_code != 400:
         return None
     try:
@@ -94,13 +76,26 @@ def wait_for_device_token(
     wait = min(timeout, authorization.expires_in)
     deadline = time.monotonic() + wait
     interval = authorization.interval
+    if interval > wait:
+        raise AirflowCtlDeviceCodeLoginException(
+            f"The server asks to poll every {interval} seconds, longer than the {wait:g} second timeout."
+        )
+    response_lost = False
     while True:
         if time.monotonic() + interval > deadline:
             raise AirflowCtlDeviceCodeLoginException(f"No login completed within {wait:g} seconds.")
         time.sleep(interval)
         try:
             return request_token()
+        except httpx.TransportError:
+            # RFC 8628 section 3.5: poll less often after a connection timeout or failure, instead of giving up.
+            response_lost = True
+            interval += _SLOW_DOWN_INCREMENT
+            continue
         except httpx.HTTPStatusError as e:
+            if e.response.status_code == 503:
+                interval += _SLOW_DOWN_INCREMENT
+                continue
             error = find_oauth_error(e)
             if error == "authorization_pending":
                 continue
@@ -112,5 +107,11 @@ def wait_for_device_token(
             if error == "expired_token":
                 raise AirflowCtlDeviceCodeLoginException(
                     "The code expired before the login was approved."
+                ) from e
+            if response_lost and e.response.status_code == 403:
+                # The device code is single-use: a lost response may have carried the token already.
+                raise AirflowCtlDeviceCodeLoginException(
+                    "The server did not answer in time and the code can no longer be used. "
+                    "Run the login again."
                 ) from e
             raise

@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from rich.console import Console
 from rich.markup import escape
 
-from airflowctl.exceptions import AirflowCtlBrowserLoginException
+from airflowctl.exceptions import AirflowCtlBrowserLoginException, AirflowCtlLoginException
 
 CALLBACK_PATH = "/callback"
 _MAX_REQUEST_WAIT = 60.0
@@ -73,7 +73,7 @@ def resolve_endpoint(api_url: str, endpoint: str) -> str:
     """Return the URL of a login metadata endpoint, which must be on the API server."""
     url = urljoin(api_url, endpoint)
     if urlsplit(url)[:2] != urlsplit(api_url)[:2]:
-        raise AirflowCtlBrowserLoginException(f"{endpoint} is not an endpoint of {api_url}.")
+        raise AirflowCtlLoginException(f"{endpoint} is not an endpoint of {api_url}.")
     return url
 
 

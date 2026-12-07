@@ -629,7 +629,7 @@ class TestCliAuthCommands:
         mock_get_authorization_code.assert_called_once_with(
             authorization_url="http://localhost:8080/auth/login/cli",
             open_browser=True,
-            timeout=auth_command.DEFAULT_SSO_TIMEOUT,
+            timeout=auth_command.DEFAULT_LOGIN_TIMEOUT,
         )
 
     @pytest.mark.parametrize(
@@ -664,11 +664,12 @@ class TestCliAuthCommands:
         assert captured.out == ""
         assert message in captured.err
 
-    @patch("airflowctl.ctl.utils.device_login.time.sleep", autospec=True)
+    @patch("airflowctl.ctl.utils.device_login.time", autospec=True)
     @patch("airflowctl.api.client.keyring", autospec=True)
-    def test_login_with_device_code(self, mock_keyring, mock_sleep, monkeypatch, tmp_path, capsys):
+    def test_login_with_device_code(self, mock_keyring, mock_time, monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("AIRFLOW_HOME", str(tmp_path))
         mock_keyring.get_password.return_value = None
+        mock_time.monotonic.return_value = 0.0
         token_requests: list[dict] = []
 
         auth_command.login(
@@ -695,8 +696,9 @@ class TestCliAuthCommands:
             pytest.param(["--sso", "--device-code"], id="sso"),
         ],
     )
-    @patch("airflowctl.ctl.utils.device_login.time.sleep", autospec=True)
-    def test_get_token_with_device_code(self, mock_sleep, sso_flags, capsys):
+    @patch("airflowctl.ctl.utils.device_login.time", autospec=True)
+    def test_get_token_with_device_code(self, mock_time, sso_flags, capsys):
+        mock_time.monotonic.return_value = 0.0
         auth_command.get_token(
             self.parser.parse_args(["auth", "token", "--api-url", "http://localhost:8080", *sso_flags]),
             api_client=_make_device_code_api_client(DEVICE_CODE_METADATA, []),
@@ -708,7 +710,7 @@ class TestCliAuthCommands:
 
     @pytest.mark.parametrize(
         ("extra_args", "expected_timeout"),
-        [([], auth_command.DEFAULT_SSO_TIMEOUT), (["--timeout", "30"], 30)],
+        [([], auth_command.DEFAULT_LOGIN_TIMEOUT), (["--timeout", "30"], 30)],
     )
     @patch("airflowctl.ctl.commands.auth_command.wait_for_device_token", autospec=True)
     def test_device_code_timeout(self, mock_wait_for_device_token, extra_args, expected_timeout):

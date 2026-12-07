@@ -62,8 +62,15 @@ auth manager offers it, log in with a code instead:
   airflowctl auth login --device-code --api-url <api_url>
 
 airflowctl prints a URL and a code. Open the URL on any device, enter the code and log in;
-airflowctl waits until you approve the login (``--timeout`` seconds, 300 by default).
+airflowctl waits until you approve the login, for ``--timeout`` seconds (300 by default) or until
+the code expires, whichever comes first.
 Only approve a code that you started yourself.
+
+To print a token with a device code login instead of storing it, for example in a script:
+
+.. code-block:: bash
+
+  airflowctl auth token --device-code --api-url <api_url>
 
 On a machine without a keyring, also pass ``--skip-keyring``: the token is printed instead of
 stored, and you can set ``AIRFLOW_CLI_TOKEN`` to it.

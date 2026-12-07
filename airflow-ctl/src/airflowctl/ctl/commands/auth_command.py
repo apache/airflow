@@ -42,9 +42,10 @@ from airflowctl.api.client import (
     provide_api_client,
 )
 from airflowctl.api.datamodels.auth_generated import LoginBody
+from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE
 from airflowctl.ctl.console_formatting import AirflowConsole
 from airflowctl.ctl.utils.browser_login import get_authorization_code, resolve_endpoint
-from airflowctl.ctl.utils.device_login import DEVICE_CODE_GRANT_TYPE, show_device_code, wait_for_device_token
+from airflowctl.ctl.utils.device_login import show_device_code, wait_for_device_token
 from airflowctl.exceptions import (
     AirflowCtlBrowserLoginException,
     AirflowCtlCredentialInvalidException,
@@ -55,10 +56,10 @@ from airflowctl.exceptions import (
 if TYPE_CHECKING:
     from airflowctl.api.datamodels.generated import CliLoginMetadataResponse
 
-DEFAULT_SSO_TIMEOUT = 300
+DEFAULT_LOGIN_TIMEOUT = 300
 
 
-def _exit_on_sso_only_args(args) -> None:
+def _exit_on_idp_only_args(args) -> None:
     if args.no_browser and args.device_code:
         rich.print("[red]--no-browser is not compatible with --device-code.", file=sys.stderr)
         sys.exit(1)
@@ -70,14 +71,14 @@ def _exit_on_sso_only_args(args) -> None:
         sys.exit(1)
 
 
-def _get_sso_flag(args) -> str:
+def _get_idp_flag(args) -> str:
     return "--device-code" if args.device_code else "--sso"
 
 
-def _get_sso_token(args, api_client: Client, api_url: str) -> str:
+def _get_idp_token(args, api_client: Client, api_url: str) -> str:
     """Log in with the identity provider of the API server and return the CLI token."""
     metadata = api_client.login.get_cli_login_metadata(api_url)
-    timeout = DEFAULT_SSO_TIMEOUT if args.timeout is None else args.timeout
+    timeout = DEFAULT_LOGIN_TIMEOUT if args.timeout is None else args.timeout
     if args.device_code:
         return _get_token_with_device_code(metadata, api_client, api_url, timeout)
     return _get_token_with_browser(args, metadata, api_client, api_url, timeout)
@@ -149,16 +150,16 @@ def login(args, api_client=NEW_API_CLIENT) -> None:
     password = args.password
     token = args.api_token or os.environ.get("AIRFLOW_CLI_TOKEN")
 
-    _exit_on_sso_only_args(args)
+    _exit_on_idp_only_args(args)
     if args.sso or args.device_code:
         if args.api_token or username or password:
             rich.print(
-                f"[red]{_get_sso_flag(args)} is not compatible with --api-token, --username or --password.",
+                f"[red]{_get_idp_flag(args)} is not compatible with --api-token, --username or --password.",
                 file=sys.stderr,
             )
             sys.exit(1)
         try:
-            api_token = _get_sso_token(args, api_client, api_url)
+            api_token = _get_idp_token(args, api_client, api_url)
         except Exception as e:
             rich.print(f"[red]Login failed: {escape(str(e))}", file=sys.stderr)
             sys.exit(1)
@@ -254,16 +255,16 @@ def get_token(args, api_client=NEW_API_CLIENT) -> None:
     """Generate and print a JWT token for the given credentials to stdout."""
     api_url = args.api_url or get_default_api_url()
 
-    _exit_on_sso_only_args(args)
+    _exit_on_idp_only_args(args)
     if args.sso or args.device_code:
         if args.username or args.password:
             rich.print(
-                f"[red]{_get_sso_flag(args)} is not compatible with --username or --password.",
+                f"[red]{_get_idp_flag(args)} is not compatible with --username or --password.",
                 file=sys.stderr,
             )
             sys.exit(1)
         try:
-            print(_get_sso_token(args, api_client, api_url))
+            print(_get_idp_token(args, api_client, api_url))
         except Exception as e:
             rich.print(f"[red]Token generation failed: {escape(str(e))}[/red]", file=sys.stderr)
             sys.exit(1)

@@ -32,6 +32,7 @@ from pydantic import BaseModel, RootModel, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
 from airflowctl.api.datamodels.auth_generated import LoginBody, LoginResponse
+from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE, DeviceAuthorization
 from airflowctl.api.datamodels.generated import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -102,7 +103,6 @@ from airflowctl.api.datamodels.generated import (
     XComResponseNative,
     XComUpdateBody,
 )
-from airflowctl.ctl.utils.device_login import DEVICE_CODE_GRANT_TYPE, DeviceAuthorization
 from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:

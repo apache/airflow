@@ -20,10 +20,9 @@ from unittest import mock
 
 import httpx
 import pytest
-from pydantic import ValidationError
 
+from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 from airflowctl.ctl.utils.device_login import (
-    DeviceAuthorization,
     find_oauth_error,
     show_device_code,
     wait_for_device_token,
@@ -72,7 +71,7 @@ def _request_token() -> str:
     raise NotImplementedError
 
 
-def _make_request_token(*outcomes: str | httpx.HTTPStatusError) -> mock.Mock:
+def _make_request_token(*outcomes: str | httpx.HTTPError) -> mock.Mock:
     def request_token() -> str:
         outcome = remaining.pop(0)
         if isinstance(outcome, Exception):
@@ -103,12 +102,6 @@ def test_find_oauth_error(error, expected):
     assert find_oauth_error(error) == expected
 
 
-@pytest.mark.parametrize("field", ["user_code", "verification_uri", "verification_uri_complete"])
-def test_device_authorization_rejects_control_characters(field):
-    with pytest.raises(ValidationError):
-        DeviceAuthorization.model_validate({**AUTHORIZATION.model_dump(), field: "WDJB\x1b[2K-MJHT"})
-
-
 def test_show_device_code(capsys):
     show_device_code(AUTHORIZATION.model_copy(update={"user_code": "[bold]X"}))
 
@@ -133,6 +126,27 @@ def test_wait_for_device_token(clock):
 
 
 @pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
+        pytest.param(httpx.ConnectError("connection refused"), id="connection-error"),
+        pytest.param(_status_error(503, json={"detail": "Keycloak is unavailable"}), id="outage"),
+    ],
+)
+def test_wait_for_device_token_polls_less_often_after_transient_error(clock, error):
+    request_token = _make_request_token(
+        error,
+        _status_error(400, json={"detail": "authorization_pending"}),
+        "TOKEN",
+    )
+
+    token = wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+    assert token == "TOKEN"
+    assert clock.sleeps == [5, 10, 10]
+
+
+@pytest.mark.parametrize(
     ("error", "message"),
     [
         pytest.param("access_denied", "Login refused.", id="access-denied"),
@@ -146,11 +160,22 @@ def test_wait_for_device_token_stops_on_final_error(clock, error, message):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
 
 
+def test_wait_for_device_token_code_used_by_lost_response(clock):
+    request_token = _make_request_token(
+        httpx.ReadTimeout("timed out"),
+        _status_error(403, json={"detail": "Invalid device code"}),
+    )
+
+    with pytest.raises(AirflowCtlDeviceCodeLoginException, match="Run the login again"):
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+
 @pytest.mark.parametrize(
     "error",
     [
+        pytest.param(_status_error(403, json={"detail": "Invalid device code"}), id="invalid-device-code"),
         pytest.param(_status_error(400, json={"detail": "invalid_grant"}), id="other-oauth-error"),
-        pytest.param(_status_error(503, json={"detail": "Keycloak is unavailable"}), id="outage"),
+        pytest.param(_status_error(500, json={"detail": "Keycloak refused the request"}), id="server-error"),
     ],
 )
 def test_wait_for_device_token_raises_other_errors(clock, error):
@@ -167,7 +192,6 @@ def test_wait_for_device_token_raises_other_errors(clock, error):
     [
         pytest.param(12, 600, 2, id="timeout"),
         pytest.param(300, 12, 2, id="code-lifetime"),
-        pytest.param(3, 600, 0, id="shorter-than-interval"),
     ],
 )
 def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_polls):
@@ -187,3 +211,26 @@ def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_po
 
     assert request_token.call_count == expected_polls
     assert clock.now <= min(timeout, expires_in)
+
+
+@pytest.mark.parametrize(
+    ("timeout", "interval", "message"),
+    [
+        pytest.param(3, 5, "poll every 5 seconds, longer than the 3 second timeout", id="short-timeout"),
+        pytest.param(
+            300, 900, "poll every 900 seconds, longer than the 300 second timeout", id="long-interval"
+        ),
+    ],
+)
+def test_wait_for_device_token_interval_longer_than_timeout(clock, timeout, interval, message):
+    request_token = mock.create_autospec(_request_token)
+
+    with pytest.raises(AirflowCtlDeviceCodeLoginException, match=message):
+        wait_for_device_token(
+            authorization=AUTHORIZATION.model_copy(update={"interval": interval}),
+            request_token=request_token,
+            timeout=timeout,
+        )
+
+    request_token.assert_not_called()
+    assert clock.sleeps == []

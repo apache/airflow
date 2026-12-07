@@ -382,7 +382,8 @@ ARG_AUTH_DEVICE_CODE = Arg(
     action="store_true",
     help=(
         "Log in with the identity provider of the API server by entering a code on any device, "
-        "instead of with a browser on this machine as --sso does, for example over SSH or in a container"
+        "for example over SSH or in a container, where the browser login of --sso cannot reach this machine. "
+        "Takes precedence over --sso when both are passed"
     ),
 )
 ARG_AUTH_TIMEOUT = Arg(
@@ -390,7 +391,10 @@ ARG_AUTH_TIMEOUT = Arg(
     type=positive_finite_float,
     default=None,
     dest="timeout",
-    help="With --sso or --device-code, seconds to wait for the login to complete (default: 300)",
+    help=(
+        "With --sso or --device-code, seconds to wait for the login to complete (default: 300). "
+        "With --device-code, the wait also ends when the code expires"
+    ),
 )
 
 # Dag Commands Args
