@@ -263,6 +263,7 @@ class PydanticAIHook(BaseHook):
         self._conn: Connection | None = None
         self._conn_extra_dejson: dict[str, Any] = {}
         self._logged_explicit_credentials = False
+        self._logged_adapted_fields = False
 
     @classmethod
     def get_hook(cls, conn_id: str, hook_params: dict | None = None):
@@ -734,6 +735,11 @@ class PydanticAIHook(BaseHook):
                     )
                 provider_cls = infer_provider_class(pname)
                 kwargs = self._adapt_connection_fields(pname, provider_cls, _kwargs, extra)
+                if kwargs.keys() != _kwargs.keys():
+                    # Same throttle as the credentials line above: batch polling rebuilds per call.
+                    log_adapted = self.log.debug if self._logged_adapted_fields else self.log.info
+                    log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
+                    self._logged_adapted_fields = True
                 try:
                     return provider_cls(**kwargs)
                 except TypeError as e:

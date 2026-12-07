@@ -29,7 +29,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
-from unittest.mock import MagicMock, PropertyMock, call, create_autospec, patch
+from unittest.mock import MagicMock, call, create_autospec, patch
 
 import httpx2
 import pytest
@@ -2048,9 +2048,9 @@ class TestPydanticAIHookProviderKwargs:
         self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
         assert provider_cls.built == [{"token": "sk-key"}]
 
-    def test_host_without_target_is_dropped_with_warning(self, registry):
+    def test_host_without_target_is_dropped_with_warning(self, registry, caplog):
         provider_cls = _recording_provider("api_key")
-        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+        with caplog.at_level(logging.INFO):
             self._build(
                 registry,
                 provider_cls,
@@ -2059,10 +2059,10 @@ class TestPydanticAIHookProviderKwargs:
                 extra={"model": "openai:gpt-5.6-sol"},
             )
         assert provider_cls.built == [{"api_key": "sk-key"}]
-        mock_log.return_value.warning.assert_called_once()
-        warning_args = mock_log.return_value.warning.call_args.args
-        assert "base_url" in warning_args
-        assert "https://secret-host.example.com" not in warning_args
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "base_url" in warnings[0].message
+        assert "https://secret-host.example.com" not in warnings[0].message
 
     def test_extra_keys_are_passed_through(self, registry):
         provider_cls = _recording_provider("api_key", "account")
@@ -2116,15 +2116,16 @@ class TestPydanticAIHookProviderKwargs:
         )
         assert provider_cls.built[0] == {"api_key": "sk-key", "account": "acme"}
 
-    def test_class_without_own_init_drops_host_with_warning(self, registry):
-        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+    def test_class_without_own_init_drops_host_with_warning(self, registry, caplog):
+        with caplog.at_level(logging.INFO):
             self._build(
                 registry,
                 _NoInitProvider,
                 host="https://gw.example.com",
                 extra={"model": "openai:gpt-5.6-sol"},
             )
-        mock_log.return_value.warning.assert_called_once()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
 
     def test_class_without_own_init_rejects_password(self, registry):
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
@@ -2153,9 +2154,9 @@ class TestPydanticAIHookProviderKwargs:
         )
         assert provider_cls.built == [{"api_key": "sk-key", "base_url": "https://gw.example.com"}]
 
-    def test_extra_token_wins_over_password_with_warning(self, registry):
+    def test_extra_token_wins_over_password_with_warning(self, registry, caplog):
         provider_cls = _recording_provider("token")
-        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+        with caplog.at_level(logging.INFO):
             self._build(
                 registry,
                 provider_cls,
@@ -2163,24 +2164,27 @@ class TestPydanticAIHookProviderKwargs:
                 extra={"model": "openai:gpt-5.6-sol", "token": "from-extra"},
             )
         assert provider_cls.built == [{"token": "from-extra"}]
-        mock_log.return_value.warning.assert_called_once()
-        assert "sk-key" not in mock_log.return_value.warning.call_args.args
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "sk-key" not in warnings[0].message
 
-    def test_extra_alias_target_wins_over_host_with_warning(self, registry):
+    def test_extra_alias_target_wins_over_host_with_warning(self, registry, caplog):
         provider_cls = _recording_provider("api_base")
-        with patch.object(PydanticAIHook, "log", new_callable=PropertyMock) as mock_log:
+        with caplog.at_level(logging.INFO):
             self._build(
                 registry,
                 provider_cls,
                 host="https://from-host.example.com",
                 extra={"model": "openai:gpt-5.6-sol", "api_base": "https://from-extra.example.com"},
             )
-        mock_log.return_value.warning.assert_called_once()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
 
     def test_unintrospectable_signature_passes_kwargs_as_is(self, registry):
         provider_cls = _recording_provider("api_key", "base_url")
         with patch(
             "airflow.providers.common.ai.hooks.pydantic_ai.inspect.signature",
+            autospec=True,
             side_effect=ValueError("no signature found"),
         ):
             self._build(
@@ -2208,17 +2212,50 @@ class TestPydanticAIHookProviderKwargs:
         assert _PositionalOnly.built == [{"api_base": "https://gw.example.com"}]
 
     @pytest.mark.parametrize(
-        ("module", "class_name", "expected_param"),
+        ("module", "class_name", "expected_params"),
         [
-            pytest.param("pydantic_ai.providers.litellm", "LiteLLMProvider", "api_base", id="litellm"),
-            pytest.param("pydantic_ai.providers.xai", "XaiProvider", "api_host", id="xai"),
-            pytest.param("pydantic_ai.providers.snowflake", "SnowflakeProvider", "token", id="snowflake"),
+            pytest.param(
+                "pydantic_ai.providers.litellm",
+                "LiteLLMProvider",
+                {"api_key", "api_base"},
+                id="litellm",
+            ),
+            pytest.param("pydantic_ai.providers.xai", "XaiProvider", {"api_host"}, id="xai"),
+            pytest.param("pydantic_ai.providers.snowflake", "SnowflakeProvider", {"token"}, id="snowflake"),
         ],
     )
-    def test_aliases_exist_on_real_provider_classes(self, module, class_name, expected_param):
+    def test_aliases_exist_on_real_provider_classes(self, module, class_name, expected_params):
         provider_module = pytest.importorskip(module, exc_type=ImportError)
         provider_cls = getattr(provider_module, class_name)
-        assert expected_param in inspect.signature(provider_cls.__init__).parameters
+        assert expected_params <= set(inspect.signature(provider_cls.__init__).parameters)
+
+    def test_renamed_fields_are_logged_without_values(self, registry, caplog):
+        provider_cls = _recording_provider("api_key", "api_base")
+        with caplog.at_level(logging.INFO):
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-secret",
+                host="https://secret-host.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        renamed = [r for r in caplog.records if r.message.startswith("Passing connection fields")]
+        assert len(renamed) == 1
+        assert renamed[0].message.endswith("as: api_key, api_base")
+        assert "sk-secret" not in renamed[0].message
+        assert "secret-host" not in renamed[0].message
+
+    def test_unchanged_fields_are_not_logged_as_adapted(self, registry, caplog):
+        provider_cls = _recording_provider("api_key", "base_url")
+        with caplog.at_level(logging.INFO):
+            self._build(
+                registry,
+                provider_cls,
+                password="sk-key",
+                host="https://gw.example.com",
+                extra={"model": "openai:gpt-5.6-sol"},
+            )
+        assert not any(r.message.startswith("Passing connection fields") for r in caplog.records)
 
     def test_subclass_kwargs_are_left_alone(self, registry):
         class _VendorHook(PydanticAIHook):
