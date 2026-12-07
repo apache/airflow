@@ -217,6 +217,9 @@ def _events(logs):
 
 
 _real_list_log_stream_names = CloudWatchRemoteLogIO._list_log_stream_names
+_spy_list_log_stream_names = mock.patch.object(
+    CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True, side_effect=_real_list_log_stream_names
+)
 
 
 # We only test this directly on Airflow 3
@@ -520,7 +523,10 @@ class TestCloudRemoteLogIO:
             pytest.param(State.RUNNING, None, [""], id="never-deferred"),
         ],
     )
-    def test_stream_reads_the_trigger_log_streams_of_a_task_log(self, state, next_method, suffixes):
+    @_spy_list_log_stream_names
+    def test_stream_reads_the_trigger_log_streams_of_a_task_log(
+        self, mock_list, state, next_method, suffixes
+    ):
         names = [f"dag_id=a/attempt=1.log{suffix}" for suffix in ("", ".trigger.3.log", ".trigger.4.log")]
         _put_events("tasks", {name: [name] for name in [*names, "dag_id=a/attempt=10.log"]})
         ti = (
@@ -536,13 +542,7 @@ class TestCloudRemoteLogIO:
             )
         )
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=_real_list_log_stream_names,
-        ) as mock_list:
-            messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
+        messages, logs = _subject().stream("dag_id=a/attempt=1.log", ti)
 
         assert mock_list.called is (suffixes != [""])
 
@@ -584,23 +584,18 @@ class TestCloudRemoteLogIO:
         _put_events("tasks", {name: [name] for name in names})
         return names
 
-    def test_stream_lists_a_deferred_task_log_once(self):
+    @_spy_list_log_stream_names
+    def test_stream_lists_a_deferred_task_log_once(self, mock_list):
         names = self._put_trigger_streams()
         subject = _subject()
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=_real_list_log_stream_names,
-        ) as mock_list:
-            subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
-            boto3.client("logs", region_name="us-west-2").put_log_events(
-                logGroupName="tasks",
-                logStreamName=names[1],
-                logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": "new"})}],
-            )
-            _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        boto3.client("logs", region_name="us-west-2").put_log_events(
+            logGroupName="tasks",
+            logStreamName=names[1],
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": "new"})}],
+        )
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
 
         assert mock_list.call_count == 1
         assert _events(logs) == [names[0], names[1], "new"]
@@ -612,53 +607,39 @@ class TestCloudRemoteLogIO:
             pytest.param({"state": State.RUNNING}, id="resumed"),
         ],
     )
-    def test_stream_lists_again_when_the_state_or_triggerer_job_changes(self, second_ti):
+    @_spy_list_log_stream_names
+    def test_stream_lists_again_when_the_state_or_triggerer_job_changes(self, mock_list, second_ti):
         names = self._put_trigger_streams()
         subject = _subject()
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=_real_list_log_stream_names,
-        ) as mock_list:
-            subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
-            _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti(**second_ti))
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        _, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti(**second_ti))
 
         assert mock_list.call_count == 2
         assert _events(logs) == names
 
     @mock.patch("airflow.providers.amazon.aws.log.cloudwatch_task_handler._STREAM_NAMES_TTL", 0)
-    def test_stream_lists_again_after_a_minute(self):
+    @_spy_list_log_stream_names
+    def test_stream_lists_again_once_the_listing_expires(self, mock_list):
         self._put_trigger_streams()
         subject = _subject()
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=_real_list_log_stream_names,
-        ) as mock_list:
-            subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
-            subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
 
         assert mock_list.call_count == 2
 
-    def test_stream_does_not_keep_a_failed_listing(self):
+    @mock.patch.object(CloudWatchRemoteLogIO, "_list_log_stream_names", autospec=True)
+    def test_stream_does_not_keep_a_failed_listing(self, mock_list):
         names = self._put_trigger_streams()
+        mock_list.side_effect = [
+            ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams"),
+            names,
+        ]
         subject = _subject()
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=[
-                ClientError({"Error": {"Code": "ThrottlingException"}}, "DescribeLogStreams"),
-                names,
-            ],
-        ) as mock_list:
-            subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
-            messages, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
+        messages, logs = subject.stream("dag_id=a/attempt=1.log", self._deferred_ti())
 
         assert mock_list.call_count == 2
         assert not any(message.startswith("Could not list") for message in messages)
@@ -671,18 +652,13 @@ class TestCloudRemoteLogIO:
             pytest.param("dag_id=a/attempt=1.log", 0, id="no-ti"),
         ],
     )
-    def test_stream_does_not_keep_a_folder_or_no_ti_listing(self, path, expected_calls):
+    @_spy_list_log_stream_names
+    def test_stream_does_not_keep_a_folder_or_no_ti_listing(self, mock_list, path, expected_calls):
         self._put_trigger_streams()
         subject = _subject()
 
-        with mock.patch.object(
-            CloudWatchRemoteLogIO,
-            "_list_log_stream_names",
-            autospec=True,
-            side_effect=_real_list_log_stream_names,
-        ) as mock_list:
-            subject.stream(path, None)
-            subject.stream(path, None)
+        subject.stream(path, None)
+        subject.stream(path, None)
 
         assert mock_list.call_count == expected_calls
 
