@@ -509,6 +509,25 @@ def _download_image_artifact(
             os.replace(zip_ref.extract(image, temp_dir), output_file)
 
 
+def _list_head_commit_runs(
+    session: Session, headers: dict[str, str], repository: str, event: str, head_sha: str
+) -> list[dict] | None:
+    """Runs of the PR images workflow for the head commit, newest first, or None if they cannot be read."""
+    workflow_runs = session.get(
+        f"https://api.github.com/repos/{repository}/actions/workflows/{PR_IMAGES_WORKFLOW}/runs",
+        headers=headers,
+        params={"event": event, "head_sha": head_sha},
+    )
+    if workflow_runs.status_code != 200:
+        console_print(
+            f"[warning]Fetching workflow runs of {repository} failed with status code "
+            f"{workflow_runs.status_code}: {workflow_runs.text}",
+        )
+        return None
+    runs = workflow_runs.json()["workflow_runs"]
+    return sorted(runs, key=lambda run: datetime.fromisoformat(run["created_at"]), reverse=True)
+
+
 def download_artifact_from_pr(
     pr: str, artifact_prefix: str, output_file: Path, github_repository: str, github_token: str
 ):
@@ -516,9 +535,6 @@ def download_artifact_from_pr(
 
     pr_number = pr.lstrip("#")
     pr_url = f"https://api.github.com/repos/{github_repository}/pulls/{pr_number}"
-    workflow_run_url = (
-        f"https://api.github.com/repos/{github_repository}/actions/workflows/{PR_IMAGES_WORKFLOW}/runs"
-    )
 
     headers = {"Accept": "application/vnd.github.v3+json"}
 
@@ -534,44 +550,50 @@ def download_artifact_from_pr(
         sys.exit(1)
 
     # Find the run by commit. PRs from different forks can use the same branch name, such as main.
-    head_sha = pull_response.json()["head"]["sha"]
+    head = pull_response.json()["head"]
+    head_sha = head["sha"]
+    # The repo is null when the fork was deleted.
+    head_repository = (head.get("repo") or {}).get("full_name")
 
-    workflow_runs = session.get(
-        workflow_run_url, headers=headers, params={"event": "pull_request", "head_sha": head_sha}
-    )
-
-    if workflow_runs.status_code != 200:
-        console_print(
-            f"[error]Fetching workflow runs failed with status code {workflow_runs.status_code}: "
-            f"{workflow_runs.text}. You might need to provide GITHUB_TOKEN, set it as environment variable",
-        )
-        sys.exit(1)
-
-    runs = workflow_runs.json()["workflow_runs"]
-    if not runs:
-        console_print(
-            f"[error]PR {pr} has no {PR_IMAGES_WORKFLOW} run for its head commit {head_sha}. "
-            "Wait for CI to start, or use --from-run with a run of an earlier commit."
-        )
-        sys.exit(1)
+    # Project CI runs for the pull request. Fork CI (AIP-120) runs on the push to the fork, so its images
+    # are in the fork's runs of the same commit.
+    sources = [(github_repository, "pull_request")]
+    if head_repository and head_repository != github_repository:
+        sources.append((head_repository, "push"))
 
     # The newest run of the head commit can have no image. This happens, for example, when the run was
     # cancelled, or when it skipped its jobs because an earlier run of the same commit already passed.
+    # The fork is listed only when no apache/airflow run has the image.
+    found_runs = False
     checked_artifacts: list[dict] = []
     digest_artifact: tuple[str, dict] | None = None
-    for run in sorted(runs, key=lambda run: datetime.fromisoformat(run["created_at"]), reverse=True):
-        run_id = str(run["id"])
-        artifacts = _list_run_artifacts(session, headers, github_repository, run_id)
-        artifact = _find_image_artifact(artifacts, artifact_prefix)
-        if artifact and artifact["name"].startswith(f"{artifact_prefix}-s3-"):
-            # A run on RunsOn runners saves only the digest of the image, in an artifact whose name has -s3-
-            # after the stash key. An older run of the same commit on public runners can have the image.
-            digest_artifact = digest_artifact or (run_id, artifact)
-        elif artifact:
-            console_print(f"[info]Found run id {run_id} for PR {pr}")
-            _download_image_artifact(session, headers, run_id, artifact, output_file)
-            return
-        checked_artifacts.extend(artifacts)
+    for repository, event in sources:
+        runs = _list_head_commit_runs(session, headers, repository, event, head_sha)
+        if runs is None and repository == github_repository:
+            console_print("[error]You might need to provide GITHUB_TOKEN, set it as environment variable")
+            sys.exit(1)
+        for run in runs or []:
+            found_runs = True
+            run_id = str(run["id"])
+            artifacts = _list_run_artifacts(session, headers, repository, run_id)
+            artifact = _find_image_artifact(artifacts, artifact_prefix)
+            if artifact and artifact["name"].startswith(f"{artifact_prefix}-s3-"):
+                # A run on RunsOn runners saves only the digest of the image, in an artifact whose name has
+                # -s3- after the stash key. An older run of the same commit on public runners can have the image.
+                digest_artifact = digest_artifact or (run_id, artifact)
+            elif artifact:
+                console_print(f"[info]Found run id {run_id} in {repository} for PR {pr}")
+                _download_image_artifact(session, headers, run_id, artifact, output_file)
+                return
+            checked_artifacts.extend(artifacts)
+
+    checked_repositories = " or ".join(repository for repository, _ in sources)
+    if not found_runs:
+        console_print(
+            f"[error]PR {pr} has no {PR_IMAGES_WORKFLOW} run for its head commit {head_sha} in "
+            f"{checked_repositories}. Wait for CI to start, or use --from-run with a run of an earlier commit."
+        )
+        sys.exit(1)
 
     if digest_artifact:
         # The download below finds only a digest and prints an error that explains why Breeze cannot load
@@ -582,11 +604,10 @@ def download_artifact_from_pr(
         return
 
     console_print(
-        f"[error]No {PR_IMAGES_WORKFLOW} run of the head commit {head_sha} of PR {pr} has an artifact for "
-        f"{artifact_prefix}. The runs of that commit may still be in progress or be waiting for approval, or "
-        "they may not have needed an image. Images are kept for only 2 days, so a run older than that no "
-        "longer has an image. If the CI of this PR runs in the fork of its author, its images are in the runs "
-        "of that fork."
+        f"[error]No {PR_IMAGES_WORKFLOW} run of the head commit {head_sha} of PR {pr} in {checked_repositories} "
+        f"has an artifact for {artifact_prefix}. The runs of that commit may still be in progress or be waiting "
+        "for approval, or they may not have needed an image. Images are kept for only 2 days, so a run older "
+        "than that no longer has an image."
     )
     _print_image_artifacts(checked_artifacts, "these runs")
     sys.exit(1)

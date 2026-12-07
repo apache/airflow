@@ -51,6 +51,10 @@ NEWER_RUN_ARTIFACTS_URL = (
     "https://api.github.com/repos/apache/airflow/actions/runs/124/artifacts?per_page=100"
 )
 ZIP_URL = "https://api.github.com/repos/apache/airflow/actions/artifacts/1/zip"
+FORK_REPOSITORY = "contributor/airflow"
+FORK_WORKFLOW_RUNS_URL = f"https://api.github.com/repos/{FORK_REPOSITORY}/actions/workflows/ci-amd.yml/runs"
+FORK_ARTIFACTS_URL = f"https://api.github.com/repos/{FORK_REPOSITORY}/actions/runs/200/artifacts?per_page=100"
+FORK_PR = {"head": {"sha": "abc123", "ref": "main", "repo": {"full_name": FORK_REPOSITORY}}}
 
 
 def _completed_process(returncode: int, stdout: str = "") -> subprocess.CompletedProcess[str]:
@@ -456,7 +460,7 @@ def test_download_artifact_from_pr_uses_the_newest_run_of_the_head_commit_with_t
         ARTIFACTS_URL,
         ZIP_URL,
     ]
-    assert "Found run id 123 for PR #74488" in get_printed_text(mock_console_print)
+    assert "Found run id 123 in apache/airflow for PR #74488" in get_printed_text(mock_console_print)
     runs_request = next(call for call in mock_get.call_args_list if call.args[1] == WORKFLOW_RUNS_URL)
     assert runs_request.kwargs["params"] == {"event": "pull_request", "head_sha": "abc123"}
 
@@ -495,8 +499,8 @@ def test_download_artifact_from_pr_exits_when_no_run_of_the_head_commit_has_the_
     assert exit_info.value.code == 1
     printed = get_printed_text(mock_console_print)
     assert (
-        f"No {PR_IMAGES_WORKFLOW} run of the head commit abc123 of PR 74488 has an artifact for {IMAGE_PREFIX}"
-        in printed
+        f"No {PR_IMAGES_WORKFLOW} run of the head commit abc123 of PR 74488 in apache/airflow has an artifact "
+        f"for {IMAGE_PREFIX}" in printed
     )
     assert (
         "Image artifacts of these runs: ci-image-save-v3-linux_amd64-3.12-74488_merge, "
@@ -544,6 +548,74 @@ def test_download_artifact_from_pr_explains_a_digest_when_no_run_of_the_head_com
     assert f"Artifact {digest_artifact} of run 124 holds no image" in printed
     assert "RunsOn" in printed
     assert list(tmp_path.iterdir()) == []
+
+
+@mock.patch("airflow_breeze.utils.github.console_print", autospec=True)
+@mock.patch("requests.Session.get", autospec=True)
+def test_download_artifact_from_pr_uses_the_fork_ci_run_of_the_head_commit(
+    mock_get, mock_console_print, tmp_path
+):
+    answer_github_requests(
+        mock_get,
+        {
+            PR_URL: make_response(FORK_PR),
+            WORKFLOW_RUNS_URL: make_response(
+                {"workflow_runs": [{"id": 123, "created_at": "2026-11-01T10:00:00Z"}]}
+            ),
+            ARTIFACTS_URL: make_artifacts_response("test-results"),
+            FORK_WORKFLOW_RUNS_URL: make_response(
+                {"workflow_runs": [{"id": 200, "created_at": "2026-11-02T10:00:00Z"}]}
+            ),
+            FORK_ARTIFACTS_URL: make_artifacts_response(f"{IMAGE_PREFIX}-main"),
+            ZIP_URL: make_zip_response("image.tar"),
+        },
+    )
+    output_file = tmp_path / "image.tar"
+
+    download_artifact_from_pr("74488", IMAGE_PREFIX, output_file, "apache/airflow", "token")
+
+    assert output_file.exists()
+    # The fork is listed only after no apache/airflow run had the image.
+    assert [call.args[1] for call in mock_get.call_args_list] == [
+        PR_URL,
+        WORKFLOW_RUNS_URL,
+        ARTIFACTS_URL,
+        FORK_WORKFLOW_RUNS_URL,
+        FORK_ARTIFACTS_URL,
+        ZIP_URL,
+    ]
+    assert f"Found run id 200 in {FORK_REPOSITORY} for PR 74488" in get_printed_text(mock_console_print)
+    fork_runs_request = next(
+        call for call in mock_get.call_args_list if call.args[1] == FORK_WORKFLOW_RUNS_URL
+    )
+    assert fork_runs_request.kwargs["params"] == {"event": "push", "head_sha": "abc123"}
+
+
+@mock.patch("airflow_breeze.utils.github.console_print", autospec=True)
+@mock.patch("requests.Session.get", autospec=True)
+def test_download_artifact_from_pr_names_both_repositories_when_neither_has_a_run(
+    mock_get, mock_console_print, tmp_path
+):
+    answer_github_requests(
+        mock_get,
+        {
+            PR_URL: make_response(FORK_PR),
+            WORKFLOW_RUNS_URL: make_response({"workflow_runs": []}),
+            # A fork without the workflow, or with Actions off, answers 404.
+            FORK_WORKFLOW_RUNS_URL: make_response(b"Not Found", status_code=404),
+        },
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        download_artifact_from_pr("74488", IMAGE_PREFIX, tmp_path / "image.tar", "apache/airflow", "token")
+
+    assert exit_info.value.code == 1
+    printed = get_printed_text(mock_console_print)
+    assert f"Fetching workflow runs of {FORK_REPOSITORY} failed with status code 404" in printed
+    assert (
+        f"has no {PR_IMAGES_WORKFLOW} run for its head commit abc123 in apache/airflow or {FORK_REPOSITORY}"
+        in printed
+    )
 
 
 @mock.patch("airflow_breeze.utils.github.console_print", autospec=True)

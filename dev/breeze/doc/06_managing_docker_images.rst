@@ -116,7 +116,8 @@ contain the ".tar" image that should be used with ``--image-file`` flag of the l
 use the same ``--python`` version as the image was built with.
 
 To load the image from a specific PR, you can use the following command. It looks for the image in the CI
-runs of the head commit of the PR, starting with the newest run:
+runs of the head commit of the PR, starting with the newest run. If none of the ``apache/airflow`` runs has
+the image, it also looks in the runs of the fork the PR comes from, where fork CI runs:
 
 .. code-block:: bash
 
