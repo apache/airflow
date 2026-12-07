@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import stat
 import warnings
 from collections.abc import Sequence
 from tempfile import NamedTemporaryFile
@@ -55,6 +56,7 @@ class SFTPToS3Operator(BaseOperator):
     :param sftp_filenames: Only used if you want to move multiple files. You can pass
         a list with exact filenames present in the sftp path, or a prefix that all
         files must match. Use ``"*"`` to move all files within the sftp path.
+        With ``"*"`` or a prefix, subdirectories of the sftp path are skipped.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is None or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
@@ -185,7 +187,11 @@ class SFTPToS3Operator(BaseOperator):
         if self.sftp_filenames:
             if isinstance(self.sftp_filenames, str):
                 self.log.info("Getting files in %s", self.sftp_path)
-                list_dir = sftp_client.listdir(self.sftp_path)
+                list_dir = [
+                    entry.filename
+                    for entry in sftp_client.listdir_attr(self.sftp_path)
+                    if not stat.S_ISDIR(entry.st_mode or 0)
+                ]
                 sftp_prefix: str = self.sftp_filenames
                 if sftp_prefix == "*":
                     files = list_dir

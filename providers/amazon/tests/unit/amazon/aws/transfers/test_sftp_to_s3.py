@@ -17,10 +17,12 @@
 # under the License.
 from __future__ import annotations
 
+import stat
 import warnings
 from unittest import mock
 
 import boto3
+import paramiko
 import pytest
 from moto import mock_aws
 
@@ -226,6 +228,13 @@ class TestSFTPToS3Operator:
         assert not s3_hook.check_for_bucket(self.s3_bucket)
 
 
+def _sftp_attr(filename: str, mode: int) -> paramiko.SFTPAttributes:
+    attr = paramiko.SFTPAttributes()
+    attr.filename = filename
+    attr.st_mode = mode
+    return attr
+
+
 class TestSFTPToS3OperatorInit:
     """Unit tests for SFTPToS3Operator.__init__ that do not require an SSH server."""
 
@@ -237,7 +246,10 @@ class TestSFTPToS3OperatorInit:
     ):
         mock_s3_hook = mock_s3_hook_class.return_value
         sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
-        sftp_client.listdir.return_value = ["pre_one.txt", "xpre_two.txt", "pre_again_pre_.txt"]
+        sftp_client.listdir_attr.return_value = [
+            _sftp_attr(name, stat.S_IFREG | 0o644)
+            for name in ["pre_one.txt", "xpre_two.txt", "pre_again_pre_.txt"]
+        ]
         operator = SFTPToS3Operator(
             task_id="test_prefix",
             s3_bucket=BUCKET,
@@ -261,6 +273,42 @@ class TestSFTPToS3OperatorInit:
             ),
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, 1, "pre_", ["xpre_two.txt"], "")
+
+    @pytest.mark.parametrize(
+        ("sftp_filenames", "expected_files"),
+        [
+            pytest.param("*", ["a.csv", "xa.csv"], id="wildcard"),
+            pytest.param("x", ["xa.csv"], id="prefix"),
+        ],
+    )
+    @mock.patch.object(SFTPToS3Operator, "_upload_to_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.SSHHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.sftp_to_s3.S3Hook", autospec=True)
+    def test_execute_wildcard_or_prefix_skips_directories(
+        self, mock_s3_hook_class, mock_ssh_hook_class, mock_upload_to_s3, sftp_filenames, expected_files
+    ):
+        mock_s3_hook = mock_s3_hook_class.return_value
+        sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
+        sftp_client.listdir_attr.return_value = [
+            _sftp_attr("a.csv", stat.S_IFREG | 0o644),
+            _sftp_attr("xdir", stat.S_IFDIR | 0o755),
+            _sftp_attr("xa.csv", stat.S_IFREG | 0o644),
+        ]
+        operator = SFTPToS3Operator(
+            task_id="test_skip_directories",
+            s3_bucket=BUCKET,
+            s3_key="destination/",
+            sftp_path="/source",
+            sftp_conn_id=SFTP_CONN_ID,
+            sftp_filenames=sftp_filenames,
+        )
+
+        operator.execute(None)
+
+        assert mock_upload_to_s3.call_args_list == [
+            mock.call(operator, sftp_client, mock_s3_hook, f"/source/{name}", f"destination/{name}")
+            for name in expected_files
+        ]
 
     def test_s3_conn_id_deprecated(self):
         """s3_conn_id is a deprecated alias for aws_conn_id and must raise DeprecationWarning."""
