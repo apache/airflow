@@ -538,7 +538,8 @@ Its `arg_binding` definition widens too: `kind` allows `sequence`, `param` and `
 
 Each change ships behind an Execution API version with a mirrored supervisor wire-schema version.
 An older client gets no `arg_bindings` for a mapped stub, which keeps ignoring its arguments as before, and no `needs_mapped_length`.
-An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` marks the task instance failed, without retry, and answers 422 with the reason `arg_bindings_need_newer_client`. The instance therefore does not wait in queued until `[scheduler] task_queued_timeout`.
+An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` fails the task instance through its normal failure handling, honoring its retries, and answers 422 with the reason `arg_bindings_need_newer_client`.
+A retry can then run on an upgraded worker, and the instance does not wait in queued until `[scheduler] task_queued_timeout`.
 
 ## Write path
 
