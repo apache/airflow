@@ -220,7 +220,8 @@ without changing anything, for example after you enabled the workflow, it gives
 changes you staged, and ``git push``.
 When the comment lists the jobs that failed, it also gives the
 ``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
-failure that does not come from your change. The monitor picks up the result of the re-run.
+flaky test. The monitor picks up the result of the re-run. Re-running the failed jobs does not help
+with a failure that comes from the target branch, see `When fork CI fails in code you did not change`_.
 
 Draft state and labels:
 
@@ -270,7 +271,7 @@ To tell whether a failure comes from the target branch:
 
 Once the target branch is fixed, merge it into your branch, or rebase on it, and push. Fork CI then
 tests your commit merged with the fixed target branch. **Re-run failed jobs** in your fork helps
-with a flaky test, but not here: it keeps the commit of the target branch that the first attempt
+with a flaky test, but not here: it keeps the commit of the target branch that the earlier attempt
 used. Do not change your pull request to work around a failure that it did not cause.
 
 Changes to CI files
