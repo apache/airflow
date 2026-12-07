@@ -50,8 +50,8 @@ from pydantic.json_schema import SkipJsonSchema
 from airflow.sdk.bases.xcom import BaseXCom
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-    from typing import Protocol, Self, TypeAlias, TypeVar
+    from collections.abc import Callable, Iterable, Iterator
+    from typing import Never, Self, TypeAlias
 
     from pydantic import GetJsonSchemaHandler, ModelWrapValidatorHandler
     from pydantic.json_schema import JsonSchemaValue
@@ -59,25 +59,12 @@ if TYPE_CHECKING:
 
     from airflow.sdk import XComArg
     from airflow.sdk.definitions._internal.templater import LiteralValue
-
-    _T = TypeVar("_T")
-
-    _ExpandArgument: TypeAlias = "list[Any] | XComArg"
-    """What ``expand()`` or ``expand_kwargs()`` takes for one source."""
-
-    _OperatorArgument: TypeAlias = (
-        "str | int | float | bool | datetime.datetime | datetime.date | None | "  # Plain values.
-        "XComArg | LiteralValue | "  # Airflow values.
-        "list[_OperatorArgument] | dict[str, _OperatorArgument]"  # Nested (recursive types).
+    from airflow.sdk.importers.yaml_importer.protocols import (
+        ArgumentContext,
+        ExpandArgument,
+        OperatorArgument,
+        SourceNode,
     )
-
-    class _ArgumentContext(Protocol):
-        """What a value model needs from the builder to turn itself into an operator argument."""
-
-        def build_xcom_arg(self, ref: XComRef) -> XComArg: ...
-        def read_file(self, path: str) -> str: ...
-        def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue: ...
-
 
 XCOM_KEYS = ("$x", "$xcom")
 TEMPLATE_KEYS = ("$t", "$template")
@@ -219,22 +206,6 @@ class _MarkerRef(BaseModel):
 
         return schema
 
-    def iter_dependency_task_ids(self) -> Iterator[str]:
-        """Task ids this node references via XCom; overridden by :class:`XComRef`."""
-        return iter(())
-
-    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
-        """Why this node can't cross a run: handler binding, or None; overridden by $t/$x."""
-        return None
-
-    def build_marker_flags(self) -> _MarkerFlags:
-        """Whether this node needs rendering and whether it carries a marker."""
-        raise NotImplementedError
-
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> _OperatorArgument:
-        """Turn this node into an operator argument."""
-        raise NotImplementedError
-
 
 class XComRef(_MarkerRef):
     """An upstream task's XCom output."""
@@ -287,17 +258,17 @@ class XComRef(_MarkerRef):
             )
         return None
 
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> XComArg:
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> XComArg:
         return ctx.build_xcom_arg(self)
 
-    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+    def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
         return ctx.build_xcom_arg(self)
 
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
         return ctx.build_xcom_arg(self)
 
     def as_expand_kwargs_argument(
-        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+        self, ctx: ArgumentContext, build_value: Callable[[str, Value], Any]
     ) -> XComArg:
         return ctx.build_xcom_arg(self)
 
@@ -333,13 +304,16 @@ class TemplateRef(_MarkerRef):
     def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
         return _as_exclusive_union(field_schema)  # A string and an $f object are disjoint.
 
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
     def build_marker_flags(self) -> _MarkerFlags:
         return _MarkerFlags(needs_render=True, has_marker=True)
 
     def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
         return f"{self._source_key} is not supported in a 'run:' task"
 
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> str:
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str:
         # $t over a string renders that string; $t over $f is a template file (read, then render).
         if isinstance(self.source, FileRef):
             return ctx.read_file(self.source.path)
@@ -375,10 +349,16 @@ class FileRef(_MarkerRef):
             raise ValueError("templated filename ($f wrapping $t) is not supported yet")
         return v
 
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None
+
     def build_marker_flags(self) -> _MarkerFlags:
         return _MarkerFlags(needs_render=False, has_marker=True)
 
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> str | LiteralValue:
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str | LiteralValue:
         return ctx.ensure_literal(ctx.read_file(self.path), rendered=rendered)
 
 
@@ -394,10 +374,16 @@ class ConstRef(_MarkerRef):
         title="Literal value",
     )
 
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None
+
     def build_marker_flags(self) -> _MarkerFlags:
         return _MarkerFlags(needs_render=False, has_marker=False)
 
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> Any:
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Any:
         return ctx.ensure_literal(self.value, rendered=rendered)
 
 
@@ -420,41 +406,19 @@ class _MisplacedMarker(BaseModel):
     def _reject(cls, data: Any) -> Any:
         raise ValueError(_MISPLACED_MARKER_ERRORS[str(_get_marker_key(data))])
 
-    # Never constructed; these only give it the interface of the values it stands in for.
 
-    def iter_dependency_task_ids(self) -> Iterator[str]:
-        raise NotImplementedError
-
-    def iter_xcom_refs(self) -> Iterator[XComRef]:
-        raise NotImplementedError
-
-    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
-        raise NotImplementedError
-
-    def build_marker_flags(self) -> _MarkerFlags:
-        raise NotImplementedError
-
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> _OperatorArgument:
-        raise NotImplementedError
-
-    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
-        raise NotImplementedError
-
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> _ExpandArgument:
-        raise NotImplementedError
-
-    def as_expand_kwargs_argument(
-        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
-    ) -> _ExpandArgument:
-        raise NotImplementedError
+if TYPE_CHECKING:
+    _Misplaced: TypeAlias = Never  # Never constructed, so no union holds one for mypy.
+else:
+    _Misplaced = SkipJsonSchema[_MisplacedMarker]
 
 
-def _iter_source_dependency_task_ids(sources: Any) -> Iterator[str]:
+def _iter_source_dependency_task_ids(sources: Iterable[SourceNode]) -> Iterator[str]:
     for source in sources:
         yield from source.iter_dependency_task_ids()
 
 
-def _iter_source_xcom_refs(sources: Any) -> Iterator[XComRef]:
+def _iter_source_xcom_refs(sources: Iterable[SourceNode]) -> Iterator[XComRef]:
     for source in sources:
         yield from source.iter_xcom_refs()
 
@@ -500,7 +464,7 @@ class LiteralListSource(RootModel):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return iter(())
 
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> list[Any]:
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> list[Any]:
         """Return each item, coerced as the argument it is expanded into."""
         return [coerce(item.as_operator_argument(ctx, rendered=False)) for item in self.root]
 
@@ -530,7 +494,7 @@ class KwargsListSource(RootModel):
                 yield item
 
     def as_expand_kwargs_argument(
-        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+        self, ctx: ArgumentContext, build_value: Callable[[str, Value], Any]
     ) -> list[Any]:
         """Return each row; *build_value* builds each value of a mapping from its key and value."""
         rows: list[Any] = []
@@ -576,17 +540,17 @@ class ZipRef(_MarkerRef):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return _iter_source_xcom_refs(self.sources)
 
-    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+    def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
         first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
         if self.has_default:
             return first.zip(*rest, fillvalue=self.default)
         return first.zip(*rest)
 
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
         return self.as_xcom_arg(ctx)
 
     def as_expand_kwargs_argument(
-        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+        self, ctx: ArgumentContext, build_value: Callable[[str, Value], Any]
     ) -> XComArg:
         return self.as_xcom_arg(ctx)
 
@@ -610,15 +574,15 @@ class ConcatRef(_MarkerRef):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return _iter_source_xcom_refs(self.sources)
 
-    def as_xcom_arg(self, ctx: _ArgumentContext) -> XComArg:
+    def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
         first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
         return first.concat(*rest)
 
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
         return self.as_xcom_arg(ctx)
 
     def as_expand_kwargs_argument(
-        self, ctx: _ArgumentContext, build_value: Callable[[str, Value], Any]
+        self, ctx: ArgumentContext, build_value: Callable[[str, Value], Any]
     ) -> XComArg:
         return self.as_xcom_arg(ctx)
 
@@ -627,7 +591,7 @@ _SourceItem = Annotated[
     Annotated[XComRef, Tag("xcom")]
     | Annotated[ZipRef, Tag("zip")]
     | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     Discriminator(
         _source_discriminator,
         custom_error_type="invalid_combined_source",
@@ -642,7 +606,7 @@ ExpandSource = Annotated[
     | Annotated[XComRef, Tag("xcom")]
     | Annotated[ZipRef, Tag("zip")]
     | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     _SOURCE_DISCRIMINATOR,
 ]
 """What an argument-level ``$expand`` expands over."""
@@ -652,7 +616,7 @@ KwargsSource = Annotated[
     | Annotated[XComRef, Tag("xcom")]
     | Annotated[ZipRef, Tag("zip")]
     | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     _SOURCE_DISCRIMINATOR,
 ]
 """What the ``$expand`` key of ``with:`` or ``run:`` expands over, as ``expand_kwargs()``."""
@@ -676,7 +640,7 @@ class ExpandRef(_MarkerRef):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         return self.source.iter_xcom_refs()
 
-    def as_expand_argument(self, ctx: _ArgumentContext, coerce: Callable[[Any], Any]) -> _ExpandArgument:
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> ExpandArgument:
         """Build what ``expand()`` takes for this argument; *coerce* converts one literal item."""
         return self.source.as_expand_argument(ctx, coerce)
 
@@ -708,7 +672,7 @@ class ExpandPlaceholder(_MarkerRef):
         """Whether ``default`` is set; ``default: null`` is a default of None."""
         return "default" in self.model_fields_set
 
-    def iter_xcom_refs(self) -> Iterator[XComRef]:
+    def iter_dependency_task_ids(self) -> Iterator[str]:
         return iter(())
 
 
@@ -819,7 +783,7 @@ class Literal(RootModel):
                 return error
         return None
 
-    def as_operator_argument(self, ctx: _ArgumentContext, *, rendered: bool) -> _OperatorArgument:
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> OperatorArgument:
         if isinstance(self.root, dict):
             return {k: v.as_operator_argument(ctx, rendered=rendered) for k, v in self.root.items()}
         if isinstance(self.root, list):
@@ -833,7 +797,7 @@ Value = Annotated[
     | Annotated[FileRef, Tag("file")]
     | Annotated[ConstRef, Tag("const")]
     | Annotated[Literal, Tag("literal")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     Discriminator(_value_discriminator),
 ]
 """A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
@@ -869,7 +833,7 @@ OperatorArgumentValue = Annotated[
     | Annotated[ConstRef, Tag("const")]
     | Annotated[ExpandRef, Tag("expand")]
     | Annotated[Literal, Tag("literal")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     Discriminator(_operator_argument_discriminator),
 ]
 """An argument's whole value in ``with:``."""
@@ -881,7 +845,7 @@ HandlerArgumentValue = Annotated[
     | Annotated[ExpandRef, Tag("expand")]
     | Annotated[ExpandPlaceholder, Tag("keyword")]
     | Annotated[Literal, Tag("literal")]
-    | Annotated[SkipJsonSchema[_MisplacedMarker], Tag("misplaced")],
+    | Annotated[_Misplaced, Tag("misplaced")],
     Discriminator(_handler_argument_discriminator),
 ]
 """An argument's whole value in ``run:``."""
