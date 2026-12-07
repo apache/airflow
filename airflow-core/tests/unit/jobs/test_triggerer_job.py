@@ -48,6 +48,7 @@ import msgspec
 import pendulum
 import pytest
 import pytest_asyncio
+import structlog
 from asgiref.sync import async_to_sync, sync_to_async
 from opentelemetry import trace as otel_trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -1233,6 +1234,82 @@ def test_create_workload_watched_assets_none_when_no_assets(jobless_supervisor, 
 
     assert workload is not None
     assert workload.watched_assets is None
+
+
+@pytest.mark.parametrize(
+    "expected_watched_assets",
+    [{"my_asset": "s3://bucket/key"}, None],
+    ids=["watcher-records-assets", "no-assets-clears-entry"],
+)
+def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expected_watched_assets):
+    """_create_workload() should record a watcher's assets and clear a stale entry when there are none."""
+    asset = mocker.Mock(spec=Asset)
+    asset.name = "my_asset"
+    asset.uri = "s3://bucket/key"
+
+    trigger = mocker.Mock(spec=BaseEventTrigger)
+    trigger.id = 42
+    trigger.classpath = "some.path.Trigger"
+    trigger.encrypted_kwargs = "encrypted"
+    trigger.task_instance = None
+    trigger.assets = [asset] if expected_watched_assets else []
+    trigger.consecutive_failures = None  # nothing recorded on the row
+
+    jobless_supervisor.watched_assets[42] = {"stale": "s3://bucket/stale"}
+
+    workload = jobless_supervisor._create_workload(
+        trigger=trigger,
+        dag_bag=mocker.Mock(),
+        render_log_fname=mocker.Mock(),
+        session=mocker.Mock(),
+    )
+
+    assert workload is not None
+    if expected_watched_assets is None:
+        assert 42 not in jobless_supervisor.watched_assets
+    else:
+        assert jobless_supervisor.watched_assets[42] == expected_watched_assets
+
+
+def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervisor, mocker):
+    """The supervisor should re-attach trigger_id and a watcher's assets to lines going to its output."""
+    fallback = mocker.Mock()
+    mocker.patch("airflow.sdk.log.configure_logging")
+    mocker.patch("airflow.sdk.log.logging_processors", return_value=[])
+    mocker.patch.object(structlog, "get_logger", return_value=fallback)
+
+    jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
+
+    gen = jobless_supervisor._process_log_messages_from_subprocess()
+    next(gen)  # prime the generator
+    gen.send(json.dumps({"trigger_id": 42, "level": "info", "event": "watcher poll"}).encode())
+
+    fallback.log.assert_called_once()
+    _, kwargs = fallback.log.call_args
+    assert kwargs["trigger_id"] == 42
+    assert kwargs["watched_assets"] == {"my_asset": "s3://bucket/key"}
+
+
+def test_process_log_messages_leaves_trigger_id_to_the_trigger_log_factory(jobless_supervisor, mocker):
+    """A line with a log file gets its trigger_id from the factory, not passed along twice."""
+    fallback = mocker.Mock()
+    trigger_log = mocker.Mock()
+    jobless_supervisor.logger_cache[42] = mocker.Mock(return_value=trigger_log)
+    jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
+
+    mocker.patch("airflow.sdk.log.configure_logging")
+    mocker.patch("airflow.sdk.log.logging_processors", return_value=[])
+    mocker.patch.object(structlog, "get_logger", return_value=fallback)
+
+    gen = jobless_supervisor._process_log_messages_from_subprocess()
+    next(gen)  # prime the generator
+    gen.send(json.dumps({"trigger_id": 42, "level": "info", "event": "watcher poll"}).encode())
+
+    fallback.log.assert_not_called()
+    trigger_log.log.assert_called_once()
+    _, kwargs = trigger_log.log.call_args
+    assert "trigger_id" not in kwargs
+    assert kwargs["watched_assets"] == {"my_asset": "s3://bucket/key"}
 
 
 def test_run_trigger_workload_includes_watched_assets_field():
