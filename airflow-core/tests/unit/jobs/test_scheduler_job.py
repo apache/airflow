@@ -811,6 +811,7 @@ class TestSchedulerJob:
             "dag_id": "failure_dag",
             "task_id": "task",
             "run_type": "manual",
+            "failure_kind": "unclassified",
             **expected_team_tags,
         }
         mock_incr.assert_any_call("ti_failures", tags=expected_tags)
