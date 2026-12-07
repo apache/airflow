@@ -184,7 +184,7 @@ class TestOidcAuthManager:
 
     @pytest.mark.parametrize(("role", "expected"), [(OP, False), (ADMIN, True)])
     def test_is_authorized_view_unknown_view(self, auth_manager, role, expected):
-        unknown_view = Mock(value="NEW_VIEW")
+        unknown_view = Mock(spec=AccessView, value="NEW_VIEW")
 
         assert auth_manager.is_authorized_view(access_view=unknown_view, user=_user(role)) is expected
 
@@ -375,6 +375,7 @@ class TestOidcAuthManager:
 
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
+        autospec=True,
         return_value={"team_a", "team_b"},
     )
     def test_init_multi_team(self, _, multi_team_auth_manager):
@@ -385,6 +386,7 @@ class TestOidcAuthManager:
     @conf_vars({(OIDC_SECTION, CONF_ROLE_MAPPING_KEY): None})
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
+        autospec=True,
         return_value={"team_a", "team_b"},
     )
     def test_init_multi_team_without_role_mapping(self, _, multi_team_auth_manager):
@@ -392,6 +394,7 @@ class TestOidcAuthManager:
 
     @patch(
         "airflow.api_fastapi.auth.managers.base_auth_manager.Team.get_all_team_names",
+        autospec=True,
         return_value={"team_a", "team_c"},
     )
     def test_init_multi_team_reports_team_mismatch(self, _, multi_team_auth_manager):
