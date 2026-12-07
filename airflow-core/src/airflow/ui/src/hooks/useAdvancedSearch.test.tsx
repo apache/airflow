@@ -26,7 +26,7 @@ import { advancedSearchKey, DEFAULT_MATCH_ANYWHERE_KEY } from "src/constants/loc
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { BaseWrapper } from "src/utils/Wrapper";
 
-import { useAdvancedSearch } from "./useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearch } from "./useAdvancedSearch";
 
 const createWrapper =
   (initialEntries: Array<string> = ["/dags"]) =>
@@ -171,5 +171,15 @@ describe("useAdvancedSearch global default", () => {
     const { result } = renderAdvancedSearch("dags", ["/dags?advanced_search=dags"]);
 
     expect(result.current.advanced.enabled).toBe(true);
+  });
+});
+
+describe("isPrefixSearch", () => {
+  it.each([
+    { arg: { dagIdPrefixPattern: "bank" }, expected: true },
+    { arg: { dagIdPattern: "bank" }, expected: false },
+    { arg: {}, expected: false },
+  ])("is $expected for $arg", ({ arg, expected }) => {
+    expect(isPrefixSearch(arg)).toBe(expected);
   });
 });

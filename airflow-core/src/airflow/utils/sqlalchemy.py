@@ -23,6 +23,7 @@ import datetime
 import json
 import logging
 from collections.abc import Generator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -40,6 +41,7 @@ from airflow.configuration import conf
 from airflow.serialization.enums import Encoding
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import TypeVarTuple
 
     import sqlalchemy.sql
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.sqlite.dml import Insert as SQLiteInsert
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import TextClause
     from sqlalchemy.types import TypeEngine
 
     from airflow.typing_compat import Self, TypeAlias
@@ -76,6 +79,50 @@ def get_dialect_name(session: Session) -> str | None:
     return getattr(bind.dialect, "name", None)
 
 
+@dataclass(frozen=True)
+class _RegexTimeoutDialect:
+    """Everything the regexp timeout needs to know about one database."""
+
+    read_stmt: TextClause
+    set_stmt: Callable[[int], TextClause]
+    restore_stmt: Callable[[Any], TextClause]
+    # ``SET SESSION`` survives a rollback, so a failed restore has to drop the pooled connection.
+    invalidate_on_failed_restore: bool
+
+
+def _postgresql_timeout_stmt(value: str) -> TextClause:
+    # Transaction-local, so a rollback already puts the previous value back.
+    return text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=value)
+
+
+_REGEX_TIMEOUT_DIALECTS: dict[str | None, _RegexTimeoutDialect] = {
+    "postgresql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT current_setting('statement_timeout')"),
+        set_stmt=lambda timeout_ms: _postgresql_timeout_stmt(str(timeout_ms)),
+        restore_stmt=lambda previous: _postgresql_timeout_stmt(
+            str(previous) if previous is not None else "0"
+        ),
+        invalidate_on_failed_restore=False,
+    ),
+    "mysql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT @@SESSION.max_execution_time"),
+        set_stmt=lambda timeout_ms: text(f"SET SESSION max_execution_time = {timeout_ms}"),
+        restore_stmt=lambda previous: text(f"SET SESSION max_execution_time = {int(previous or 0)}"),
+        invalidate_on_failed_restore=True,
+    ),
+}
+
+
+def _regex_timeout_ms() -> int | None:
+    """Return the configured regexp timeout in milliseconds, or ``None`` when it is switched off."""
+    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
+    if timeout_seconds <= 0:
+        return None
+    # Derived from the (operator-controlled) config, not from user input. At least 1 ms, because 0
+    # would switch the timeout off.
+    return max(1, int(timeout_seconds * 1000))
+
+
 @contextlib.contextmanager
 def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     """
@@ -93,39 +140,42 @@ def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     malicious pattern is aborted instead of pinning a database backend. No-op on other backends
     (e.g. SQLite) and when the configured timeout is ``0`` (which also means regexp filtering is
     disabled).
+
+    If the block raised, that error is the one the caller sees, even when putting the previous value
+    back fails too (PostgreSQL aborts the transaction on a failed query). A restore that fails on
+    MySQL invalidates the connection: ``SET SESSION`` survives a rollback, so the pooled connection
+    would otherwise hand the leftover timeout to its next user.
     """
-    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
-    if timeout_seconds <= 0:
+    timeout_ms = _regex_timeout_ms()
+    if timeout_ms is None:
         yield
         return
-    # ``timeout_ms`` is derived from the (operator-controlled) config, not from user input.
-    timeout_ms = int(timeout_seconds * 1000)
-    dialect_name = get_dialect_name(session)
-    if dialect_name == "postgresql":
-        previous = session.execute(text("SELECT current_setting('statement_timeout')")).scalar()
-        session.execute(
-            text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=str(timeout_ms))
-        )
-        try:
-            yield
-        finally:
-            # Restore the previous value (e.g. a global statement_timeout) instead of clearing it, so
-            # the bound only applies to the regexp query and not later statements in the transaction.
-            session.execute(
-                text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(
-                    timeout=str(previous) if previous is not None else "0"
-                )
-            )
-    elif dialect_name == "mysql":
-        previous = session.execute(text("SELECT @@SESSION.max_execution_time")).scalar()
-        session.execute(text(f"SET SESSION max_execution_time = {timeout_ms}"))
-        try:
-            yield
-        finally:
-            # Restore the previous value so a global max_execution_time is preserved.
-            session.execute(text(f"SET SESSION max_execution_time = {int(previous or 0)}"))
-    else:
+    dialect = _REGEX_TIMEOUT_DIALECTS.get(get_dialect_name(session))
+    if dialect is None:
         yield
+        return
+    previous = session.execute(dialect.read_stmt).scalar()
+    restore_stmt = dialect.restore_stmt(previous)
+    session.execute(dialect.set_stmt(timeout_ms))
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _restore_regex_timeout(dialect, restore_stmt, session=session)
+        raise
+    _restore_regex_timeout(dialect, restore_stmt, session=session)
+
+
+def _restore_regex_timeout(
+    dialect: _RegexTimeoutDialect, restore_stmt: TextClause, *, session: Session
+) -> None:
+    try:
+        session.execute(restore_stmt)
+    except Exception:
+        if dialect.invalidate_on_failed_restore:
+            with contextlib.suppress(Exception):
+                session.connection().invalidate()
+        raise
 
 
 def build_upsert_stmt(

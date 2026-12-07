@@ -26,6 +26,9 @@
 Changelog
 ---------
 
+7.26.0
+......
+
 .. note::
 
     On Airflow 3.5 and later, a durable ``DatabricksRunNowOperator`` with ``deferrable=False`` that
@@ -34,6 +37,26 @@ Changelog
     run. It also starts a new run with ``cancel_previous_runs=True``, or when
     ``databricks_repair_reason_new_settings`` is set and the failure matches none of its reasons.
     ``repair_run`` is unchanged: it still repairs once within a try.
+
+Features
+~~~~~~~~
+
+* ``Make durable execution end to end by resuming failed external jobs (#77015)``
+* ``Add Databricks Model Serving as a common.ai model provider (#76797)``
+* ``Add a resumable deferrable Databricks Genie operator (#76157)``
+* ``Add operator to edit Databricks SQL warehouses (#76504)``
+* ``Template SQL statements and parameters in Databricks operator (#76709)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task from the UI or REST API deletes the stored run ID by default and how to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix Databricks Genie tests broken by the durable execution record (#77558)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
 
 7.25.0
 ......

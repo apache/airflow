@@ -70,6 +70,11 @@ on:  # yamllint disable-line rule:truthy
           component
         required: true
         type: string
+      has-added-or-renamed-files:
+        description: "Whether the PR added or renamed files (true/false)"
+        required: false
+        type: string
+        default: "true"
       basic-checks-only:
         description: "Whether to run only basic checks (true/false)"
         required: true
@@ -401,7 +406,14 @@ jobs:
   test-git-clone-on-windows:
     timeout-minutes: 5
     name: "Test git clone on Windows"
-    runs-on: ["windows-2025"]
+    if: inputs.has-added-or-renamed-files == 'true' || inputs.canary-run == 'true'
+    # Windows on RunsOn wherever selective checks chose RunsOn for the Linux jobs, `windows-2025`
+    # wherever they chose public runners. The full image, like `windows-2025`, comes with git: without
+    # it actions/checkout downloads an archive instead, and the clone is not tested.
+    runs-on: >-
+      ${{ startsWith(fromJSON(inputs.runners)[0], 'runs-on=') && format(
+      'runs-on={0}/env=flex/family=m8i+m8a+m7i+m7a+m6i/{1}', github.run_id,
+      'image=windows25-full-x64/spot=co/cpu=2+4/ram=8+16') || 'windows-2025' }}
     steps:
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -559,6 +559,9 @@ AIRFLOW_HOME_PATH = Path(os.environ.get("AIRFLOW_HOME", Path.home() / "airflow")
 
 
 PYCACHE_VOLUME_NAME = "airflow-pycache-volume"
+# Key of the `/root/.cache` volume in the compose files. Compose prefixes the real volume name with the
+# project name, so the volume is recognised by the `com.docker.compose.volume` label instead.
+BUILD_CACHE_VOLUME = "airflow-cache-volume"
 
 
 def create_volume_if_missing(volume_name: str):
@@ -675,6 +678,13 @@ def is_worktree_isolation_enabled() -> bool:
     if value in ("false", "0", "no", "off"):
         return False
     return not (get_shared_build_cache_path() / SUPPRESS_WORKTREE_ISOLATION_FILE).exists()
+
+
+ENABLE_PODMAN_FILE = "enable_podman"
+
+
+def is_podman_enabled() -> bool:
+    return (get_shared_build_cache_path() / ENABLE_PODMAN_FILE).exists()
 
 
 def get_isolated_worktree_path() -> Path | None:

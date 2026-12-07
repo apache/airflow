@@ -244,7 +244,7 @@ The triage workflow uses the following labels and states:
 | `closed because of open PR limit` | PR was closed in the one-time closure that introduced the [open PR limit](32_open_pull_request_limit.rst). Applied by `dev/close_prs_over_open_pr_limit.py`, never by the triage skill. If the author reopens the PR, triage it like any other. |
 | **Draft status** | PR was converted to draft because it does not meet quality criteria. The contributor is asked to fix the listed issues and mark the PR as "Ready for review" once done. |
 | `fork ci required` | PR runs its CI in the contributor's fork (AIP-120). Applied and managed by the fork CI reconciler, never by the triage skill. |
-| `needs project ci` | Fork CI is green, but the PR changes CI-defining files, so a maintainer must review them and add `use project ci`. Applied and removed by the fork CI reconciler. Filter on it to find PRs waiting only on a maintainer. |
+| `needs project ci` | The PR runs its CI in the author's fork but changes CI-defining files, which fork CI cannot verify, so a maintainer must review them and add `use project ci`. Applied and removed by the fork CI reconciler. Filter on it to find PRs waiting only on a maintainer. |
 | `use project ci` / `use fork ci` | Set by a maintainer to override the fork CI decision for one PR: run project CI, or use fork CI for a PR that would otherwise run project CI. |
 
 ## Pull requests gated to fork CI
@@ -259,12 +259,12 @@ for them, and the triage skill must treat those pull requests as out of scope fo
 - **`ready for maintainer review`.** The reconciler adds it when the fork run is green and the
   pull request is not a draft the author made (it adds it once the author marks it ready), and
   removes it when a new push starts a new run or the author converts the pull request to draft.
-- **`needs project ci`.** The reconciler adds it when the fork run is green but the pull request
-  changes CI-defining files, and removes it once the state is anything else. These pull requests
-  are not drafted and get no `ready for maintainer review` label. Their `Fork CI / Tests (AMD)`
-  status stays pending without `CI passed`, and they keep `needs project ci` until a maintainer
-  reviews the CI change and adds `use project ci`. A draft the author made gets neither label
-  until the author marks it ready for review.
+- **`needs project ci`.** The reconciler adds it as soon as the head commit changes CI-defining
+  files, whatever the fork run is doing, and removes it once the state is anything else. These
+  pull requests are not drafted, not closed for inactivity and get no `ready for maintainer review`
+  label. Their `Fork CI / Tests (AMD)` status stays pending without `CI passed`, and they keep
+  `needs project ci` until a maintainer reviews the CI change and adds `use project ci`. A draft
+  the author made gets neither label until the author marks it ready for review.
 - **Closing for changing the gate.** The reconciler closes a pull request that changes the fork
   CI gate (its code, configuration other than the author's own `[pilot]` entry, the `gate` job
   of `ci-amd.yml` or the monitor), and reports it on Slack. Add `use project ci` to accept such
