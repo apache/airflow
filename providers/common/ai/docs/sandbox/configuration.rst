@@ -255,20 +255,15 @@ The values in ``SandboxSpec.env`` are Jinja templates that ``AgentOperator`` ren
 when the task runs, on the worker, the same way it renders ``attach_to``. A secret from
 a connection or a parameter is read then, not when the Dag file is parsed. This is for a
 sandbox the toolset provisions itself, so it works with every backend, including those
-that cannot be attached to; an attached toolset takes no spec:
+that cannot be attached to; an attached toolset takes no spec. In this example, on
+``sbx``, the sandbox reaches only the API's hostname. ``sbx`` writes ``env`` to a file
+inside the sandbox that every process in it can read, so give it a credential scoped to
+this one job:
 
-.. code-block:: python
-
-    SandboxToolset(
-        SbxSandboxBackend(),
-        spec=SandboxSpec(
-            env={
-                "API_TOKEN": "{{ conn.my_api.password }}",
-                "PREFIX": "{{ params.prefix }}",
-            },
-            allow_egress_to_cidrs=["203.0.113.10/32"],
-        ),
-    )
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_env_template]
+    :end-before: [END howto_sandbox_spec_env_template]
 
 These templates apply to a ``SandboxSpec`` passed directly. Only the values are
 rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
@@ -288,17 +283,10 @@ task context as its only argument, and provisions the sandbox with the
 ``SandboxSpec`` it returns. This works with every backend, including those that cannot
 be attached to:
 
-.. code-block:: python
-
-    from airflow.providers.common.ai.sandbox import SandboxSpec, SbxSandboxBackend
-    from airflow.providers.common.ai.toolsets import SandboxToolset
-
-
-    def build_spec(context):
-        return SandboxSpec(block_network=context["params"]["offline"])
-
-
-    SandboxToolset(SbxSandboxBackend(host_network_policy="deny-all"), spec=build_spec)
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable]
+    :end-before: [END howto_sandbox_spec_callable]
 
 The ``sbx`` backend can only enforce ``block_network=True`` when you declare
 ``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
@@ -306,15 +294,13 @@ Without it, the function returning ``block_network=True`` fails the task before
 anything is created.
 
 The function can read anything the context holds, including a connection. Here, on
-Modal, it hands the sandbox a credential and lets it reach only the API's address:
+OpenSandbox, it hands the sandbox a credential and lets it reach only the API's
+hostname:
 
-.. code-block:: python
-
-    def build_spec(context):
-        from airflow.providers.common.compat.sdk import BaseHook
-
-        token = BaseHook.get_connection("my_api").password
-        return SandboxSpec(env={"API_TOKEN": token}, allow_egress_to_cidrs=["203.0.113.10/32"])
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable_credential]
+    :end-before: [END howto_sandbox_spec_callable_credential]
 
 How it behaves:
 

@@ -250,6 +250,10 @@ A sandbox on this backend cannot be attached to from another task yet. A
 
     ValueError: attach_to needs a backend that can find a sandbox from another task, and 'opensandbox' cannot: it is not an AttachableSandboxBackend. Drop attach_to and let the toolset provision its own sandbox, or provision on a backend that can be attached to, such as ModalSandboxBackend.
 
+To give the sandbox a value that is only known when the task runs, such as a credential
+from a connection or a choice from a param, pass a template in ``SandboxSpec.env`` or a
+function as ``spec`` instead (:ref:`sandbox-callable-spec`).
+
 HITL review and per-tool approval need an attached sandbox, so neither works with this
 backend yet (:ref:`sandbox-lifecycle`).
 
