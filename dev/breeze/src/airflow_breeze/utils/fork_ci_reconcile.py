@@ -76,8 +76,11 @@ from airflow_breeze.utils.fork_ci_messages import (
     FailedJob,
     JobCounts,
     Marker,
+    TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
+    find_status_state,
+    find_turn_case,
     fork_actions_url,
     gate_modified_close_comment,
     inactivity_close_comment,
@@ -86,13 +89,11 @@ from airflow_breeze.utils.fork_ci_messages import (
     nudge_comment,
     parse_marker,
     rebase_needed_description,
-    released_comment,
     split_job_counts,
     state_comment,
     status_description,
     strip_failed_job_list,
     tamper_close_comment,
-    ungated_comment,
     workflow_disabled_comment,
 )
 
@@ -285,7 +286,7 @@ class ForkState(str, Enum):
     RUNNING = "running"
     FAILED = "failed"
     GREEN = "green"
-    GREEN_UNVERIFIED = "green_unverified"
+    NEEDS_PROJECT_CI = "needs_project_ci"
     GATE_BYPASSED = "gate_bypassed"
     CLOSED = "closed"
     RELEASED = "released"
@@ -431,13 +432,13 @@ def compute_projection(state: ForkState, *, author_draft: bool) -> Projection:
     :param author_draft: the pull request is a draft that the bot did not make, including one opened
         as a draft. It is never undrafted and waits for its author, not for a maintainer.
     """
-    if state in (ForkState.GREEN, ForkState.GREEN_UNVERIFIED):
+    if state in (ForkState.GREEN, ForkState.NEEDS_PROJECT_CI):
         if author_draft:
             return Projection(draft=None, ready_for_review=False, needs_project_ci=False)
         return Projection(
             draft=False,
             ready_for_review=state == ForkState.GREEN,
-            needs_project_ci=state == ForkState.GREEN_UNVERIFIED,
+            needs_project_ci=state == ForkState.NEEDS_PROJECT_CI,
         )
     if state in (ForkState.RELEASED, ForkState.UNGATED):
         return Projection(
@@ -629,6 +630,16 @@ def changes_ci_definition(files: Sequence[str], *, file_count: int | None = None
     )
 
 
+def has_ci_change(list_files: Callable[[], list[dict[str, Any]]]) -> bool:
+    """
+    Whether a pull request's file listing, renames included, changes CI-defining paths.
+
+    :param list_files: the listing's call, made only when the answer is needed.
+    """
+    files = list_files()
+    return changes_ci_definition(changed_paths(files), file_count=len(files))
+
+
 def _gate_event(pr: PullRequestSnapshot, repo: str) -> GateEvent:
     return GateEvent(
         event_name="pull_request",
@@ -648,36 +659,31 @@ def status_state(status: tuple[str, str, str] | None) -> str | None:
     if status is None:
         return None
     description, job_counts = split_job_counts(status[2])
-    return next(
-        (
-            state
-            for state, github_state in STATUS_STATES.items()
-            if (github_state, status_description(state)) == (status[0], description)
-            and (job_counts is None or state in STATES_WITH_JOB_COUNTS)
-        ),
-        None,
-    )
+    state = find_status_state(status[0], description)
+    if job_counts is not None and state not in STATES_WITH_JOB_COUNTS:
+        return None
+    return state
 
 
 def _set_status(
     plan: Plan,
     pr: PullRequestSnapshot,
-    state: str,
+    case: TurnCase,
     target_url: str,
     *,
     force: bool = False,
     job_counts: JobCounts | None = None,
 ) -> None:
     """:param job_counts: the fork run's job counts; None keeps the counts the status already shows."""
-    if job_counts is None and pr.current_status is not None and status_state(pr.current_status) == state:
+    if job_counts is None and pr.current_status is not None and status_state(pr.current_status) == case.state:
         job_counts = split_job_counts(pr.current_status[2])[1]
-    desired = (STATUS_STATES[state], target_url, status_description(state, job_counts))
+    desired = (STATUS_STATES[case.state], target_url, status_description(case, job_counts))
     if force or desired != pr.current_status:
         plan.status = desired
 
 
 def _set_ci_passed(
-    plan: Plan, pr: PullRequestSnapshot, state: ForkState, base: BaseCheck | None, *, target_url: str
+    plan: Plan, pr: PullRequestSnapshot, case: TurnCase, base: BaseCheck | None, *, target_url: str
 ) -> None:
     """
     Report fork CI to the `CI passed` check the merge ruleset requires.
@@ -687,14 +693,21 @@ def _set_ci_passed(
     says to rebase. A success that no longer holds for the head commit, such as a failed re-run in
     the fork, is overwritten so the pull request cannot merge on it.
     """
-    if state == ForkState.GREEN and base is not None and base.is_current:
-        if pr.ci_passed_state != "success":
+    if case.state == ForkState.GREEN.value and base is not None:
+        if case.rebase:
+            description = rebase_needed_description(base)
+            if (pr.ci_passed_state, pr.ci_passed_description) != ("pending", description):
+                plan.ci_passed = ("pending", target_url, description)
+        elif pr.ci_passed_state != "success":
             plan.ci_passed = ("success", target_url, ci_passed_description(base, base_ref=pr.base_ref))
-    elif state == ForkState.GREEN and base is not None:
-        if pr.ci_passed_state != "pending":
-            plan.ci_passed = ("pending", target_url, rebase_needed_description(base, base_ref=pr.base_ref))
     elif pr.ci_passed_state == "success":
         plan.ci_passed = ("pending", target_url, CI_PASSED_REVOKED_DESCRIPTION)
+
+
+def _revoke_fork_ci_passed(plan: Plan, pr: PullRequestSnapshot, target_url: str) -> None:
+    """Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it."""
+    if pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION:
+        plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
 
 
 def _set_ci_run_started(plan: Plan, pr: PullRequestSnapshot, fork: ForkObservation) -> None:
@@ -716,7 +729,7 @@ def classify(
     now: datetime,
     repo: str,
     find_bypass_run: Callable[[], str | None],
-    changes_ci_files: Callable[[], bool | None],
+    changes_ci_files: Callable[[], bool],
     compare_base: Callable[[], BaseCheck | None] = lambda: None,
     jobs_reported: str | None = None,
     head_shared_across_bases: bool = False,
@@ -732,12 +745,13 @@ def classify(
         branch has no gate, so its gate job runs project CI.
     :param find_bypass_run: returns the project CI run that bypassed the gate, if any; only
         called for pull requests that the gate tampering check applies to.
-    :param changes_ci_files: whether the pull request changes CI-defining paths, None when that
-        cannot be told for the snapshot's head commit; only called when a new head commit turns
-        green in the fork. On None nothing is changed, since the decision would be recorded on a
-        commit the answer may not belong to.
+    :param changes_ci_files: whether the pull request changes CI-defining paths; called before the
+        fork state is observed unless the marker records the answer for the head commit and base,
+        and before a green fork run is trusted unless the status already records it. It raises
+        ``PullRequestChangedError`` when the head commit or the base moved while the files were
+        listed, so that nothing is recorded for a commit the answer may not belong to.
     :param compare_base: compares the head commit's base with the base branch, None when that
-        cannot be read; called when a new head commit turns green, alongside ``changes_ci_files``,
+        cannot be read; called when a new head commit turns green or a green one was retargeted,
         and on later runs until it succeeds.
     :param jobs_reported: the completed fork run whose jobs are all reported as statuses, recorded
         in the marker so that later runs do not read its jobs again.
@@ -759,32 +773,32 @@ def classify(
         plan.unknown.append(pr.marker_error)
         marker = None
 
-    def release(state: ForkState, comment: Callable[[Marker], str]) -> Plan:
+    def release(state: ForkState) -> Plan:
         plan.remove_labels.append(LABEL_FORK_CI_REQUIRED)
         _enter_state(plan, pr, labels, state)
         since = marker.since if marker and marker.state == state.value else now
-        _set_marker_comment(plan, pr, comment(Marker(state.value, pr.head_sha, since)))
+        _set_marker_comment(
+            plan,
+            pr,
+            state_comment(Marker(state.value, pr.head_sha, since), run_url=None, base_ref=pr.base_ref),
+        )
         checks_url = f"https://github.com/{repo}/pull/{pr.number}/checks"
-        _set_status(plan, pr, state.value, checks_url)
+        _set_status(plan, pr, find_turn_case(state.value), checks_url)
         # The pull request must not merge on the fork result once a maintainer moves it to project
         # CI. Revoked here, in the run that sees the label, rather than only by
         # ``report_project_ci_passed``, whose search lags behind a new label by minutes. A success
         # that project CI earned (a retried release after that pass posted it) is kept.
-        if (
-            state == ForkState.RELEASED
-            and pr.ci_passed_state == "success"
-            and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION
-        ):
-            plan.ci_passed = ("pending", checks_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
+        if state == ForkState.RELEASED:
+            _revoke_fork_ci_passed(plan, pr, checks_url)
         return plan
 
     if LABEL_USE_PROJECT_CI in labels:
         if LABEL_USE_FORK_CI in labels:
             plan.attention.append("carries both `use project ci` and `use fork ci`; project CI wins")
-        return release(ForkState.RELEASED, released_comment)
+        return release(ForkState.RELEASED)
 
     if config is None:
-        return release(ForkState.UNGATED, functools.partial(ungated_comment, base_ref=pr.base_ref))
+        return release(ForkState.UNGATED)
 
     if pr.head_repo is None:
         if not verify_head_repo_unavailable():
@@ -798,7 +812,7 @@ def classify(
         bypass_run = find_bypass_run()
         if bypass_run is not None:
             _enter_state(plan, pr, labels, ForkState.GATE_BYPASSED)
-            _set_status(plan, pr, ForkState.GATE_BYPASSED.value, bypass_run)
+            _set_status(plan, pr, find_turn_case(ForkState.GATE_BYPASSED.value), bypass_run)
             _set_marker_comment(
                 plan,
                 pr,
@@ -844,25 +858,31 @@ def classify(
             plan.close = True
             return plan
 
-    # A pull request whose CI runs in a fork must not change the gate that sent it there. Checked
-    # once per head commit: the marker records a head commit as checked only when the check ran
-    # for it (not while `use fork ci` exempted it), and a retarget since the state began changes
-    # what the pull request changes. A
-    # maintainer's reopen of one closed for it leaves the marker at gate_modified, so reopening
-    # without restoring the gate closes it again; `use project ci` is the way to accept the change.
-    gate_checked = reason in TAMPER_CHECKED_REASONS
-    already_checked = (
-        marker is not None
-        and marker.gate_checked
+    # What the state comment records about the head commit, unless a retarget since the state began
+    # changed what the pull request changes.
+    head_marker = (
+        marker
+        if marker is not None
         and marker.sha == pr.head_sha
         and (pr.last_base_change_at is None or pr.last_base_change_at < marker.since)
+        else None
     )
-    if gate_checked and not already_checked:
+
+    # A pull request whose CI runs in a fork must not change the gate that sent it there. Checked
+    # once per head commit: the marker records a head commit as checked only when the check ran
+    # for it (not while `use fork ci` exempted it). A maintainer's reopen of one closed for it
+    # leaves the marker at gate_modified, so reopening without restoring the gate closes it again;
+    # `use project ci` is the way to accept the change.
+    gate_checked = reason in TAMPER_CHECKED_REASONS
+    if gate_checked and not (head_marker is not None and head_marker.gate_checked):
         change = find_gate_change()
         if change is not None:
             _enter_state(plan, pr, labels, ForkState.GATE_MODIFIED)
             _set_status(
-                plan, pr, ForkState.GATE_MODIFIED.value, f"https://github.com/{repo}/pull/{pr.number}/files"
+                plan,
+                pr,
+                find_turn_case(ForkState.GATE_MODIFIED.value),
+                f"https://github.com/{repo}/pull/{pr.number}/files",
             )
             _set_marker_comment(
                 plan,
@@ -878,61 +898,100 @@ def classify(
             )
             return plan
 
+    def enter_needs_project_ci(*, changes_ci: bool) -> Plan:
+        _enter_state(plan, pr, labels, ForkState.NEEDS_PROJECT_CI)
+        author_draft = _is_author_draft(pr)
+        _set_status(
+            plan,
+            pr,
+            find_turn_case(ForkState.NEEDS_PROJECT_CI.value, author_draft=author_draft),
+            f"https://github.com/{repo}/pull/{pr.number}/files",
+        )
+        _revoke_fork_ci_passed(plan, pr, f"https://github.com/{repo}/pull/{pr.number}/checks")
+        since = (
+            head_marker.since
+            if head_marker is not None and head_marker.state == ForkState.NEEDS_PROJECT_CI.value
+            else now
+        )
+        new_marker = Marker(
+            ForkState.NEEDS_PROJECT_CI.value,
+            pr.head_sha,
+            since,
+            jobs=jobs_reported,
+            gate_checked=gate_checked,
+            changes_ci=changes_ci,
+        )
+        _set_marker_comment(
+            plan,
+            pr,
+            state_comment(
+                new_marker,
+                fork=pr.head_repo,
+                run_url=None,
+                base_ref=pr.base_ref,
+                author_draft=author_draft,
+            ),
+        )
+        return plan
+
+    # A fork run executes the CI-defining files the pull request changes, so its result is not used
+    # for such a head commit; its job statuses still show for information.
+    recorded_changes_ci = head_marker.changes_ci if head_marker is not None else None
+    listed_now = recorded_changes_ci is None
+    if changes_ci_files() if listed_now else recorded_changes_ci:
+        return enter_needs_project_ci(changes_ci=True)
+    if head_shared_across_bases:
+        # One commit status cannot hold a result per base, and the other pull request's base may
+        # make the same head commit change CI-defining files; both wait for a maintainer instead.
+        if head_marker is None or head_marker.state != ForkState.NEEDS_PROJECT_CI.value:
+            plan.attention.append(
+                "another gated pull request to a different base has the same head commit, so its "
+                "CI-defining changes cannot be told apart; review and add `use project ci` to verify"
+            )
+        return enter_needs_project_ci(changes_ci=False)
+
     state, unknown_reason = observe_fork_state(fork, marker)
     if state is None:
         plan.unknown.append(unknown_reason or "unknown fork state")
         return plan
     refresh_status = False
-    base = marker.base if marker and marker.sha == pr.head_sha else None
+    base = head_marker.base if head_marker is not None else None
     if state == ForkState.GREEN:
-        # The decision is read back from the commit status on the head commit, which only
-        # apache/airflow's own tokens can write, never from a comment. The changed files depend
-        # on the base too, so a status written before the pull request was retargeted is stale.
-        previous = status_state(pr.current_status)
-        decided = previous in (ForkState.GREEN.value, ForkState.GREEN_UNVERIFIED.value)
-        stale = pr.last_base_change_at is not None and (
+        retargeted_since_status = pr.last_base_change_at is not None and (
             pr.status_created_at is None or pr.status_created_at <= pr.last_base_change_at
         )
-        if head_shared_across_bases:
-            # One commit status cannot hold a decision per base, and trusting the one written for
-            # the other pull request could skip the check; both wait for a maintainer instead.
-            unverified = True
-            if previous != ForkState.GREEN_UNVERIFIED.value:
-                plan.attention.append(
-                    "fork CI is green, but another gated pull request to a different base has the "
-                    "same head commit, so its CI-defining changes cannot be told apart; review and add "
-                    "`use project ci` to verify"
-                )
-        elif decided and not stale:
-            unverified = previous == ForkState.GREEN_UNVERIFIED.value
-        else:
-            # Writing the status again, even unchanged, records when this decision was made.
-            refresh_status = decided
-            # The `needs project ci` label lists these pull requests for maintainers.
-            changes = changes_ci_files()
-            if changes is None:
-                return Plan()
-            unverified = changes
+        # The marker is in a comment, so before a green run counts, its answer is confirmed by the
+        # commit status, which only apache/airflow's own tokens write, or the files are listed again.
+        confirmed = listed_now or (
+            status_state(pr.current_status) == ForkState.GREEN.value and not retargeted_since_status
+        )
+        if not confirmed and changes_ci_files():
+            return enter_needs_project_ci(changes_ci=True)
+        # The tested base is compared with the base branch, so a comparison recorded before the pull
+        # request was last retargeted is made again. The status is written again, even unchanged,
+        # to record when.
+        if retargeted_since_status:
+            refresh_status = status_state(pr.current_status) == ForkState.GREEN.value
             base = None
-        if unverified:
-            state = ForkState.GREEN_UNVERIFIED
         if base is None:
             base = compare_base()
-            if base is None and state == ForkState.GREEN:
+            if base is None:
                 plan.unknown.append(
                     f"fork CI is green, but the head commit could not be compared with `{pr.base_ref}`, "
                     "so `CI passed` waits for the next run"
                 )
     plan.state = state
-    since = marker.since if marker and marker.state == state.value and marker.sha == pr.head_sha else now
+    since = head_marker.since if head_marker is not None and head_marker.state == state.value else now
 
     if marker and marker.state == ForkState.SETUP_REQUIRED.value and state == ForkState.AWAITING_PUSH:
         plan.new_comments.append(nudge_comment(fork=pr.head_repo))
     # A new comment, because the edited state comment would not notify the author that fork CI they
-    # had working stopped running.
+    # had working stopped running. In needs_project_ci fork CI was not followed, so it is not known to
+    # have worked.
     if (
         marker
-        and marker.state not in (ForkState.SETUP_REQUIRED.value, ForkState.CLOSED.value)
+        and marker.state
+        not in (ForkState.SETUP_REQUIRED.value, ForkState.CLOSED.value, ForkState.NEEDS_PROJECT_CI.value)
         and state == ForkState.SETUP_REQUIRED
     ):
         plan.new_comments.append(
@@ -966,17 +1025,19 @@ def classify(
 
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
     startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
+    author_draft = _is_author_draft(pr)
+    case = find_turn_case(state.value, author_draft=author_draft, startup_failure=startup_failure, base=base)
     _set_status(
         plan,
         pr,
-        "startup_failure" if startup_failure else state.value,
+        case,
         target_url,
         force=refresh_status,
         job_counts=job_counts,
     )
-    _set_ci_passed(plan, pr, state, base, target_url=target_url)
+    _set_ci_passed(plan, pr, case, base, target_url=target_url)
     _set_ci_run_started(plan, pr, fork)
-    green = state in (ForkState.GREEN, ForkState.GREEN_UNVERIFIED)
+    green = state == ForkState.GREEN
     lists_failed_jobs = state == ForkState.FAILED and not startup_failure and fork.run_id is not None
     new_marker = Marker(
         state.value,
@@ -986,6 +1047,7 @@ def classify(
         jobs=jobs_reported,
         failed_run=f"{fork.run_id}:{fork.run_attempt}" if lists_failed_jobs else None,
         gate_checked=gate_checked,
+        changes_ci=False,
     )
 
     def render(marker: Marker, failed_jobs: list[FailedJob]) -> str:
@@ -994,7 +1056,7 @@ def classify(
             fork=pr.head_repo,
             run_url=fork.run_url,
             base_ref=pr.base_ref,
-            author_draft=_is_author_draft(pr),
+            author_draft=author_draft,
             startup_failure=startup_failure,
             failed_jobs=failed_jobs,
         )
@@ -2577,6 +2639,31 @@ class PullRequestChangedError(RuntimeError):
     """The pull request's head or base changed while it was checked; the next run checks it again."""
 
 
+def list_pull_request_files(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -> list[dict[str, Any]]:
+    """
+    The files the pull request changes, as listed for the head commit and base of the snapshot.
+
+    :raises PullRequestChangedError: when the head commit or the base changed while they were listed.
+    """
+    files = client.rest_get(f"repos/{repo}/pulls/{pr.number}/files?per_page=100", paginate=True)
+    # The listing is of the pull request as it is now, while the head commit recorded as checked
+    # and the base whose gate configuration classifies the result are those read at the start
+    # of the run: a push in between would record another commit's files, and after a retarget the
+    # files would be judged with the old base's gate configuration.
+    current = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
+    current_head = current["head"]["sha"]
+    if current_head != pr.head_sha:
+        raise PullRequestChangedError(
+            f"head moved from {pr.head_sha[:8]} to {current_head[:8]} while its files were listed"
+        )
+    current_base = current["base"]["ref"]
+    if current_base != pr.base_ref:
+        raise PullRequestChangedError(
+            f"base changed from {pr.base_ref} to {current_base} while its files were listed"
+        )
+    return files
+
+
 class GateChangeFinder:
     """Finds how a pull request changes the fork CI gate, from its changed files."""
 
@@ -2602,25 +2689,9 @@ class GateChangeFinder:
         except Exception:
             return True
 
-    def find(self, pr: PullRequestSnapshot) -> str | None:
-        files = self._client.rest_get(
-            f"repos/{self._repo}/pulls/{pr.number}/files?per_page=100", paginate=True
-        )
-        # The listing is of the pull request as it is now, while the head commit recorded as checked
-        # and the base whose gate configuration classifies the result are those read at the start
-        # of the run: a push in between would mark a commit checked by another one's files, and a
-        # retarget would close for a gate change a pull request whose new base has no gate.
-        current = self._client.rest_get(f"repos/{self._repo}/pulls/{pr.number}")
-        current_head = current["head"]["sha"]
-        if current_head != pr.head_sha:
-            raise PullRequestChangedError(
-                f"head moved from {pr.head_sha[:8]} to {current_head[:8]} during the gate check"
-            )
-        current_base = current["base"]["ref"]
-        if current_base != pr.base_ref:
-            raise PullRequestChangedError(
-                f"base changed from {pr.base_ref} to {current_base} during the gate check"
-            )
+    def find(self, pr: PullRequestSnapshot, list_files: Callable[[], list[dict[str, Any]]]) -> str | None:
+        """:param list_files: ``list_pull_request_files`` of the pull request."""
+        files = list_files()
         # A listing at GitHub's cap may leave out a gate file, so it is not trusted.
         if len(files) >= PULL_REQUEST_FILES_CAP:
             return f"it changes {len(files)} or more files, more than GitHub lists, so the gate cannot be checked"
@@ -2714,20 +2785,6 @@ def read_head_status(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -
         ci_run_started_state=ci_run_started["state"] if ci_run_started else None,
         head_status_unread=False,
     )
-
-
-def pull_request_changes_ci_files(client: GitHubClient, repo: str, number: int, head_sha: str) -> bool | None:
-    """
-    Whether the pull request at ``head_sha`` changes CI-defining paths; None when it cannot tell.
-
-    The files endpoint lists the current head, which a push may have moved since the snapshot.
-    When the head moved while the files were read, the listing may belong to another commit, so
-    no answer is given; the next run decides for the new head.
-    """
-    files = client.rest_get(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
-    if client.rest_get(f"repos/{repo}/pulls/{number}")["head"]["sha"] != head_sha:
-        return None
-    return changes_ci_definition(changed_paths(files), file_count=len(files))
 
 
 def compare_tested_merge(
@@ -3204,7 +3261,10 @@ def run_reconcile(
             # Read on every run, not only until the workflow is first seen enabled: it can be
             # disabled later, and a pull request waiting for a push would then wait forever.
             if pr.head_repo and fork.suite_status is None and fork.error is None:
-                fork = ForkObservation(workflow_state=fetch_workflow_state(client, pr.head_repo))
+                try:
+                    fork = ForkObservation(workflow_state=fetch_workflow_state(client, pr.head_repo))
+                except GitHubError as e:
+                    fork = ForkObservation(error=f"fork {pr.head_repo} is not readable: {describe_error(e)}")
             jobs_reported = None
             if config.job_statuses:
                 # Job statuses are informational; failing to post them must not keep the pull request
@@ -3224,6 +3284,8 @@ def run_reconcile(
             base_config = configs.get(pr.base_ref)
             if base_config is not None:
                 pr = mark_older_pilot_pull_request(pr, base_config, repo=repo, now=now)
+            # One listing serves both gate protection and the CI-defining files check.
+            list_files = functools.cache(functools.partial(list_pull_request_files, client, repo, pr))
             plan = classify(
                 pr,
                 fork,
@@ -3231,9 +3293,7 @@ def run_reconcile(
                 now=now,
                 repo=repo,
                 find_bypass_run=functools.partial(bypass_finder.find, pr),
-                changes_ci_files=functools.partial(
-                    pull_request_changes_ci_files, client, repo, pr.number, pr.head_sha
-                ),
+                changes_ci_files=functools.partial(has_ci_change, list_files),
                 compare_base=functools.partial(
                     compare_with_base,
                     client,
@@ -3243,7 +3303,7 @@ def run_reconcile(
                 ),
                 jobs_reported=jobs_reported,
                 head_shared_across_bases=pr.head_sha in shared_heads,
-                find_gate_change=functools.partial(gate_change_finder.find, pr),
+                find_gate_change=functools.partial(gate_change_finder.find, pr, list_files),
                 find_failed_jobs=functools.partial(read_failed_jobs, client, pr, fork, read_jobs),
                 verify_head_repo_unavailable=functools.partial(
                     check_head_repo_unavailable, client, repo, pr.number
