@@ -1663,6 +1663,8 @@ class TestSchedulerJob:
             (State.FAILED, State.FAILED),
             (State.UP_FOR_RETRY, State.FAILED),
             (State.SKIPPED, State.RESTARTING),
+            # The worker exits with success once the task defers.
+            (State.DEFERRED, State.SUCCESS),
         ],
     )
     def test_process_executor_events_logs_finished_task_instances_from_columns(
@@ -1744,6 +1746,82 @@ class TestSchedulerJob:
         assert current["queued"].state == State.FAILED
         assert current["late_start"].external_executor_id == "external-id"
         assert current["mapped"].state == State.SUCCESS
+
+    @pytest.mark.parametrize(
+        ("event_state", "ti_state", "region_id", "expected"),
+        [
+            pytest.param(State.SUCCESS, State.SUCCESS, SENTINEL_REGION_ID, True, id="finished"),
+            pytest.param(State.FAILED, State.UP_FOR_RETRY, SENTINEL_REGION_ID, True, id="retry"),
+            pytest.param(State.SUCCESS, State.DEFERRED, SENTINEL_REGION_ID, True, id="deferred"),
+            pytest.param(State.QUEUED, State.SUCCESS, SENTINEL_REGION_ID, False, id="queued-event"),
+            pytest.param(State.RUNNING, State.SUCCESS, SENTINEL_REGION_ID, False, id="running-event"),
+            pytest.param(State.SUCCESS, State.SCHEDULED, SENTINEL_REGION_ID, False, id="scheduled-ti"),
+            pytest.param(State.SUCCESS, State.QUEUED, SENTINEL_REGION_ID, False, id="queued-ti"),
+            pytest.param(State.FAILED, State.RUNNING, SENTINEL_REGION_ID, False, id="running-ti"),
+            pytest.param(State.SUCCESS, State.RESTARTING, SENTINEL_REGION_ID, False, id="restarting-ti"),
+            pytest.param(State.SUCCESS, State.SUCCESS, uuid4(), False, id="regional-ti"),
+        ],
+    )
+    def test_is_event_only_logged(self, event_state, ti_state, region_id, expected):
+        row = SimpleNamespace(state=ti_state, region_id=region_id)
+
+        assert SchedulerJobRunner._is_event_only_logged(event_state, row) is expected
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize(
+        ("committed_state", "concurrent_state"),
+        [
+            pytest.param(State.SUCCESS, State.SUCCESS, id="finished"),
+            pytest.param(State.QUEUED, State.SUCCESS, id="finishing"),
+        ],
+    )
+    def test_process_executor_events_with_task_instance_locked_elsewhere(
+        self, dag_maker, session, committed_state, concurrent_state
+    ):
+        with dag_maker(dag_id="executor_event_locked_elsewhere", serialized=True):
+            EmptyOperator(task_id="t")
+        ti = dag_maker.create_dagrun().task_instances[0]
+        ti.state = committed_state
+        session.commit()
+        ti_id = ti.id
+        key = TaskInstanceUuid(ti_id)
+        executor = MockExecutor(do_update=False)
+        job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[key] = State.SUCCESS, None
+        mysql = get_dialect_name(session) == "mysql"
+
+        with create_session(scoped=False) as other_session:
+            # Another transaction, such as the worker reporting its state, holds the row lock and has not
+            # committed its write yet.
+            other_session.execute(
+                update(TaskInstance).where(TaskInstance.id == ti_id).values(state=concurrent_state)
+            )
+            # A wait would raise a lock error after a second instead of blocking the test.
+            if mysql:
+                session.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+            else:
+                session.execute(text("SET LOCAL lock_timeout = '1s'"))
+            try:
+                job_runner._process_executor_events(executor=executor, session=session)
+                session.commit()
+            finally:
+                if mysql:
+                    session.execute(text("SET SESSION innodb_lock_wait_timeout = DEFAULT"))
+                session.rollback()
+            if committed_state == State.SUCCESS:
+                # The committed state already makes the event a log line, so it is consumed without the lock.
+                assert executor.event_buffer == {}
+            else:
+                # An event that may fail the task instance goes back to the executor for the next loop
+                # instead of acting on the committed state.
+                assert executor.event_buffer == {key: (State.SUCCESS, None)}
+            other_session.commit()
+
+        job_runner._process_executor_events(executor=executor, session=session)
+        session.commit()
+
+        assert executor.event_buffer == {}
+        assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == concurrent_state
 
     def test_process_executor_events_drains_connection_test_events(self, dag_maker, session):
         """Connection-test events in the event_buffer are drained without being treated as callbacks."""
