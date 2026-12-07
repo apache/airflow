@@ -234,6 +234,30 @@ class TestWasbTaskHandler:
                 "log_pos": 8,
             }
 
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    def test_wasb_read_of_a_directory_reads_the_blobs_in_its_folders(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
+        base = f"{self.wasb_task_handler.io.remote_base}/triggers/7/3"
+        # One level deep, a folder is listed as a name of its own.
+        mock_hook.get_blobs_list.return_value = [f"{base}/rotated/", f"{base}/trigger.log"]
+        mock_hook.get_blobs_list_recursive.return_value = [
+            f"{base}/rotated/trigger.000001.log",
+            f"{base}/trigger.log",
+        ]
+
+        def read_file(container_name, blob_name):
+            if blob_name.endswith("/"):
+                raise ResourceNotFoundError("The specified blob does not exist.")
+            return f"read {blob_name.rsplit('/', 1)[-1]}"
+
+        mock_hook.read_file.side_effect = read_file
+
+        messages, logs = self.wasb_task_handler.io.read("triggers/7/3/", None)
+
+        assert logs == ["read trigger.000001.log", "read trigger.log"]
+        assert not any(message.startswith("Unable to read remote blob") for message in messages)
+
     def test_log_source_url_keeps_endpoint_path_and_removes_query_string(self):
         mock_hook = mock.MagicMock()
         mock_hook.blob_service_client.primary_endpoint = "http://127.0.0.1:10000/devstoreaccount1?sastoken"

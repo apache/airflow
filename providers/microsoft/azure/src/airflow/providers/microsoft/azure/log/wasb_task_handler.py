@@ -162,9 +162,8 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
         prefix = os.path.join(self.remote_base, relative_path)
         blob_names = []
         try:
-            if prefix.endswith("/"):
-                # A directory read (e.g. a trigger's logs) must include nested blobs such as rotated/
-                # parts; the delimited listing returns those as prefixes, which are not readable blobs.
+            if relative_path.endswith("/"):
+                # Every blob under the directory, such as the rotated/ parts of an asset watcher's log.
                 blob_names = self.hook.get_blobs_list_recursive(
                     container_name=self.wasb_container, prefix=prefix
                 )

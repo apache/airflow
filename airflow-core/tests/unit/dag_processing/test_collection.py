@@ -82,7 +82,12 @@ from airflow.sdk import (
     AssetAndTimeSchedule,
     AssetWatcher,
 )
-from airflow.sdk.definitions.deadline import AsyncCallback, BaseDeadlineReference, DeadlineAlert
+from airflow.sdk.definitions.deadline import (
+    AsyncCallback,
+    BaseDeadlineReference,
+    DeadlineAlert,
+    DeadlineReference,
+)
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
@@ -92,7 +97,8 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
-from airflow.utils.types import DagRunType
+from airflow.utils.state import DagRunState
+from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -981,6 +987,97 @@ class TestUpdateDagParsingResults:
         new_serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert new_serialized_dags_count == 1
 
+    @staticmethod
+    def write_and_collect_import_errors(lazy_dag, session):
+        import_errors = {}
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+        return import_errors
+
+    @staticmethod
+    def deadline_dag(dag_id, interval):
+        with DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=interval,
+                callback=AsyncCallback(_deadline_callback),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task")
+        return dag
+
+    @pytest.fixture
+    def stored_deadline_dag(self, testing_dag_bundle, session):
+        lazy_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=1)))
+        self.write_and_collect_import_errors(lazy_dag, session)
+        (stored,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        stored_data, stored_hash = stored.data, stored.dag_hash
+        session.expunge_all()
+        return stored_data, stored_hash
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_its_stored_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        stored_data, stored_hash = stored_deadline_dag
+        deadline_uuids = list(stored_data["dag"]["deadline"])
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        assert import_errors == {}
+        assert rewritten.dag_hash == stored_hash
+        assert rewritten.data["dag"]["deadline"] == deadline_uuids
+        assert session.get(DagModel, "test").deadline == deadline_uuids
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_an_older_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        older_data, _ = stored_deadline_dag
+        SerializedDagModel.get("test", session=session).dag.create_dagrun(
+            run_id="run",
+            run_after=tz.datetime(2025, 1, 1),
+            state=DagRunState.QUEUED,
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+            session=session,
+        )
+        newer_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=2)))
+        self.write_and_collect_import_errors(newer_dag, session)
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=older_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        (alert,) = rewritten.deadline_alerts
+        assert import_errors == {}
+        assert alert.interval["__data__"] == 3600.0
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_another_dags_deadline_uuid_gets_an_import_error(self, stored_deadline_dag, session):
+        stored_data, _ = stored_deadline_dag
+        other_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("other", timedelta(hours=1)))
+        self.write_and_collect_import_errors(other_dag, session)
+        (other,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["other"], session=session)
+        (other_deadline_uuid,) = other.data["dag"]["deadline"]
+        stored_data["dag"]["deadline"] = [other_deadline_uuid]
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (import_error,) = import_errors.values()
+        assert f"Deadline alert {other_deadline_uuid} is not stored for this Dag" in import_error
+
     @pytest.mark.usefixtures("clean_db")
     def test_duplicate_dag_id_creates_dag_warning(self, testing_dag_bundle, session):
         session.add(
@@ -1063,14 +1160,17 @@ class TestUpdateDagParsingResults:
         assert warning is None
 
     @pytest.mark.usefixtures("clean_db")
-    def test_stale_importer_warnings_are_replaced(self, testing_dag_bundle, session):
+    @pytest.mark.parametrize(
+        "retained_warning_type", [DagWarningType.ASSET_CONFLICT, DagWarningType.ASSET_PARTITION_PENDING]
+    )
+    def test_stale_importer_warnings_are_replaced(self, testing_dag_bundle, session, retained_warning_type):
         session.add(DagModel(dag_id="imported_dag", bundle_name="testing", fileloc="/dags/imported.py"))
         session.flush()
         session.add_all(
             [
                 DagWarning(dag_id="imported_dag", warning_type="test:stale", message="Stale"),
                 DagWarning(
-                    dag_id="imported_dag", warning_type=DagWarningType.ASSET_CONFLICT, message="Conflict"
+                    dag_id="imported_dag", warning_type=retained_warning_type, message="Scheduler warning"
                 ),
             ]
         )
@@ -1089,7 +1189,15 @@ class TestUpdateDagParsingResults:
         warning_types = session.scalars(
             select(DagWarning.warning_type).where(DagWarning.dag_id == "imported_dag")
         ).all()
-        assert sorted(warning_types) == [DagWarningType.ASSET_CONFLICT.value, "test:current"]
+        assert sorted(warning_types) == [retained_warning_type.value, "test:current"]
+        assert (
+            session.scalar(
+                select(DagWarning.message).where(
+                    DagWarning.dag_id == "imported_dag", DagWarning.warning_type == retained_warning_type
+                )
+            )
+            == "Scheduler warning"
+        )
 
     @pytest.mark.usefixtures("clean_db")
     def test_dag_source_codes_are_written_to_dag_code(self, testing_dag_bundle, session):
