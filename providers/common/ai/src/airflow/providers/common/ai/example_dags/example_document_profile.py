@@ -18,7 +18,7 @@
 Example Dag: keep the rules for a document type in a profile file, apart from the Dag code.
 
 ``filings_10k.profile.yaml`` says which metadata a 10-K must carry, which values are allowed,
-and how chunks are labelled. ``DocumentProfile`` validates that file, YAML or JSON,
+and how chunks are labeled. ``DocumentProfile`` validates that file, YAML or JSON,
 and the Dag checks loaded documents against it. Swap the profile to handle another document
 type with the same Dag. ``DocumentProfile.model_json_schema()`` gives the schema for editors
 and for checking profiles in CI.
@@ -31,17 +31,15 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.compat.sdk import Param, dag, task
 
 
 # [START howto_document_profile_model]
-class DocumentProfile(BaseModel):
+class DocumentProfile(BaseModel, extra="forbid"):
     """The rules for one document type: what each document must carry and the allowed values."""
-
-    model_config = ConfigDict(extra="forbid")
 
     document_type: str
     version: str
@@ -98,13 +96,13 @@ def example_document_profile():
     @task
     def check(documents: list[dict]) -> dict:
         """Report documents that break the profile and label the rest for embedding."""
-        problems, labelled = {}, []
+        problems, labeled = {}, []
         for doc in documents:
             if found := PROFILE.problems(doc["metadata"]):
                 problems[str(doc["metadata"].get("file_name"))] = found
             else:
-                labelled.append({**doc, "text": f"{PROFILE.label(doc['metadata'])}\n{doc['text']}"})
-        return {"profile": f"{PROFILE.document_type} {PROFILE.version}", "problems": problems, "ok": labelled}
+                labeled.append({**doc, "text": f"{PROFILE.label(doc['metadata'])}\n{doc['text']}"})
+        return {"profile": f"{PROFILE.document_type} {PROFILE.version}", "problems": problems, "ok": labeled}
 
     check(load.output)
 

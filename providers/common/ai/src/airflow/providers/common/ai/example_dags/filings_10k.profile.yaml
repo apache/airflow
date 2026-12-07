@@ -29,5 +29,5 @@ required_metadata: [ticker, fiscal_year, form_type]
 vocabularies:
   form_type: ["10-K", "10-K/A"]
 
-# How chunks are labelled for embedding, so similar filings from different years stay apart.
+# How chunks are labeled for embedding, so similar filings from different years stay apart.
 chunk_label: "{ticker} | FY{fiscal_year} | {form_type}"
