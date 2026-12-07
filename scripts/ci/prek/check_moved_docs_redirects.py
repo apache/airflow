@@ -36,14 +36,74 @@ def get_docs_root(path: Path) -> Path | None:
     return None
 
 
+def get_redirects_entry_state(root: str, to_ref: str | None, redirects: Path) -> tuple[str, str]:
+    # What redirects.txt is at the target: ("blob", "") for a readable file,
+    # ("missing", "") when there is no entry, ("unreadable", reason) for a
+    # directory, submodule, symlink, conflicted entry, or a failed probe.
+    # Only a blob may be parsed: `git show` prints a directory's tree
+    # listing on stdout, and its lines would otherwise be mistaken for
+    # redirect entries.
+    if to_ref is None:
+        command = ["git", "ls-files", "-s", "--", redirects.as_posix()]
+    else:
+        command = ["git", "ls-tree", to_ref, "--", redirects.as_posix()]
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+    if result.returncode:
+        return "unreadable", f"entry check failed: {result.stderr.strip() or result.returncode}"
+    lines = result.stdout.splitlines()
+    if not lines:
+        return "missing", ""
+    target = redirects.as_posix()
+    for line in lines:
+        meta, _, path = line.partition("\t")
+        if path != target:
+            continue
+        mode, _, rest = meta.partition(" ")
+        if to_ref is None:
+            _, _, stage = rest.partition(" ")
+            if stage != "0":
+                return "unreadable", "is conflicted"
+        else:
+            objtype, _, _ = rest.partition(" ")
+            if objtype == "tree":
+                return "unreadable", "is a directory"
+            if objtype == "commit":
+                return "unreadable", "is a submodule"
+        if mode == "120000":
+            return "unreadable", "is a symlink"
+        if mode not in {"100644", "100755"}:
+            return "unreadable", "is not a regular file"
+        return "blob", ""
+    return "unreadable", "is a directory"
+
+
 def main() -> int:
     from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
     to_ref = os.environ.get("PRE_COMMIT_TO_REF", "HEAD")
-    diff_range = [f"{from_ref}..{to_ref}"] if from_ref else ["--cached"]
+    # Three-dot range: diff from the merge base, so a doc moved on the
+    # from-ref after the branch point does not fail the hook on a stale branch.
+    # Histories with no merge base fail closed here instead of diffing.
+    diff_range = [f"{from_ref}...{to_ref}"] if from_ref else ["--cached"]
     try:
         root = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True
         ).stdout.rstrip("\n")
+        if from_ref:
+            # Three-dot silently picks one merge base when several exist, so
+            # the diff would be ambiguous; fail closed instead.
+            bases = subprocess.run(
+                ["git", "merge-base", "--all", from_ref, to_ref],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if bases.returncode == 0 and len(bases.stdout.splitlines()) > 1:
+                print(
+                    f"Could not inspect git renames: multiple merge bases for {from_ref}...{to_ref}",
+                    file=sys.stderr,
+                )
+                return 1
         changes = subprocess.run(
             ["git", "diff", "--name-status", "-z", "-M", "--diff-filter=R", *diff_range],
             cwd=root,
@@ -51,7 +111,10 @@ def main() -> int:
             capture_output=True,
             text=True,
         ).stdout.split("\0")
-    except (OSError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        print(f"Could not inspect git renames: {error.stderr.strip() or error}", file=sys.stderr)
+        return 1
+    except OSError as error:
         print(f"Could not inspect git renames: {error}", file=sys.stderr)
         return 1
 
@@ -67,15 +130,29 @@ def main() -> int:
             print(f"{old_name}: filenames with spaces cannot be represented in {redirects}")
             missing = True
             continue
+        state, detail = get_redirects_entry_state(root, to_ref if from_ref else None, redirects)
+        if state == "missing":
+            print(f"Missing redirect for {old_name} -> {new_name} in {redirects} (source: {old_url})")
+            missing = True
+            continue
+        if state == "unreadable":
+            print(f"Could not read {redirects}: {detail}", file=sys.stderr)
+            return 1
+        object_spec = f"{to_ref if from_ref else ''}:{redirects.as_posix()}"
         result = subprocess.run(
-            ["git", "show", f"{to_ref if from_ref else ''}:{redirects.as_posix()}"],
+            ["git", "show", object_spec],
             cwd=root,
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.returncode and result.stdout:
-            print(f"Could not read {redirects}: git show exited with {result.returncode}", file=sys.stderr)
+        # `git show` writes its errors to stderr, so its stdout is empty, or
+        # only partial, on failure; a failed read of the file fails the hook.
+        if result.returncode:
+            reason = f"git show exited with {result.returncode}"
+            if result.stderr.strip():
+                reason += f": {result.stderr.strip()}"
+            print(f"Could not read {redirects}: {reason}", file=sys.stderr)
             return 1
         targets: dict[str, str] = {}
         for line in result.stdout.splitlines():

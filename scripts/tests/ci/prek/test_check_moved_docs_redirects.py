@@ -237,6 +237,43 @@ def test_git_show_failure_with_partial_output_fails_closed(repo: Path, tmp_path:
     assert result.stdout == ""
 
 
+@pytest.mark.parametrize(
+    ("object_spec", "env"),
+    [
+        (":airflow-core/docs/redirects.txt", {}),
+        (
+            "HEAD:airflow-core/docs/redirects.txt",
+            {"PRE_COMMIT_FROM_REF": "HEAD~1", "PRE_COMMIT_TO_REF": "HEAD"},
+        ),
+    ],
+)
+def test_git_show_failure_with_empty_stdout_fails_closed(
+    repo: Path, tmp_path: Path, object_spec: str, env: dict[str, str]
+):
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+    if env:
+        run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move")
+    real_git = shutil.which("git")
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f'#!/bin/sh\nif [ "$1" = "show" ] && [ "$2" = "{object_spec}" ]; then\n'
+        '    echo "fatal: test read failure" >&2\n'
+        "    exit 128\nfi\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    result = run_hook(repo, env={"PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}", **env})
+
+    assert result.returncode == 1
+    assert "Could not read airflow-core/docs/redirects.txt" in result.stderr
+    assert "fatal: test read failure" in result.stderr
+    assert result.stdout == ""
+
+
 def test_git_failure_fails_closed(tmp_path: Path):
     result = run_hook(tmp_path)
 
@@ -251,11 +288,128 @@ def test_git_executable_missing_fails_closed(repo: Path):
     assert "git" in result.stderr.lower()
 
 
+def test_conflicted_redirects_file_fails_closed(repo: Path):
+    main_branch = run_git(repo, "branch", "--show-current").stdout.strip()
+    (repo / "airflow-core" / "docs" / "redirects.txt").write_text("old.rst new.rst\n", encoding="utf-8")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qam", "base redirects")
+    run_git(repo, "branch", "other")
+    (repo / "airflow-core" / "docs" / "redirects.txt").write_text("old.rst other.rst\n", encoding="utf-8")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qam", "main redirects")
+    run_git(repo, "checkout", "-q", "other")
+    (repo / "airflow-core" / "docs" / "redirects.txt").write_text("old.rst branch.rst\n", encoding="utf-8")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qam", "other redirects")
+    run_git(repo, "checkout", "-q", main_branch)
+    subprocess.run(["git", "merge", "other"], cwd=repo, check=False, capture_output=True, text=True)
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+
+    result = run_hook(repo)
+
+    assert result.returncode == 1
+    assert "Could not read airflow-core/docs/redirects.txt" in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("probe_command", "env"),
+    [
+        ("ls-files", {}),
+        ("ls-tree", {"PRE_COMMIT_FROM_REF": "HEAD~1", "PRE_COMMIT_TO_REF": "HEAD"}),
+    ],
+)
+def test_entry_check_failure_fails_closed(
+    repo: Path, tmp_path: Path, probe_command: str, env: dict[str, str]
+):
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+    if env:
+        run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move")
+    real_git = shutil.which("git")
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f'#!/bin/sh\nif [ "$1" = "{probe_command}" ]; then\n'
+        '    echo "fatal: test probe failure" >&2\n'
+        "    exit 128\nfi\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    result = run_hook(repo, env={"PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}", **env})
+
+    assert result.returncode == 1
+    assert "Could not read airflow-core/docs/redirects.txt" in result.stderr
+    assert "entry check failed: fatal: test probe failure" in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {},
+        {"PRE_COMMIT_FROM_REF": "HEAD~1", "PRE_COMMIT_TO_REF": "HEAD"},
+    ],
+)
+def test_redirects_file_as_directory_fails_closed(repo: Path, env: dict[str, str]):
+    redirects = repo / "airflow-core" / "docs" / "redirects.txt"
+    redirects.unlink()
+    (redirects / "old.rst new.rst").parent.mkdir(parents=True)
+    (redirects / "old.rst new.rst").write_text("", encoding="utf-8")
+    run_git(repo, "add", "-A", "airflow-core/docs")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "redirects as directory")
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+    if env:
+        run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move")
+
+    result = run_hook(repo, env=env)
+
+    assert result.returncode == 1
+    assert "Could not read airflow-core/docs/redirects.txt" in result.stderr
+    assert result.stdout == ""
+
+
+def test_multiple_merge_bases_fails_closed(repo: Path):
+    main_branch = run_git(repo, "branch", "--show-current").stdout.strip()
+    run_git(repo, "branch", "side")
+    run_git(repo, "checkout", "-q", "side")
+    write_file(repo, "side.txt", "side\n")
+    run_git(repo, "add", "side.txt")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "side")
+    run_git(repo, "checkout", "-q", main_branch)
+    write_file(repo, "main.txt", "main\n")
+    run_git(repo, "add", "main.txt")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "main")
+    main_tip = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "side", "-m", "merge side")
+    run_git(repo, "checkout", "-q", "side")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", main_tip, "-m", "merge main")
+
+    result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": main_branch, "PRE_COMMIT_TO_REF": "side"})
+
+    assert result.returncode == 1
+    assert "multiple merge bases" in result.stderr.lower()
+
+
+def test_no_merge_base_fails_closed(repo: Path):
+    main_branch = run_git(repo, "branch", "--show-current").stdout.strip()
+    run_git(repo, "checkout", "-q", "--orphan", "orphan")
+    run_git(repo, "rm", "-q", "-rf", ".")
+    (repo / "other.txt").write_text("b\n", encoding="utf-8")
+    run_git(repo, "add", ".")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "orphan")
+
+    result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": main_branch, "PRE_COMMIT_TO_REF": "orphan"})
+
+    assert result.returncode == 1
+    assert "no merge base" in result.stderr.lower()
+
+
 def test_invalid_ref_fails_closed(repo: Path):
     result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": "missing-ref", "PRE_COMMIT_TO_REF": "HEAD"})
 
     assert result.returncode == 1
     assert "git" in result.stderr.lower()
+    assert "fatal" in result.stderr.lower()
 
 
 def test_rename_with_spaces_is_detected(repo: Path):
@@ -318,3 +472,45 @@ def test_ref_range_checks_renames_and_redirects_at_target(
     result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": "HEAD~2", "PRE_COMMIT_TO_REF": "HEAD~1"})
 
     assert result.returncode == expected
+
+
+def checkout_stale_branch(repo: Path) -> str:
+    main_branch = run_git(repo, "branch", "--show-current").stdout.strip()
+    run_git(repo, "branch", "feature")
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move on main")
+    run_git(repo, "checkout", "-q", "feature")
+    return main_branch
+
+
+def test_move_on_from_ref_does_not_fail_stale_branch(repo: Path):
+    main_branch = checkout_stale_branch(repo)
+
+    result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": main_branch, "PRE_COMMIT_TO_REF": "HEAD"})
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_move_on_branch_still_fails_with_from_ref(repo: Path):
+    main_branch = checkout_stale_branch(repo)
+    run_git(repo, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/branch-new.rst")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move on branch")
+
+    result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": main_branch, "PRE_COMMIT_TO_REF": "HEAD"})
+
+    assert result.returncode == 1
+    assert (
+        "Missing redirect for airflow-core/docs/old.rst -> airflow-core/docs/branch-new.rst" in result.stdout
+    )
+
+
+def test_missing_redirects_file_in_range_mode_reports_move(repo: Path):
+    run_git(repo, "mv", "providers/apache/spark/docs/old.rst", "providers/apache/spark/docs/new.rst")
+    run_git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "move")
+
+    result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": "HEAD~1", "PRE_COMMIT_TO_REF": "HEAD"})
+
+    assert result.returncode == 1
+    assert "Missing redirect for providers/apache/spark/docs/old.rst" in result.stdout
+    assert "Could not read" not in result.stderr
