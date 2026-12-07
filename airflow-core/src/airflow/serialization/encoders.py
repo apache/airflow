@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 import attrs
 import pendulum
+from dateutil.relativedelta import relativedelta
 
 from airflow._shared.module_loading import qualname
 from airflow._shared.serialization import CLASSNAME, DATA, VERSION
@@ -103,8 +104,6 @@ from airflow.timetables.base import Timetable as CoreTimetable
 from airflow.utils.docs import get_docs_url
 
 if TYPE_CHECKING:
-    from dateutil.relativedelta import relativedelta
-
     from airflow.sdk.definitions._internal.expandinput import ExpandInput
     from airflow.sdk.definitions.asset import BaseAsset
     from airflow.sdk.definitions.deadline import DeadlineAlert
@@ -120,9 +119,16 @@ def encode_expand_input(var: ExpandInput) -> dict[str, Any]:
     return {"type": var.EXPAND_INPUT_TYPE, "value": BaseSerialization.serialize(var.value)}
 
 
+# Relative fields (``days``, ``hours``, ...) default to 0 and absolute fields (``day``, ``hour``, ...) to
+# None. Compare against these defaults instead of truthiness: an absolute 0 like ``hour=0`` is a real value.
+_RELATIVEDELTA_DEFAULTS = vars(relativedelta())
+
+
 def encode_relativedelta(var: relativedelta) -> dict[str, Any]:
     """Encode a relativedelta object."""
-    encoded = {k: v for k, v in var.__dict__.items() if not k.startswith("_") and v}
+    encoded = {
+        k: v for k, v in vars(var).items() if not k.startswith("_") and v != _RELATIVEDELTA_DEFAULTS[k]
+    }
     if var.weekday and var.weekday.n:
         # Every n'th Friday for example
         encoded["weekday"] = [var.weekday.weekday, var.weekday.n]
