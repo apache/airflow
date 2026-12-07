@@ -18,12 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import {
-  buildFolderTree,
-  buildFolderTreeNodes,
-  groupFoldersByBundle,
-  hasFolderTreeNodes,
-} from "./buildFolderTree";
+import { buildFolderTree, buildFolderTreeNodes, groupFoldersByBundle } from "./buildFolderTree";
 
 describe("buildFolderTree", () => {
   it("returns an empty array for no folders", () => {
@@ -163,18 +158,19 @@ describe("buildFolderTreeNodes", () => {
       },
     ]);
   });
-});
 
-describe("hasFolderTreeNodes", () => {
-  it("returns false for empty or single flat bundle payloads and true when a folder or second bundle exists", () => {
-    expect(hasFolderTreeNodes([])).toBe(false);
-    expect(hasFolderTreeNodes([{ bundle_name: "root_only", folder: "" }])).toBe(false);
-    expect(hasFolderTreeNodes([{ bundle_name: "single", folder: "team_a" }])).toBe(true);
+  it("ignores empty root entries when a bundle also has folders", () => {
     expect(
-      hasFolderTreeNodes([
+      buildFolderTreeNodes([
         { bundle_name: "bundle_a", folder: "" },
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
         { bundle_name: "bundle_b", folder: "" },
       ]),
-    ).toBe(true);
+    ).toEqual(
+      buildFolderTreeNodes([
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]),
+    );
   });
 });

@@ -127,32 +127,6 @@ const toTreeNodes = (bundleName: string, nodes: ReadonlyArray<FolderNode>): Arra
   }));
 
 /**
- * Cheaply check whether the folder payload produces at least one selectable tree node.
- *
- * Avoids building and sorting the full tree just to decide panel visibility: a single
- * non-empty folder or two distinct bundles guarantees at least one node.
- */
-export const hasFolderTreeNodes = (
-  folders: ReadonlyArray<{ readonly bundle_name: string; readonly folder: string }>,
-): boolean => {
-  let firstBundle: string | undefined;
-
-  for (const { bundle_name: bundleName, folder } of folders) {
-    if (folder.replaceAll("/", "") !== "") {
-      return true;
-    }
-
-    if (firstBundle === undefined) {
-      firstBundle = bundleName;
-    } else if (bundleName !== firstBundle) {
-      return true;
-    }
-  }
-
-  return false;
-};
-
-/**
  * Turn the folder payload into the node list the tree widget renders.
  *
  * With several bundles each bundle becomes a top-level node holding its own folder tree, so

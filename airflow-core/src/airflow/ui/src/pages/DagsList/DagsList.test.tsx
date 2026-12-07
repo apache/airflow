@@ -531,15 +531,21 @@ describe("Dag folder toggle", () => {
   });
 
   it("hides the folder panel and toggle for a single flat bundle", async () => {
+    let foldersFetched = false;
+
     server.use(
-      http.get("/ui/dags/folders", () =>
-        HttpResponse.json({ folders: [{ bundle_name: "dags-folder", folder: "" }], total_entries: 1 }),
-      ),
+      http.get("/ui/dags/folders", () => {
+        foldersFetched = true;
+
+        return HttpResponse.json({ folders: [{ bundle_name: "dags-folder", folder: "" }], total_entries: 1 });
+      }),
     );
 
     render(<AppWrapper initialEntries={["/dags"]} />);
 
+    await screen.findByTestId("add-filter-button");
     await waitFor(() => {
+      expect(foldersFetched).toBe(true);
       expect(screen.queryByRole("button", { name: /folders\.hide|hide folders/iu })).not.toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: /folders\.show|show folders/iu })).not.toBeInTheDocument();

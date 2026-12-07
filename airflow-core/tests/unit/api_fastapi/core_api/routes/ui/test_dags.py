@@ -1237,16 +1237,17 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert response.status_code == 200
         body = response.json()
         # Distinct (bundle, folder) pairs of every readable Dag, sorted. Root-level
-        # Dags contribute no folder, and ``team_a/etl`` exists under both bundles
-        # yet stays as two separate entries.
+        # Dags emit an empty folder string, and ``team_a/etl`` exists under both
+        # bundles yet stays as two separate entries.
         assert body["folders"] == [
+            {"bundle_name": "dag_maker", "folder": ""},
             {"bundle_name": "dag_maker", "folder": "team_a"},
             {"bundle_name": "dag_maker", "folder": "team_a/etl"},
             {"bundle_name": "dag_maker", "folder": "team_alpha"},
             {"bundle_name": "dag_maker", "folder": "team_b/ml"},
             {"bundle_name": OTHER_BUNDLE, "folder": "team_a/etl"},
         ]
-        assert body["total_entries"] == 5
+        assert body["total_entries"] == 6
 
     def test_get_dag_folders_query_count_does_not_scale_with_dags(self, session, test_client):
         """The folders endpoint must run a finite number of queries regardless of how many Dags exist."""
@@ -1330,9 +1331,10 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert response.status_code == 200
         folders = response.json()["folders"]
         assert {"bundle_name": "root_only_bundle", "folder": ""} in folders
-        # Bundles that already have subfolders do not get a redundant "" entry,
-        # and bundles with only stale root Dags remain hidden.
-        assert {"bundle_name": "dag_maker", "folder": ""} not in folders
+        # Bundles with root-level Dags emit "", bundles with only subfolder Dags do
+        # not, and bundles with only stale root Dags remain hidden.
+        assert {"bundle_name": "dag_maker", "folder": ""} in folders
+        assert {"bundle_name": OTHER_BUNDLE, "folder": ""} not in folders
         assert {"bundle_name": "stale_root_bundle", "folder": ""} not in folders
 
     def test_get_dag_folders_should_response_401(self, unauthenticated_test_client):

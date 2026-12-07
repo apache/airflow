@@ -393,12 +393,12 @@ def get_dag_folders(
     A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
     bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
     path can exist in several bundles, so every folder is paired with its bundle
-    name to keep them apart. Bundles whose readable Dags all live at the bundle
-    root (no subdirectories) are represented by an empty ``folder`` string so the
-    UI folder tree still lists them alongside multi-folder bundles. The result
-    powers the folder navigation tree in the UI, which reconstructs the hierarchy
-    by splitting each path on ``/`` and groups it under its bundle when more than
-    one bundle is present.
+    name to keep them apart. Dags located directly at the bundle root are
+    represented by an empty ``folder`` string so root-only bundles appear
+    alongside multi-folder bundles and bundle roots stay distinguishable. The
+    result powers the folder navigation tree in the UI, which reconstructs the
+    hierarchy by splitting each path on ``/`` and groups it under its bundle
+    when more than one bundle is present.
 
     Stale Dags are left out to match the Dag list, which hides them by default: keeping
     them would surface folders (or whole bundles, once they stop being parsed) that
@@ -410,16 +410,9 @@ def get_dag_folders(
         .distinct()
     )
     folders: set[tuple[str, str]] = set()
-    bundles_seen: set[str] = set()
     for bundle_name, relative_fileloc in session.execute(query):
-        bundles_seen.add(bundle_name)
         parent = PurePosixPath(relative_fileloc).parent
-        if str(parent) != ".":
-            folders.add((bundle_name, str(parent)))
-
-    bundles_with_folders = {bundle_name for bundle_name, _ in folders}
-    for bundle_name in bundles_seen - bundles_with_folders:
-        folders.add((bundle_name, ""))
+        folders.add((bundle_name, "" if str(parent) == "." else str(parent)))
 
     sorted_folders = sorted(folders)
     return DagFolderCollectionResponse(
