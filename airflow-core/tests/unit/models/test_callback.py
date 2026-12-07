@@ -194,13 +194,24 @@ class TestCallback:
             "dag_id": TEST_DAG_ID,
         }
 
-    def test_get_metric_info_includes_dagrun_id_from_column(self):
-        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+    @pytest.mark.parametrize(
+        ("build_callback", "expected_dag_run_id"),
+        [
+            pytest.param(
+                lambda: ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH),
+                "42",
+                id="executor",
+            ),
+            pytest.param(lambda: TriggererCallback(TEST_ASYNC_CALLBACK), None, id="triggerer"),
+        ],
+    )
+    def test_get_metric_info_dagrun_id_tag(self, build_callback, expected_dag_run_id):
+        callback = build_callback()
         callback.dagrun_id = 42
 
         metric_info = callback.get_metric_info(CallbackState.SUCCESS, "0")
 
-        assert metric_info["tags"]["dag_run_id"] == "42"
+        assert metric_info["tags"].get("dag_run_id") == expected_dag_run_id
 
     @pytest.mark.parametrize(
         "encoded_interval",

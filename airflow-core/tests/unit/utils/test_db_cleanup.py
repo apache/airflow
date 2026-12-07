@@ -61,7 +61,7 @@ from airflow.models.asset import (
     asset_alias_asset_event_association_table,
     association_table,
 )
-from airflow.models.callback import ExecutorCallback
+from airflow.models.callback import Callback, ExecutorCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.deadline import Deadline
@@ -2542,8 +2542,6 @@ class TestCallbackCleanup:
             assert self._count_callbacks(session, callback_id) == 1
 
     def test_excluding_a_dag_keeps_callbacks_with_unknown_ownership(self, dag_maker):
-        from airflow.models.callback import Callback
-
         old = pendulum.now(tz="UTC").subtract(days=30)
         cutoff = pendulum.now(tz="UTC").subtract(days=1)
         with dag_maker("test_db_clean_excluded_callback_dag"):
@@ -2585,6 +2583,29 @@ class TestCallbackCleanup:
             assert self._count_callbacks(session, excluded_callback_id) == 1
             assert self._count_callbacks(session, unknown_callback_id) == 1
             assert self._count_callbacks(session, other_callback_id) == 0
+
+    def test_excluding_a_dag_without_runs_keeps_callbacks_with_unknown_ownership(self):
+        old = pendulum.now(tz="UTC").subtract(days=30)
+        cutoff = pendulum.now(tz="UTC").subtract(days=1)
+
+        with create_session() as session:
+            unknown_callback_id = self._add_callback(session, "success", old)
+            session.commit()
+
+        with create_session() as session:
+            _cleanup_table(
+                **config_dict["callback"].__dict__,
+                clean_before_timestamp=cutoff,
+                exclude_dag_ids=["test_db_clean_dag_without_runs"],
+                dry_run=False,
+                verbose=False,
+                confirm=False,
+                skip_archive=True,
+                session=session,
+            )
+
+        with create_session() as session:
+            assert self._count_callbacks(session, unknown_callback_id) == 1
 
     def test_finished_callbacks_are_archived_not_just_deleted(self):
         """Archiving is the default path, so the purged rows must be recoverable."""

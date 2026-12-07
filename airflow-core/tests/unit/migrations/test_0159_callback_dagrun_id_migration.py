@@ -155,14 +155,22 @@ def test_restore_legacy_dagrun_id_for_downgrade():
     engine = _make_engine()
     wrapped_id = uuid.uuid4().hex
     plain_id = uuid.uuid4().hex
+    string_encoded_id = uuid.uuid4().hex
 
     with engine.begin() as conn:
         _create_tables(conn)
         _insert_callback(conn, wrapped_id, {"__var": {"path": "callback.path"}, "__type": "dict"})
         _insert_callback(conn, plain_id, {"path": "callback.path"})
         conn.execute(
-            sa.text("UPDATE callback SET dagrun_id = CASE id WHEN :wrapped_id THEN 1 ELSE 2 END"),
-            {"wrapped_id": wrapped_id},
+            sa.text("INSERT INTO callback (id, type, data) VALUES (:id, 'executor', :data)"),
+            {"id": string_encoded_id, "data": json.dumps(json.dumps({"path": "callback.path"}))},
+        )
+        conn.execute(
+            sa.text(
+                "UPDATE callback SET dagrun_id = "
+                "CASE id WHEN :wrapped_id THEN 1 WHEN :string_encoded_id THEN 3 ELSE 2 END"
+            ),
+            {"wrapped_id": wrapped_id, "string_encoded_id": string_encoded_id},
         )
 
         _migration._restore_legacy_dagrun_id(conn, batch_size=1)
@@ -171,6 +179,7 @@ def test_restore_legacy_dagrun_id_for_downgrade():
     data_by_callback_id = {row["id"]: json.loads(row["data"]) for row in rows}
     assert data_by_callback_id[wrapped_id]["__var"]["dag_run_id"] == "1"
     assert data_by_callback_id[plain_id]["dag_run_id"] == "2"
+    assert data_by_callback_id[string_encoded_id]["dag_run_id"] == "3"
 
 
 def test_restore_legacy_dagrun_id_uses_jsonb_with_psycopg():
@@ -191,7 +200,7 @@ def test_restore_legacy_dagrun_id_uses_jsonb_with_psycopg():
         (
             "upgrade",
             "-- WARNING: callback.dagrun_id backfill is skipped in offline mode; "
-            "existing pending executor callbacks without dagrun_id will not run.",
+            "the scheduler marks existing pending executor callbacks without dagrun_id as failed.",
         ),
         (
             "downgrade",
@@ -200,24 +209,27 @@ def test_restore_legacy_dagrun_id_uses_jsonb_with_psycopg():
         ),
     ],
 )
-def test_offline_migration_emits_callback_data_warning(migration_name, warning):
+@patch.object(_migration.context, "is_offline_mode", return_value=True)
+def test_offline_migration_emits_callback_data_warning(mock_is_offline_mode, migration_name, warning):
     output = StringIO()
     operations = Operations(
         MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})
     )
 
-    with (
-        patch.object(_migration, "op", operations),
-        patch.object(_migration.context, "is_offline_mode", return_value=True),
-    ):
+    with patch.object(_migration, "op", operations):
         getattr(_migration, migration_name)()
 
     assert warning in output.getvalue()
 
 
+def _reflect_callback_table(metadata: sa.MetaData, engine) -> sa.Table:
+    # MySQL stores ``Uuid`` as CHAR(32), which reflects as plain CHAR and would bind UUIDs as 36-char strings.
+    return sa.Table("callback", metadata, sa.Column("id", sa.Uuid(), primary_key=True), autoload_with=engine)
+
+
 def _delete_database_test_rows(engine) -> None:
     metadata = sa.MetaData()
-    callback = sa.Table("callback", metadata, autoload_with=engine)
+    callback = _reflect_callback_table(metadata, engine)
     dag_run = sa.Table("dag_run", metadata, autoload_with=engine)
     with engine.begin() as conn:
         conn.execute(callback.delete().where(callback.c.id == _DATABASE_CALLBACK_ID))
@@ -248,7 +260,7 @@ def database_at_previous_revision():
 @pytest.mark.backend("postgres", "mysql")
 def test_downgrade_restores_callback_data(database_at_previous_revision):
     metadata = sa.MetaData()
-    callback = sa.Table("callback", metadata, autoload_with=database_at_previous_revision)
+    callback = _reflect_callback_table(metadata, database_at_previous_revision)
     dag_run = sa.Table("dag_run", metadata, autoload_with=database_at_previous_revision)
     with database_at_previous_revision.begin() as conn:
         dagrun_id = conn.execute(
@@ -275,7 +287,7 @@ def test_downgrade_restores_callback_data(database_at_previous_revision):
     downgrade(to_revision=PREVIOUS_REVISION)
 
     metadata = sa.MetaData()
-    callback = sa.Table("callback", metadata, autoload_with=database_at_previous_revision)
+    callback = _reflect_callback_table(metadata, database_at_previous_revision)
     with database_at_previous_revision.connect() as conn:
         data = conn.scalar(sa.select(callback.c.data).where(callback.c.id == _DATABASE_CALLBACK_ID))
 
@@ -284,7 +296,8 @@ def test_downgrade_restores_callback_data(database_at_previous_revision):
     assert data == {"__var": {"path": "callback.path", "dag_run_id": str(dagrun_id)}}
 
 
-def test_sqlite_upgrade_and_downgrade_preserve_deadline_callback():
+@patch.object(_migration.context, "is_offline_mode", return_value=False)
+def test_sqlite_upgrade_and_downgrade_preserve_deadline_callback(mock_is_offline_mode):
     engine = _make_engine()
     callback_id = uuid.uuid4()
     deadline_id = uuid.uuid4()
@@ -316,10 +329,7 @@ def test_sqlite_upgrade_and_downgrade_preserve_deadline_callback():
         conn.commit()
 
         operations = Operations(MigrationContext.configure(conn))
-        with (
-            patch.object(_migration, "op", operations),
-            patch.object(_migration.context, "is_offline_mode", return_value=False),
-        ):
+        with patch.object(_migration, "op", operations):
             _migration.upgrade()
             assert (
                 conn.scalar(sa.text("SELECT COUNT(*) FROM deadline WHERE id = :id"), {"id": str(deadline_id)})

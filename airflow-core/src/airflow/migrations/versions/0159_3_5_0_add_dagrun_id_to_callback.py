@@ -179,9 +179,9 @@ def _restore_legacy_dagrun_id(conn, batch_size: int) -> None:
             deserialized_data = _deserialize_callback_data(data)
             if deserialized_data is None:
                 continue
-            callback_data = deserialized_data[1]
+            outer_data, callback_data = deserialized_data
             callback_data["dag_run_id"] = str(dagrun_id)
-            conn.execute(callback.update().where(callback.c.id == callback_id).values(data=data))
+            conn.execute(callback.update().where(callback.c.id == callback_id).values(data=outer_data))
 
         last_id = rows[-1].id
 
@@ -201,7 +201,7 @@ def upgrade():
         else:
             op.execute(
                 "-- WARNING: callback.dagrun_id backfill is skipped in offline mode; "
-                "existing pending executor callbacks without dagrun_id will not run."
+                "the scheduler marks existing pending executor callbacks without dagrun_id as failed."
             )
 
         with op.batch_alter_table("callback") as batch_op:

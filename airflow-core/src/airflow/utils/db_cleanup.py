@@ -784,7 +784,10 @@ def _build_query(
             conditions.append(fk_col.in_(_rows_for(dag_ids)))
         if exclude_dag_ids:
             exclusion = fk_col.not_in(_rows_for(exclude_dag_ids))
-            if not dag_id_scope.preserve_nulls_when_excluding:
+            if dag_id_scope.preserve_nulls_when_excluding:
+                # ``NULL NOT IN (<empty subquery>)`` is TRUE, so NULLs need an explicit guard.
+                exclusion = and_(fk_col.is_not(None), exclusion)
+            else:
                 # NULL-safe for the same reason as the direct-column branch above.
                 exclusion = or_(fk_col.is_(None), exclusion)
             conditions.append(exclusion)

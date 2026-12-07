@@ -203,7 +203,8 @@ class Callback(Base, BaseWorkload):
 
     def get_metric_info(self, status: CallbackState, result: Any, team_name: str | None = None) -> dict:
         tags = {"result": result, **self.data}
-        if self.dagrun_id is not None:
+        # Only executor callbacks carried dag_run_id in their data before it moved to its own column.
+        if isinstance(self, ExecutorCallback) and self.dagrun_id is not None:
             tags["dag_run_id"] = str(self.dagrun_id)
         tags.pop("prefix", None)
         tags.pop(CALLBACK_KWARGS_ENCODING_KEY, None)
