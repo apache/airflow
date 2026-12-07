@@ -661,6 +661,38 @@ def test_dag_edges_setup_teardown(dag_maker):
     ]
 
 
+@pytest.mark.parametrize(
+    ("grouped_upstream", "grouped_downstream"),
+    [(False, True), (True, False), (True, True)],
+    ids=["task-to-group", "group-to-task", "group-to-group"],
+)
+@pytest.mark.parametrize("serialized", [False, True], ids=["sdk", "serialized"])
+def test_dag_edges_setup_teardown_through_task_group(grouped_upstream, grouped_downstream, serialized):
+    with DAG("grouped_setup_teardown", schedule=None, start_date=DEFAULT_DATE) as dag:
+        with TaskGroup("setups") as setups:
+            setup_task = EmptyOperator(task_id="setup").as_setup()
+            EmptyOperator(task_id="other_upstream")
+
+        with TaskGroup("teardowns") as teardowns:
+            teardown_task = EmptyOperator(task_id="teardown").as_teardown(setups=setup_task)
+            EmptyOperator(task_id="other_downstream")
+
+        upstream = setups if grouped_upstream else setup_task
+        downstream = teardowns if grouped_downstream else teardown_task
+        upstream >> downstream
+
+    if serialized:
+        dag = create_scheduler_dag(dag)
+
+    assert [edge for edge in dag_edges(dag) if edge.get("is_setup_teardown")] == [
+        {
+            "source_id": "setups.setup",
+            "target_id": "teardowns.teardown",
+            "is_setup_teardown": True,
+        }
+    ]
+
+
 def test_dag_edges_setup_teardown_nested(dag_maker):
     from airflow.providers.standard.operators.empty import EmptyOperator
     from airflow.sdk import task, task_group
