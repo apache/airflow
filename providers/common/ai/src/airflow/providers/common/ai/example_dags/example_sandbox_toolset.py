@@ -18,7 +18,7 @@
 """
 Example Dags for ``SandboxToolset``.
 
-Six shapes, each a job a data team actually runs:
+Ten shapes, each a job a data team actually runs:
 
 1. An agent investigates a revenue anomaly. It queries the warehouse through a
    ``SQLToolset`` (the credential stays in the task, the model only sees rows) and
@@ -41,6 +41,10 @@ Six shapes, each a job a data team actually runs:
    sandbox's egress allowlist so the agent can install a parser it needs.
 7. The vendor file on Modal, with the parser baked into the image so the sandbox
    needs no network at all.
+8. A credential from a connection reaches the sandbox through a Jinja template in
+   ``SandboxSpec.env``, rendered on the worker when the task runs.
+9. A function passed as ``spec`` chooses ``block_network`` from a Dag param at run time.
+10. A function passed as ``spec`` reads a connection itself to build the ``env``.
 """
 
 from __future__ import annotations
@@ -326,8 +330,9 @@ if modal is not None:
         """
         An agent writes a report file inside a sandbox a task created, and a task reads it out.
 
-        The toolset's own sandbox is provisioned on the first tool call from a spec fixed
-        in the Dag file, and destroyed when the run ends. Here the sandbox belongs to the
+        The toolset's own sandbox is provisioned on the first tool call from a spec, which
+        can be fixed in the Dag file or decided at run time (see the examples at the end
+        of this file), and destroyed when the run ends. Here the sandbox belongs to the
         Dag instead: ``provision`` creates it at run time, so anything it needs can come
         from a connection or object storage, ``analyse`` attaches to it, and ``collect``
         reads the file the agent wrote after the run has ended, then destroys it.
@@ -538,3 +543,132 @@ if modal is not None:
     # [END howto_sandbox_agent_modal]
 
     example_sandbox_agent_modal()
+
+
+# ---------------------------------------------------------------------------
+# 8. A credential from a connection, rendered into ``SandboxSpec.env`` at run time.
+# ---------------------------------------------------------------------------
+
+
+# [START howto_sandbox_spec_env_template]
+@dag(
+    schedule=None,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
+    catchup=False,
+    tags=["example", "sandbox"],
+    params={"prefix": "orders"},
+)
+def example_sandbox_spec_env_template():
+    """Hand the sandbox a connection's password and a param, rendered when the task runs."""
+    AgentOperator(
+        task_id="call_api",
+        prompt="Call the orders API with the token in $API_TOKEN and summarize the response.",
+        llm_conn_id="pydanticai_default",
+        toolsets=[
+            # ``sbx`` writes ``env`` to /etc/profile inside the sandbox, so every process in
+            # it can read the token. Prefer a credential scoped to this one job, or none.
+            SandboxToolset(
+                SbxSandboxBackend(host_network_policy="deny-all"),
+                spec=SandboxSpec(
+                    # Values are Jinja templates, rendered on the worker. Keys and the
+                    # other fields are used as written.
+                    env={
+                        "API_TOKEN": "{{ conn.my_api.password }}",
+                        "PREFIX": "{{ params.prefix }}",
+                    },
+                    # Network stays blocked by default; only this host is allowed through.
+                    allow_egress_to=["api.example.com"],
+                ),
+            ),
+        ],
+    )
+
+
+# [END howto_sandbox_spec_env_template]
+
+example_sandbox_spec_env_template()
+
+
+# ---------------------------------------------------------------------------
+# 9. A function as ``spec`` chooses a field from a param at run time.
+# ---------------------------------------------------------------------------
+
+
+# [START howto_sandbox_spec_callable]
+def build_offline_spec(context):
+    """Build the spec when the task runs, with the task context as the only argument."""
+    return SandboxSpec(block_network=context["params"]["offline"])
+
+
+@dag(
+    schedule=None,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
+    catchup=False,
+    tags=["example", "sandbox"],
+    params={"offline": True},
+)
+def example_sandbox_spec_callable():
+    """Choose ``block_network`` from a Dag param, on a backend that cannot be attached to."""
+    AgentOperator(
+        task_id="map_columns",
+        prompt=(
+            "Here is a sample of this month's vendor export:\n\n"
+            f"{VENDOR_SAMPLE}\n"
+            "Report which columns you would map onto order_id, customer_name, ordered_at, "
+            "amount_usd and country_code."
+        ),
+        llm_conn_id="pydanticai_default",
+        output_type=ColumnMapping,
+        toolsets=[
+            # ``sbx`` can only enforce ``block_network=True`` when the host policy is
+            # declared as ``deny-all``; without it a spec asking for True fails the task
+            # before anything is created.
+            SandboxToolset(SbxSandboxBackend(host_network_policy="deny-all"), spec=build_offline_spec),
+        ],
+    )
+
+
+# [END howto_sandbox_spec_callable]
+
+example_sandbox_spec_callable()
+
+
+# ---------------------------------------------------------------------------
+# 10. A function as ``spec`` reads a connection to build the ``env``.
+# ---------------------------------------------------------------------------
+
+
+# [START howto_sandbox_spec_callable_credential]
+def build_credentialed_spec(context):
+    """Read the credential when the task runs, so the Dag file never holds it."""
+    from airflow.providers.common.compat.sdk import BaseHook
+
+    token = BaseHook.get_connection("my_api").password
+    return SandboxSpec(env={"API_TOKEN": token}, block_network=True, allow_egress_to=["api.example.com"])
+
+
+@dag(
+    schedule=None,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
+    catchup=False,
+    tags=["example", "sandbox"],
+)
+def example_sandbox_spec_callable_credential():
+    """Give an OpenSandbox sandbox a credential from a connection and let it reach only the API."""
+    AgentOperator(
+        task_id="call_api",
+        prompt="Call the orders API with the token in $API_TOKEN and summarize the response.",
+        llm_conn_id="pydanticai_default",
+        toolsets=[
+            # Needs the server's egress sidecar in dns+nft mode, as in the OpenSandbox example above.
+            SandboxToolset(
+                OpenSandboxBackend(opensandbox_conn_id="opensandbox_default"),
+                spec=build_credentialed_spec,
+            ),
+        ],
+    )
+
+
+# [END howto_sandbox_spec_callable_credential]
+
+example_sandbox_spec_callable_credential()
