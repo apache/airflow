@@ -41,10 +41,6 @@ alone. So:
 - A policy written against Python exceptions has nothing to match a TypeScript, Go or Java error
   against. A model-backed policy such as the Common AI provider's [`LLMRetryPolicy`][llm-prompt]
   needs only the error text, so it can work once the error reaches Python.
-- The TypeScript and Go runtimes put the error message in `retry_reason`
-  ([TypeScript][ts-failure], [Go][go-failure]), which the REST API returns as the policy's reason.
-  A separate fix makes them leave it empty, as the Java runtime and Python do when no policy
-  decides, before the changes of this ADR land.
 - No SDK has a public error that fails the task without retrying, as Python's
   `AirflowFailException` does.
 
@@ -56,107 +52,174 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 ## Decision
 
-1. **A Lang SDK Dag's policy is an SDK policy or a Python reference.** An SDK policy is a function,
-   or one of the SDK's built-in rule and chain policies, and runs in the runtime on the error the
-   task threw. A Python reference is `python.retryPolicyRef(path, kwargs)` from ADR-0019's `python`
-   module, and runs in the Python sidecar. `path` names a `RetryPolicy` subclass or a function
-   returning a `RetryPolicy`, which the sidecar calls with `kwargs`, or a module-level `RetryPolicy`
-   instance, which takes no `kwargs`. `kwargs` is plain JSON, so a policy whose arguments are
-   Python objects, such as `ClassifierRetryPolicy`'s `categories`, is built by a factory function
-   in the deployment's Python environment. The sidecar reads the connections and variables a
-   policy asks for, such as `LLMRetryPolicy`'s `llm_conn_id`, as it does for the XCom backend.
-   [ADR-0020][adr-0020] keeps a Lang SDK Dag's task callbacks to SDK functions, but retry policies
-   keep Python references, since the Common AI provider's model-backed policies have no SDK
-   equivalent.
+1. **A Lang SDK Dag's policy is an SDK policy or a Python reference.** An SDK policy is a function
+   or one of the SDK's built-in rule and chain policies, and runs in the runtime on the thrown
+   error. A Python reference is `retryPolicyRef(path, kwargs)` from ADR-0019's `python` module, and
+   runs in the Python sidecar. `path` names a `RetryPolicy` subclass or a function returning one,
+   which the sidecar calls with `kwargs`, or a module-level `RetryPolicy` instance, which takes no
+   `kwargs`. `kwargs` is plain JSON, so a policy that takes Python objects, such as
+   `ClassifierRetryPolicy`'s `categories`, needs a factory function in the deployment's Python
+   environment. The sidecar reads the connections and variables a policy asks for, such as
+   `LLMRetryPolicy`'s `llm_conn_id`. [ADR-0020][adr-0020] limits task callbacks to SDK functions,
+   but retry policies keep Python references, since the Common AI provider's model-backed policies
+   have no SDK equivalent.
 2. **The decision has the same four actions as Python.** `retry` (optional delay), `fail`,
    `reschedule` (optional delay, with `max_reschedules`, `reschedule_timeout` or both) and
-   `default`. Each carries an optional reason. The rules of [`RetryAction`][retryaction] apply
-   unchanged: `retry` cannot extend `retries`, and a `reschedule` past its bound falls back to the
-   standard retry logic with a reason saying which bound stopped it.
+   `default`, under the rules of [`RetryAction`][retryaction]: `retry` cannot extend `retries`, and
+   a `reschedule` past its bound falls back to the standard retry logic. The reason then follows
+   Python, `Reschedule limit reached (max_reschedules=<n>)` or `Reschedule limit reached
+   (reschedule_timeout=<timeout>)`, plus the decision's own reason after a colon. Like Python, the
+   runtime checks `max_reschedules` first and spells the timeout as `str(timedelta)` does, such as
+   `1:00:00` or `2 days, 0:30:00`.
+
+   Each SDK's builders reject at build time what Python's constructors reject, such as a
+   `reschedule` with no bound or a chain with no policies, and also a negative delay. A valid
+   decision has one of the four actions, a finite delay of at least 0 only on `retry` or
+   `reschedule`, and the two bounds only on `reschedule`. Any action may carry a reason, as Python's
+   `RetryDecision` allows, so a `default` from the supervisor can say why, such as `LLMRetryPolicy:
+   retry policy timed out` in a chain's trail. The builders offer a reason only on `retry`, `fail`
+   and `reschedule`, as Python's do.
 3. **A policy can be set on a task or on the Dag.** A Dag-level policy applies to every task that
-   sets none, as `default_args["retry_policy"]` does in Python. The SDK writes `has_retry_policy`
-   on each task that ends up with a policy, and adds no other serialized field.
-4. **Rule and chain policies match Python's.** A rule pairs a matcher with a decision, rules are
-   tried in order, and the first match wins. A chain asks its policies in order and the first
-   decision other than `default` wins. A policy that throws counts as `default`. The winning reason
-   names the policy that decided and what the earlier ones said, in
-   [`ChainRetryPolicy`][chainretrypolicy]'s format. A chain can mix SDK policies and Python
-   references in any order, and each Python reference costs one round trip to the sidecar.
+   sets no policy, as `default_args["retry_policy"]` does in Python. A task's own policy replaces
+   the Dag's, and the two never merge. The SDK picks each task's policy when it builds the Dag, and
+   the runtime uses that policy on failure. A task opts out of the Dag's policy with an explicit
+   none policy, where Python passes `retry_policy=None`, since an unset field and `null` or `nil`
+   look the same in the SDKs. The none policy is accepted only on a task. The SDK writes
+   `has_retry_policy` on each task that ends up with a policy, and no other serialized field. Each
+   SDK adds the policy field to its authoring specs by hand and leaves the generated
+   `has_retry_policy` out, so an author cannot set the flag.
+4. **Rule and chain policies match Python's.** Rules are tried in order and the first match wins. A
+   matched rule with no reason gives `Matched rule for <type>`, where `<type>` is the error's first
+   `error_types` entry (decision 7). A chain asks its policies in order, and the first decision
+   other than `default` wins. A policy that throws counts as `default`. The winning reason uses
+   [`ChainRetryPolicy`][chainretrypolicy]'s format, and every SDK names policies the same way in it:
+   `RetryRules`, `RetryChain`, `RetryPolicyFunc`, or the last path segment of a Python reference,
+   such as `LLMRetryPolicy`. A chain can mix SDK policies and Python references, and each reference
+   costs one round trip to the sidecar.
 5. **Every SDK gets a fail-fast error.** A task that throws it fails without consulting the policy
    and without using its remaining retries, as `AirflowFailException` does in Python.
-6. **The runtime evaluates the policy and builds the final message.** The runtime asks the policy
-   for any error thrown by the task's code or operator, or while resolving its arguments. It does
-   not ask for a missing task, which keeps its `removed` state, or for a task loop gate's failure,
-   which keeps [ADR-0017](0017-task-loops-across-lang-sdks.md)'s no-retry rule. It then applies the
-   decision as Python's `_handle_current_task_failed` does, shown in the Flows section:
+6. **The runtime evaluates the policy and builds the final message.** It asks the policy for any
+   error from the task's code, its operator or its argument resolution, and for a Go panic it
+   recovers. A missing task keeps its `removed` state, and a task loop gate's failure keeps
+   [ADR-0017](0017-task-loops-across-lang-sdks.md)'s no-retry rule. The runtime applies the decision
+   as Python's `_handle_current_task_failed` does (see Flows):
    - `retry` sends `RetryTask` with the delay when `ti_context.should_retry` is set, and otherwise
-     `TaskState(failed)`, both carrying the reason.
-   - `reschedule` checks `max_reschedules` against `ti_context.task_reschedule_count` and
-     `reschedule_timeout` against `GetTaskRescheduleStartDate`, then sends `RescheduleTask`.
+     `TaskState(failed)`, both with the reason.
    - `fail` sends `TaskState(failed)` with the reason.
-   - `default` keeps today's behavior.
+   - `reschedule` checks `max_reschedules` against `ti_context.task_reschedule_count` and
+     `reschedule_timeout` against the try's first reschedule date, as Python's
+     [`get_first_reschedule_date`][first-reschedule] does. That date is
+     `ti_context.first_task_reschedule_start_date`, or, from a server that does not send it, the
+     `GetTaskRescheduleStartDate` reply for try `max_tries - retries + 1`. No lookup is needed
+     before the first reschedule. No date means no timeout bound is reached, as in Python. A failed
+     lookup is logged and gives `default`, where Python would raise. Within its bounds, the runtime
+     sends `RescheduleTask` at now plus the delay, or plus the task's `retry_delay` when the
+     decision has none.
+   - `default` applies the standard logic, and logs the decision's reason, if any, without sending
+     it.
+
+   `retries` and `retry_delay` come from the serialized task. When the task has none, the runtime
+   uses `[core] default_task_retries` and `[core] default_task_retry_delay`, which the coordinator
+   passes as `AIRFLOW__CORE__DEFAULT_TASK_RETRIES` and `AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY` in
+   seconds, as it passes `AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE` today.
+
+   Only a policy's decision or a reschedule bound sets `retry_reason`. The task's error or a panic
+   value goes to the task log only.
+
+   Everything after the task code returns, including the policy call and every request to the
+   supervisor, runs under a context that the task's SIGTERM does not cancel. So a Go task cancelled
+   at `execution_timeout` can still evaluate its policy until SIGKILL. Go's `RetryContext` carries
+   that context.
 7. **A Python reference sees the error as `LangSdkTaskError`.** The runtime sends the error's
-   `language`, `error_types`, `message` and `stack`. The sidecar builds one
-   `airflow.sdk.exceptions.LangSdkTaskError` from them, with `str(exc)` set to
-   `"<error_types[0]>: <message>"` and the stack added as a note with `add_note()`, so
-   `traceback.format_exception` prints it. A custom Python policy can read `language` and
-   `error_types`. `error_types` lists the error's type first and then what the language's own
-   matching would also accept:
-   - TypeScript: the prototype chain, by `constructor.name`, such as
-     `["RateLimitError", "HttpError", "Error"]`.
+   `language`, `error_types`, `message` and `stack`. The sidecar builds an
+   `airflow.sdk.exceptions.LangSdkTaskError` from them, with `str(exc)` set to `"<error_types[0]>:
+   <message>"` and the stack added with `add_note()`, so `traceback.format_exception` prints it. A
+   custom Python policy can read `language` and `error_types`. `error_types` lists the error's type
+   first, then what the language's own matching would also accept:
+   - TypeScript: the prototype chain, by `constructor.name`, such as `["RateLimitError",
+     "HttpError", "Error"]`. A class with an empty name is skipped.
    - Java: the superclass chain, by fully qualified name, such as
      `["java.net.SocketTimeoutException", "java.io.InterruptedIOException", "java.io.IOException",
-     "java.lang.Exception", "java.lang.Throwable"]`.
-   - Go: the type of each error on the `errors.Unwrap` chain, which is what `errors.As` walks, as
-     the package path and type name, such as `["*net/url.Error", "*net.OpError"]`.
+     "java.lang.Exception", "java.lang.Throwable"]`. Interfaces are left out.
+   - Go: the type of each error that `errors.As` walks, in its depth-first order through `Unwrap`
+     and every branch of a joined error, as the package path and type name, such as
+     `["*net/url.Error", "*net.OpError"]`.
 8. **A Python reference gets the context of its task instance and Dag run.** The sidecar has no
-   Python task to render a template context from. It builds `ti`, `dag_run`, `run_id`,
+   Python task to render a template context from, so it builds `ti`, `dag_run`, `run_id`,
    `logical_date`, `ds`, `ts` and their variants, `data_interval_start`, `data_interval_end`, `var`
    and `conn` from the task instance and Dag run. The context has no `task`, `dag` or `params`.
+   Every policy gets the task instance's `try_number`, which starts at 1, and
+   `ti_context.max_tries`, as in Python's `_evaluate_retry_policy`, and the runtime puts them in
+   each SDK's `RetryContext`. For a Python reference, the supervisor sends the task instance, its
+   Dag run and `max_tries` in `SidecarEvaluateRetryPolicy` (Schemas), unmasked, as a Python policy's
+   context has them.
 9. **A stub TaskHandler gets no retry policy for now.** A stub task's `retry_policy` keeps today's
-   behavior: nothing evaluates it, and `retries` and `retry_delay` apply. The SDKs give a
-   TaskHandler no way to declare a policy either. The Dag processor adds a Dag warning of a new
-   `DagWarningType`, `unsupported stub option`, for a stub task whose serialized task has
-   `has_retry_policy`, and the Language SDKs docs state the limitation. The Rejected alternatives
-   section says why.
+   behavior: nothing evaluates it, and `retries` and `retry_delay` apply. A TaskHandler cannot
+   declare a policy either. The Dag processor adds a Dag warning of a new `DagWarningType`,
+   `unsupported stub option`, for a stub task with `has_retry_policy`, and the Language SDKs docs
+   state the limitation. Rejected alternatives says why.
 10. **Evaluation errors fall back to `default`.** A policy that throws, a sidecar that is not
-    running, fails, or passes its deadline (decision 12), and a supervisor that does not know
+    running, fails or passes its deadline (decision 12), and a supervisor that does not know
     `EvaluateRetryPolicy` all give `default`, with the cause in the task log. This is what Python's
     [`_evaluate_retry_policy`][evaluate] does when a policy raises. Failing the task instead would
-    let an outage of a policy's own dependency, such as a model endpoint, use up a task's retries.
-11. **The supervisor masks secrets in both directions.** It holds every secret the task used: it
-    masks connection and variable values when it serves them, and registers every `MaskSecret` the
-    runtime sends. The sidecar knows only what it fetched itself. So the supervisor masks the
-    error's `message` and `stack` before it forwards `EvaluateRetryPolicy`, and the decision's
-    `reason` before it returns `RetryDecisionResult`, as it masks a loop gate's reason today. A
-    secret does not reach a model even when the policy sets `redact_exception=False`, and the
-    policy's own masking still runs in the sidecar.
-12. **Evaluation has its own timeout, which the supervisor owns.** The sidecar runs each
-    `EvaluateRetryPolicy` under a new `[sdk] retry_policy_timeout`, 60 seconds by default, separate
-    from ADR-0020's `[sdk] sidecar_hook_timeout` for listener hooks. A policy call is network bound
-    and can make several model calls, such as a `ClassifierRetryPolicy` that falls back to an
-    `LLMRetryPolicy`. The supervisor waits until `retry_policy_timeout` plus a few seconds have
-    passed, or until a few seconds before its next `execution_timeout` signal, whichever comes
-    first. That signal is SIGTERM `[core] killed_task_cleanup_time` after `execution_timeout`, or
-    SIGKILL once SIGTERM is sent. When the wait ends, the supervisor restarts the sidecar and
-    replies `default` with the reason `retry policy timed out`, so ADR-0019's rule that a sidecar
-    timeout fails the task does not apply to this call. The runtime has no timeout of its own for
-    this request, since the supervisor always replies. Without the cap, a kill during evaluation
-    would end the task with the state inferred from its exit code, and no reason.
+    let an outage of the policy's own dependency, such as a model endpoint, use up the task's
+    retries.
+
+    The runtime checks every decision against decision 2's rules, since a TypeScript object or a Go
+    struct can skip the builders. A value that fails the check, or is not a decision, gives
+    `default`. A chain's trail records:
+    - `invalid decision` for such a value, as `ChainRetryPolicy` does;
+    - `<name>: raised <type>` for a policy that throws, with `<type>` computed as in decision 7;
+    - `<name>: <reason>` for a Python reference's `default` that has a reason;
+    - `<name>: retry policy request failed` for a Python reference whose request fails, such as on
+      an older supervisor.
+
+    The sidecar drops a delay from a `fail` or `default`, which Python ignores, and raises a
+    negative delay to 0, when Python would run the retry, so a valid Python decision always passes
+    the check.
+11. **The supervisor masks secrets in both directions.** It knows every secret the task used, from
+    the connections and variables it served and every `MaskSecret` the runtime sent, while the
+    sidecar knows only what it fetched itself. So it masks the error's `message` and `stack` before
+    it sends `SidecarEvaluateRetryPolicy`, and the reply's `reason`, as it masks a loop gate's
+    reason today. It also masks the `retry_reason` of the runtime's `TaskState` and `RetryTask`,
+    since an SDK policy's reason never passes the sidecar, then cuts it to its first 500 Unicode
+    code points, as Python does. A secret never reaches a model, even with `redact_exception=False`,
+    and the policy's own masking still runs.
+12. **Evaluation has its own timeout.** The sidecar runs each `SidecarEvaluateRetryPolicy` under a
+    new `[sdk] retry_policy_timeout`, 60 seconds by default, separate from ADR-0020's `[sdk]
+    sidecar_hook_timeout`, since one policy call can make several model calls, such as a
+    `ClassifierRetryPolicy` that falls back to an `LLMRetryPolicy`. When the call passes it, the
+    sidecar logs it, replies `default` with the reason `retry policy timed out`, and keeps running.
+
+    For this call, ADR-0019's per-call timeout in the supervisor becomes `retry_policy_timeout` plus
+    a few seconds, as ADR-0020 lengthens it for hooks, so the sidecar's own timeout fires first.
+    When the longer timeout passes, the sidecar is stuck, such as in native code, so the supervisor
+    restarts it and replies `default` with the same reason. ADR-0019's rule that a sidecar timeout
+    fails the task does not apply to this call. The restarted sidecar builds the policy again on its
+    next request.
+
+    When `execution_timeout` would kill the task before the policy replies, the supervisor replies
+    `default` with the reason `retry policy cut short by execution_timeout` a few seconds before its
+    next SIGTERM or SIGKILL, so the runtime can still send a final state. Other kills do not use
+    this cap.
 13. **Each SDK exports its retry API from its root.** A Dag author imports the policy and decision
     types, the rule and chain builders, and the fail-fast error from the SDK's main module, as for
-    every other authoring type. The SDK keeps their code in an internal `retry` module and
-    re-exports them, so authors get no new namespace. Python references stay in ADR-0019's
-    `python` module.
+    every other authoring type. Their code lives in an internal `retry` module. Python references
+    stay in ADR-0019's `python` module.
 
 ## Schemas
 
-The supervisor schema adds these models in its next dated version, and each SDK regenerates them.
+The supervisor schema adds these models in its next dated version, and each SDK regenerates them,
+except `SidecarEvaluateRetryPolicy`. The supervisor sends that one to ADR-0019's per-task Python
+sidecar (`coordinators/_xcom_backend.py`), whose models are Python only, so no SDK sees it. The
+sidecar's message unions and run loop gain the request, and the supervisor starts the sidecar on
+the first `EvaluateRetryPolicy` when it is not running yet, as ADR-0019 does for asset URIs.
 
 ```python
 class LangSdkError(BaseModel):
     language: Literal["typescript", "go", "java"]
-    error_types: list[str]  # most specific first, at least one entry
+    # most specific first, at least one entry, no empty names
+    error_types: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     message: str
     stack: str | None = None
 
@@ -172,6 +235,15 @@ class EvaluateRetryPolicy(BaseModel):  # runtime to supervisor; the reply is Ret
     type: Literal["EvaluateRetryPolicy"] = "EvaluateRetryPolicy"
 
 
+class SidecarEvaluateRetryPolicy(BaseModel):  # supervisor to sidecar; only error is masked
+    error: LangSdkError
+    ref: PythonRetryPolicyRef
+    max_tries: int  # ti_context.max_tries
+    ti: TaskInstance  # execution API models, for the context of decision 8
+    dag_run: DagRun
+    type: Literal["SidecarEvaluateRetryPolicy"] = "SidecarEvaluateRetryPolicy"
+
+
 class RetryDecisionResult(BaseModel):
     action: RetryAction  # airflow.sdk.definitions.retry_policy.RetryAction
     retry_delay_seconds: float | None = None
@@ -185,7 +257,7 @@ The task SDK adds:
 
 ```python
 # airflow.sdk.exceptions
-class LangSdkTaskError(AirflowException):
+class LangSdkTaskError(Exception):  # not AirflowException, so AirflowException rules skip it
     language: str
     error_types: list[str]
 ```
@@ -201,7 +273,7 @@ flowchart TD
     B -- no --> C{Policy?}
     C -- none --> STD
     C -- SDK policy --> N[Evaluate in the runtime on the thrown error]
-    C -- Python reference --> P[EvaluateRetryPolicy through the supervisor to the sidecar]
+    C -- Python reference --> P[EvaluateRetryPolicy to the supervisor, which asks the sidecar]
     N -- throws --> STD
     P -- error or timeout --> STD
     N --> D{action}
@@ -213,6 +285,7 @@ flowchart TD
     D -- reschedule --> RS{Within max_reschedules and reschedule_timeout?}
     RS -- yes --> RST[RescheduleTask at now + delay]
     RS -- no --> STD2[Standard logic, retry_reason names the bound]
+    RS -- start date lookup fails --> STD
     D -- default --> STD
     STD[Standard logic] --> R2{should_retry?}
     R2 -- yes --> RT2[RetryTask]
@@ -227,13 +300,13 @@ sequenceDiagram
     participant SV as Supervisor
     participant HP as Python sidecar
     RT->>RT: task throws UpstreamError
-    RT->>RT: rule policy: no rule matches, default
+    RT->>RT: RetryRules: no rule matches, default
     RT->>SV: EvaluateRetryPolicy(error, ref=LLMRetryPolicy, kwargs)
-    SV->>HP: forward with the error masked, plus the task instance and Dag run
+    SV->>HP: SidecarEvaluateRetryPolicy(masked error, ref, max_tries, ti, dag_run)
     HP->>HP: build the policy once per run, evaluate on LangSdkTaskError
     HP-->>SV: RetryDecisionResult(fail, "schema mismatch, not transient")
     SV-->>RT: RetryDecisionResult, with the reason masked
-    RT->>SV: TaskState(failed, retry_reason="LLMRetryPolicy: schema mismatch, not transient (after rules: no decision)")
+    RT->>SV: TaskState(failed, retry_reason="LLMRetryPolicy: schema mismatch, not transient (after RetryRules: no decision)")
 ```
 
 ## Rejected alternatives
@@ -257,16 +330,39 @@ Dag.
 
 - The core changes are:
   - `EvaluateRetryPolicy`, `RetryDecisionResult` and their parts in the supervisor schema, which
-    each SDK regenerates, and the supervisor forwards the request to the sidecar;
+    each SDK regenerates;
+  - `SidecarEvaluateRetryPolicy` beside the Python sidecar's other models, which the supervisor
+    sends the sidecar;
+  - the supervisor starts the Python sidecar on the first `EvaluateRetryPolicy` when it is not
+    running yet, and the sidecar's message unions and run loop handle `SidecarEvaluateRetryPolicy`;
   - the sidecar builds and caches Python references for the run and evaluates them;
-  - the supervisor masks the request and the reply, and owns the evaluation deadline of decision 12;
+  - the supervisor masks the request and the reply, masks and cuts the `retry_reason` of the
+    runtime's `TaskState` and `RetryTask`, and applies decision 12's longer per-call timeout and
+    `execution_timeout` cap;
+  - each coordinator passes `[core] default_task_retries` and `[core] default_task_retry_delay`
+    to its runtime;
   - the `[sdk] retry_policy_timeout` setting;
   - `LangSdkTaskError` in the task SDK;
   - `has_retry_policy` in the core serialization schema, so the SDK schemas generated from it carry
-    the flag;
+    the flag. The schema gets no default, so Python keeps writing `false` on every task.
+    `scripts/ci/lang_sdk_serialization/compare.py` drops it from `TASK_KEYS_NOT_COMPARED` and adds
+    `has_retry_policy: false` to the defaults `compare_fields` accepts for a missing key, since the
+    SDKs write it only on a task with a policy. `test_dags.yaml` gains a task with a `retry_policy`
+    key, under a new `retry_policy` feature that `FEATURES`, the `test_dags.yaml` header and
+    `KEY_FEATURES` in `test_compare.py` list, and `serialize_python.py` builds it with a policy.
+    The core PR appends `-retry_policy` to the `--supports` strings of `check_go_sdk.py` and
+    `check_java_sdk.py` and to the Go check's test. It regenerates the SDK fixtures as usual, where
+    the new task has no flag until its SDK supports it. Each SDK's PR then enables the feature and
+    regenerates its fixture: Go and Java drop the exclusion, and TypeScript adds `retry_policy` to
+    `SUPPORTED_FEATURES`;
   - the `unsupported stub option` Dag warning, and a note in the Language SDKs docs' stub task
-    section, which today says a stub task supports every task-level feature.
-- `LLMRetryPolicy` and `ClassifierRetryPolicy` work unchanged on a `LangSdkTaskError`. With
+    section, which today says a stub task supports every task-level feature;
+  - a note in the Language SDKs docs on the `fallback_rules` limitation below.
+- `LLMRetryPolicy` and `ClassifierRetryPolicy` work unchanged on a `LangSdkTaskError`, except
+  their `fallback_rules`: only a `RetryRule` that names `LangSdkTaskError`, or `Exception` or
+  `BaseException` with the default `match_subclasses=True`, matches a Lang SDK error, and it
+  matches every one. A floor that
+  tells errors apart for a model outage is an SDK rule policy later in the chain. With
   `include_traceback=True` the model sees the runtime's stack, since it is a note on the exception.
 - A Lang SDK task that fails uses the sidecar only when its policy has a Python reference.
 - `retry_policy_timeout` must be longer than a policy's own `timeout` times the model calls it can
@@ -286,10 +382,9 @@ Dag.
 [retryaction]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/task-sdk/src/airflow/sdk/definitions/retry_policy.py#L52
 [chainretrypolicy]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/task-sdk/src/airflow/sdk/definitions/retry_policy.py#L433
 [handle-failed]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L2052
+[first-reschedule]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L786
 [evaluate]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/task-sdk/src/airflow/sdk/execution_time/task_runner.py#L1974
 [version-diff]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/airflow-core/src/airflow/serialization/dag_version_diff.py#L231
 [llm-prompt]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/providers/common/ai/src/airflow/providers/common/ai/policies/retry.py#L336
-[ts-failure]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/ts-sdk/src/coordinator/runtime.ts#L542
-[go-failure]: https://github.com/apache/airflow/blob/732204be41f30e5de626a63e516464d89eaff49c/go-sdk/pkg/execution/task_runner.go#L162
 [adr-0019]: https://github.com/apache/airflow/pull/77582
 [adr-0020]: https://github.com/apache/airflow/pull/77771
