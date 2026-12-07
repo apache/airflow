@@ -34,7 +34,8 @@ of these holds, checked in order:
 
 1. Something under ``versions/`` changed too. A version update is trusted.
 2. The snapshot is unchanged in the commit being checked. Its base is the
-   ``--from-ref`` when one is given, else ``HEAD`` while a commit is being made.
+   ``--from-ref`` when one is given, else ``HEAD`` while a commit touching the
+   hook's files is being made.
 3. The snapshot matches the one on the target branch.
 4. The head (newest) version is unreleased: it is dated after the newest final
    release in ``RELEASE_NOTES.rst`` on the target branch, which is read there so
@@ -56,7 +57,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from common_prek_utils import console, get_remote_for_main
+from common_prek_utils import console, get_commit_base_ref, get_remote_for_main
 
 SCHEMA_DIR = Path("task-sdk/src/airflow/sdk/importers/yaml_importer")
 SNAPSHOT_PATH = SCHEMA_DIR.joinpath("schema.json")
@@ -105,24 +106,6 @@ def _target_ref() -> str:
     return f"{remote}/{target_branch}"
 
 
-def _base_ref() -> str | None:
-    """
-    Return the ref the checked commit is based on, or ``None`` if it is unknown.
-
-    prek passes ``--from-ref`` to hooks as ``PRE_COMMIT_FROM_REF``. Without it,
-    staged changes in the schema directory mean a commit is being made on top of
-    ``HEAD``. Otherwise the checked-out tree is already committed (as when CI
-    checks a list of files), so comparing it with ``HEAD`` would always find it
-    unchanged.
-    """
-    if from_ref := os.environ.get("PRE_COMMIT_FROM_REF"):
-        return from_ref
-    staged = subprocess.run(
-        ["git", "diff", "--cached", "--quiet", "--", SCHEMA_DIR.as_posix()], capture_output=True, check=False
-    )
-    return "HEAD" if staged.returncode == 1 else None
-
-
 def _file_at(ref: str, path: Path) -> str | None:
     """Return the content of *path* at *ref*, or ``None`` if it does not exist there."""
     result = subprocess.run(
@@ -165,7 +148,8 @@ def main() -> int:
         return 0
 
     snapshot = SNAPSHOT_PATH.read_text()
-    if (base := _base_ref()) is not None and snapshot == _file_at(base, SNAPSHOT_PATH):
+    base = get_commit_base_ref(*(f.as_posix() for f in schema_source_files))
+    if base is not None and snapshot == _file_at(base, SNAPSHOT_PATH):
         console.print(f"[green]Snapshot unchanged since {base}:[/] this commit does not change the schema.")
         return 0
 
