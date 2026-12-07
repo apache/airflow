@@ -56,6 +56,9 @@ The context is a container. Each SDK names keys in its own language's convention
 An SDK may also expose `dagRun` at the top level, pointing at `ti.dagRun`, for convenience. This is
 optional. An SDK must not add it if its context mapping is mutable.
 
+`ti` may also expose read-only aliases of `dagRun` fields, such as `ti.dagId` pointing at
+`ti.dagRun.dagId`, for convenience. These are optional too.
+
 Future ADRs may add fields for new SDK features. A new field must still be stored only once; any
 duplication must be raised explicitly in that ADR and agreed on.
 
