@@ -86,6 +86,24 @@ jobs:
       target-branch: ${{ steps.stage.outputs.target-branch }}
       allow-pre-releases: ${{ steps.stage.outputs.allow-pre-releases }}
     steps:
+      - name: "Input parameters summary"
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+          FAIL_ON_PENDING: ${{ inputs.fail-on-pending-provider-candidates }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          {
+            echo "### Input parameters"
+            echo ""
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| Version | \`${VERSION}\` |"
+            echo "| Resolved from ref | \`${REF}\` |"
+            echo "| Fail on pending provider candidates | \`${FAIL_ON_PENDING:-(from the version)}\` |"
+            echo "| Workflow from | \`${WORKFLOW_REF}\` |"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
       - name: "Checkout ${{ inputs.ref }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

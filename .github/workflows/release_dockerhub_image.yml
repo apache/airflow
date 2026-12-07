@@ -80,12 +80,19 @@ jobs:
     steps:
       - name: "Input parameters summary"
         shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.ref_name }}
         run: |
-          echo "Input parameters summary"
-          echo "========================="
-          echo "Airflow version: '${AIRFLOW_VERSION}'"
-          echo "AMD only: '${AMD_ONLY}'"
-          echo "Limit python versions: '${LIMIT_PYTHON_VERSIONS}'"
+          {
+            echo "### Input parameters"
+            echo ""
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| Airflow version | \`${AIRFLOW_VERSION}\` |"
+            echo "| AMD only | \`${AMD_ONLY}\` |"
+            echo "| Limit Python versions | \`${LIMIT_PYTHON_VERSIONS:-(all)}\` |"
+            echo "| Workflow from | \`${WORKFLOW_REF}\` |"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
