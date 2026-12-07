@@ -727,6 +727,12 @@ def get_provider_info():
             },
         ],
         "filesystems": ["airflow.providers.amazon.aws.fs.s3"],
+        "object-storage-providers": [
+            {
+                "storage-type": "s3",
+                "provider-class-name": "airflow.providers.amazon.aws.datafusion.object_storage.S3ObjectStorageProvider",
+            }
+        ],
         "hooks": [
             {
                 "integration-name": "Amazon Athena",
@@ -1553,6 +1559,13 @@ def get_provider_info():
                         "type": "integer",
                         "example": "3",
                         "default": "3",
+                    },
+                    "run_task_concurrency": {
+                        "description": "The maximum number of ECS RunTask calls the ECS Executor makes in parallel. With 1, tasks are\nlaunched one at a time and the scheduler loop waits for each call. With more, the calls run in\nbackground threads and the scheduler loop does not wait for them.\n",
+                        "version_added": "9.40.0",
+                        "type": "integer",
+                        "example": "16",
+                        "default": "1",
                     },
                     "run_task_kwargs": {
                         "description": "A JSON string containing arguments to provide the ECS `run_task` API (see url above).\n",

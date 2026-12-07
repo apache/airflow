@@ -35,10 +35,12 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, JsonValue
 from tenacity import (
+    Retrying,
     before_log,
     retry,
     retry_if_exception,
     stop_after_attempt,
+    stop_after_delay,
     wait_random_exponential,
 )
 from uuid6 import uuid7
@@ -50,6 +52,8 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStorePutBody,
     AssetStateStoreResponse,
+    CallbackTerminalState,
+    CallbackTerminalStatePayload,
     ConnectionResponse,
     ConnectionTestConnectionResponse,
     ConnectionTestResultBody,
@@ -59,6 +63,7 @@ from airflow.sdk.api.datamodels._generated import (
     DagRunNoteUpdatePayload,
     DagRunStateResponse,
     DagRunType,
+    ExternalClearTargetPayload,
     HITLDetailRequest,
     HITLDetailResponse,
     HITLUser,
@@ -113,6 +118,8 @@ from airflow.sdk.execution_time.comms import (
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import ParamSpec
+
+    from tenacity.stop import stop_base
 
     P = ParamSpec("P")
     T = TypeVar("T")
@@ -200,17 +207,10 @@ def get_json_error(response: httpx2.Response):
         raise err
 
 
-def raise_on_4xx_5xx(response: httpx2.Response):
-    return get_json_error(response) or response.raise_for_status()
-
-
-# Py 3.11+ version
-def raise_on_4xx_5xx_with_note(response: httpx2.Response):
+def require_2xx(response: httpx2.Response):
     try:
         return get_json_error(response) or response.raise_for_status()
     except httpx2.HTTPStatusError as e:
-        if TYPE_CHECKING:
-            assert hasattr(e, "add_note")
         e.add_note(
             f"Correlation-id={response.headers.get('correlation-id', None) or response.request.headers.get('correlation-id', 'no-correlation-id')}"
         )
@@ -221,11 +221,6 @@ def raise_on_4xx_5xx_with_note(response: httpx2.Response):
         if detail is not None:
             e.add_note(f"Server error detail: {detail!r}")
         raise
-
-
-if hasattr(BaseException, "add_note"):
-    # Py 3.11+
-    raise_on_4xx_5xx = raise_on_4xx_5xx_with_note
 
 
 def add_correlation_id(request: httpx2.Request):
@@ -248,6 +243,22 @@ def _log_and_trace_retry(retry_state) -> None:
                 "error": str(exc) if exc else "",
             },
         )
+
+
+def _path(prefix: str, *identifiers: str | uuid.UUID, tail: str | None = None) -> str:
+    """
+    Build a request path, quoting each identifier so it stays a single segment.
+
+    ``prefix`` is the fixed, trusted portion of the path. The server decodes ``%2F`` before
+    routing, so a ``/`` in a positional identifier would shift it onto another route and is
+    rejected. ``tail`` is the last segment (a ``:path`` key or a final id) and may contain ``/``.
+    """
+    if any("/" in str(identifier) for identifier in identifiers):
+        raise ValueError(f"Path identifier must not contain '/': {identifiers!r}")
+    segments = [*identifiers] if tail is None else [*identifiers, tail]
+    quoted = (quote(str(segment), safe="") for segment in segments)
+    # quote() leaves a bare "." or ".." as is, and httpx would still collapse it as a dot segment.
+    return "/".join([prefix, *("%2E" * len(q) if q in (".", "..") else q for q in quoted)])
 
 
 class TaskInstanceOperations:
@@ -326,6 +337,7 @@ class TaskInstanceOperations:
         rendered_map_index,
         *,
         loop_decision: LoopDecisionPayload | None = None,
+        external_clear_target: ExternalClearTargetPayload | None = None,
     ):
         """Tell the API server that this TI has succeeded."""
         body = TISuccessStatePayload(
@@ -334,6 +346,7 @@ class TaskInstanceOperations:
             outlet_events=outlet_events,
             rendered_map_index=rendered_map_index,
             loop_decision=loop_decision,
+            external_clear_target=external_clear_target,
         )
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
@@ -460,7 +473,7 @@ class TaskInstanceOperations:
         if state:
             params["state"] = state.value if isinstance(state, TaskInstanceState) else state
 
-        resp = self.client.get(f"task-instances/previous/{dag_id}/{task_id}", params=params)
+        resp = self.client.get(_path("task-instances/previous", dag_id, task_id), params=params)
         return PreviousTIResult(task_instance=resp.json())
 
     def get_task_states(
@@ -515,7 +528,7 @@ class ConnectionOperations:
     def get(self, conn_id: str) -> ConnectionResponse | ErrorResponse:
         """Get a connection from the API server."""
         try:
-            resp = self.client.get(f"connections/{quote(conn_id, safe='')}")
+            resp = self.client.get(_path("connections", tail=conn_id))
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.NOT_FOUND:
                 log.debug(
@@ -553,7 +566,7 @@ class VariableOperations:
     def get(self, key: str) -> VariableResponse | ErrorResponse:
         """Get a variable from the API server."""
         try:
-            resp = self.client.get(f"variables/{key}")
+            resp = self.client.get(_path("variables", tail=key))
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.NOT_FOUND:
                 log.debug(
@@ -579,10 +592,10 @@ class VariableOperations:
             raise
         return VariableResponse.model_validate_json(resp.read())
 
-    def set(self, key: str, value: str | None, description: str | None = None) -> OKResponse:
+    def set(self, key: str, value: str, description: str | None = None) -> OKResponse:
         """Set an Airflow Variable via the API server."""
         body = VariablePostBody(val=value, description=description)
-        self.client.put(f"variables/{key}", content=body.model_dump_json())
+        self.client.put(_path("variables", tail=key), content=body.model_dump_json())
         # Any error from the server will anyway be propagated down to the supervisor,
         # so we choose to send a generic response to the supervisor over the server response to
         # decouple from the server response string
@@ -593,7 +606,7 @@ class VariableOperations:
         key: str,
     ) -> OKResponse:
         """Delete a variable with given key via the API server."""
-        self.client.delete(f"variables/{key}")
+        self.client.delete(_path("variables", tail=key))
         # Any error from the server will anyway be propagated down to the supervisor,
         # so we choose to send a generic response to the supervisor over the server response to
         # decouple from the server response string
@@ -606,6 +619,26 @@ class VariableOperations:
             params["prefix"] = prefix
         resp = self.client.get("variables/keys", params=params)
         return VariableKeysResponse.model_validate_json(resp.read())
+
+
+_OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
+
+
+def _build_xcom_slice_path(xcom_path: str) -> str:
+    return f"{xcom_path}/slice"
+
+
+def _find_slice_redirect(response: httpx2.Response) -> httpx2.URL | None:
+    """
+    Return where a Get XCom response redirects to, if that is its slice endpoint.
+
+    The server does so for an omitted map index on a mapped task, since the
+    slice lists one stored value per instance.
+    """
+    if response.status_code != HTTPStatus.TEMPORARY_REDIRECT or "location" not in response.headers:
+        return None
+    target = response.request.url.join(response.headers["location"])
+    return target if target.path == _build_xcom_slice_path(response.request.url.path) else None
 
 
 class XComOperations:
@@ -627,7 +660,7 @@ class XComOperations:
         params: dict[str, str | int] = {}
         if previous_iteration:
             params["previous_iteration"] = True
-        resp = self.client.head(f"xcoms/{dag_id}/{run_id}/{task_id}/{key}", params=params)
+        resp = self.client.head(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
 
         # content_range: str | None
         if not (content_range := resp.headers["Content-Range"]) or not content_range.startswith(
@@ -646,35 +679,95 @@ class XComOperations:
         include_prior_dates: bool = False,
         *,
         previous_iteration: bool = False,
-    ) -> XComResponse:
-        """Get a XCom value from the API server."""
+    ) -> XComResponse | XComSequenceSliceResponse:
+        """
+        Get a XCom value from the API server.
+
+        Any *map_index* is sent as given. An omitted one reads the task's
+        result: its value, or for a mapped task the values of all its
+        instances, as a slice response. A mapped task with no values, or one
+        read with *include_prior_dates*, reads as not found.
+        """
         params: dict[str, str | int] = {}
         if previous_iteration:
             params["previous_iteration"] = True
-        if map_index is not None and map_index >= 0:
-            params.update({"map_index": map_index})
+        if map_index is not None:
+            params["map_index"] = map_index
         if include_prior_dates:
             params.update({"include_prior_dates": include_prior_dates})
         try:
-            resp = self.client.get(f"xcoms/{dag_id}/{run_id}/{task_id}/{key}", params=params)
+            resp = self.client.get(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         except ServerResponseError as e:
-            if e.response.status_code == HTTPStatus.NOT_FOUND:
-                log.error(
-                    "XCom not found",
-                    dag_id=dag_id,
-                    run_id=run_id,
-                    task_id=task_id,
-                    key=key,
-                    map_index=map_index,
-                    detail=e.detail,
-                    status_code=e.response.status_code,
-                )
-                # Airflow 2.x just ignores the absence of an XCom and moves on with a return value of None
-                # Hence returning with key as `key` and value as `None`, so that the message is sent back to task runner
-                # and the default value of None in xcom_pull is used.
-                return XComResponse(key=key, value=None)
-            raise
+            if e.response.status_code != HTTPStatus.NOT_FOUND:
+                raise
+            mapped = self._get_mapped_slice_or_none(
+                dag_id,
+                run_id,
+                task_id,
+                key,
+                map_index,
+                include_prior_dates=include_prior_dates,
+                previous_iteration=previous_iteration,
+                server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
+            )
+            if mapped is not None:
+                return mapped
+            log.debug(
+                "XCom not found",
+                dag_id=dag_id,
+                run_id=run_id,
+                task_id=task_id,
+                key=key,
+                map_index=map_index,
+                detail=e.detail,
+                status_code=e.response.status_code,
+            )
+            # A missing XCom is not an error, as in Airflow 2; xcom_pull then returns its default.
+            return XComResponse(key=key, value=None)
+        except httpx2.HTTPStatusError as e:  # require_2xx raises for the redirect too.
+            if (slice_url := _find_slice_redirect(e.response)) is None:
+                raise
+            mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
+            # A mapped task with no values is not found not an empty slice.
+            return mapped if mapped.root else XComResponse(key=key, value=None)
         return XComResponse.model_validate_json(resp.read())
+
+    def _get_mapped_slice_or_none(
+        self,
+        dag_id: str,
+        run_id: str,
+        task_id: str,
+        key: str,
+        map_index: int | None,
+        *,
+        include_prior_dates: bool,
+        previous_iteration: bool,
+        server_version: str,
+    ) -> XComSequenceSliceResponse | None:
+        """
+        Read a mapped task's values from the slice endpoint.
+
+        This is for a server that reads map index -1 for an omitted map index,
+        and so finds nothing for a mapped task. A server that resolves it by
+        how the task is defined redirects a mapped task's read instead.
+        A read with *include_prior_dates* is left not found, since the slice
+        mixes earlier runs' values.
+        """
+        if map_index is not None or include_prior_dates:
+            return None
+        if server_version >= _OMITTED_MAP_INDEX_RESOLVED_VERSION:
+            return None
+        response = self.get_sequence_slice(
+            dag_id,
+            run_id,
+            task_id,
+            key,
+            None,
+            None,
+            None,
+            previous_iteration=previous_iteration,
+        )
+        return response if response.root else None  # Empty may also be an unmapped task.
 
     def set(
         self,
@@ -696,7 +789,7 @@ class XComOperations:
             params["map_index"] = map_index
         if mapped_length is not None and mapped_length >= 0:
             params["mapped_length"] = mapped_length
-        self.client.post(f"xcoms/{dag_id}/{run_id}/{task_id}/{key}", params=params, json=value)
+        self.client.post(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params, json=value)
         # Any error from the server will anyway be propagated down to the supervisor,
         # so we choose to send a generic response to the supervisor over the server response to
         # decouple from the server response string
@@ -714,7 +807,7 @@ class XComOperations:
         params: dict[str, str | int] = {}
         if map_index is not None and map_index >= 0:
             params["map_index"] = map_index
-        self.client.delete(f"xcoms/{dag_id}/{run_id}/{task_id}/{key}", params=params)
+        self.client.delete(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         # Any error from the server will anyway be propagated down to the supervisor,
         # so we choose to send a generic response to the supervisor over the server response to
         # decouple from the server response string
@@ -735,12 +828,12 @@ class XComOperations:
             params["previous_iteration"] = True
         try:
             resp = self.client.get(
-                f"xcoms/{dag_id}/{run_id}/{task_id}/{key}/item/{offset}",
+                f"{_path('xcoms', dag_id, run_id, task_id, tail=key)}/item/{offset}",
                 params=params,
             )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.NOT_FOUND:
-                log.error(
+                log.debug(
                     "XCom not found",
                     dag_id=dag_id,
                     run_id=run_id,
@@ -787,7 +880,10 @@ class XComOperations:
             params["step"] = step
         if include_prior_dates:
             params["include_prior_dates"] = include_prior_dates
-        resp = self.client.get(f"xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice", params=params)
+        resp = self.client.get(
+            _build_xcom_slice_path(_path("xcoms", dag_id, run_id, task_id, tail=key)),
+            params=params,
+        )
         return XComSequenceSliceResponse.model_validate_json(resp.read())
 
 
@@ -800,7 +896,7 @@ class TaskStateStoreOperations:
     def get(self, ti_id: uuid.UUID, key: str) -> TaskStateStoreResponse | ErrorResponse:
         """Get a task store value from the API server."""
         try:
-            resp = self.client.get(f"store/ti/{ti_id}/{quote(key, safe='')}")
+            resp = self.client.get(_path("store/ti", ti_id, tail=key))
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.NOT_FOUND:
                 log.debug("Task store key not found", ti_id=ti_id, key=key)
@@ -811,17 +907,17 @@ class TaskStateStoreOperations:
     def set(self, ti_id: uuid.UUID, key: str, value: JsonValue, expires_at: datetime | None) -> OKResponse:
         """Set a task store value via the API server."""
         body = TaskStateStorePutBody(value=value, expires_at=expires_at)
-        self.client.put(f"store/ti/{ti_id}/{quote(key, safe='')}", content=body.model_dump_json())
+        self.client.put(_path("store/ti", ti_id, tail=key), content=body.model_dump_json())
         return OKResponse(ok=True)
 
     def delete(self, ti_id: uuid.UUID, key: str) -> OKResponse:
         """Delete a single task store key via the API server."""
-        self.client.delete(f"store/ti/{ti_id}/{quote(key, safe='')}")
+        self.client.delete(_path("store/ti", ti_id, tail=key))
         return OKResponse(ok=True)
 
     def clear(self, ti_id: uuid.UUID) -> OKResponse:
         """Clear all task store keys for a task instance via the API server."""
-        self.client.delete(f"store/ti/{ti_id}")
+        self.client.delete(_path("store/ti", ti_id))
         return OKResponse(ok=True)
 
 
@@ -1001,7 +1097,8 @@ class DagRunOperations:
 
         try:
             self.client.post(
-                f"dag-runs/{dag_id}/{run_id}", content=body.model_dump_json(exclude_defaults=True)
+                _path("dag-runs", dag_id, run_id),
+                content=body.model_dump_json(exclude_defaults=True),
             )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.CONFLICT:
@@ -1017,18 +1114,18 @@ class DagRunOperations:
 
     def clear(self, dag_id: str, run_id: str) -> OKResponse:
         """Clear a Dag run via the API server."""
-        self.client.post(f"dag-runs/{dag_id}/{run_id}/clear")
+        self.client.post(f"{_path('dag-runs', dag_id, run_id)}/clear")
         # TODO: Error handling
         return OKResponse(ok=True)
 
     def get_detail(self, dag_id: str, run_id: str) -> DagRun:
         """Get detail of a dag run."""
-        resp = self.client.get(f"dag-runs/{dag_id}/{run_id}")
+        resp = self.client.get(_path("dag-runs", dag_id, run_id))
         return DagRun.model_validate_json(resp.read())
 
     def get_state(self, dag_id: str, run_id: str) -> DagRunStateResponse:
         """Get the state of a Dag run via the API server."""
-        resp = self.client.get(f"dag-runs/{dag_id}/{run_id}/state")
+        resp = self.client.get(f"{_path('dag-runs', dag_id, run_id)}/state")
         return DagRunStateResponse.model_validate_json(resp.read())
 
     def get_count(
@@ -1077,7 +1174,7 @@ class DagsOperations:
 
     def get(self, dag_id: str) -> DagResponse:
         """Get a DAG via the API server."""
-        resp = self.client.get(f"dags/{quote(dag_id, safe='')}")
+        resp = self.client.get(_path("dags", tail=dag_id))
         return DagResponse.model_validate_json(resp.read())
 
 
@@ -1117,8 +1214,11 @@ class HITLOperations:
             assigned_users=assigned_users,
         )
         resp = self.client.post(
-            f"/hitlDetails/{ti_id}",
+            _path("/hitlDetails", ti_id),
             content=payload.model_dump_json(),
+            # One key per request, reused by the client's retries, so a retried POST cannot replace
+            # the request (and discard an answer) after the first attempt was stored.
+            headers={"content-type": "application/json", "Idempotency-Key": str(uuid.uuid4())},
         )
         return HITLDetailRequest.model_validate_json(resp.read())
 
@@ -1136,14 +1236,14 @@ class HITLOperations:
             params_input=params_input,
         )
         resp = self.client.patch(
-            f"/hitlDetails/{ti_id}",
+            _path("/hitlDetails", ti_id),
             content=payload.model_dump_json(),
         )
         return HITLDetailResponse.model_validate_json(resp.read())
 
     def get_detail_response(self, ti_id: uuid.UUID) -> HITLDetailResponse:
         """Get content part of a Human-in-the-loop response for a specific Task Instance."""
-        resp = self.client.get(f"/hitlDetails/{ti_id}")
+        resp = self.client.get(_path("/hitlDetails", ti_id))
         return HITLDetailResponse.model_validate_json(resp.read())
 
 
@@ -1155,7 +1255,7 @@ class ConnectionTestOperations:
 
     def get_connection(self, connection_test_id: uuid.UUID) -> ConnectionTestConnectionResponse:
         """Fetch connection data for a test request from the API server."""
-        resp = self.client.get(f"connection-tests/{connection_test_id}/connection")
+        resp = self.client.get(f"{_path('connection-tests', connection_test_id)}/connection")
         return ConnectionTestConnectionResponse.model_validate_json(resp.read())
 
     def update_state(
@@ -1168,7 +1268,7 @@ class ConnectionTestOperations:
             state=state,
             result_message=ResultMessage(result_message) if result_message is not None else None,
         )
-        self.client.patch(f"connection-tests/{id}", content=body.model_dump_json())
+        self.client.patch(_path("connection-tests", id), content=body.model_dump_json())
 
 
 class CallbackOperations:
@@ -1178,8 +1278,49 @@ class CallbackOperations:
         self.client = client
 
     def run(self, callback_id: uuid.UUID) -> None:
-        """Exchange the single-use callback token for an execution token."""
-        self.client.patch(f"callbacks/{callback_id}/run")
+        """
+        Exchange the single-use callback token for an execution token.
+
+        The server uses up the token on the first request it handles, and a retry after that gets a 409.
+        So give a slow server longer to answer, and keep retrying for longer while it is down.
+        """
+        reached_server = False
+
+        def before_sleep(retry_state) -> None:
+            # Only an attempt that may have reached the server can have used the token.
+            nonlocal reached_server
+            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+                reached_server = True
+            _log_and_trace_retry(retry_state)
+
+        retrying = Retrying(
+            retry=retry_if_exception(_should_retry_api_request),
+            stop=_callback_run_stop(),
+            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+            before_sleep=before_sleep,
+            reraise=True,
+        )
+        try:
+            retrying(
+                self.client.request,
+                "PATCH",
+                f"callbacks/{callback_id}/run",
+                retry=False,
+                timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
+            )
+        except httpx2.HTTPStatusError as e:
+            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
+                log.error(
+                    "Callback token already used, possibly by an earlier attempt of this exchange",
+                    callback_id=callback_id,
+                    attempts=retrying.statistics["attempt_number"],
+                )
+            raise
+
+    def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
+        """Report the terminal state of a callback to the API server."""
+        body = CallbackTerminalStatePayload(state=state, output=output)
+        self.client.patch(f"callbacks/{callback_id}/state", content=body.model_dump_json())
 
 
 class BearerAuth(httpx2.Auth):
@@ -1226,9 +1367,16 @@ API_RETRY_WAIT_MAX = conf.getfloat("workers", "execution_api_retry_wait_max")
 API_SSL_CERT_PATH = conf.get("api", "ssl_cert")
 API_SSL_CA_FILE_PATH = conf.get("api", "ssl_ca_file", fallback=None)
 API_TIMEOUT = conf.getfloat("workers", "execution_api_timeout")
+# The callback token exchange waits for one answer as long as the usual retries would wait on timeouts.
+API_CALLBACK_RUN_READ_TIMEOUT = API_TIMEOUT * max(API_RETRIES, 1)
 API_CLIENT_SSL_CERT = conf.get("api", "client_ssl_cert", fallback=None)
 API_CLIENT_SSL_KEY = conf.get("api", "client_ssl_key", fallback=None)
 API_CLIENT_USE_PUBLIC_CERTS = conf.getboolean("api", "client_use_public_certs", fallback=True)
+
+
+def _callback_run_stop() -> stop_base:
+    """Make at least the usual number of attempts, and keep going while the server is down."""
+    return stop_after_attempt(API_RETRIES) & stop_after_delay(API_RETRY_WAIT_MAX)
 
 
 def _should_retry_api_request(exception: BaseException) -> bool:
@@ -1296,7 +1444,7 @@ class Client(httpx2.Client):
                 "airflow-api-version": API_VERSION,
             },
             event_hooks={
-                "response": [self._update_auth, raise_on_4xx_5xx],
+                "response": [self._update_auth, require_2xx],
                 "request": [add_correlation_id, inject_trace_context],
             },
             **kwargs,

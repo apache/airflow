@@ -60,7 +60,15 @@ def _check_cli_args(args):
         )
 
 
-def action_cli(func=None, check_db=True):
+def set_verbose_logging() -> None:
+    """Enable debug output for the root logger and its handlers."""
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.DEBUG)
+    for handler in root_logger.handlers:
+        handler.setLevel(logging.DEBUG)
+
+
+def action_cli(func=None, check_db=True, *, event_name: str | None = None):
     def action_logging(f: T) -> T:
         """
         Decorate function to execute function at the same time submitting action_logging but in CLI context.
@@ -95,14 +103,10 @@ def action_cli(func=None, check_db=True):
             :param kwargs: A passthrough keyword argument
             """
             _check_cli_args(args)
-            metrics = _build_metrics(f.__name__, args[0])
+            metrics = _build_metrics(event_name or f.__name__, args[0])
             cli_action_loggers.on_pre_execution(**metrics)
-            verbose = getattr(args[0], "verbose", False)
-            root_logger = logging.getLogger()
-            if verbose:
-                root_logger.setLevel(logging.DEBUG)
-                for handler in root_logger.handlers:
-                    handler.setLevel(logging.DEBUG)
+            if getattr(args[0], "verbose", False):
+                set_verbose_logging()
             try:
                 # Check and run migrations if necessary
                 if check_db:
@@ -531,23 +535,6 @@ def process_subdir(subdir: str | None):
     return subdir
 
 
-def get_dag_by_file_location(dag_id: str):
-    """Return DAG of a given dag_id by looking up file location."""
-    # TODO: AIP-66 - investigate more, can we use serdag?
-    from airflow.dag_processing.dagbag import DagBag
-    from airflow.models import DagModel
-
-    # Benefit is that logging from other dags in dagbag will not appear
-    dag_model = DagModel.get_current(dag_id)
-    if dag_model is None:
-        raise AirflowException(
-            f"Dag {dag_id!r} could not be found; either it does not exist or it failed to parse."
-        )
-    # This method is called only when we explicitly do not have a bundle name
-    dagbag = DagBag(dag_folder=dag_model.fileloc)
-    return dagbag.dags[dag_id]
-
-
 def _search_for_dag_file(val: str | None) -> str | None:
     """
     Search for the file referenced at fileloc.
@@ -813,13 +800,15 @@ def suppress_logs_and_warning(f: T) -> T:
     return cast("T", _wrapper)
 
 
-def validate_dag_bundle_arg(bundle_names: list[str]) -> None:
+def validate_dag_bundle_arg(
+    bundle_names: list[str], *, known_bundles: set[str] | frozenset[str] | None = None
+) -> None:
     """Make sure only known bundles are passed as arguments."""
-    known_bundles = {b.name for b in DagBundlesManager().get_all_dag_bundles()}
-
-    unknown_bundles: set[str] = set(bundle_names) - known_bundles
+    if known_bundles is None:
+        known_bundles = {bundle.name for bundle in DagBundlesManager().get_all_dag_bundles()}
+    unknown_bundles = set(bundle_names) - known_bundles
     if unknown_bundles:
-        raise SystemExit(f"Bundles not found: {', '.join(unknown_bundles)}")
+        raise SystemExit(f"Bundles not found: {', '.join(sorted(unknown_bundles))}")
 
 
 def should_enable_hot_reload(args) -> bool:

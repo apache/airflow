@@ -68,6 +68,15 @@ for these builds, we only execute Python tests if significant files have
 changed. For instance, if the PR involves a "no-code" change, no tests
 will be executed.
 
+Draft PRs get these runs too, on `opened` and `synchronize`. Marking a draft
+ready for review starts another run, which finishes at once when the head of
+the PR already has a passing `CI passed` check: its first job, `Check if the run
+is needed`, finds that check and every other job is skipped. The earlier
+`CI passed` stays on the commit, so the PR can merge on it. When there is no
+passing `CI passed` for the head, the run tests it in full. That is how a PR whose
+earlier runs failed, were cancelled or still wait for approval, such as the
+scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it ready.
+
 Regular PR builds run in a "stable" environment:
 
 - fixed set of constraints (constraints that passed the tests) - except
@@ -107,8 +116,12 @@ them, for the contributors the repository's approval setting covers. The
 
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
   branches' own workflows and always wait for a maintainer
-- the PR changes nothing under `.github/`, `dev/breeze/` or `scripts/ci/`, which define the workflows
-  and choose the runners
+- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
+  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
+  `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
+  CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`,
+  `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
+  `<!-- workflow-approval: ci-modification -->` note comment on the PR for the reviewer
 - the PR changes no dependency manifest or lock file (`pyproject.toml`, `uv.lock`, `package.json`,
   `pnpm-lock.yaml`, `go.mod`, Gradle build files, ...) and adds no new provider (selective checks
   run from `main`'s tree and do not know it)
@@ -121,11 +134,9 @@ them, for the contributors the repository's approval setting covers. The
 
 A PR to `main` whose CI runs in the contributor's fork (AIP-120: the `Fork CI gate` job would skip
 project CI for it) is decided by one rule instead, because its `Tests (AMD)` run only executes the
-gate: its runs are approved whatever its size, cost or dependency changes, unless it changes a file
-the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/`, `scripts/ci/`,
-`scripts/docker/`, `scripts/in_container/`, `Dockerfile*`, `.pre-commit-config.yaml`). Such a PR gets
-the `need workflow approval` label and one comment telling the author that the CI change needs a
-maintainer; see
+gate: its runs are approved whatever its size, cost or dependency changes, unless it changes one of
+those CI-defining files. Such a PR gets one comment instead of the `need workflow approval` label,
+telling the author that the CI change needs a maintainer; see
 [Approving gated runs](08_fork_ci_for_external_contributors.md#approving-gated-runs).
 
 The runs of PRs whose head repository belongs to a trusted stakeholder (`astronomer/airflow` for
@@ -150,10 +161,26 @@ maintainer, since it still runs the selection it started with; the next push is 
 For a PR whose CI runs in the fork neither the selection nor the labels a run started with matter:
 the gate reads the current labels when the run starts and fails when it cannot, so a run started
 before `use fork ci` or `use project ci` was added or removed is approved too. Other PRs get the
-`need workflow approval` label and wait for a maintainer. When processing a PR fails (for example on
-a GitHub API error), the workflow tries to add the label to it and the workflow run fails, so the
-failure stays visible even if the label could not be added. The label is removed when a later commit
-of the PR is approved automatically.
+`need workflow approval` label and wait for a maintainer. Their head commit also gets a pending
+`Workflow approval` commit status whose description gives the reason (cut to GitHub's 140
+characters), so the author sees why in the PR's checks without a notifying comment. The status is
+not a required check and does not block merging. When processing a PR fails (for example on a
+GitHub API error), the workflow tries to add the label and a pending status with a generic reason,
+and the workflow run fails, so the failure stays visible even if the label could not be added.
+
+The label is removed when a later commit of the PR is approved automatically. GitHub has no event
+for approving runs, but a run waiting for approval never starts, so the `mark-workflow-runs-approved.yml`
+workflow follows the `Tests (AMD)` runs of fork PRs instead: when one reaches `in_progress`, a
+`ubuntu-slim` job makes a few `gh api` calls that turn the commit's pending status green and remove
+the label of the open PRs whose head is that commit. This covers runs a maintainer approves by hand
+as well as automatic approvals, without listing the waiting runs. A PR pushed again after the run
+started keeps its label, because its newer runs may wait. The job checks out nothing, and the
+contributor-chosen head branch reaches its script only through the environment. A maintainer can
+approve the runs after the approval workflow listed them and before it writes the label and status,
+so after writing either it checks the runs again and clears both if none still waits. Only a
+started `Tests (AMD)` run clears them, so a PR that removes or renames that workflow keeps its
+label and pending status after its other runs are approved; such a PR changes CI definition files
+and is reviewed by a maintainer anyway, and the status does not block merging.
 
 The workflow uses only `main`'s code. It reads the PR's metadata and fetches its merge commit as git
 objects to list the changed files; it never checks out or runs the PR's code. The merge commit must
@@ -377,9 +404,11 @@ Before running expensive tests, we validate basic functionality:
 - Breeze development environment tests
 - React UI component tests
 - Code formatting and style checks
-- Dependency upgrade monitoring
 
-These quick checks catch obvious problems early.
+These quick checks catch obvious problems early. The shared distributions tests and the translation
+completeness check run only when the files they depend on changed (see
+[Selective checks](04_selective_checks.md)); the Breeze unit tests, the standalone Airflow test and the
+Windows checkout test run for every change.
 
 #### 3. Image Building
 
@@ -431,7 +460,7 @@ Here's what each workflow group does and when it runs:
 | **Basic Tests**                    | Runs quick validation: Breeze, UI, static checks            | Yes     | Yes     | Yes       |
 | **CI Image Build**                 | Builds Docker images for testing                            | Yes     | Yes     | Yes       |
 | **Additional CI Image Checks**     | Validates CI images meet quality standards                  | Yes     | Yes     | Yes       |
-| **Generate Constraints**           | Creates dependency version lock files                       | Yes     | Yes     | Yes       |
+| **Generate Constraints**           | Creates dependency version lock files                       | Yes (6) | Yes     | Yes (6)   |
 | **CI Image Checks**                | Runs static analysis and builds docs (AMD only)             | Yes     | Yes     | Yes       |
 | **Provider Tests**                 | Tests integration with external services                    | Yes     | Yes     | Yes (1)   |
 | **Unit Tests (Multiple Groups)**   | Runs core functionality tests with different databases      | Yes     | Yes     | Yes (1)   |
@@ -442,6 +471,7 @@ Here's what each workflow group does and when it runs:
 | **Kubernetes Tests**               | Tests deployment in Kubernetes environments                 | Yes     | Yes     | Yes (1)   |
 | **Distribution Tests**             | Tests Task SDK and CLI tools (AMD only)                     | Yes     | Yes     | Yes       |
 | **Agent Framework Tests**          | Tests Common AI's adapters for other agent frameworks (4)   | Yes     | Yes     | No        |
+| **Dependency Upgrade Summary**     | Checks how far constraints lag new releases (AMD only)      | Yes (5) | Yes (5) | Yes (5)   |
 | **Finalize Tests**                 | Publishes results and updates shared resources              | Yes     | Yes (2) | Yes (2)   |
 
 #### AMD-Only Workflows
@@ -517,6 +547,19 @@ Both install the newest framework releases older than the repository's uv `exclu
 release that breaks an adapter fails this job about that long after it ships. The job is not a
 dependency of **Finalize Tests**, so such a release does not stop the image cache from being pushed.
 
+**`(5)` Dependency Upgrade Summary**
+
+The summary runs only when the run upgrades to newer dependencies: on scheduled and manually
+dispatched runs, when a `pyproject.toml` file changes, or on a PR with the
+`upgrade to newer dependencies` label. It needs the CI image, so it never runs without one.
+
+**`(6)` Generate Constraints**
+
+The job runs only when the PROD image is built or when the constraints are resolved against PyPI. It
+resolves against PyPI when dependencies change, when full tests are needed, on canary runs, and on a PR
+with the `upgrade to newer dependencies` label. A run that only builds the PROD image generates just the
+`constraints-source-providers` file that image reads.
+
 ## Runners
 
 Two kinds of GitHub-hosted runner are used, and which one a job gets depends on what
@@ -547,10 +590,89 @@ unprivileged, which constrains what can go on it:
 When adding a job, reach for `ubuntu-slim` if it only shuffles metadata around, and
 `ubuntu-22.04` otherwise.
 
+In `apache/airflow`, though, the jobs that a pull request waits on take RunsOn runners
+instead: the ASF-wide `ubuntu-slim` and `ubuntu-22.04` pools can queue for tens of minutes
+at busy times. Jobs whose runner selective checks do not choose write the RunsOn label in
+the workflow, in one of two forms, both with public runners as the fallback:
+
+- **Bookkeeping jobs that run no code of the pull request** take the smallest RunsOn runner
+  (2-4 cores, 8-16 GB) for every event and every pull request, forks' included. These are
+  the jobs of `ci-amd.yml` and `ci-arm.yml` that decide what the run does
+  (`check-run-needed`, `gate`, `build-info`), which every other job waits for, and those
+  that report its result (`check-timed-out-jobs`, `ci-passed`, `notify-slack`), as well as
+  CodeQL's `detect-languages`, `dependency-review.yml` and `asf-allowlist-check.yml`. A change to a
+  workflow from an external contributor is never approved automatically, so these jobs
+  cannot be repurposed without review. The hardened base image mirror
+  (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
+- **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
+  `java-sdk-release-verify.yml`) follow the routing of selective checks'
+  `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,
+  schedules, dispatches and pull requests from `apache/airflow` branches, public runners for
+  pull requests from forks and for those labelled `non committer build`.
+
+Both stay public in forks, which have no RunsOn, while the repository variable
+`USE_PUBLIC_RUNNERS` is `true`, and for a pull request labelled `use public runners`. Each
+keeps the Ubuntu release of its public runner (`ubuntu24-full-x64` for `ubuntu-slim` and
+`ubuntu-latest`, whose Python 3.12 the fork CI gate's `tomllib` import needs), and each
+has a timeout, so a stuck job never holds an EC2 instance for hours. The Windows job,
+`test-git-clone-on-windows` in `basic-tests.yml`, follows selective checks' `runner-type`:
+RunsOn's `windows25-full-x64` image where it is a RunsOn label, `windows-2025` where it
+is a public one.
+
+### Dependency upgrade diagnostics
+
+Scheduled and manually dispatched AMD canaries on `main` keep the dependency freshness
+summary in `dependency-upgrade-summary.yml`, but run it with `--no-explain-why`. It starts
+once the CI images are built, so it runs beside the tests instead of after them. Tests, constraint
+generation and validation, and image publication still run in the canary. Release-branch
+and other run types retain their existing explanation behavior. The summary saves the
+constraints it checked, and the constraints-branch commit they came from, with
+`--save-constraints-to`; a failure to save them only warns and never fails the canary.
+
+After the canary completes, `dependency-upgrade-report.yml` runs the detailed explanations
+independently, from the inputs the canary saved. The summary does not wait for the tests, so a
+canary whose tests failed still saves its inputs and is explained too. The report checks out
+the original source SHA and downloads the original image and saved constraints by artifact
+ID from that run. It never substitutes the latest branch image or constraints: an entry whose
+saved constraints or image are missing or expired is skipped with a warning and listed in the
+summary, and the others are still explained. The image comes from the CI image stash, which
+keeps only the newest image per Python version and branch, so a later build on `main` can
+replace it within hours. A canary on RunsOn keeps the image in RunsOn's S3 cache and stashes
+only its digest; the report job then runs on a RunsOn runner and downloads exactly that tarball
+by its digest. Re-running the canary triggers the workflow again; inputs that an earlier attempt
+already saved are not explained again.
+
+The saved constraints are the constraints branch as the summary saw it, not constraints
+generated from the source SHA, so dependency bounds that changed between the two can appear
+as conflicts or as stale constraints. The report summary shows both commits. PyPI release
+metadata is fetched when the report executes, so the available upgrade targets can change
+between the summary and the explanations.
+
+The workflow has read-only repository permissions. It runs on `workflow_run`, in the context
+of the default branch, so it could write that branch's GitHub Actions cache: what keeps the
+cache untouched is that no step saves one. Do not add caching (for example `actions/cache` or
+the cache option of a `setup-*` action) to this workflow. Reports use the saved image artifact.
+
+The report runs at most three jobs concurrently. Each job has a 150-minute limit and saves
+its output, including partial output on failure. A failed or timed-out report is incomplete;
+it does not invalidate the canary's test result. Find diagnostics in the **Dependency
+upgrade report** workflow, whose summary links to the source canary. To repeat diagnostics,
+use **Re-run jobs** on that report before its two-day input retention expires (or run
+`gh run rerun REPORT_RUN_ID`). Reruns keep the original source canary ID and attempt. A rerun
+fails when inputs were saved but none can be explained any more, rather than using a newer
+image or constraints; a report whose canary saved no inputs posts the same notice every time.
+
+`breeze release-management constraints-version-check --constraints-file PATH` can also
+analyze a saved constraints file locally. Detailed explanations reuse one baseline resolution
+and skip the pinned resolution when that baseline already selects the target version.
+
 ### Spot interruptions of self-hosted runners
 
-Runs of `apache/airflow` committers and the canary run on self-hosted
-[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances. When AWS reclaims
+Runs of PRs from `apache/airflow` branches (committers', backports, the scheduled CI upgrade PRs and
+Dependabot's) and the canary run on self-hosted
+[RunsOn](https://runs-on.com) runners, which are EC2 Spot instances (see
+[Self-hosted (RunsOn) vs. public runners](04_selective_checks.md#self-hosted-runson-vs-public-runners)). When AWS reclaims
 one, RunsOn fails the job with an error annotation titled "EC2 Spot interruption", and
 once the run finishes it re-runs the failed jobs, after attempts 1 and 2; attempt 3 is
 its last. An interrupted job ends with exit code 137 and no test failure in its log.
@@ -602,7 +724,7 @@ Each composite workflow is stored in a separate file under `.github/workflows/`.
 
 #### Basic Validation
 
-- `basic-tests.yml` - Handles Breeze tests, UI validation, static analysis, and upgrade monitoring
+- `basic-tests.yml` - Handles Breeze tests, UI validation, and static analysis
 
 #### Image Management
 
@@ -627,6 +749,10 @@ Each composite workflow is stored in a separate file under `.github/workflows/`.
 - `helm-tests.yml` - Tests Kubernetes deployment via Helm charts
 - `k8s-tests.yml` - Tests direct Kubernetes integration
 - `airflow-distributions-tests.yml` - Validates package distributions
+
+#### Dependency Monitoring
+
+- `dependency-upgrade-summary.yml` - Checks how far the constraints are behind the newest releases
 
 #### Finalization
 

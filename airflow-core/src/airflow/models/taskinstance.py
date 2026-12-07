@@ -65,7 +65,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.ext.mutable import MutableDict
@@ -101,7 +101,12 @@ from airflow.models.asset import AssetModel
 from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
-from airflow.models.deadline import Deadline, ReferenceModels
+from airflow.models.deadline import (
+    DAGRUN_QUEUED_TIMING,
+    EVALUATION_TIMING_FIELD,
+    Deadline,
+    ReferenceModels,
+)
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import (
     SENTINEL_REGION_ID,
@@ -116,6 +121,7 @@ from airflow.models.dynamic_region import (
 # Import HITLDetail at runtime so SQLAlchemy can resolve the relationship
 from airflow.models.hitl import HITLDetail  # noqa: F401
 from airflow.models.log import Log
+from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstancekey import TaskInstanceKey
 from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.xcom import XCOM_RETURN_KEY, LazyXComPrimitivesSelectSequence, LazyXComSelectSequence
@@ -126,6 +132,7 @@ from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS
 from airflow.ti_deps.deps.ready_to_reschedule import ReadyToRescheduleDep
 from airflow.utils.db import exists_query
+from airflow.utils.helpers import chunks
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.net import get_hostname
 from airflow.utils.platform import getuser
@@ -144,6 +151,26 @@ from airflow.utils.state import DagRunState, State, TaskInstanceState
 TR = TaskReschedule
 
 log = logging.getLogger(__name__)
+
+# Five bind parameters per key. SQLite before 3.32 allows at most 999 per statement by default.
+_TASK_STATE_DISCARD_BATCH_SIZE = 150
+
+# Columns describing one attempt's execution; a successor attempt starts with them empty.
+_PER_ATTEMPT_COLUMNS = (
+    "start_date",
+    "end_date",
+    "duration",
+    "hostname",
+    "unixname",
+    "pid",
+    "queued_dttm",
+    "scheduled_dttm",
+    "queued_by_job_id",
+    "last_heartbeat_at",
+)
+# Task instances per batch of ``_reset_orphaned_attempts``: its archive UPDATE binds up to 3 parameters
+# per task instance, and SQLite before 3.32 allows 999 per statement.
+_RESET_BATCH_SIZE = 250
 tracer = trace.get_tracer(__name__)
 
 if TYPE_CHECKING:
@@ -196,7 +223,7 @@ def _add_log(
     )
 
 
-def _stop_remaining_tasks(*, task_instance: TaskInstance, task_teardown_map=None, session: Session):
+def _stop_remaining_tasks(*, task_instance: TaskInstance, dag: SerializedDAG, session: Session):
     """
     Stop non-teardown tasks in dag.
 
@@ -204,22 +231,14 @@ def _stop_remaining_tasks(*, task_instance: TaskInstance, task_teardown_map=None
     """
     if not task_instance.dag_run:
         raise ValueError("``task_instance`` must have ``dag_run`` set")
-    tis = task_instance.dag_run.get_task_instances(session=session)
-    if TYPE_CHECKING:
-        assert task_instance.task
-        assert task_instance.task.dag
-
+    tis = task_instance.dag_run.get_task_instances(state=State.unfinished, session=session)
     for ti in tis:
-        if ti.task_id == task_instance.task_id or ti.state in (
-            TaskInstanceState.SUCCESS,
-            TaskInstanceState.FAILED,
-        ):
+        if ti.task_id == task_instance.task_id:
             continue
-        if task_teardown_map:
-            teardown = task_teardown_map[ti.task_id]
-        else:
-            teardown = task_instance.task.dag.task_dict[ti.task_id].is_teardown
-        if not teardown:
+        if (task := dag.task_dict.get(ti.task_id)) is None:
+            log.info("Task %s is no longer in the Dag; not stopping it", ti.task_id)
+            continue
+        if not task.is_teardown:
             if ti.state == TaskInstanceState.RUNNING:
                 log.info("Forcing task %s to fail due to dag's `fail_fast` setting", ti.task_id)
                 msg = "Forcing task to fail due to dag's `fail_fast` setting."
@@ -270,8 +289,13 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
         .where(
             Deadline.dagrun_id == dagrun.id,
             Deadline.missed == false(),
-            DeadlineAlertModel.reference[ReferenceModels.REFERENCE_TYPE_FIELD].as_string()
-            == ReferenceModels.DagRunQueuedAtDeadline.__name__,
+            or_(
+                DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string() == DAGRUN_QUEUED_TIMING,
+                # Alerts serialized before the timing was persisted only identify the built-in
+                # queued reference by name.
+                DeadlineAlertModel.reference[ReferenceModels.REFERENCE_TYPE_FIELD].as_string()
+                == ReferenceModels.DagRunQueuedAtDeadline.__name__,
+            ),
         )
     ).all()
 
@@ -285,9 +309,17 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
         try:
             decoded_alert = decode_deadline_alert_model(deadline_alert)
             interval = resolve_deadline_alert_interval(decoded_alert, session=session)
-        except (ValueError, TypeError):
-            # Either step can fail: the alert may hold a payload the decoder refuses, or a
-            # variable-backed interval may point at a Variable that is missing or non-numeric.
+            new_deadline_time = decoded_alert.reference.evaluate_with(
+                session=session,
+                interval=interval,
+                dagrun=dagrun,
+                dag_id=dagrun.dag_id,
+                run_id=dagrun.run_id,
+            )
+        except Exception:
+            # Any step can fail: the alert may hold a payload the decoder refuses, a
+            # variable-backed interval may point at a Variable that is missing or non-numeric,
+            # and the evaluation is the Dag author's own code, which may raise anything at all.
             # Leave this deadline alone rather than failing the whole clear.
             log.warning(
                 "Error while recalculating deadline %s for DagRun %s.%s, leaving it unchanged",
@@ -297,14 +329,6 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
                 exc_info=True,
             )
             continue
-
-        new_deadline_time = decoded_alert.reference.evaluate_with(
-            session=session,
-            interval=interval,
-            dagrun=dagrun,
-            dag_id=dagrun.dag_id,
-            run_id=dagrun.run_id,
-        )
 
         if new_deadline_time is None:
             continue
@@ -437,6 +461,7 @@ def clear_task_instances(
     *,
     whole_task_keys: Collection[tuple[str, str, str]] = (),
     superseded_ti_ids: Collection[UUID] = (),
+    keep_task_state: bool = False,
 ) -> list[TaskInstance]:
     """
     Clear a set of task instances, but make sure the running ones get killed.
@@ -458,6 +483,7 @@ def clear_task_instances(
         mapped expansion of such a task is archived and regenerated in a new region.
     :param superseded_ti_ids: executions whose generated work is replaced rather than retried; they
         are archived in place instead of receiving a successor.
+    :param keep_task_state: keep the ``task_state_store`` entries so the next attempt resumes from them.
 
     :meta private:
     """
@@ -558,6 +584,7 @@ def clear_task_instances(
             # the task's own retry_delay, so a stale value would retime the next retry.
             ti.retry_reason = None
             ti.retry_delay_override = None
+            ti.retry_at = None
             ti.clear_next_method_args()
             # Match DagVersion to latest serialized DAG when running on the latest version.
             if use_latest_version:
@@ -596,7 +623,7 @@ def clear_task_instances(
             )
         ).all()
         if reset_dag_runs:
-            dag_run_state = DagRunState(dag_run_state)  # Validate the state value.
+            dag_run_state = DagRunState(str(dag_run_state))  # Validate the state value.
         for dr in drs:
             was_finished = dr.state in State.finished_dr_states
             if reset_dag_runs:
@@ -652,7 +679,34 @@ def clear_task_instances(
             select(DagRun).where(tuple_(DagRun.dag_id, DagRun.run_id).in_(legacy_run_keys))
         ):
             legacy_run.reconcile_legacy_expansions(session=session)
+    if not keep_task_state:
+        _discard_task_state_store(cleared, session=session)
     return cleared
+
+
+def _discard_task_state_store(tis: Collection[TaskInstance], *, session: Session) -> None:
+    """
+    Delete the ``task_state_store`` entries of each task instance.
+
+    Only the metadata DB rows are deleted. A custom ``[state_store] backend`` is not touched, and a
+    custom ``[workers] state_store_backend`` payload is left to its own lifecycle/TTL policy.
+    """
+    columns = tuple_(
+        TaskStateStoreModel.dag_id,
+        TaskStateStoreModel.run_id,
+        TaskStateStoreModel.task_id,
+        TaskStateStoreModel.region_id,
+        TaskStateStoreModel.region_index,
+    )
+    keys = list({(ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index) for ti in tis})
+    deleted = 0
+    for batch in chunks(keys, _TASK_STATE_DISCARD_BATCH_SIZE):
+        result = session.execute(
+            delete(TaskStateStoreModel).where(columns.in_(batch)).execution_options(synchronize_session=False)
+        )
+        deleted += getattr(result, "rowcount", 0) or 0
+    if deleted:
+        log.info("Discarded %d task state store entries for %d cleared task instances", deleted, len(tis))
 
 
 @attrs.define(frozen=True)
@@ -838,6 +892,7 @@ def clear_loop_task_instances(
     run_on_latest_version: bool = False,
     prevent_running_task: bool | None = None,
     whole_task_keys: Collection[tuple[str, str, str]] = (),
+    keep_task_state: bool = False,
 ) -> LoopClearScope:
     """Clear selected loop tries and archive their replaced generated suffixes."""
     from airflow.models.dagrun import lock_dag_runs
@@ -864,6 +919,7 @@ def clear_loop_task_instances(
         run_on_latest_version=run_on_latest_version,
         prevent_running_task=prevent_running_task,
         whole_task_keys=whole_task_keys,
+        keep_task_state=keep_task_state,
     )
     return scope
 
@@ -876,6 +932,7 @@ def clear_task_instances_for_runs(
     run_on_latest_version: bool = False,
     prevent_running_task: bool | None = None,
     whole_task_keys: Collection[tuple[str, str, str]] = (),
+    keep_task_state: bool = False,
     later_loop_iterations: bool = True,
 ) -> None:
     """
@@ -897,6 +954,7 @@ def clear_task_instances_for_runs(
         run_on_latest_version=run_on_latest_version,
         prevent_running_task=prevent_running_task,
         whole_task_keys=whole_task_keys,
+        keep_task_state=keep_task_state,
     )
     for run_key in sorted(gate_runs):
         clear_loop_task_instances(
@@ -908,6 +966,7 @@ def clear_task_instances_for_runs(
             run_on_latest_version=run_on_latest_version,
             prevent_running_task=prevent_running_task,
             whole_task_keys=whole_task_keys,
+            keep_task_state=keep_task_state,
         )
 
 
@@ -920,6 +979,7 @@ def apply_loop_clear_scope(
     run_on_latest_version: bool = False,
     prevent_running_task: bool | None = None,
     whole_task_keys: Collection[tuple[str, str, str]] = (),
+    keep_task_state: bool = False,
 ) -> list[TaskInstance]:
     """Apply a planned clear while the caller holds its DagRun lock."""
     from airflow.exceptions import AirflowClearRunningTaskException
@@ -972,6 +1032,7 @@ def apply_loop_clear_scope(
         run_on_latest_version=run_on_latest_version,
         prevent_running_task=prevent_running_task,
         whole_task_keys=whole_task_keys,
+        keep_task_state=keep_task_state,
     )
 
 
@@ -1039,6 +1100,49 @@ def _resolve_stored_index(map_index: int | None, region_index: int | None) -> in
 def uuid7() -> UUID:
     """Generate a new UUID7."""
     return uuid6.uuid7()
+
+
+def _get_successor_overrides(
+    *, try_number: int, state: TaskInstanceState | str | None, retry_at: datetime | None
+) -> dict[str, Any]:
+    """Return the columns of a successor attempt that are not copied from the attempt it succeeds."""
+    return {
+        **dict.fromkeys(_PER_ATTEMPT_COLUMNS),
+        "id": uuid7(),
+        "try_number": try_number + 1,
+        "working_set": True,
+        "archived_reason": None,
+        "trigger_id": None,
+        "external_executor_id": None,
+        "state": state,
+        "retry_at": retry_at,
+    }
+
+
+def _get_archived_changes(
+    *,
+    reason: str,
+    state: TaskInstanceState | str | None,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Return the columns ``archive()`` changes on an attempt, besides taking it out of the working set."""
+    never_started = reason == "superseded" and state in (
+        None,
+        TaskInstanceState.SCHEDULED,
+        TaskInstanceState.QUEUED,
+        TaskInstanceState.UP_FOR_RETRY,
+    )
+    if state in State.finished or never_started:
+        return {}
+    if end_date is not None:
+        return {"state": TaskInstanceState.FAILED}
+    return {
+        "state": TaskInstanceState.FAILED,
+        "end_date": now,
+        "duration": (now - start_date).total_seconds() if start_date else None,
+    }
 
 
 class LegacyTaskDataOwner(Base):
@@ -1141,6 +1245,11 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     priority_weight: Mapped[int | None] = mapped_column(Integer, nullable=True)
     operator: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     custom_operator_name: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # Denormalized from the task so ti_run can tell a stub (foreign-runtime) task from a regular one
+    # without loading the serialized Dag. Null on rows written before the column existed. A row moved
+    # to a new Dag version without being refreshed from its task keeps the value it was created with,
+    # which fails closed: a task that has become a stub loses its arg_bindings rather than running wrong.
+    is_stub: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     queued_dttm: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     scheduled_dttm: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     queued_by_job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1186,6 +1295,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     # Read by next_retry_datetime().
     retry_delay_override: Mapped[float | None] = mapped_column(Float, nullable=True)
     retry_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # When an UP_FOR_RETRY attempt becomes due; written by the scheduler on its first pass after the
+    # attempt is created.
+    retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     __table_args__ = (
         Index("ti_dag_state", dag_id, state),
@@ -1385,6 +1497,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             "executor_config": task.executor_config,
             "operator": task.task_type,
             "custom_operator_name": getattr(task, "operator_name", None),
+            "is_stub": task.is_stub,
             "region_index": region_index,
             "region_id": region_id,
             "_task_display_property_value": task.task_display_name,
@@ -1581,6 +1694,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         self.operator = task.task_type
         op_name = getattr(task, "operator_name", None)
         self.custom_operator_name = op_name if isinstance(op_name, str) else ""
+        self.is_stub = task.is_stub
         # Re-apply cluster policy here so that task default do not overload previous data
         task_instance_mutation_hook(self, dag_run=dag_run)
 
@@ -1621,6 +1735,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             # prepare_db_for_next_try() would otherwise archive them under this try number.
             self.retry_reason = None
             self.retry_delay_override = None
+            self.retry_at = None
         if self.state in State.finished or self.state == TaskInstanceState.UP_FOR_RETRY:
             self.end_date = self.end_date or current_time
             self.duration = (self.end_date - self.start_date).total_seconds()
@@ -1671,17 +1786,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         for name in ("state", "start_date", "end_date"):
             if not state.attrs[name].history.has_changes():
                 setattr(self, name, getattr(current, name))
-        never_started = reason == "superseded" and self.state in (
-            None,
-            TaskInstanceState.SCHEDULED,
-            TaskInstanceState.QUEUED,
-            TaskInstanceState.UP_FOR_RETRY,
+        changes = _get_archived_changes(
+            reason=reason,
+            state=self.state,
+            start_date=self.start_date,
+            end_date=self.end_date,
+            now=timezone.utcnow(),
         )
-        if self.state not in State.finished and not never_started:
-            self.state = TaskInstanceState.FAILED
-            if self.end_date is None:
-                self.end_date = timezone.utcnow()
-                self.set_duration()
+        for name, value in changes.items():
+            setattr(self, name, value)
         self.working_set = None
         self.archived_reason = reason
         self.trigger_id = None
@@ -1746,22 +1859,26 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
     def prepare_db_for_next_try(self, session: Session) -> TaskInstance:
         """Archive this UUID and return its successor in the caller's transaction."""
+        # _reset_orphaned_attempts writes the same rows in bulk; change both.
         successor_state = self.state
         dag_version_id = self.dag_version_id
+        retry_at = None
+        # The execution API doesn't load the task, so a worker-reported retry without a policy
+        # override is left for DagRun._get_ready_tis.
+        if successor_state == TaskInstanceState.UP_FOR_RETRY and (
+            self.retry_delay_override is not None or self.task is not None
+        ):
+            retry_at = self._compute_retry_deadline(
+                failed_try_number=self.try_number, failed_end_date=self.end_date
+            )
         self.archive(reason="retry", session=session)
         values = {
             attribute.columns[0].name: getattr(self, attribute.key)
             for attribute in inspect(TaskInstance).column_attrs
         }
         values.update(
-            id=uuid7(),
-            try_number=self.try_number + 1,
-            working_set=True,
-            archived_reason=None,
-            trigger_id=None,
-            external_executor_id=None,
+            _get_successor_overrides(try_number=self.try_number, state=successor_state, retry_at=retry_at),
             dag_version_id=dag_version_id,
-            state=successor_state,
         )
         session.execute(insert(TaskInstance.__table__).values(values))
         successor = session.scalars(select(TaskInstance).where(TaskInstance.id == values["id"])).one()
@@ -1773,6 +1890,128 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             carried.created_at, carried.updated_at = note.created_at, note.updated_at
             successor.task_instance_note = carried
         return successor
+
+    @classmethod
+    def _reset_orphaned_attempts(cls, tis: Sequence[TaskInstance], *, session: Session) -> None:
+        """
+        Reset the attempts a dead scheduler left, in bulk.
+
+        Equivalent to ``prepare_db_for_next_try`` on each task instance, followed by clearing the
+        successor's ``state``, ``next_method`` and ``next_kwargs``, in a few statements per batch of
+        ``_RESET_BATCH_SIZE`` task instances.
+
+        Only meant for ``SchedulerJobRunner.adopt_or_reset_orphaned_tasks``: ``tis`` are current attempts
+        attached to ``session``, loaded with every column but ``executor_config``, ``next_method`` and
+        ``next_kwargs``. Like ``archive()``,
+        each batch is locked and its archived outcome decided from what the rows hold then, and an
+        attempt that is no longer current raises ``ValueError``. Attempts whose state is ``up_for_retry``
+        go through ``prepare_db_for_next_try`` itself, which computes the successor's retry deadline.
+        Afterwards the objects hold their archived row, as after ``archive()``.
+        """
+        table = cls.__table__
+        note_table = TaskInstanceNote.__table__
+        # Not loaded by the orphan query: read for the batch below, or cleared on the successor.
+        not_loaded = {"executor_config", "next_method", "next_kwargs"}
+        copied_attributes = [attr for attr in inspect(cls).column_attrs if attr.key not in not_loaded]
+        archived_values = {"working_set": None, "archived_reason": "retry", "trigger_id": None}
+        for batch in chunks(list(tis), _RESET_BATCH_SIZE):
+            # Write what was changed in memory first, so the locked rows below hold it.
+            session.flush()
+            in_bulk = []
+            for ti in batch:
+                if ti.state == TaskInstanceState.UP_FOR_RETRY:
+                    successor = ti.prepare_db_for_next_try(session)
+                    successor.state = None
+                    successor.clear_next_method_args()
+                else:
+                    in_bulk.append(ti)
+            if not in_bulk:
+                continue
+            current = {
+                row.id: row
+                for row in session.execute(
+                    select(
+                        table.c.id,
+                        table.c.working_set,
+                        table.c.state,
+                        table.c.start_date,
+                        table.c.end_date,
+                        table.c.executor_config,
+                    )
+                    .where(table.c.id.in_([ti.id for ti in in_bulk]))
+                    .with_for_update()
+                )
+            }
+            if any(ti.id not in current or current[ti.id].working_set is not True for ti in in_bulk):
+                raise ValueError("An archived task instance cannot be archived again")
+            now = timezone.utcnow()
+            changes = {
+                ti.id: _get_archived_changes(
+                    reason="retry",
+                    state=current[ti.id].state,
+                    start_date=current[ti.id].start_date,
+                    end_date=current[ti.id].end_date,
+                    now=now,
+                )
+                for ti in in_bulk
+            }
+            # One UPDATE per kind of change: within one, only the duration differs between rows.
+            by_columns: defaultdict[tuple[str, ...], list[TaskInstance]] = defaultdict(list)
+            for ti in in_bulk:
+                by_columns[tuple(changes[ti.id])].append(ti)
+            for columns, group in by_columns.items():
+                values: dict[str, Any] = {name: changes[group[0].id][name] for name in columns}
+                if "duration" in columns:
+                    values["duration"] = case(
+                        *((table.c.id == ti.id, changes[ti.id]["duration"]) for ti in group),
+                        else_=table.c.duration,
+                    )
+                session.execute(
+                    update(table)
+                    .where(table.c.id.in_([ti.id for ti in group]))
+                    .values(**archived_values, updated_at=now, **values)
+                )
+            successors = [
+                {
+                    **{attr.columns[0].name: getattr(ti, attr.key) for attr in copied_attributes},
+                    "executor_config": current[ti.id].executor_config,
+                    **_get_successor_overrides(try_number=ti.try_number, state=None, retry_at=None),
+                    "next_method": None,
+                    "next_kwargs": None,
+                    "updated_at": now,
+                }
+                for ti in in_bulk
+            ]
+            # After the archive: only one attempt of a task instance may be in the working set.
+            session.execute(insert(table), successors)
+            successor_id_by_archived_id = {
+                ti.id: successor["id"] for ti, successor in zip(in_bulk, successors)
+            }
+            if notes := (
+                session.execute(
+                    select(note_table).where(note_table.c.ti_id.in_(list(successor_id_by_archived_id)))
+                )
+                .mappings()
+                .all()
+            ):
+                session.execute(
+                    insert(note_table),
+                    [{**note, "ti_id": successor_id_by_archived_id[note["ti_id"]]} for note in notes],
+                )
+            # The objects hold the archived rows, as after archive().
+            for ti in in_bulk:
+                row = current[ti.id]
+                for key, value in {
+                    "state": row.state,
+                    "start_date": row.start_date,
+                    "end_date": row.end_date,
+                    **changes[ti.id],
+                    **archived_values,
+                    "updated_at": now,
+                }.items():
+                    set_committed_value(ti, key, value)
+        # The successors of attempts reset through prepare_db_for_next_try.
+        session.flush()
 
     def complete_restart(
         self, *, session: Session, terminal_outcome: TaskInstanceState | None = None
@@ -2053,28 +2292,60 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             return False
         return region is not None and region.node_id == self.task_id and region.parent_region_id is None
 
-    def next_retry_datetime(self):
+    def next_retry_datetime(self, *, session: Session | None = None) -> datetime:
         """
         Get datetime of the next retry if the task instance fails.
 
+        ``retry_at`` is usually written by the scheduler on its first pass after an
+        ``UP_FOR_RETRY`` attempt is created. Until then, or for a row from before that column, the
+        deadline is computed from the previous attempt's end date.
+        """
+        if self.state == TaskInstanceState.UP_FOR_RETRY:
+            if self.retry_at is not None:
+                return self.retry_at
+            return self._compute_retry_deadline(
+                failed_try_number=self.try_number - 1,
+                failed_end_date=self._get_previous_attempt_end_date(session=session) or self.end_date,
+            )
+        return self._compute_retry_deadline(failed_try_number=self.try_number, failed_end_date=self.end_date)
+
+    def _get_previous_attempt_end_date(self, *, session: Session | None) -> datetime | None:
+        session = session or inspect(self).session
+        if session is None:
+            return None
+        return session.scalar(
+            select(TaskInstance.end_date)
+            .where(
+                TaskInstance.dag_id == self.dag_id,
+                TaskInstance.run_id == self.run_id,
+                TaskInstance.task_id == self.task_id,
+                TaskInstance.region_id == self.region_id,
+                TaskInstance.region_index == self.region_index,
+                TaskInstance.try_number == self.try_number - 1,
+            )
+            .execution_options(include_all_attempts=True)
+        )
+
+    def _compute_retry_deadline(
+        self, *, failed_try_number: int, failed_end_date: datetime | None
+    ) -> datetime:
+        """
+        Compute when the attempt after ``failed_try_number`` may start.
+
         When a :class:`~airflow.sdk.definitions.retry_policy.RetryPolicy` has
-        overridden the delay, ``retry_delay_override`` is stored on the task
-        instance row and takes precedence over the static ``retry_delay`` /
-        exponential-backoff calculation.
+        overridden the delay, ``retry_delay_override`` takes precedence over the
+        static ``retry_delay`` / exponential-backoff calculation.
 
         For exponential backoff, retry_delay is used as base and will be converted to seconds.
         """
-        # Check for a policy-driven delay override.
+        base = failed_end_date if failed_end_date is not None else timezone.utcnow()
         if self.retry_delay_override is not None:
-            base = self.end_date if self.end_date is not None else timezone.utcnow()
             return base + timedelta(seconds=self.retry_delay_override)
 
         from airflow.sdk.definitions._internal.abstractoperator import MAX_RETRY_DELAY
 
-        # While waiting for retry, the live row already identifies the next attempt.
-        failed_try_number = (
-            self.try_number - 1 if self.state == TaskInstanceState.UP_FOR_RETRY else self.try_number
-        )
+        if TYPE_CHECKING:
+            assert self.task is not None
         delay = self.task.retry_delay
         multiplier = self.task.retry_exponential_backoff if self.task.retry_exponential_backoff != 0 else 1.0
         if multiplier != 1.0 and multiplier > 0:
@@ -2117,7 +2388,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             delay = timedelta(seconds=delay_backoff_in_seconds)
             if self.task.max_retry_delay:
                 delay = min(self.task.max_retry_delay, delay)
-        return self.end_date + delay
+        return base + delay
 
     def ready_for_retry(self) -> bool:
         """Check on whether the task instance is in the right state and timeframe to be retried."""
@@ -2140,16 +2411,18 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :return: DagRun
         """
-        info: Any = inspect(self)
         # If dag_run is loaded and not None, return it.
         # In early lifecycle phases (e.g. task_instance_mutation_hook),
         # dag_run may be marked as loaded but still be None.
-        if info.attrs.dag_run.loaded_value is not NO_VALUE and self.dag_run is not None:
+        # Not ``inspect(self).attrs``: it builds an AttributeState for every mapped attribute on first use, and
+        # this runs in the scheduler's dependency checks of every task instance.
+        loaded_dag_run: DagRun | None = inspect(self).dict.get("dag_run")
+        if loaded_dag_run is not None:
             if getattr(self, "task", None) is not None:
                 if TYPE_CHECKING:
                     assert self.task
-                self.dag_run.dag = self.task.dag
-            return self.dag_run
+                loaded_dag_run.dag = self.task.dag
+            return loaded_dag_run
 
         dr = self._get_dagrun(self.dag_id, self.run_id, session)
         if getattr(self, "task", None) is not None:
@@ -2346,8 +2619,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             Supported states: QUEUED and RUNNING
         """
         if self.end_date:
-            # if the task has an end date, it means that this is not its first round.
-            # we send the state transition time metric only on the first try, otherwise it gets more complex.
+            # This try already ran once (e.g. a sensor reschedule); only its first scheduling is timed.
             return
 
         # switch on state and deduce which metric to send
@@ -2584,9 +2856,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 )
                 if event is None:
                     ti.log.info("Dynamically creating AssetModel %s", asset_key)
-                    session.add(AssetModel.from_serialized(asset))
-                    session.flush()  # So event can set up its asset fk.
-                    asset_manager.register_asset_change(
+                    try:
+                        with session.begin_nested():
+                            session.add(AssetModel.from_serialized(asset))
+                    except IntegrityError:
+                        ti.log.info("AssetModel %s was created concurrently; reusing it", asset_key)
+                    event = asset_manager.register_asset_change(
                         task_instance=ti,
                         asset=asset,
                         source_alias_names=event_aliase_names,
@@ -2596,6 +2871,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                         callback_sink=callback_sink,
                         session=session,
                     )
+                    if event is None:
+                        ti.log.error("Could not register asset event for %s", asset_key)
 
         return callback_sink
 
@@ -2661,6 +2938,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
                 team_name=team_name,
+                dag_id=self.dag_id,
+                used_by_ref={"ti_id": str(self.id)},
             )
 
             # First, make the trigger entry
@@ -2674,6 +2953,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             # A start_from_trigger retry skips schedule_tis' UPDATE, so clear here too.
             self.retry_reason = None
             self.retry_delay_override = None
+            self.retry_at = None
             self.trigger_id = trigger_row.id
             self.next_method = start_trigger_args.next_method
             self.next_kwargs = stringify_encoding_keys(start_trigger_args.next_kwargs or {})
@@ -2746,8 +3026,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         if not ti.is_eligible_to_retry():
             ti.state = TaskInstanceState.FAILED
 
-            if task and fail_fast:
-                _stop_remaining_tasks(task_instance=ti, session=session)
+            if fail_fast and task and task.dag:
+                _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
         else:
             allocate_next_try = ti.state != TaskInstanceState.UP_FOR_RETRY
             ti.state = State.UP_FOR_RETRY
