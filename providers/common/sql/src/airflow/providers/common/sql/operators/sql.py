@@ -1609,19 +1609,26 @@ class SQLThresholdCheckOperator(BaseSQLOperator):
         if isinstance(min_threshold, float):
             lower_bound = min_threshold
         else:
-            lower_bound = hook.get_first(min_threshold)[0]
+            lower_bound = (hook.get_first(min_threshold) or (None,))[0]
 
         if isinstance(max_threshold, float):
             upper_bound = max_threshold
         else:
-            upper_bound = hook.get_first(max_threshold)[0]
+            upper_bound = (hook.get_first(max_threshold) or (None,))[0]
 
+        # Aggregates such as MAX return NULL over no rows; treat a NULL result or bound as a failed check.
+        within_threshold = (
+            result is not None
+            and lower_bound is not None
+            and upper_bound is not None
+            and lower_bound <= result <= upper_bound
+        )
         meta_data = {
             "result": result,
             "task_id": self.task_id,
             "min_threshold": lower_bound,
             "max_threshold": upper_bound,
-            "within_threshold": lower_bound <= result <= upper_bound,
+            "within_threshold": within_threshold,
         }
 
         self.push(meta_data)

@@ -1123,6 +1123,54 @@ class TestThresholdCheckOperator:
         with pytest.raises(AirflowException, match=f"The following query returned zero rows: {sql}"):
             operator.execute(context=MagicMock())
 
+    @mock.patch.object(SQLThresholdCheckOperator, "get_db_hook", autospec=True)
+    @pytest.mark.parametrize(
+        ("min_threshold", "max_threshold", "query_results", "expected_message"),
+        (
+            pytest.param(1, 100, {"Select max(val)": (None,)}, "<None>.*1.0.*100.0", id="null-result"),
+            pytest.param(
+                "Select min",
+                100,
+                {"Select max(val)": (10,), "Select min": (None,)},
+                "10.*None.*100.0",
+                id="null-min-threshold",
+            ),
+            pytest.param(
+                1,
+                "Select max",
+                {"Select max(val)": (10,), "Select max": (None,)},
+                "10.*1.0.*None",
+                id="null-max-threshold",
+            ),
+            pytest.param(
+                "Select min",
+                100,
+                {"Select max(val)": (10,), "Select min": None},
+                "10.*None.*100.0",
+                id="min-threshold-no-rows",
+            ),
+            pytest.param(
+                1,
+                "Select max",
+                {"Select max(val)": (10,), "Select max": None},
+                "10.*1.0.*None",
+                id="max-threshold-no-rows",
+            ),
+        ),
+    )
+    def test_fail_on_null_result_or_threshold(
+        self, mock_get_db_hook, min_threshold, max_threshold, query_results, expected_message
+    ):
+        mock_hook = mock.Mock(spec=DbApiHook)
+        mock_hook.get_first.side_effect = query_results.__getitem__
+        mock_get_db_hook.return_value = mock_hook
+
+        operator = self._construct_operator("Select max(val)", min_threshold, max_threshold)
+
+        with pytest.raises(AirflowException, match=expected_message):
+            operator.execute(context={})
+        assert operator.check_results[0].success is False
+
 
 class TestSqlBranch:
     """
