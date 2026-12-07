@@ -38,6 +38,8 @@ _DIR_MARKER = ".airflow-workspace-dir"
 _REF_PROVIDER = "airflow-object-storage"
 # fsspec expands these in a path it is asked to delete, which could reach keys outside the root.
 _GLOB_CHARS = frozenset("*?[")
+# Protocols of adlfs, the one filesystem that lets its own exception through for a missing container.
+_ADLFS_PROTOCOLS = frozenset({"abfs", "abfss", "az"})
 
 
 class ObjectStorageWorkspace:
@@ -189,6 +191,31 @@ class ObjectStorageWorkspace:
             size=None if is_dir else info.get("size"),
         )
 
+    @staticmethod
+    def _pipe_file(fs: AbstractFileSystem, fs_path: str, data: bytes, base: str, path: str) -> None:
+        """Upload ``data``, reporting a missing bucket as ``FileNotFoundError`` whatever the filesystem raises."""
+        try:
+            fs.pipe_file(fs_path, data)
+        except OSError:
+            # Already the right kind of error: s3fs and gcsfs translate a missing bucket, and a
+            # local disk reports its own failures, such as a permission error or a full disk.
+            raise
+        except Exception as e:
+            # adlfs lets its own exception through for a missing container. Only there, and only
+            # for a container confirmed missing, does it become FileNotFoundError; any other
+            # error stays as it was.
+            protocols = {fs.protocol} if isinstance(fs.protocol, str) else set(fs.protocol)
+            bucket = base.strip("/").split("/", 1)[0]
+            if not protocols & _ADLFS_PROTOCOLS or not bucket:
+                raise
+            try:
+                missing = not fs.exists(bucket)
+            except Exception:
+                missing = False
+            if missing:
+                raise FileNotFoundError(path) from e
+            raise
+
     def _read_bytes_sync(self, path: str) -> bytes:
         fs, base = self._open()
         fs_path = self._to_fs_path(path, base)
@@ -208,7 +235,7 @@ class ObjectStorageWorkspace:
         if isinstance(fs, LocalFileSystem):
             # Not on an object store: s3fs and gcsfs would create a missing bucket here.
             fs.makedirs(posixpath.dirname(fs_path), exist_ok=True)
-        fs.pipe_file(fs_path, data)
+        self._pipe_file(fs, fs_path, data, base, path)
 
     def _stat_sync(self, path: str) -> FileEntry:
         fs, base = self._open()
@@ -254,7 +281,7 @@ class ObjectStorageWorkspace:
             fs.makedirs(fs_path, exist_ok=True)
         if not fs.isdir(fs_path):
             # Object stores have no empty directories: leave a hidden object so this one exists.
-            fs.pipe_file(f"{fs_path}/{_DIR_MARKER}", b"")
+            self._pipe_file(fs, f"{fs_path}/{_DIR_MARKER}", b"", base, path)
 
     def _remove_sync(self, path: str) -> None:
         fs, base = self._open()
