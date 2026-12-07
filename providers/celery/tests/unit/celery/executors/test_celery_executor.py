@@ -2100,7 +2100,9 @@ def test_fetch_celery_task_state_does_not_rebuild_stored_exception():
 def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(identity_workload, mocker):
     redis = pytest.importorskip("redis")
     app = celery_executor_utils._get_celery_app_for_workload(None)
-    client = mocker.patch.object(type(app.backend), "client", new_callable=mock.PropertyMock).return_value
+    client = mock.MagicMock(spec=redis.Redis)
+    client.connection_pool = mock.MagicMock(spec=redis.ConnectionPool)
+    mocker.patch.object(type(app.backend), "client", new=mock.PropertyMock(return_value=client))
     # A failed subscribe makes Celery reconnect and read the stored results of subscribed tasks.
     client.pubsub.return_value.subscribe.side_effect = [redis.ConnectionError, None]
     # The Celery task id is pre-assigned only on Airflow versions whose workload carries
@@ -2133,14 +2135,15 @@ def test_disable_exception_rebuild_nested_restores_on_outermost_exit():
 
 def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
     executor = CeleryExecutor()
-    done = mock.MagicMock(task_id="done")
-    running = mock.MagicMock(task_id="running")
+    done = mock.MagicMock(spec=AsyncResult, task_id="done")
+    running = mock.MagicMock(spec=AsyncResult, task_id="running")
     executor.workloads = {"a": done, "b": running}
-    mocker.patch.object(executor, "sync")
-    sleep = mocker.patch.object(celery_executor.time, "sleep")
+    mocker.patch.object(executor, "sync", autospec=True)
+    sleep = mocker.patch.object(celery_executor.time, "sleep", autospec=True)
     get_many = mocker.patch.object(
         executor.bulk_state_fetcher,
         "get_many",
+        autospec=True,
         side_effect=[
             # The fetch for "running" failed, so it is missing; it must still be waited for.
             {"done": ("SUCCESS", None)},
