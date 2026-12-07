@@ -260,6 +260,7 @@ jobs:
       run-airflow-ctl-tests: ${{ steps.selective-checks.outputs.run-airflow-ctl-tests }}
       run-airflow-ctl-integration-tests: ${{ steps.selective-checks.outputs.run-airflow-ctl-integration-tests }}
       run-generic-basic-tests: ${{ steps.selective-checks.outputs.run-generic-basic-tests }}
+      has-added-or-renamed-files: ${{ steps.selective-checks.outputs.has-added-or-renamed-files }}
       run-shared-distributions-tests: ${{ steps.selective-checks.outputs.run-shared-distributions-tests }}
       run-translation-check: ${{ steps.selective-checks.outputs.run-translation-check }}
       run-image-build-time-check: ${{ steps.selective-checks.outputs.run-image-build-time-check }}
@@ -498,6 +499,7 @@ jobs:
       run-breeze-integration-tests: ${{needs.build-info.outputs.run-breeze-integration-tests}}
       run-scripts-tests: ${{needs.build-info.outputs.run-scripts-tests}}
       run-generic-basic-tests: ${{needs.build-info.outputs.run-generic-basic-tests}}
+      has-added-or-renamed-files: ${{needs.build-info.outputs.has-added-or-renamed-files}}
       run-shared-distributions-tests: ${{needs.build-info.outputs.run-shared-distributions-tests}}
       run-translation-check: ${{needs.build-info.outputs.run-translation-check}}
       latest-versions-only: ${{needs.build-info.outputs.latest-versions-only}}
@@ -1313,7 +1315,7 @@ jobs:
         uses: ./.github/actions/runs-on-cost-summary
       # keep this in sync with go.mod in go-sdk/
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           # Pinned to the patch: actions/go-versions trails Go security releases by weeks, and
           # setup-go resolves from that manifest whenever it can match, so a bare 1.25 lands on a
@@ -1370,7 +1372,7 @@ jobs:
       # error in Go 1.27. These steps come last because setup-go puts the new Go first on PATH.
       # They do not fail the job, so that a new Go release does not break CI on its own.
       - name: Setup the latest stable Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: stable
           # The pinned Go's setup already restores and saves the module cache.
@@ -1486,12 +1488,12 @@ jobs:
         uses: ./.github/actions/runs-on-cost-summary
       # Serializes the same Dags with Airflow, from airflow-core's sources, to compare them.
       - name: "Install uv"
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: "${{ needs.build-info.outputs.default-python-version }}"
       - name: Setup Go
         if: matrix.sdk == 'go'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go-sdk/go.mod
           cache-dependency-path: go-sdk/go.sum
@@ -1918,7 +1920,7 @@ jobs:
           overwrite: true
       - name: "Notify Slack (new/changed failures)"
         if: steps.notification.outputs.action == 'notify_new'
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d  # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}
@@ -1934,7 +1936,7 @@ jobs:
           # yamllint enable rule:line-length
       - name: "Notify Slack (still not fixed)"
         if: steps.notification.outputs.action == 'notify_reminder'
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d  # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}
@@ -1950,7 +1952,7 @@ jobs:
           # yamllint enable rule:line-length
       - name: "Notify Slack (all tests passing)"
         if: steps.notification.outputs.action == 'notify_recovery'
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d  # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}

@@ -60,6 +60,10 @@ Airflow 3.4.1
     so scanners listed the replaced version next to the installed one. The image now removes those
     records once dpkg tracks the package, also when images extending it install packages with apt.
 
+  * The released images carry an SBOM, a build provenance attestation, OCI annotations naming their base
+    image, a Sigstore-signed SLSA provenance that covers them, and a Sigstore-signed SBOM of each platform
+    image. See :doc:`security-supply-chain`.
+
 Airflow 3.4.0
 ~~~~~~~~~~~~~
 
