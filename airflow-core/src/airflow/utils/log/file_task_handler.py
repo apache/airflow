@@ -954,28 +954,29 @@ class FileTaskHandler(logging.Handler):
         ti: TaskInstance,
         worker_log_rel_path: str,
     ) -> StreamingLogResponse:
-        """Read trigger logs from the last dead triggerer job on any live host."""
+        """Read trigger logs from stopped triggerer jobs on any live host."""
         trigger = getattr(ti, "trigger", None)
         if trigger is None or not isinstance(getattr(trigger, "created_date", None), datetime):
             return [], []
 
         from airflow.utils.log.trigger_log_reader import (
             READ_MAX_JOBS,
-            _get_last_dead_jobs_on_live_hosts,
+            _get_dead_jobs_on_live_hosts,
             _get_triggerer_job_ids,
         )
         from airflow.utils.session import create_session
 
+        current_job_id = getattr(ti.triggerer_job, "id", None)
         with create_session() as session:
             job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
-            dead_on_live_host = _get_last_dead_jobs_on_live_hosts(job_ids, session=session)
+            other_job_ids = [job_id for job_id in job_ids if job_id != current_job_id]
+            dead_on_live_host = (
+                _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
+            )
 
         sources: LogSourceInfo = []
         log_streams: list[RawLogStream] = []
-        current_job_id = getattr(ti.triggerer_job, "id", None)
         for job_id, hostname in dead_on_live_host.items():
-            if job_id == current_job_id:
-                continue
             prev_rel_path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
             prev_url = get_log_server_url(hostname, prev_rel_path, LogType.TRIGGER)
             if not prev_url:

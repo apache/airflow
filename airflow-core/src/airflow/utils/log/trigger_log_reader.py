@@ -314,7 +314,7 @@ def _read_task_trigger_tail(
     tail_lines: int,
     session: Session,
 ) -> list[StructuredLogMessage]:
-    """Read a task trigger's tail, also checking the last dead triggerer job on any live host."""
+    """Read a task trigger's tail, also checking stopped triggerer jobs on any live host."""
     sources, lines, size = _read_sources(
         stored=prefix,
         local=[prefix],
@@ -325,12 +325,11 @@ def _read_task_trigger_tail(
         max_bytes=READ_MAX_BYTES,
     )
     job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
-    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(job_ids, session=session)
+    other_job_ids = [job_id for job_id in job_ids if owner is None or job_id != owner[0]]
+    dead_on_live_host = _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
     found = sum(1 for _ in _merge_lines(lines)) if dead_on_live_host else 0
     ends: dict[int, datetime.datetime] | None = None
     for job_id, hostname in dead_on_live_host.items():
-        if owner is not None and job_id == owner[0]:
-            continue
         if size >= READ_MAX_BYTES:
             sources.append(_NOT_READ_PAST_CAP)
             break
@@ -550,6 +549,28 @@ def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | N
     )
 
 
+def _query_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> list[tuple[int, str]]:
+    if not job_ids:
+        return []
+    alive = Job.is_alive_clause(["TriggererJob"])
+    return list(
+        session.execute(
+            select(Job.id, Job.hostname)
+            .where(
+                Job.id.in_(job_ids),
+                not_(alive),
+                Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
+            )
+            .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
+        ).tuples()
+    )
+
+
+def _get_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
+    """Return these stopped triggerer jobs on any host a live triggerer runs on, newest first, with that host."""
+    return dict(_query_dead_jobs_on_live_hosts(job_ids, session=session))
+
+
 def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
     """
     Return the last of these triggerer jobs to stop on each host a live triggerer runs on, with that host.
@@ -557,20 +578,8 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
     A triggerer restarted in place uploads the killed job's files a health check threshold after it starts;
     until then its log server serves them.
     """
-    if not job_ids:
-        return {}
-    alive = Job.is_alive_clause(["TriggererJob"])
-    rows = session.execute(
-        select(Job.id, Job.hostname)
-        .where(
-            Job.id.in_(job_ids),
-            not_(alive),
-            Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
-        )
-        .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
-    )
     last: dict[str, int] = {}
-    for job_id, hostname in rows:
+    for job_id, hostname in _query_dead_jobs_on_live_hosts(job_ids, session=session):
         last.setdefault(hostname, job_id)
     return {job_id: hostname for hostname, job_id in last.items()}
 

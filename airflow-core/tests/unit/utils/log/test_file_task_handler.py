@@ -135,7 +135,7 @@ class TestFileTaskHandlerLogServer:
 
     @pytest.mark.parametrize("current_status", [200, 404])
     @patch("airflow.utils.session.create_session", autospec=True)
-    @patch("airflow.utils.log.trigger_log_reader._get_last_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_dead_jobs_on_live_hosts", autospec=True)
     @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
     @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
     @patch.object(FileTaskHandler, "_read_from_local", autospec=True, return_value=([], []))
@@ -148,19 +148,23 @@ class TestFileTaskHandlerLogServer:
         mock_create_session,
         current_status,
     ):
-        """When triggerer restarted in place, read the previous job's log from the live triggerer."""
+        """When triggerer restarted in place multiple times, read every previous job's log."""
         mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
         self.ti.trigger = MagicMock(spec=Trigger)
         self.ti.trigger.created_date = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
-        self.ti.triggerer_job = MagicMock(spec=Job, id=4, hostname="trig-a")
-        mock_job_ids.return_value = [4, 3]
-        mock_dead_jobs.return_value = {3: "trig-a"}
+        self.ti.triggerer_job = MagicMock(spec=Job, id=5, hostname="trig-a")
+        mock_job_ids.return_value = [5, 4, 3]
+        mock_dead_jobs.return_value = {4: "trig-a", 3: "trig-a"}
 
         def fake_fetch(url, rel_path):
             resp = MagicMock(spec=requests.Response)
-            if rel_path.endswith(".trigger.4.log"):
+            if rel_path.endswith(".trigger.5.log"):
                 resp.status_code = current_status
                 resp.headers = {"Content-Length": "10"} if current_status == 200 else {}
+                resp.raw = io.BytesIO(b"job 5 line\n")
+            elif rel_path.endswith(".trigger.4.log"):
+                resp.status_code = 200
+                resp.headers = {"Content-Length": "10"}
                 resp.raw = io.BytesIO(b"job 4 line\n")
             else:
                 resp.status_code = 200
@@ -172,13 +176,47 @@ class TestFileTaskHandlerLogServer:
 
         sources, streams = self.handler._read_from_logs_server(self.ti, "dag/run/task/1.log")
 
-        expected_stream_count = 2 if current_status == 200 else 1
+        expected_stream_count = 3 if current_status == 200 else 2
         assert len(streams) == expected_stream_count
         assert len(sources) == expected_stream_count
+        assert any("1.log.trigger.4.log" in s for s in sources)
         assert any("1.log.trigger.3.log" in s for s in sources)
+        mock_dead_jobs.assert_called_once_with(
+            [4, 3], session=mock_create_session.return_value.__enter__.return_value
+        )
 
     @patch("airflow.utils.session.create_session", autospec=True)
-    @patch("airflow.utils.log.trigger_log_reader._get_last_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
+    @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
+    def test_read_from_logs_server_skips_dead_job_query_without_restart(
+        self,
+        mock_fetch,
+        mock_job_ids,
+        mock_dead_jobs,
+        mock_create_session,
+    ):
+        """When only the current triggerer job exists, do not query for dead jobs."""
+        mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
+        self.ti.trigger = MagicMock(spec=Trigger)
+        self.ti.trigger.created_date = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+        self.ti.triggerer_job = MagicMock(spec=Job, id=4, hostname="trig-a")
+        mock_job_ids.return_value = [4]
+
+        resp = MagicMock(spec=requests.Response)
+        resp.status_code = 200
+        resp.headers = {"Content-Length": "10"}
+        resp.raw = io.BytesIO(b"job 4 line\n")
+        mock_fetch.return_value = resp
+
+        sources, streams = self.handler._read_from_logs_server(self.ti, "dag/run/task/1.log")
+
+        assert len(streams) == 1
+        assert len(sources) == 1
+        mock_dead_jobs.assert_not_called()
+
+    @patch("airflow.utils.session.create_session", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_dead_jobs_on_live_hosts", autospec=True)
     @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
     @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
     def test_read_from_logs_server_reports_error_reading_previous_triggerer_job(
