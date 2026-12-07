@@ -36,7 +36,7 @@ export const ErrorAlert = ({ error: err }: Props) => {
 
   const { message, response } = error;
   const statusText = response?.statusText ?? message;
-  const details = response?.data.detail;
+  const details = response?.data?.detail;
   let detailMessage;
 
   if (details !== undefined) {
