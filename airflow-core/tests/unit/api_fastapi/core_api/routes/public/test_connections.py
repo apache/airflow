@@ -2338,3 +2338,31 @@ class TestEmptyConnectionTeamName(TestConnectionEndpoint):
 
         assert response.status_code == 422
         assert session.scalar(select(Connection).where(Connection.conn_id == "empty_team_connection")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_rejects_empty_team_name_without_writing(self, test_client, session):
+        self.create_connection()
+
+        response = test_client.patch(
+            f"/connections/{TEST_CONN_ID}",
+            json={"connection_id": TEST_CONN_ID, "conn_type": "new_type", "team_name": ""},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Connection.conn_type).where(Connection.conn_id == TEST_CONN_ID)) == (
+            TEST_CONN_TYPE
+        )
+
+    @pytest.mark.parametrize("team_fields", [{}, {"team_name": None}])
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_accepts_omitted_or_null_team_name(self, test_client, session, team_fields):
+        self.create_connection()
+
+        response = test_client.patch(
+            f"/connections/{TEST_CONN_ID}",
+            json={"connection_id": TEST_CONN_ID, "conn_type": "new_type", **team_fields},
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["team_name"] is None
