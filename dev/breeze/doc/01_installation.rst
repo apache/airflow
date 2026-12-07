@@ -255,10 +255,10 @@ To clean up the Docker environment:
    ``breeze cleanup`` keeps the containers of other projects. It removes the untagged images that have the
    ``org.apache.airflow.image`` label, which includes the old copies of images built from the official
    Airflow image. With ``--all``, it also removes the tagged images that have this label. After
-   ``breeze ci-image build`` or ``breeze ci-image pull`` without ``--run-in-parallel`` or
-   ``--prepare-buildx-cache``, and after the automatic CI image build of commands such as ``breeze shell``,
-   Breeze lists the other tagged CI images that no container uses when the layers that no other image shares
-   add up to more than 20 GB.
+   ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+   ``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of
+   commands such as ``breeze shell``, Breeze lists the other tagged CI images that no container uses when
+   the layers that no other image shares add up to more than 20 GB.
 
 If you run into disk space errors, consider pruning your Docker images with the ``docker system prune --all``
 command. You may need to restart the Docker Engine before running this command.

@@ -44,7 +44,6 @@ from airflow_breeze.commands.common_options import (
     option_verbose,
 )
 from airflow_breeze.configure_rich_click import click
-from airflow_breeze.global_constants import AIRFLOW_IMAGE_LABEL_KEY
 from airflow_breeze.utils.click_utils import BreezeGroup
 from airflow_breeze.utils.confirm import Answer, user_confirm
 from airflow_breeze.utils.console import console_print
@@ -241,7 +240,7 @@ def cleanup(all: bool):
             "docker",
             "images",
             "--filter",
-            f"label={AIRFLOW_IMAGE_LABEL_KEY}",
+            "label=org.apache.airflow.image",
             "--format",
             "{{.Repository}}:{{.Tag}}",
         ]

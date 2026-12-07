@@ -63,7 +63,6 @@ except ImportError:
 from airflow_breeze.global_constants import (
     AIRFLOW_BUILD_IMAGE_LABEL,
     AIRFLOW_CI_IMAGE_LABEL,
-    AIRFLOW_IMAGE_LABEL_KEY,
     ALLOWED_CELERY_BROKERS,
     ALLOWED_DEBIAN_VERSIONS,
     CI_IMAGE_SOURCES_HASH_LABEL,
@@ -985,13 +984,11 @@ def prune_breeze_containers_and_airflow_images() -> None:
     """
     for label in (*BREEZE_RESOURCE_LABELS, AIRFLOW_CI_IMAGE_LABEL, AIRFLOW_BUILD_IMAGE_LABEL):
         run_command(["docker", "container", "prune", "-f", "--filter", f"label={label}"], check=False)
-    run_command(
-        ["docker", "image", "prune", "-f", "--filter", f"label={AIRFLOW_IMAGE_LABEL_KEY}"], check=False
-    )
+    run_command(["docker", "image", "prune", "-f", "--filter", "label=org.apache.airflow.image"], check=False)
 
 
 DOCKER_SIZE_UNITS = {"B": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4}
-UNUSED_AIRFLOW_IMAGES_REPORT_THRESHOLD_BYTES = 20 * DOCKER_SIZE_UNITS["GB"]
+UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES = 20 * DOCKER_SIZE_UNITS["GB"]
 
 
 def parse_docker_size(size: str) -> int:
@@ -1002,10 +999,10 @@ def parse_docker_size(size: str) -> int:
     return round(float(match.group(1)) * DOCKER_SIZE_UNITS[match.group(2)])
 
 
-def report_unused_airflow_images(airflow_image_name: str, docker_host: str | None = None) -> None:
+def report_unused_ci_images(airflow_image_name: str, docker_host: str | None = None) -> None:
     """
-    Print the other tagged Airflow CI images that no container uses, when the layers that no other image shares
-    add up to more than ``UNUSED_AIRFLOW_IMAGES_REPORT_THRESHOLD_BYTES``.
+    Print the other tagged Airflow CI images that no container uses, when the layers that no other
+    image shares add up to more than ``UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES``.
 
     The names come from ``docker images``, because ``docker system df`` prints only the first tag of an image.
     An image whose size Docker does not report is left out.
@@ -1070,11 +1067,12 @@ def report_unused_airflow_images(airflow_image_name: str, docker_host: str | Non
         with contextlib.suppress(ValueError, TypeError):
             size_by_id[image_id] = parse_docker_size(size_text)
     total = sum(size_by_id.values())
-    if total <= UNUSED_AIRFLOW_IMAGES_REPORT_THRESHOLD_BYTES:
+    if total <= UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES:
         return
     gigabyte = DOCKER_SIZE_UNITS["GB"]
     console_print(
-        f"\n[warning]Other Airflow CI images that no container uses take at least {total / gigabyte:.1f}GB:[/]",
+        "\n[warning]Other Airflow CI images that no container uses take at least "
+        f"{total / gigabyte:.1f}GB:[/]",
         highlight=False,
     )
     for image_id, size in sorted(size_by_id.items(), key=lambda item: item[1], reverse=True):

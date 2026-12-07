@@ -49,7 +49,7 @@ from airflow_breeze.utils.docker_command_utils import (
     parse_docker_size,
     prepare_docker_build_command,
     pull_images_with_retries,
-    report_unused_airflow_images,
+    report_unused_ci_images,
 )
 from airflow_breeze.utils.path_utils import (
     BUILD_CACHE_VOLUME,
@@ -1477,13 +1477,13 @@ def get_docker_call(command: list[str], env: dict[str, str] | None):
 )
 @mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
 @mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
-def test_report_unused_airflow_images_lists_every_name_of_other_images_no_container_uses(
+def test_report_unused_ci_images_lists_every_name_of_other_images_no_container_uses(
     mock_run_command, mock_console_print, docker_host, env, docker_rmi, monkeypatch
 ):
     monkeypatch.setenv("CI", "false")
     mock_run_command.side_effect = get_docker_results(NAMES_BY_ID, UNIQUE_SIZES)
 
-    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME, docker_host=docker_host)
+    report_unused_ci_images(airflow_image_name=AIRFLOW_IMAGE_NAME, docker_host=docker_host)
 
     assert mock_run_command.call_args_list == [
         get_docker_call(IMAGES_COMMAND, env),
@@ -1553,13 +1553,13 @@ TWO_OLD_CI_IMAGES_REPORT = [
 )
 @mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
 @mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
-def test_report_unused_airflow_images_threshold(
+def test_report_unused_ci_images_threshold(
     mock_run_command, mock_console_print, unique_sizes, expected_printed, monkeypatch
 ):
     monkeypatch.setenv("CI", "false")
     mock_run_command.side_effect = get_docker_results(NAMES_BY_ID, unique_sizes)
 
-    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
+    report_unused_ci_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
 
     assert [printed.args[0] for printed in mock_console_print.call_args_list] == expected_printed
 
@@ -1574,7 +1574,7 @@ ONLY_CURRENT_IMAGE = {image_id: NAMES_BY_ID[image_id] for image_id in ("sha256:i
         pytest.param(
             "false", get_docker_results(NAMES_BY_ID, UNIQUE_SIZES, images_returncode=1), 1, id="images-fail"
         ),
-        pytest.param("false", get_docker_results({}, UNIQUE_SIZES), 1, id="no-airflow-images"),
+        pytest.param("false", get_docker_results({}, UNIQUE_SIZES), 1, id="no-ci-images"),
         pytest.param(
             "false", get_docker_results(ONLY_CURRENT_IMAGE, UNIQUE_SIZES), 1, id="only-current-image"
         ),
@@ -1612,13 +1612,13 @@ ONLY_CURRENT_IMAGE = {image_id: NAMES_BY_ID[image_id] for image_id in ("sha256:i
 )
 @mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
 @mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
-def test_report_unused_airflow_images_stays_silent(
+def test_report_unused_ci_images_stays_silent(
     mock_run_command, mock_console_print, ci, docker_results, docker_calls, monkeypatch
 ):
     monkeypatch.setenv("CI", ci)
     mock_run_command.side_effect = docker_results
 
-    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
+    report_unused_ci_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
 
     assert mock_run_command.call_count == docker_calls
     mock_console_print.assert_not_called()
