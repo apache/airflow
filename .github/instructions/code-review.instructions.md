@@ -78,4 +78,5 @@ Flag these patterns that indicate low-quality AI-generated contributions:
 ## Quality Signals to Check
 
 - **For bug-fix PRs, flag if there is no regression test** — a test that fails without the fix and passes with it.
+- **For changes to how the scheduler schedules, locks or limits work, flag a PR without a runtime verification.** Unit tests are not enough for these: the PR must reproduce the problem on a running deployment, run the regular workload alongside, cover the scenarios the change can affect (one or several schedulers, Postgres and MySQL, Dag shapes) and give a recipe with results that a reviewer can re-run. It should add its scenario to the performance harness rather than ship a one-off script. See [scheduler runtime verification](../../.agents/skills/airflow-publish-changes/references/scheduler-runtime-verification.md).
 - **Flag any existing test modified to accommodate new behavior** — this may indicate a behavioral regression rather than a genuine fix.
