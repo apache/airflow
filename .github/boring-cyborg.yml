@@ -78,6 +78,9 @@ labelPRBasedOnFilePath:
   provider:apache-pinot:
     - providers/apache/pinot/**
 
+  provider:apache-polaris:
+    - providers/apache/polaris/**
+
   provider:apache-spark:
     - providers/apache/spark/**
 
@@ -397,11 +400,14 @@ labelPRBasedOnFilePath:
   # Apply to PRs touching airflow-ctl code so the release manager notices when a
   # fix should land on the airflow-ctl/v0-1-test maintenance branch.
   # Scoped to PRs targeting `main` only.
-  backport-to-airflow-ctl/v0-1-test:
-    paths:
-      - airflow-ctl/**/*
-    targetBranchFilter:
-      - ^main$
+  # Disabled: v0-1-test models are generated from the 3.2.1 spec, so most main
+  # airflow-ctl changes (regenerated datamodels for new server features) must not
+  # be backported. Add the label by hand for real airflowctl 0.1.x fixes.
+  # backport-to-airflow-ctl/v0-1-test:
+  #   paths:
+  #     - airflow-ctl/**/*
+  #   targetBranchFilter:
+  #     - ^main$
 
   kind:documentation:
     - airflow-core/docs/**/*
@@ -585,6 +591,10 @@ labelPRBasedOnFilePath:
     - task-sdk/src/airflow/sdk/execution_time/coordinator.py
     - task-sdk/tests/task_sdk/coordinators/**/*
     - task-sdk/tests/task_sdk/execution_time/test_coordinator.py
+
+  "AIP-85: Dag Importer":
+    - task-sdk/src/airflow/sdk/importers/**/*
+    - task-sdk/tests/task_sdk/importers/**/*
 
   area:db-migrations:
     - airflow-core/src/airflow/migrations/versions/*

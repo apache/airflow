@@ -72,25 +72,38 @@ export interface TaskClient {
   deleteVariable(key: string): Promise<void>;
 
   /**
-   * Pull an XCom value.
+   * Pull an XCom value pushed by a task.
    *
-   * Returns `null` when the row is missing. Locator fields default to the
-   * current task's context.
+   * Returns `null` when nothing was pushed. `key` defaults to `"return_value"`,
+   * and `dagId` and `runId` to the current task's context. See
+   * {@link GetXComOpts.mapIndex} for what the map index selects.
+   *
+   * Reading a loop task's XCom from outside the loop fails. Wire `LoopRef.all()`
+   * as an input to read every iteration.
    *
    * The generic `T` lets callers narrow the return type when the shape is
    * known:
    *
    * ```ts
-   * const data = await client.getXCom<{ count: number }>({ key: "result" });
+   * const data = await client.getXCom<{ count: number }>({ key: "result", taskId: "extract" });
    * // data is { count: number } | null
    * ```
+   *
+   * @throws `TypeError` when `taskId` is not a string, `key`, `dagId` or `runId` is set to a non-string, or `mapIndex` is not a number or `null`.
+   * @throws `RangeError` when `key`, `dagId`, `taskId` or `runId` is an empty string, or `mapIndex` is not an integer.
    */
   getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null>;
 
   /**
    * Push an XCom value.
    *
-   * Target fields default to the current task's context.
+   * Target fields default to the current task's context; see
+   * {@link SetXComOpts} for how `mapIndex` defaults.
+   *
+   * @throws `TypeError` when `key`, `dagId`, `taskId` or `runId` is set to a non-string, or `mapIndex` is not a number or `null`.
+   * @throws `TypeError` when `value` holds something JSON cannot carry, such as a
+   * `Date` or a `Buffer`.
+   * @throws `RangeError` when `key`, `dagId`, `taskId` or `runId` is an empty string, or `mapIndex` is not an integer.
    */
   setXCom(opts: SetXComOpts): Promise<void>;
 
@@ -165,14 +178,13 @@ export interface TaskStateStore {
    * negative, NaN, or Infinity; when the deployment's
    * `[state_store] default_retention_days` is invalid; or when the resolved
    * expiry would overflow the wire timestamp (year 9999).
+   * @throws `TypeError` when `value` holds something JSON cannot carry, such as a
+   * `Date` or a `Buffer`.
    */
   set(key: string, value: NonNullable<JsonValue>, opts?: TaskStateStoreSetOpts): Promise<void>;
 
   /**
    * Delete a key.
-   *
-   * Resolves even when the key does not exist — the Execution API's delete
-   * route is idempotent and does not report a missing key as an error.
    *
    * @throws `TypeError` when `key` is not a string.
    * @throws `RangeError` when `key` is empty.

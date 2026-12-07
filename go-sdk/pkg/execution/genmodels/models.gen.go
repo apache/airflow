@@ -379,6 +379,26 @@ type DagCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+// The import found nothing to run for one request, and no failed Execution API
+// request could hide it.
+type DagCallbacksNotFound struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// Ask the manager for permission to start one request's callbacks, awaiting its
+// answer before execution.
+type DagCallbacksStarted struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 // Request for DAG File Parsing.
 //
 // This is the request that the manager will send to the DAG parser with the dag
@@ -394,8 +414,15 @@ type DagFileParseRequest struct {
 	// CallbackRequests corresponds to the JSON schema field "callback_requests".
 	CallbackRequests []interface{} `msgpack:"callback_requests,omitempty"`
 
+	// CallbacksRequireAck corresponds to the JSON schema field
+	// "callbacks_require_ack".
+	CallbacksRequireAck bool `msgpack:"callbacks_require_ack,omitempty"`
+
 	// File corresponds to the JSON schema field "file".
 	File string `msgpack:"file"`
+
+	// TeamName corresponds to the JSON schema field "team_name".
+	TeamName interface{} `msgpack:"team_name,omitempty"`
 
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
@@ -805,7 +832,24 @@ const ErrorTypeGENERICERROR ErrorType = "GENERIC_ERROR"
 const ErrorTypePERMISSIONDENIED ErrorType = "PERMISSION_DENIED"
 const ErrorTypeTASKSTORENOTFOUND ErrorType = "TASK_STORE_NOT_FOUND"
 const ErrorTypeVARIABLENOTFOUND ErrorType = "VARIABLE_NOT_FOUND"
+const ErrorTypeXCOMBACKENDERROR ErrorType = "XCOM_BACKEND_ERROR"
 const ErrorTypeXCOMNOTFOUND ErrorType = "XCOM_NOT_FOUND"
+
+// A task in another Dag that clearing the reporting task also clears, as resolved
+// when it ran.
+type ExternalClearTargetPayload struct {
+	// DagID corresponds to the JSON schema field "dag_id".
+	DagID string `msgpack:"dag_id"`
+
+	// LogicalDate corresponds to the JSON schema field "logical_date".
+	LogicalDate Time `msgpack:"logical_date"`
+
+	// RecursionDepth corresponds to the JSON schema field "recursion_depth".
+	RecursionDepth int `msgpack:"recursion_depth"`
+
+	// TaskID corresponds to the JSON schema field "task_id".
+	TaskID string `msgpack:"task_id"`
+}
 
 type Extra map[string]JsonValue
 
@@ -1691,6 +1735,10 @@ type SucceedTask struct {
 	// EndDate corresponds to the JSON schema field "end_date".
 	EndDate Time `msgpack:"end_date"`
 
+	// ExternalClearTarget corresponds to the JSON schema field
+	// "external_clear_target".
+	ExternalClearTarget *ExternalClearTargetPayload `msgpack:"external_clear_target,omitempty"`
+
 	// LoopDecision corresponds to the JSON schema field "loop_decision".
 	LoopDecision *LoopDecisionPayload `msgpack:"loop_decision,omitempty"`
 
@@ -1932,6 +1980,19 @@ type TaskStateStoreResult struct {
 	Value interface{} `msgpack:"value"`
 }
 
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type TriggerKwargs map[string]interface{}
+
+type Warnings []interface{}
+
 type TaskStates map[string]interface{}
 
 type TaskStatesResult struct {
@@ -1942,20 +2003,7 @@ type TaskStatesResult struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
 type VersionData map[string]interface{}
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
 
 type TriggerDagRun struct {
 	// Conf corresponds to the JSON schema field "conf".

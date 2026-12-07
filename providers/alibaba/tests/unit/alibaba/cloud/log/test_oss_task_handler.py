@@ -25,6 +25,7 @@ from unittest.mock import PropertyMock
 
 import pytest
 
+from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.alibaba.cloud.log.oss_task_handler import OSSRemoteLogIO, OSSTaskHandler
 from airflow.providers.common.compat.sdk import timezone
 from airflow.utils.state import TaskInstanceState
@@ -310,3 +311,41 @@ class TestOSSTaskHandler:
         self.oss_task_handler._read(self.ti, self.ti.try_number)
 
         mock_log_exists.assert_called_once()
+
+
+class TestOSSRemoteLogIOReadFolder:
+    STORED = {
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=3/trigger.log": "job 3\n",
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=4/trigger.log": "job 4\n",
+        "airflow/logs/triggers/trigger_id=70/triggerer_job_id=3/trigger.log": "another trigger\n",
+    }
+
+    def _read_stored(self, tmp_path, path):
+        io = OSSRemoteLogIO(
+            base_log_folder=tmp_path,
+            remote_base=f"oss://{MOCK_BUCKET_NAME}/airflow/logs",
+            delete_local_copy=False,
+        )
+        hook = mock.create_autospec(OSSHook, instance=True)
+        hook.key_exist.side_effect = lambda bucket, key: key in self.STORED
+        hook.list_keys.side_effect = lambda bucket, prefix: [
+            k for k in reversed(self.STORED) if k.startswith(prefix)
+        ]
+        hook.read_key.side_effect = lambda bucket, key: self.STORED[key]
+        with mock.patch.object(OSSRemoteLogIO, "hook", new_callable=PropertyMock, return_value=hook):
+            return io.read(path, None)
+
+    def test_read_of_a_folder_reads_every_object_under_it(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, "triggers/trigger_id=7/")
+
+        assert messages == [
+            "triggers/trigger_id=7/triggerer_job_id=3/trigger.log",
+            "triggers/trigger_id=7/triggerer_job_id=4/trigger.log",
+        ]
+        assert logs == ["job 3\n", "job 4\n"]
+
+    def test_read_of_an_empty_folder(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, "triggers/trigger_id=8/")
+
+        assert messages == ["triggers/trigger_id=8/"]
+        assert logs is None

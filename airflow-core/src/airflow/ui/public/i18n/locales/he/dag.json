@@ -1,4 +1,5 @@
 {
+  "allMapIndexes": "כל אינדקסי המיפוי",
   "allRuns": "כל ההרצות",
   "blockingDeps": {
     "dependency": "תלות",
@@ -33,6 +34,22 @@
       "thursday": "ה׳",
       "tuesday": "ג׳",
       "wednesday": "ד׳"
+    }
+  },
+  "callbacks": {
+    "callback_one": "קריאה חוזרת",
+    "callback_other": "קריאות חוזרות",
+    "callback_two": "קריאות חוזרות",
+    "columns": {
+      "alertName": "התראת מועד סיום",
+      "callback": "קריאה חוזרת",
+      "deadlineTime": "מועד סיום",
+      "missedBy": "איחור ב-",
+      "type": "סוג"
+    },
+    "types": {
+      "executor": "סינכרוני",
+      "triggerer": "אסינכרוני"
     }
   },
   "code": {
@@ -72,6 +89,9 @@
     "upcomingCount_two": "{{count, number}} מועדים קרובים"
   },
   "extraLinks": "קישורים נוספים",
+  "failingWatcherTriggers_one": "{{count, number}} מפעיל צופה שנכשל",
+  "failingWatcherTriggers_other": "{{count, number}} מפעילי צופים שנכשלים",
+  "failingWatcherTriggers_two": "{{count, number}} מפעילי צופים שנכשלים",
   "grid": {
     "buttons": {
       "newerRuns": "הרצות חדשות יותר",
@@ -95,13 +115,37 @@
     "allSources": "כל המקורות",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "העבודה כבר הסתיימה ולכן לא נדרשה הרצה נוספת.",
+        "reconnected": "נחסכה הרצה נוספת של עבודה שנמשכת כ-{{duration}}.",
+        "reconnectedFailed": "המערכת המתינה לסיום העבודה הקיימת במקום להפעיל אותה שוב, אך העבודה נכשלה.",
+        "reconnectedNoDuration": "המערכת השתמשה בעבודה הקיימת במקום להפעיל אותה שוב.",
+        "reconnectedRunning": "המערכת ממתינה לסיום העבודה שכבר רצה במקום להפעיל אותה שוב.",
+        "resumed": "רק חלקי העבודה שנכשלו הורצו מחדש.",
+        "resumedFailed": "רק חלקי העבודה שנכשלו הורצו מחדש, אך העבודה נכשלה שוב.",
+        "resumedRunning": "רק חלקי העבודה שנכשלו רצים כעת מחדש."
+      },
+      "job": {
+        "id": "מזהה עבודה: {{id}}",
+        "runTime": "משך ההרצה: {{duration}}",
+        "submittedAt": "מועד שליחה:"
+      },
+      "title": {
+        "already_succeeded": "נעשה שימוש בתוצאה של עבודה שכבר הסתיימה",
+        "reconnected": "החיבור לעבודה הקיימת חודש",
+        "resumed": "הרצת העבודה שנכשלה חודשה"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "אין מספר ניסיון",
     "search": {
       "matchCount": "{{current, number}} מתוך {{total, number}}",
+      "nextMatch": "התוצאה הבאה",
       "noMatches": "אין תוצאות",
-      "placeholder": "חפש רישומים..."
+      "placeholder": "מחפש רישומים...",
+      "previousMatch": "התוצאה הקודמת"
     },
     "settings": "הגדרות רישום",
     "tryNotStarted": "הניסיון הזה עדיין לא התחיל.",
@@ -250,6 +294,7 @@
     "auditLog": "יומן ביקורת",
     "backfills": "השלמות רטרואקטיביות",
     "calendar": "לוח שנה",
+    "callbacks": "קריאות חוזרות",
     "code": "קוד תכנות",
     "details": "פרטים",
     "logs": "רישומים",
@@ -325,6 +370,11 @@
       "provenance": "מקור",
       "unknown": "לא ידוע"
     },
+    "limitReached": {
+      "description": "יש יותר שינויים ממה שמגבלת מספר השינויים המרבי מאפשרת. הגדל את המגבלה כדי לראות את השאר.",
+      "descriptionDefault": "יש יותר שינויים ממה שמגבלת ברירת המחדל מאפשרת. הגדל את מספר השינויים המרבי כדי לראות את השאר.",
+      "title": "מוצגים רק {{limit, number}} השינויים הראשונים"
+    },
     "maxChanges": "מספר השינויים המרבי",
     "maxChangesDefault": "ברירת מחדל",
     "noChanges": "הגרסאות האלה מכילות את אותו מצב.",
@@ -333,6 +383,12 @@
       "changed": "השתנה",
       "removed": "הוסר"
     },
+    "pathOccurrences_one": "שינוי אחד משויך לנתיב זה",
+    "pathOccurrences_other": "{{count, number}} שינויים משויכים לנתיב זה",
+    "pathOccurrences_two": "{{count, number}} שינויים משויכים לנתיב זה",
+    "pathOccurrencesAtLeast_one": "לפחות שינוי אחד משויך לנתיב זה",
+    "pathOccurrencesAtLeast_other": "לפחות {{count, number}} שינויים משויכים לנתיב זה",
+    "pathOccurrencesAtLeast_two": "לפחות {{count, number}} שינויים משויכים לנתיב זה",
     "record_one": "רשומה",
     "record_other": "רשומות",
     "record_two": "רשומות",
@@ -341,11 +397,10 @@
     "summary_one": "{{count, number}} שינוי",
     "summary_other": "{{count, number}} שינויים",
     "summary_two": "{{count, number}} שינויים",
+    "summaryAtLeast_one": "לפחות שינוי {{count, number}}",
+    "summaryAtLeast_other": "לפחות {{count, number}} שינויים",
+    "summaryAtLeast_two": "לפחות {{count, number}} שינויים",
     "target": "השווה אל",
-    "truncated": {
-      "description": "שינויים בנתיבים שלא הוצגו הושמטו כדי לעמוד במגבלה, ולכן הספירה היא חסם תחתון.",
-      "title": "חלק מהשינויים לא הוחזרו"
-    },
     "unavailable": {
       "description": "לא ניתן להשוות בין הגרסאות האלה. סיבה:",
       "title": "ההשוואה אינה זמינה",

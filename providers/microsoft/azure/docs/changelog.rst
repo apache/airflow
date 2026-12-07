@@ -27,6 +27,72 @@
 Changelog
 ---------
 
+15.5.0
+......
+
+Features
+~~~~~~~~
+
+* ``Raise 'ThrottledRequestError' carrying 'Retry-After' for throttled Microsoft Graph responses (#77955)``
+* ``Support reading a trigger's logs by trigger id from Azure Blob Storage remote logs (#76560)``
+* ``Add 'AzureDuckDBHook' and a 'duckdb_azure' connection type to query Azure Blob Storage, Data Lake Storage Gen2 and OneLake with DuckDB, via a new 'duckdb' extra (#75819)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix ObjectStoragePath on Azure for wasb and full-URL connections by deriving the account name and host from the connection host instead of an ignored 'account_url' (#77376)``
+* ``Fail closed in WASB log handler when existing-log read fails (#74996)``
+* ``Fix ADLS connections to treat a bare host as the storage account name when opening 'abfs' paths (#68344)``
+* ``Fix unclosed sessions on concurrent first use of the MS Graph hook (#77202)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add test for storage_options override in Azure ObjectStoragePath get_fs (#77377)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+
+15.4.0
+......
+
+.. note::
+
+    On Airflow 3.3 and later, ``AzureDataFactoryRunPipelineOperator`` is durable by default: a retry
+    reconnects to the stored pipeline run instead of starting a new one, and returns without running the
+    pipeline again when that run has succeeded. On Airflow 3.3 and 3.4, clearing the whole Dag run keeps the
+    stored run id, so a task whose run succeeded does not re-run the pipeline. Clear the task instance
+    instead, or set ``durable=False`` to start a new run on every try. Below Airflow 3.3 nothing changes.
+
+Features
+~~~~~~~~
+
+* ``Add durable execution to AzureDataFactoryRunPipelineOperator (#77162)``
+* ``Let MSGraphAsyncOperator and MSGraphSensor start from the triggerer (#53009)``
+* ``Add iter_paginated_run to KiotaRequestAdapterHook (#75649)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Make durable flag reach default_args in PowerBIDatasetRefreshOperator (#76793)``
+* ``Fix S3ToAzureBlobStorageOperator failing on S3 folder markers (#76408)``
+* ``Write container logs to the task log in deferrable AzureContainerInstancesOperator (#76330)``
+
+Misc
+~~~~
+
+* ``Mark MSGraphAsyncOperator as durable capable (#76576)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document JSON connections in Azure Key Vault backend (#76650)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 15.3.1
 ......
 

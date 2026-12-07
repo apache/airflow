@@ -25,7 +25,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "apache-airflow-providers-huggingface"
-version = "0.1.0"
+version = "0.1.1"
 description = "Provider package apache-airflow-providers-huggingface for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -61,7 +61,11 @@ dependencies = [
   "apache-airflow>=3.0,<4",
   "apache-airflow-providers-common-compat>=1.8.0",
   "datasets>=5.0.0",
+  # constraints-3.0.6 pins dill==0.3.1.1, so without these floors uv falls back to the
+  # source-only multiprocess==0.70.9, whose build hangs. multiprocess 0.70.16 needs dill>=0.3.8.
+  "dill>=0.3.8",
   "huggingface-hub>=0.24",
+  "multiprocess>=0.70.16",
 ]
 
 [dependency-groups]
@@ -99,8 +103,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.0"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.0/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.1"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.1/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"

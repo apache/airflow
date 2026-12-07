@@ -22,14 +22,39 @@ New bodies in this version:
 
 - ``HITLDetailResponseResult``: the supervisor's reply when a running task reads its own
   Human-in-the-loop response.
+- ``DagCallbacksStarted``: before running one callback request of its batch, a parse process asks
+  the manager for permission and waits for the answer, so requests that never started can be retried safely.
+- ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
+  for one callback request of its batch.
 """
 
 from __future__ import annotations
 
-from cadwyn import RequestInfo, VersionChange, convert_request_to_next_version_for, schema
+from cadwyn import (
+    RequestInfo,
+    ResponseInfo,
+    VersionChange,
+    convert_request_to_next_version_for,
+    convert_response_to_previous_version_for,
+    enum,
+    schema,
+)
 
-from airflow.sdk.api.datamodels._generated import TIRunContext, VariableResponse
-from airflow.sdk.execution_time.comms import PutVariable
+from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
+from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
+from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
+
+
+class AddCallbackContextToDagFileParseRequest(VersionChange):
+    """Carry the manager's callback acknowledgment policy and bundle team to the parse child."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagFileParseRequest).field("callbacks_require_ack").didnt_exist,
+        schema(DagFileParseRequest).field("team_name").didnt_exist,
+    )
 
 
 class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
@@ -44,6 +69,21 @@ class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
 
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("execution_timeout").didnt_exist,
+    )
+
+
+class AddExternalClearTargetToSucceedTask(VersionChange):
+    """
+    Add the ``external_clear_target`` a task reports with its success, for cross-Dag clears.
+
+    The supervisor-schema mirror of the execution API's ``AddExternalClearTargetField``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        # SucceedTask inherits the field, and Cadwyn only removes a field from the class that declares it.
+        schema(TISuccessStatePayload).field("external_clear_target").didnt_exist,
     )
 
 
@@ -69,3 +109,17 @@ class MakeSupervisorVariableValueNonNullable(VersionChange):
         """Keep the old behavior of storing ``str(None)`` when an older runtime sets null."""
         if "value" in request.body and request.body["value"] is None:
             request.body["value"] = "None"
+
+
+class AddXComBackendErrorType(VersionChange):
+    """Report a failure of the configured XCom backend under its own error type."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (enum(ErrorType).didnt_have("XCOM_BACKEND_ERROR"),)
+
+    @convert_response_to_previous_version_for(ErrorResponse)  # type: ignore[arg-type]
+    def report_as_a_generic_error(response: ResponseInfo = None) -> None:  # type: ignore[assignment]
+        """Report the failure as a generic one to a runtime whose version has no type for it."""
+        if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
+            response.body["error"] = ErrorType.GENERIC_ERROR.value

@@ -917,6 +917,48 @@
       "title": "DagCallbackRequest",
       "type": "object"
     },
+    "DagCallbacksNotFound": {
+      "description": "The import found nothing to run for one request, and no failed Execution API request could hide it.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksNotFound",
+          "default": "DagCallbacksNotFound",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksNotFound",
+      "type": "object"
+    },
+    "DagCallbacksStarted": {
+      "description": "Ask the manager for permission to start one request's callbacks, awaiting its answer before execution.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksStarted",
+          "default": "DagCallbacksStarted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksStarted",
+      "type": "object"
+    },
     "DagFileParseRequest": {
       "description": "Request for DAG File Parsing.\n\nThis is the request that the manager will send to the DAG parser with the dag file and\nany other necessary metadata.",
       "properties": {
@@ -957,6 +999,23 @@
           },
           "title": "Callback Requests",
           "type": "array"
+        },
+        "callbacks_require_ack": {
+          "default": false,
+          "title": "Callbacks Require Ack",
+          "type": "boolean"
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
         },
         "type": {
           "const": "DagFileParseRequest",
@@ -1556,9 +1615,6 @@
               "type": "object"
             },
             {
-              "type": "string"
-            },
-            {
               "type": "null"
             }
           ],
@@ -1900,10 +1956,45 @@
         "DAGRUN_ALREADY_EXISTS",
         "PERMISSION_DENIED",
         "GENERIC_ERROR",
-        "API_SERVER_ERROR"
+        "API_SERVER_ERROR",
+        "XCOM_BACKEND_ERROR"
       ],
       "title": "ErrorType",
       "type": "string"
+    },
+    "ExternalClearTargetPayload": {
+      "additionalProperties": false,
+      "description": "A task in another Dag that clearing the reporting task also clears, as resolved when it ran.",
+      "properties": {
+        "dag_id": {
+          "minLength": 1,
+          "title": "Dag Id",
+          "type": "string"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "logical_date": {
+          "format": "date-time",
+          "title": "Logical Date",
+          "type": "string"
+        },
+        "recursion_depth": {
+          "exclusiveMinimum": 0,
+          "title": "Recursion Depth",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dag_id",
+        "task_id",
+        "logical_date",
+        "recursion_depth"
+      ],
+      "title": "ExternalClearTargetPayload",
+      "type": "object"
     },
     "GetAssetByName": {
       "properties": {
@@ -4174,6 +4265,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/LoopDecisionPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "external_clear_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalClearTargetPayload"
             },
             {
               "type": "null"

@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-huggingface``
 
-Release: ``0.1.0``
+Release: ``0.1.1``
 
 
 Load, transform, and publish Hugging Face Datasets.
@@ -35,7 +35,7 @@ This is a provider package for ``huggingface`` provider. All classes for this pr
 are in ``airflow.providers.huggingface`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.1/>`_.
 
 Installation
 ------------
@@ -55,8 +55,10 @@ PIP package                                 Version required
 ``apache-airflow``                          ``>=3.0,<4``
 ``apache-airflow-providers-common-compat``  ``>=1.8.0``
 ``datasets``                                ``>=5.0.0``
+``dill``                                    ``>=0.3.8``
 ``huggingface-hub``                         ``>=0.24``
+``multiprocess``                            ``>=0.70.16``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-huggingface/0.1.1/changelog.html>`_.

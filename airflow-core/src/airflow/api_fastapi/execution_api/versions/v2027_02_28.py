@@ -21,18 +21,24 @@ from cadwyn import (
     RequestInfo,
     ResponseInfo,
     VersionChange,
+    VersionChangeWithSideEffects,
     convert_request_to_next_version_for,
     convert_response_to_previous_version_for,
     endpoint,
     schema,
 )
 
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
+from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
 
 class AddDagProcessorJobEndpoints(VersionChange):
-    """Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints."""
+    """
+    Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints.
+
+    A processor finishing a finite run can replay an unanswered claim without acquiring new work.
+    """
 
     description = __doc__
 
@@ -61,6 +67,16 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddExternalClearTargetField(VersionChange):
+    """Add the ``external_clear_target`` field a task reports with its success, for cross-Dag clears."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TISuccessStatePayload).field("external_clear_target").didnt_exist,
+    )
 
 
 class MakeVariableValueNonNullable(VersionChange):
@@ -93,3 +109,32 @@ class AddCallbackStateEndpoint(VersionChange):
     instructions_to_migrate_to_previous_version = (
         endpoint("/callbacks/{callback_id}/state", ["PATCH"]).didnt_exist,
     )
+
+
+class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):
+    """
+    Resolve an omitted XCom ``map_index`` by the producing task's definition.
+
+    A mapped task is now redirected to the slice endpoint, which lists the values
+    of all its instances, except with ``include_prior_dates``. An unmapped task
+    still reads map index -1, as do older clients.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("map_index").had(type=int, default=-1),
+    )
+
+
+class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
+    """
+    Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
+
+    The callback was previously treated as teamless: it could not access its own team's
+    resources, and could write and delete global XComs. This is an authorization fix, so it
+    is deliberately not gated on the client's requested API version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()

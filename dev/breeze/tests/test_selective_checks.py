@@ -27,7 +27,9 @@ import requests
 from rich.console import Console
 
 from airflow_breeze.global_constants import (
+    ALLOWED_ELASTICSEARCH_VERSIONS,
     ALLOWED_KUBERNETES_VERSIONS,
+    ALLOWED_OPENSEARCH_VERSIONS,
     ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS,
     CI_AMD_PLATFORM,
     CI_ARM_PLATFORM,
@@ -46,14 +48,17 @@ from airflow_breeze.global_constants import (
     get_airflow_version,
     get_provider_split_test_types,
 )
+from airflow_breeze.utils.fork_compare import UpstreamFileError
 from airflow_breeze.utils.functools_cache import clearable_cache
 from airflow_breeze.utils.packages import get_available_distributions
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
 from airflow_breeze.utils.selective_checks import (
     ALL_CI_SELECTIVE_TEST_TYPES,
+    CANARY_LABEL,
     CI_FILE_GROUP_MATCHES,
     COMPONENT_BRANCH_OUTPUTS,
+    FULL_TESTS_NEEDED_LABEL,
     IMPORT_GRAPH_NARROWING_LABEL,
     LONG_RUNNING_TEST_PROVIDERS,
     PROVIDERS_WITH_PROCESS_GLOBAL_TEST_SIDE_EFFECTS,
@@ -1371,7 +1376,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                     "providers-test-types-list-as-strings-in-json": ALL_PROVIDERS_SELECTIVE_TEST_TYPES_AS_JSON,
                     "testable-core-integrations": "['kerberos', 'otel', 'redis']",
                     "testable-providers-integrations": "['celery', 'cassandra', 'drill', 'elasticsearch', 'opensearch', 'tinkerpop', 'kafka', "
-                    "'mongo', 'pinot', 'qdrant', 'redis', 'trino', 'ydb']",
+                    "'mongo', 'pinot', 'polaris', 'qdrant', 'redis', 'trino', 'ydb']",
                     "run-mypy-providers": "true",
                 },
                 id="All tests should be run when devel-common/ change",
@@ -1773,6 +1778,15 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Run agent framework tests when the lock file changes",
         ),
         pytest.param(
+            ("uv.lock",),
+            {
+                "run-task-sdk-tests": "true",
+                "ci-image-build": "true",
+                "providers-test-types-list-as-strings-in-json": "[]",
+            },
+            id="Run Task SDK tests without all provider tests when the lock file changes",
+        ),
+        pytest.param(
             ("providers/common/ai/docs/frameworks/strands.rst",),
             {"run-agent-framework-tests": "false"},
             id="Skip agent framework tests for a common.ai docs-only change",
@@ -1838,6 +1852,70 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-go-sdk-e2e-tests": "true",
             },
             id="Skip the YAML Dag e2e tests for a go-sdk change outside the Dag's handler",
+        ),
+        pytest.param(
+            ("task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when the coordinator XCom backend changes",
+        ),
+        pytest.param(
+            ("task-sdk/src/airflow/sdk/bases/xcom.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when the base XCom class changes",
+        ),
+        pytest.param(
+            ("providers/common/io/src/airflow/providers/common/io/xcom/backend.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when the object storage XCom backend changes",
+        ),
+        pytest.param(
+            ("airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when its compose override changes",
+        ),
+        pytest.param(
+            (
+                "airflow-e2e-tests/tests/airflow_e2e_tests/lang_sdk_xcom_object_storage_tests/test_lang_sdk_xcom_backend.py",
+            ),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when its suite changes",
+        ),
+        pytest.param(
+            ("providers/common/io/src/airflow/providers/common/io/operators/file_transfer.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "false",
+            },
+            id="Skip the Lang-SDK XCom e2e tests when common.io changes outside the XCom backend",
         ),
         pytest.param(
             ("providers/openlineage/src/airflow/providers/openlineage/plugins/adapter.py",),
@@ -2598,13 +2676,7 @@ def test_excluded_providers():
     )
     assert_outputs_are_printed(
         {
-            "excluded-providers-as-string": json.dumps(
-                {
-                    "3.14": [
-                        "apache.tinkerpop",
-                    ],
-                }
-            ),
+            "excluded-providers-as-string": json.dumps({}),
         },
         str(stderr),
     )
@@ -2751,6 +2823,11 @@ def test_ui_compile_hooks_not_skipped_when_ui_openapi_spec_changes(files: tuple[
             {"full-tests-needed": "false"},
             id="Non-test workflow (ci-notification) does not force full tests",
         ),
+        pytest.param(
+            (".github/workflows/scheduled-verify-improvement-proposals-wiki.yml",),
+            {"full-tests-needed": "false"},
+            id="Non-test workflow (improvement proposals wiki check) does not force full tests",
+        ),
     ],
 )
 def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expected_outputs: dict[str, str]):
@@ -2777,7 +2854,7 @@ def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expe
                     "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "all-versions": "false",
                     "mysql-versions": "['8.0']",
-                    "postgres-versions": "['14']",
+                    "postgres-versions": "['15']",
                     "python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                     "python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "kubernetes-versions": f"['{DEFAULT_KUBERNETES_VERSION}']",
@@ -2811,7 +2888,7 @@ def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expe
                     "all-python-versions": ALL_PYTHON_VERSIONS_AS_LIST,
                     "all-python-versions-list-as-string": ALL_PYTHON_VERSIONS_AS_STRING,
                     "mysql-versions": "['8.0', '8.4']",
-                    "postgres-versions": "['14', '15', '16', '17', '18']",
+                    "postgres-versions": "['15', '16', '17', '18', '19']",
                     "python-versions": ALL_PYTHON_VERSIONS_AS_LIST,
                     "python-versions-list-as-string": ALL_PYTHON_VERSIONS_AS_STRING,
                     "kubernetes-versions": ALL_KUBERNETES_VERSIONS_AS_LIST,
@@ -2845,7 +2922,7 @@ def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expe
                     "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "all-versions": "false",
                     "mysql-versions": "['8.0']",
-                    "postgres-versions": "['14']",
+                    "postgres-versions": "['15']",
                     "python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                     "python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "kubernetes-versions": f"['{DEFAULT_KUBERNETES_VERSION}']",
@@ -2879,7 +2956,7 @@ def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expe
                     "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "all-versions": "false",
                     "mysql-versions": "['8.0']",
-                    "postgres-versions": "['14']",
+                    "postgres-versions": "['15']",
                     "python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                     "python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "kubernetes-versions": f"['{DEFAULT_KUBERNETES_VERSION}']",
@@ -2916,7 +2993,7 @@ def test_non_test_workflows_do_not_force_full_tests(files: tuple[str, ...], expe
                     "all-versions": "false",
                     "default-python-version": f"{ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[-1]}",
                     "mysql-versions": "['8.4']",
-                    "postgres-versions": "['18']",
+                    "postgres-versions": "['19']",
                     "python-versions": f"['{ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[-1]}']",
                     "python-versions-list-as-string": f"{ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[-1]}",
                     "kubernetes-versions": f"['{ALLOWED_KUBERNETES_VERSIONS[-1]}']",
@@ -4031,6 +4108,24 @@ def test_has_migrations(files: tuple[str, ...], has_migrations: bool):
 
 
 @pytest.mark.parametrize(
+    ("files", "skipped"),
+    [
+        pytest.param(("uv.lock",), False, id="lock file changed"),
+        pytest.param(("airflow-core/src/airflow/models/dag.py",), True, id="no Task SDK or lock file change"),
+    ],
+)
+def test_mypy_task_sdk_skipped(files: tuple[str, ...], skipped: bool):
+    skip_prek_hooks = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    ).skip_prek_hooks
+
+    assert ("mypy-task-sdk" in skip_prek_hooks.split(",")) is skipped
+
+
+@pytest.mark.parametrize(
     ("labels", "expected_outputs"),
     [
         pytest.param(
@@ -4415,6 +4510,76 @@ def test_testable_providers_integrations_gated_by_affected_provider():
     assert "ydb" not in result
 
 
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_INTEGRATION_SERVER_VERSIONS",
+    {"elasticsearch": ["9.0.0", "8.0.0"]},
+)
+@patch.object(
+    SelectiveChecks,
+    "testable_providers_integrations",
+    new=property(lambda self: ["celery", "elasticsearch"]),
+)
+def test_testable_providers_integrations_matrix_has_one_entry_per_server_version():
+    selective_checks = SelectiveChecks(
+        files=(),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        platform=CI_AMD_PLATFORM,
+    )
+    assert json.loads(selective_checks.testable_providers_integrations_matrix) == [
+        {"integration": "celery", "id": "celery"},
+        {"integration": "elasticsearch", "id": "elasticsearch-9.0.0", "elasticsearch-version": "9.0.0"},
+        {"integration": "elasticsearch", "id": "elasticsearch-8.0.0", "elasticsearch-version": "8.0.0"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changed_files", "integration", "versions"),
+    [
+        pytest.param(
+            ("providers/elasticsearch/src/airflow/providers/elasticsearch/log/es_task_handler.py",),
+            "elasticsearch",
+            ALLOWED_ELASTICSEARCH_VERSIONS,
+            id="elasticsearch-source",
+        ),
+        pytest.param(
+            ("providers/elasticsearch/tests/integration/elasticsearch/log/test_es_remote_log_io.py",),
+            "elasticsearch",
+            ALLOWED_ELASTICSEARCH_VERSIONS,
+            id="elasticsearch-integration-test",
+        ),
+        pytest.param(
+            ("providers/elasticsearch/pyproject.toml", "uv.lock"),
+            "elasticsearch",
+            ALLOWED_ELASTICSEARCH_VERSIONS,
+            id="elasticsearch-dependency-bump",
+        ),
+        pytest.param(
+            ("providers/opensearch/src/airflow/providers/opensearch/log/os_task_handler.py",),
+            "opensearch",
+            ALLOWED_OPENSEARCH_VERSIONS,
+            id="opensearch-source",
+        ),
+        pytest.param(
+            ("providers/opensearch/pyproject.toml", "uv.lock"),
+            "opensearch",
+            ALLOWED_OPENSEARCH_VERSIONS,
+            id="opensearch-dependency-bump",
+        ),
+    ],
+)
+def test_provider_change_runs_its_integration_once_per_server_version(changed_files, integration, versions):
+    selective_checks = SelectiveChecks(
+        files=changed_files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        platform=CI_AMD_PLATFORM,
+    )
+    assert [entry["id"] for entry in json.loads(selective_checks.testable_providers_integrations_matrix)] == [
+        f"{integration}-{version}" for version in versions
+    ]
+
+
 def test_opensearch_provider_integration_triggered_by_affected_provider():
     """Verify that changes to the OpenSearch provider trigger its integration test."""
     selective_checks = SelectiveChecks(
@@ -4655,14 +4820,20 @@ def test_provider_dependency_bump_on_a_fork_push_compares_with_the_merge_base(
     so a release manager's bump from main would look like theirs.
     """
     bumped = '[project]\ndependencies = ["apache-airflow-providers-common-sql>=1.1.0"]\n'
-    mock_run_command.side_effect = lambda *args, **kwargs: Mock(
-        returncode=0,
-        stdout=(
-            '[project]\ndependencies = ["apache-airflow-providers-common-sql>=1.0.0"]\n'
-            if "^:" in args[0][2]
-            else bumped
-        ),
-    )
+
+    def mock_cmd(*args, **kwargs):
+        if len(args[0]) > 1 and args[0][1] == "cat-file":
+            return Mock(returncode=1)
+        return Mock(
+            returncode=0,
+            stdout=(
+                '[project]\ndependencies = ["apache-airflow-providers-common-sql>=1.0.0"]\n'
+                if len(args[0]) > 2 and "^:" in args[0][2]
+                else bumped
+            ),
+        )
+
+    mock_run_command.side_effect = mock_cmd
     mock_upstream_file.return_value = bumped
 
     assert not SelectiveChecks(
@@ -4676,6 +4847,61 @@ def test_provider_dependency_bump_on_a_fork_push_compares_with_the_merge_base(
     ).provider_dependency_bump
 
     mock_upstream_file.assert_called_once_with(path="providers/amazon/pyproject.toml", ref="base-sha")
+
+
+@patch("airflow_breeze.utils.selective_checks.get_upstream_file", autospec=True)
+@patch("airflow_breeze.utils.selective_checks.run_command")
+def test_provider_dependency_bump_on_a_fork_push_reads_from_local_git_when_merge_base_present(
+    mock_run_command, mock_upstream_file
+):
+    bumped = '[project]\ndependencies = ["apache-airflow-providers-common-sql>=1.1.0"]\n'
+
+    def mock_cmd(*args, **kwargs):
+        if len(args[0]) > 1 and args[0][1] == "cat-file":
+            return Mock(returncode=0)
+        return Mock(returncode=0, stdout=bumped)
+
+    mock_run_command.side_effect = mock_cmd
+
+    assert not SelectiveChecks(
+        files=("providers/amazon/pyproject.toml",),
+        commit_ref=NEUTRAL_COMMIT,
+        pr_labels=(),
+        github_event=GithubEvents.PUSH,
+        default_branch="main",
+        fork_push=True,
+        fork_merge_base="base-sha",
+    ).provider_dependency_bump
+
+    mock_upstream_file.assert_not_called()
+
+
+@patch("airflow_breeze.utils.selective_checks.get_upstream_file", autospec=True)
+@patch("airflow_breeze.utils.selective_checks.run_command")
+def test_pyproject_toml_changed_on_fork_push_with_local_git_fallback_does_not_call_api(
+    mock_run_command, mock_upstream_file
+):
+    mock_upstream_file.side_effect = UpstreamFileError("API rate limit exceeded")
+    old_content = '[project]\nname = "apache-airflow"\n'
+
+    def mock_cmd(*args, **kwargs):
+        if len(args[0]) > 1 and args[0][1] == "cat-file":
+            return Mock(returncode=0)
+        return Mock(returncode=0, stdout=old_content)
+
+    mock_run_command.side_effect = mock_cmd
+
+    checks = SelectiveChecks(
+        files=("pyproject.toml",),
+        commit_ref=NEUTRAL_COMMIT,
+        pr_labels=(),
+        github_event=GithubEvents.PUSH,
+        default_branch="main",
+        fork_push=True,
+        fork_merge_base="local-mb-sha",
+    )
+    assert checks.pyproject_toml_changed
+    mock_upstream_file.assert_not_called()
 
 
 @patch("airflow_breeze.utils.selective_checks.run_command")
@@ -5425,8 +5651,8 @@ def _pull_request_context(
             _pull_request_context("apache/airflow", author_type="Bot"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="bot PR from an apache/airflow branch uses public runners",
+            RUNS_ON_AMD,
+            id="bot PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -5456,17 +5682,17 @@ def _pull_request_context(
             _pull_request_context("apache/airflow", "Bot", "github-actions[bot]", "ci-upgrade-v3-4-test"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="github-actions bot ci-upgrade PR uses public runners",
+            RUNS_ON_AMD,
+            id="github-actions bot ci-upgrade PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
             "apache/airflow",
-            _pull_request_context("apache/airflow", "Bot", "dependabot[bot]", "backport-d340be0-v3-4-test"),
+            _pull_request_context("apache/airflow", "Bot", "dependabot[bot]", "dependabot/uv/foo"),
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="other bot on a backport branch uses public runners",
+            RUNS_ON_AMD,
+            id="Dependabot PR from an apache/airflow branch uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -5482,8 +5708,8 @@ def _pull_request_context(
             },
             (),
             CI_AMD_PLATFORM,
-            '["ubuntu-22.04"]',
-            id="user PR from a Dependabot branch uses public runners",
+            RUNS_ON_AMD,
+            id="user PR from a Dependabot branch of apache/airflow uses RunsOn",
         ),
         pytest.param(
             GithubEvents.PULL_REQUEST,
@@ -6288,6 +6514,25 @@ def test_image_rebuild_check_files_select_the_image_build_time_check():
         )
 
 
+@pytest.mark.parametrize(
+    ("generated_file", "expected"),
+    [
+        pytest.param("generated/known_unspecced_mocks.txt", False, id="prek-allowlist"),
+        pytest.param("generated/provider_metadata.json", True, id="other-generated-file"),
+    ],
+)
+def test_image_build_time_check_ignores_prek_allowlists(generated_file, expected):
+    checks = SelectiveChecks(
+        files=("airflow-core/tests/unit/models/test_dag.py", generated_file),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+
+    assert checks.ci_image_build is True
+    assert checks.run_image_build_time_check is expected
+
+
 TASK_SDK_SOURCE = "task-sdk/src/airflow/sdk/bases/operator.py"
 
 
@@ -6312,6 +6557,12 @@ TASK_SDK_SOURCE = "task-sdk/src/airflow/sdk/bases/operator.py"
             (),
             False,
             id="task-sdk-source-and-core-docs-image",
+        ),
+        pytest.param(
+            ("task-sdk/tests/task_sdk/bases/test_xcom.py", "generated/known_unspecced_mocks.txt"),
+            (),
+            False,
+            id="task-sdk-tests-and-prek-allowlist",
         ),
         pytest.param(
             (TASK_SDK_SOURCE, "airflow-core/docs/.pre-commit-config.yaml"), (), True, id="config-in-docs"
@@ -6357,3 +6608,132 @@ def test_provider_compatibility_tests_skip_only_changes_hidden_from_them(
     )
     assert checks.skip_providers_tests is False
     assert checks.run_providers_compatibility_tests is expected
+
+
+@pytest.mark.parametrize(
+    ("files", "github_event", "pr_labels", "expected"),
+    [
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            False,
+            id="markdown-only-skips-generic-basic-tests",
+        ),
+        pytest.param(
+            ("docs/apache-airflow/index.rst",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            False,
+            id="docs-only-skips-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (FULL_TESTS_NEEDED_LABEL,),
+            True,
+            id="full-tests-needed-label-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.PULL_REQUEST,
+            (CANARY_LABEL,),
+            True,
+            id="canary-label-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("README.md",),
+            GithubEvents.SCHEDULE,
+            (),
+            True,
+            id="scheduled-canary-on-text-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/pyproject.toml",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="airflow-core-pyproject-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/hatch_build.py",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="airflow-core-hatch-build-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("uv.lock",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="uv-lock-runs-generic-basic-tests",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            True,
+            id="core-code-runs-generic-basic-tests",
+        ),
+    ],
+)
+def test_run_generic_basic_tests_gating(
+    files: tuple[str, ...], github_event: GithubEvents, pr_labels: tuple[str, ...], expected: bool
+):
+    checks = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=github_event,
+        pr_labels=pr_labels,
+        default_branch="main",
+    )
+    assert checks.run_generic_basic_tests is expected
+
+
+@pytest.mark.parametrize(
+    ("commit_ref", "returncode", "stdout", "fork_push", "fork_merge_base", "expected", "expected_base"),
+    [
+        pytest.param(None, 0, "", False, None, True, None, id="commit-ref-none-returns-true"),
+        pytest.param(
+            "head-sha", 0, "added_file.py\n", False, None, True, "head-sha^", id="added-file-returns-true"
+        ),
+        pytest.param("head-sha", 0, "", False, None, False, "head-sha^", id="modified-only-returns-false"),
+        pytest.param("head-sha", 1, "", False, None, True, "head-sha^", id="nonzero-exit-returns-true"),
+        pytest.param(
+            "head-sha",
+            0,
+            "new.py\n",
+            True,
+            "merge-base-sha",
+            True,
+            "merge-base-sha",
+            id="fork-push-uses-merge-base",
+        ),
+    ],
+)
+@patch("airflow_breeze.utils.selective_checks.run_command", autospec=True)
+def test_has_added_or_renamed_files(
+    mock_run_command, commit_ref, returncode, stdout, fork_push, fork_merge_base, expected, expected_base
+):
+    mock_run_command.return_value = subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=""
+    )
+    checks = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref=commit_ref,
+        fork_push=fork_push,
+        fork_merge_base=fork_merge_base,
+        default_branch="main",
+    )
+    assert checks.has_added_or_renamed_files is expected
+    if commit_ref is not None:
+        mock_run_command.assert_called_once_with(
+            ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", expected_base, commit_ref],
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+    else:
+        mock_run_command.assert_not_called()

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from json import JSONDecodeError
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -24,7 +25,8 @@ from fastapi import HTTPException, Request
 from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
 
 from airflow import settings
 from airflow.api_fastapi.app import create_app
@@ -47,6 +49,7 @@ from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.core_api.security import (
     PermittedAssetEventByAssetFilter,
     PermittedAssetFilter,
+    PermittedTriggerFilter,
     _build_dag_run_access_requests,
     get_user,
     is_safe_url,
@@ -65,10 +68,10 @@ from airflow.api_fastapi.core_api.security import (
     resolve_user_from_token,
 )
 from airflow.models import Connection, Pool, Variable
-from airflow.models.asset import AssetEvent, AssetModel
+from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.team import Team
+from airflow.models.trigger import Trigger
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
@@ -111,6 +114,26 @@ def test_build_dag_run_access_requests_includes_team_name(testing_team):
     assert requests[0]["details"].team_name == "testing"
 
 
+@pytest.fixture
+def backfill_session_events():
+    return []
+
+
+@pytest.fixture
+def backfill_lookup_session(backfill_session_events):
+    """Stand in for the short session ``requires_access_backfill`` opens for its lookups."""
+    session = Mock(spec=AsyncSession)
+
+    @asynccontextmanager
+    async def create_session_async():
+        backfill_session_events.append("open")
+        yield session
+        backfill_session_events.append("close")
+
+    with patch("airflow.api_fastapi.core_api.security.create_session_async", create_session_async):
+        yield session
+
+
 @pytest.mark.asyncio
 class TestFastApiSecurity:
     @classmethod
@@ -124,6 +147,15 @@ class TestFastApiSecurity:
             }
         ):
             create_app()
+
+    @pytest.fixture
+    def lookup_session(self):
+        lookup_session = Mock(spec=AsyncSession)
+        with patch(
+            "airflow.api_fastapi.core_api.security.create_session_async", autospec=True
+        ) as create_session_async:
+            create_session_async.return_value.__aenter__.return_value = lookup_session
+            yield lookup_session
 
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_resolve_user_from_token(self, mock_get_auth_manager):
@@ -201,7 +233,7 @@ class TestFastApiSecurity:
         # Trust marker deliberately not set — simulates a non-auth middleware
         # that wrote `state.user` without going through the auth path.
         request.state.user_authenticated_via = None
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         result = await get_user(request, None, None)
 
@@ -227,7 +259,7 @@ class TestFastApiSecurity:
         request = Mock()
         request.state.user = cookie_user
         request.state.user_authenticated_via = USER_INJECTED_BY_TRUSTED_MIDDLEWARE
-        request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"})
 
         bearer_credentials = Mock()
         bearer_credentials.scheme = "bearer"
@@ -240,22 +272,28 @@ class TestFastApiSecurity:
         mock_resolve_user_from_token.assert_called_once_with("bearer_token")
 
     @pytest.mark.parametrize(
-        ("bearer_credentials_creds", "cookies", "expected"),
+        ("bearer_credentials_creds", "cookie", "expected"),
         [
-            ("bearer_credentials_creds", {}, "bearer_credentials_creds"),
-            (None, {COOKIE_NAME_JWT_TOKEN: "cookie_token"}, "cookie_token"),
+            ("bearer_credentials_creds", "", "bearer_credentials_creds"),
+            (None, f"{COOKIE_NAME_JWT_TOKEN}=cookie_token", "cookie_token"),
+            # A stale ``_token`` at ``/`` comes after the subpath one the browser sends first.
+            (
+                None,
+                f"{COOKIE_NAME_JWT_TOKEN}=subpath_token; {COOKIE_NAME_JWT_TOKEN}=root_token",
+                "subpath_token",
+            ),
         ],
     )
     @patch("airflow.api_fastapi.core_api.security.resolve_user_from_token")
     async def test_get_user_with_token(
-        self, mock_resolve_user_from_token, bearer_credentials_creds, cookies, expected
+        self, mock_resolve_user_from_token, bearer_credentials_creds, cookie, expected
     ):
         user = Mock()
         mock_resolve_user_from_token.return_value = user
 
         request = Mock()
         request.state.user = None
-        request.cookies = cookies
+        request.headers = Headers({"Cookie": cookie})
         bearer_credentials = None
         if bearer_credentials_creds:
             bearer_credentials = Mock()
@@ -429,10 +467,10 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_authorized_from_path(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
     ):
         """When backfill_id is in path and Backfill exists, dag_id from backfill is used."""
         auth_manager = Mock()
@@ -440,8 +478,7 @@ class TestFastApiSecurity:
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = "team1"
 
-        session = Mock()
-        session.scalar.return_value = "backfill_dag_id"
+        backfill_lookup_session.scalar.return_value = "backfill_dag_id"
 
         request = Mock()
         request.path_params = {"backfill_id": "42"}
@@ -450,7 +487,7 @@ class TestFastApiSecurity:
         user = Mock()
 
         inner = requires_access_backfill("PUT")
-        await inner(request, user, session)
+        await inner(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
             method="PUT",
@@ -461,48 +498,53 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @pytest.mark.parametrize(
+        ("method", "expected_dag_id"),
+        [
+            pytest.param("POST", "body_dag_id", id="create-reads-the-body"),
+            pytest.param("GET", "query_dag_id", id="list-ignores-the-body"),
+        ],
+    )
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_backfill_authorized_from_body(
-        self, mock_get_auth_manager, mock_get_team_name
+    async def test_requires_access_backfill_authorized_without_backfill_id(
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session, method, expected_dag_id
     ):
-        """With no backfill_id in the path, dag_id comes from the request body (POST backfill)."""
+        """With no backfill_id in the path, POST routes read the Dag from the body, the list from the query string."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = "team1"
 
-        session = Mock()
-
         request = Mock()
         request.path_params = {}
+        request.query_params = {"dag_id": "query_dag_id"}
         request.json = AsyncMock(return_value={"dag_id": "body_dag_id"})
-
         user = Mock()
 
-        inner = requires_access_backfill("POST")
-        await inner(request, user, session)
+        await requires_access_backfill(method)(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
-            method="POST",
+            method=method,
             access_entity=DagAccessEntity.RUN,
-            details=DagDetails(id="body_dag_id", team_name="team1"),
+            details=DagDetails(id=expected_dag_id, team_name="team1"),
             user=user,
         )
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_backfill_unauthorized(self, mock_get_auth_manager, mock_get_team_name):
+    async def test_requires_access_backfill_unauthorized(
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
+    ):
         """A caller who may not read the backfill's Dag is told it does not exist."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = False
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = None
 
-        session = Mock()
-        session.scalar.return_value = "unauthorized_dag"
+        backfill_lookup_session.scalar.return_value = "unauthorized_dag"
 
         request = Mock()
         request.path_params = {"backfill_id": "1"}
@@ -510,7 +552,7 @@ class TestFastApiSecurity:
 
         inner = requires_access_backfill("GET")
         with pytest.raises(HTTPException) as exc_info:
-            await inner(request, user, session)
+            await inner(request, user)
 
         assert exc_info.value.status_code == 404
         assert exc_info.value.detail == "Backfill not found"
@@ -523,10 +565,10 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_forbidden_when_the_dag_is_readable(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
     ):
         """A caller who may read the Dag but not write it keeps the Forbidden answer."""
         auth_manager = Mock(spec=BaseAuthManager)
@@ -534,24 +576,23 @@ class TestFastApiSecurity:
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = None
 
-        session = Mock(spec=Session)
-        session.scalar.return_value = "readable_dag"
+        backfill_lookup_session.scalar.return_value = "readable_dag"
 
         request = Mock(spec=Request)
         request.path_params = {"backfill_id": "1"}
         user = Mock(spec=BaseUser)
 
         with pytest.raises(HTTPException) as exc_info:
-            await requires_access_backfill("PUT")(request, user, session)
+            await requires_access_backfill("PUT")(request, user)
 
         assert exc_info.value.status_code == 403
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_unknown_id_ignores_the_request_dag_id(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
     ):
         """An unknown backfill is not authorized against a Dag the caller names."""
         auth_manager = Mock(spec=BaseAuthManager)
@@ -559,8 +600,7 @@ class TestFastApiSecurity:
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = "team1"
 
-        session = Mock(spec=Session)
-        session.scalar.return_value = None
+        backfill_lookup_session.scalar.return_value = None
 
         request = Mock(spec=Request)
         request.path_params = {"backfill_id": "999"}
@@ -570,7 +610,7 @@ class TestFastApiSecurity:
         user = Mock(spec=BaseUser)
 
         with pytest.raises(HTTPException) as exc_info:
-            await requires_access_backfill("PUT")(request, user, session)
+            await requires_access_backfill("PUT")(request, user)
 
         assert exc_info.value.status_code == 404
         assert exc_info.value.detail == "Backfill not found"
@@ -579,10 +619,10 @@ class TestFastApiSecurity:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @pytest.mark.parametrize("backfill_id", ["42", "42.0", "42.00"])
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_authorizes_the_backfill_the_handler_will_act_on(
-        self, mock_get_auth_manager, mock_get_team_name, backfill_id
+        self, mock_get_auth_manager, mock_get_team_name, backfill_id, backfill_lookup_session
     ):
         """The dependency must resolve the same backfill the handler does, for every spelling.
 
@@ -596,8 +636,7 @@ class TestFastApiSecurity:
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = "team1"
 
-        session = Mock(spec=Session)
-        session.scalar.return_value = "backfill_dag"
+        backfill_lookup_session.scalar.return_value = "backfill_dag"
 
         request = Mock(spec=Request)
         request.path_params = {"backfill_id": backfill_id}
@@ -606,7 +645,7 @@ class TestFastApiSecurity:
 
         user = Mock(spec=BaseUser)
 
-        await requires_access_backfill("PUT")(request, user, session)
+        await requires_access_backfill("PUT")(request, user)
 
         # the backfill's own Dag, not the one supplied on the request
         auth_manager.is_authorized_dag.assert_called_once_with(
@@ -618,26 +657,67 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @pytest.mark.parametrize(
+        ("method", "path_params", "body"),
+        [
+            pytest.param("GET", {"backfill_id": "1"}, {}, id="backfill-in-path"),
+            pytest.param("POST", {}, {"dag_id": "body_dag"}, id="dag-in-body"),
+        ],
+    )
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    async def test_requires_access_backfill_closes_its_session_before_authorizing(
+        self,
+        mock_get_auth_manager,
+        mock_get_team_name,
+        method,
+        path_params,
+        body,
+        backfill_lookup_session,
+        backfill_session_events,
+    ):
+        """The lookup session is gone before the handler runs, rather than held idle through it."""
+
+        def authorize(**_):
+            backfill_session_events.append("authorize")
+            return True
+
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_dag.side_effect = authorize
+        mock_get_auth_manager.return_value = auth_manager
+        mock_get_team_name.return_value = None
+        backfill_lookup_session.scalar.return_value = "backfill_dag"
+
+        request = Mock(spec=Request)
+        request.path_params = path_params
+        request.query_params = {}
+        request.json = AsyncMock(return_value=body)
+
+        await requires_access_backfill(method)(request, Mock(spec=BaseUser))
+
+        assert backfill_session_events == ["open", "close", "authorize"]
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_event_log_authorized_from_path(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
     ):
         """When event_log_id is in path and the Log exists, dag_id from the row is used."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = "team1"
-
-        session = Mock()
-        session.execute.return_value.one_or_none.return_value = Mock(id=42, dag_id="event_log_dag_id")
+        lookup_session.execute.return_value = Mock(
+            one_or_none=Mock(return_value=Mock(id=42, dag_id="event_log_dag_id"))
+        )
 
         request = Mock()
         request.path_params = {"event_log_id": "42"}
         user = Mock()
 
-        inner = requires_access_event_log("GET")
-        await inner(request, user, session)
+        await requires_access_event_log("GET")(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
             method="GET",
@@ -645,28 +725,30 @@ class TestFastApiSecurity:
             details=DagDetails(id="event_log_dag_id", team_name="team1"),
             user=user,
         )
+        mock_get_team_name.assert_called_once_with("event_log_dag_id", session=lookup_session)
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_event_log_unauthorized(self, mock_get_auth_manager, mock_get_team_name):
+    async def test_requires_access_event_log_unauthorized(
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
+    ):
         """When is_authorized_dag returns False for the event log's dag_id, Forbidden is raised."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = False
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = None
-
-        session = Mock()
-        session.execute.return_value.one_or_none.return_value = Mock(id=1, dag_id="unauthorized_dag")
+        lookup_session.execute.return_value = Mock(
+            one_or_none=Mock(return_value=Mock(id=1, dag_id="unauthorized_dag"))
+        )
 
         request = Mock()
         request.path_params = {"event_log_id": "1"}
         user = Mock()
 
-        inner = requires_access_event_log("GET")
         with pytest.raises(HTTPException, match="Forbidden"):
-            await inner(request, user, session)
+            await requires_access_event_log("GET")(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
             method="GET",
@@ -677,24 +759,23 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_event_log_row_not_found(self, mock_get_auth_manager, mock_get_team_name):
+    async def test_requires_access_event_log_row_not_found(
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
+    ):
         """When the Log row does not exist, dag_id is None and the generic AUDIT_LOG check applies."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-
-        session = Mock()
-        session.execute.return_value.one_or_none.return_value = None
+        lookup_session.execute.return_value = Mock(one_or_none=Mock(return_value=None))
 
         request = Mock()
         request.path_params = {"event_log_id": "999"}
         request.query_params = {}
         user = Mock()
 
-        inner = requires_access_event_log("GET")
-        await inner(request, user, session)
+        await requires_access_event_log("GET")(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
             method="GET",
@@ -706,10 +787,10 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_event_log_non_dag_row_uses_audit_logs_all(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
     ):
         """A row that exists with a NULL dag_id is gated on AUDIT_LOGS_ALL, not the Dag check.
 
@@ -720,16 +801,14 @@ class TestFastApiSecurity:
         auth_manager = Mock()
         auth_manager.authorize_view.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-
-        session = Mock()
-        session.execute.return_value.one_or_none.return_value = Mock(id=7, dag_id=None)
+        lookup_session.execute.return_value = Mock(one_or_none=Mock(return_value=Mock(id=7, dag_id=None)))
 
         request = Mock()
         request.path_params = {"event_log_id": "7"}
         request.query_params = {}
         user = Mock()
 
-        await requires_access_event_log("GET")(request, user, session)
+        await requires_access_event_log("GET")(request, user)
 
         auth_manager.authorize_view.assert_called_once_with(access_view=AccessView.AUDIT_LOGS_ALL, user=user)
         auth_manager.is_authorized_dag.assert_not_called()
@@ -738,60 +817,55 @@ class TestFastApiSecurity:
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_event_log_non_dag_row_denied(self, mock_get_auth_manager):
+    async def test_requires_access_event_log_non_dag_row_denied(self, mock_get_auth_manager, lookup_session):
         """Without AUDIT_LOGS_ALL, a non-Dag row is Forbidden rather than returned."""
         auth_manager = Mock()
         auth_manager.authorize_view.return_value = False
         mock_get_auth_manager.return_value = auth_manager
-
-        session = Mock()
-        session.execute.return_value.one_or_none.return_value = Mock(id=7, dag_id=None)
+        lookup_session.execute.return_value = Mock(one_or_none=Mock(return_value=Mock(id=7, dag_id=None)))
 
         request = Mock()
         request.path_params = {"event_log_id": "7"}
         request.query_params = {}
 
         with pytest.raises(HTTPException, match="Forbidden"):
-            await requires_access_event_log("GET")(request, Mock(), session)
+            await requires_access_event_log("GET")(request, Mock())
 
     @pytest.mark.db_test
     @pytest.mark.parametrize("bad_event_log_id", ["abc", "1.5", "1,2", ""])
-    @patch("airflow.api_fastapi.core_api.security.requires_access_dag")
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_event_log_non_integer_id_returns_400(
-        self, mock_requires_access_dag, bad_event_log_id
+        self, mock_get_auth_manager, bad_event_log_id, lookup_session
     ):
         """Non-integer event_log_id in the path must be rejected with 400 before authz."""
         request = Mock()
         request.path_params = {"event_log_id": bad_event_log_id}
-        user = Mock()
-        session = Mock()
 
         with pytest.raises(HTTPException) as exc_info:
-            await requires_access_event_log("GET")(request, user, session)
+            await requires_access_event_log("GET")(request, Mock())
 
         assert exc_info.value.status_code == 400
         assert "event_log_id" in exc_info.value.detail
-        mock_requires_access_dag.assert_not_called()
-        session.scalar.assert_not_called()
+        mock_get_auth_manager.assert_not_called()
+        lookup_session.execute.assert_not_called()
 
     @pytest.mark.db_test
-    @patch.object(DagModel, "get_team_name")
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_event_log_no_path_param_uses_generic_check(
-        self, mock_get_auth_manager, mock_get_team_name
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
     ):
         """When called on the list endpoint (no event_log_id), the generic AUDIT_LOG check applies."""
         auth_manager = Mock()
         auth_manager.is_authorized_dag.return_value = True
         mock_get_auth_manager.return_value = auth_manager
 
-        session = Mock()
         request = Mock()
         request.path_params = {}
         request.query_params = {}
         user = Mock()
 
-        await requires_access_event_log("GET")(request, user, session)
+        await requires_access_event_log("GET")(request, user)
 
         auth_manager.is_authorized_dag.assert_called_once_with(
             method="GET",
@@ -799,8 +873,35 @@ class TestFastApiSecurity:
             details=DagDetails(id=None, team_name=None),
             user=user,
         )
-        session.scalar.assert_not_called()
         mock_get_team_name.assert_not_called()
+        lookup_session.execute.assert_not_called()
+
+    @pytest.mark.db_test
+    @patch.object(DagModel, "get_team_name_async", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    async def test_requires_access_event_log_query_dag_id_uses_its_team(
+        self, mock_get_auth_manager, mock_get_team_name, lookup_session
+    ):
+        """On the list endpoint, a ``dag_id`` in the query string scopes the check to that Dag and its team."""
+        auth_manager = Mock()
+        auth_manager.is_authorized_dag.return_value = True
+        mock_get_auth_manager.return_value = auth_manager
+        mock_get_team_name.return_value = "team1"
+
+        request = Mock()
+        request.path_params = {}
+        request.query_params = {"dag_id": "query_dag"}
+        user = Mock()
+
+        await requires_access_event_log("GET")(request, user)
+
+        auth_manager.is_authorized_dag.assert_called_once_with(
+            method="GET",
+            access_entity=DagAccessEntity.AUDIT_LOG,
+            details=DagDetails(id="query_dag", team_name="team1"),
+            user=user,
+        )
+        mock_get_team_name.assert_called_once_with("query_dag", session=lookup_session)
 
     @pytest.mark.parametrize(
         ("url", "expected_is_safe"),
@@ -849,6 +950,14 @@ class TestFastApiSecurity:
             ("https:/\\some_netlock.com", False),
             ("https:\\/some_netlock.com", False),
             ("https%3A%5C%5Csome_netlock.com", False),
+            # slashes after the scheme, which a browser skips to reach the authority
+            ("https:///some_netlock.com", False),
+            ("https:/some_netlock.com", False),
+            ("https%3A%2F%2F%2Fsome_netlock.com", False),
+            # a separator encoded in the authority, which the browser following the redirect does not decode
+            ("https://requesting_server_base_url.com%5C@some_netlock.com", False),
+            ("https://requesting_server_base_url.com\\@some_netlock.com", False),
+            ("https://requesting_server_base_url.com%2F@some_netlock.com", False),
             # a single leading \ still resolves to a same-origin path
             ("\\some_page", True),
             ("/some_page", True),
@@ -881,22 +990,17 @@ class TestFastApiSecurity:
         "team_name",
         [None, "team1"],
     )
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_connection(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists, team_name
-    ):
+    async def test_requires_access_connection(self, mock_get_auth_manager, team_name, lookup_session):
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = team_name
-        mock_get_name_if_exists.return_value = team_name
         fastapi_request = Mock()
         fastapi_request.path_params = {"connection_id": "conn_id"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={})
         user = Mock()
+        lookup_session.scalar.return_value = team_name
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_connection("GET")(fastapi_request, user)
@@ -906,24 +1010,20 @@ class TestFastApiSecurity:
             details=ConnectionDetails(conn_id="conn_id", team_name=team_name),
             user=user,
         )
-        mock_get_team_name.assert_called_once_with("conn_id")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_connection_team_from_body(
-        self, mock_get_auth_manager, mock_get_name_if_exists
-    ):
+    async def test_requires_access_connection_team_from_body(self, mock_get_auth_manager, lookup_session):
         """When connection doesn't exist yet (POST), team_name is read from request body."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_name_if_exists.return_value = "team1"
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "team1"})
         user = Mock()
+        lookup_session.scalar.return_value = "team1"
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_connection("POST")(fastapi_request, user)
@@ -933,26 +1033,22 @@ class TestFastApiSecurity:
             details=ConnectionDetails(conn_id=None, team_name="team1"),
             user=user,
         )
-        mock_get_name_if_exists.assert_called_once_with("team1")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_put_checks_both_teams(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """PUT checks both existing team (from DB) and new team (from body)."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = "old-team"
-        mock_get_name_if_exists.side_effect = lambda name: name
         fastapi_request = Mock()
         fastapi_request.path_params = {"connection_id": "conn_id"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "new-team"})
         user = Mock()
+        lookup_session.scalar.side_effect = ["old-team", "new-team"]
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_connection("PUT")(fastapi_request, user)
@@ -970,18 +1066,17 @@ class TestFastApiSecurity:
         )
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_post_invalid_team_returns_400(
-        self, mock_get_auth_manager, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """POST with a team_name that doesn't exist raises 400."""
-        mock_get_name_if_exists.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "nonexistent"})
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -992,22 +1087,20 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @pytest.mark.parametrize("method", ["POST", "PUT"])
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_body_parse_failure_returns_400(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists, method
+        self, mock_get_auth_manager, method, lookup_session
     ):
         """If the request body cannot be parsed, fail closed with 400 before any authz check."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = False
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {"connection_id": "conn_id"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(side_effect=JSONDecodeError("expecting value", "", 0))
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -1027,22 +1120,20 @@ class TestFastApiSecurity:
         ],
         ids=["invalid-utf8", "oversized-int", "deep-nesting"],
     )
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_body_parse_failure_other_than_jsondecodeerror(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists, parse_error, method
+        self, mock_get_auth_manager, parse_error, method, lookup_session
     ):
         """``json.loads`` raises these three besides JSONDecodeError; each must fail closed."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = False
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {"connection_id": "conn_id"}
         fastapi_request.body = AsyncMock(return_value=b"<unparsable>")
         fastapi_request.json = AsyncMock(side_effect=parse_error)
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -1052,18 +1143,15 @@ class TestFastApiSecurity:
         auth_manager.is_authorized_connection.assert_not_called()
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_empty_body_names_no_team(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """``POST /connections/defaults`` declares no body model, so a bodyless request reaches
         here unparsed: it names no team and must be authorized, not rejected as unparsable."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"")
@@ -1080,27 +1168,20 @@ class TestFastApiSecurity:
     @pytest.mark.db_test
     @pytest.mark.parametrize("method", ["POST", "PUT"])
     @pytest.mark.parametrize("bad_team_name", [123, ["x"], {"name": "x"}, True])
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Connection, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_connection_non_string_team_name_returns_400(
-        self,
-        mock_get_auth_manager,
-        mock_get_team_name,
-        mock_get_name_if_exists,
-        bad_team_name,
-        method,
+        self, mock_get_auth_manager, bad_team_name, method, lookup_session
     ):
-        """Non-string team_name in the body must be rejected with 400 before authz / DB lookup."""
+        """Non-string team_name in the body must be rejected with 400 before authz; POST reads nothing from the DB."""
         auth_manager = Mock()
         auth_manager.is_authorized_connection.return_value = False
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {"connection_id": "conn_id"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": bad_team_name})
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -1109,27 +1190,26 @@ class TestFastApiSecurity:
         assert exc_info.value.status_code == 400
         assert "team_name" in exc_info.value.detail
         auth_manager.is_authorized_connection.assert_not_called()
-        mock_get_name_if_exists.assert_not_called()
+        assert lookup_session.scalar.call_count == (0 if method == "POST" else 1)
 
     @pytest.mark.db_test
     @pytest.mark.parametrize("bad_dag_id", [123, ["x"], {"name": "x"}, True])
-    @patch("airflow.api_fastapi.core_api.security.requires_access_dag")
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_backfill_non_string_dag_id_returns_400(
-        self, mock_requires_access_dag, bad_dag_id
+        self, mock_get_auth_manager, bad_dag_id
     ):
         """Non-string dag_id in the body must be rejected with 400 before authz."""
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.json = AsyncMock(return_value={"dag_id": bad_dag_id})
         user = Mock()
-        session = Mock()
 
         with pytest.raises(HTTPException) as exc_info:
-            await requires_access_backfill("POST")(fastapi_request, user, session)
+            await requires_access_backfill("POST")(fastapi_request, user)
 
         assert exc_info.value.status_code == 400
         assert "dag_id" in exc_info.value.detail
-        mock_requires_access_dag.assert_not_called()
+        mock_get_auth_manager.assert_not_called()
 
     @patch.object(Connection, "get_conn_id_to_team_name_mapping")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
@@ -1208,22 +1288,17 @@ class TestFastApiSecurity:
         "team_name",
         [None, "team1"],
     )
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Variable, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_variable(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists, team_name
-    ):
+    async def test_requires_access_variable(self, mock_get_auth_manager, team_name, lookup_session):
         auth_manager = Mock()
         auth_manager.is_authorized_variable.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = team_name
-        mock_get_name_if_exists.return_value = team_name
         fastapi_request = Mock()
         fastapi_request.path_params = {"variable_key": "var_key"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={})
         user = Mock()
+        lookup_session.scalar.return_value = team_name
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_variable("GET")(fastapi_request, user)
@@ -1233,24 +1308,20 @@ class TestFastApiSecurity:
             details=VariableDetails(key="var_key", team_name=team_name),
             user=user,
         )
-        mock_get_team_name.assert_called_once_with("var_key")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_variable_team_from_body(
-        self, mock_get_auth_manager, mock_get_name_if_exists
-    ):
+    async def test_requires_access_variable_team_from_body(self, mock_get_auth_manager, lookup_session):
         """When variable doesn't exist yet (POST), team_name is read from request body."""
         auth_manager = Mock()
         auth_manager.is_authorized_variable.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_name_if_exists.return_value = "team1"
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "team1"})
         user = Mock()
+        lookup_session.scalar.return_value = "team1"
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_variable("POST")(fastapi_request, user)
@@ -1260,26 +1331,22 @@ class TestFastApiSecurity:
             details=VariableDetails(key=None, team_name="team1"),
             user=user,
         )
-        mock_get_name_if_exists.assert_called_once_with("team1")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Variable, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_variable_put_checks_both_teams(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """PUT checks both existing team (from DB) and new team (from body)."""
         auth_manager = Mock()
         auth_manager.is_authorized_variable.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = "old-team"
-        mock_get_name_if_exists.side_effect = lambda name: name
         fastapi_request = Mock()
         fastapi_request.path_params = {"variable_key": "var_key"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "new-team"})
         user = Mock()
+        lookup_session.scalar.side_effect = ["old-team", "new-team"]
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_variable("PUT")(fastapi_request, user)
@@ -1297,18 +1364,17 @@ class TestFastApiSecurity:
         )
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_variable_post_invalid_team_returns_400(
-        self, mock_get_auth_manager, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """POST with a team_name that doesn't exist raises 400."""
-        mock_get_name_if_exists.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "nonexistent"})
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -1388,22 +1454,17 @@ class TestFastApiSecurity:
         "team_name",
         [None, "team1"],
     )
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Pool, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_pool(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists, team_name
-    ):
+    async def test_requires_access_pool(self, mock_get_auth_manager, team_name, lookup_session):
         auth_manager = Mock()
         auth_manager.is_authorized_pool.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = team_name
-        mock_get_name_if_exists.return_value = team_name
         fastapi_request = Mock()
         fastapi_request.path_params = {"pool_name": "pool"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={})
         user = Mock()
+        lookup_session.scalar.return_value = team_name
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_pool("GET")(fastapi_request, user)
@@ -1413,22 +1474,20 @@ class TestFastApiSecurity:
             details=PoolDetails(name="pool", team_name=team_name),
             user=user,
         )
-        mock_get_team_name.assert_called_once_with("pool")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_pool_team_from_body(self, mock_get_auth_manager, mock_get_name_if_exists):
+    async def test_requires_access_pool_team_from_body(self, mock_get_auth_manager, lookup_session):
         """When pool doesn't exist yet (POST), team_name is read from request body."""
         auth_manager = Mock()
         auth_manager.is_authorized_pool.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_name_if_exists.return_value = "team1"
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "team1"})
         user = Mock()
+        lookup_session.scalar.return_value = "team1"
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_pool("POST")(fastapi_request, user)
@@ -1438,26 +1497,20 @@ class TestFastApiSecurity:
             details=PoolDetails(name=None, team_name="team1"),
             user=user,
         )
-        mock_get_name_if_exists.assert_called_once_with("team1")
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
-    @patch.object(Pool, "get_team_name")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
-    async def test_requires_access_pool_put_checks_both_teams(
-        self, mock_get_auth_manager, mock_get_team_name, mock_get_name_if_exists
-    ):
+    async def test_requires_access_pool_put_checks_both_teams(self, mock_get_auth_manager, lookup_session):
         """PUT checks both existing team (from DB) and new team (from body)."""
         auth_manager = Mock()
         auth_manager.is_authorized_pool.return_value = True
         mock_get_auth_manager.return_value = auth_manager
-        mock_get_team_name.return_value = "old-team"
-        mock_get_name_if_exists.side_effect = lambda name: name
         fastapi_request = Mock()
         fastapi_request.path_params = {"pool_name": "pool"}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "new-team"})
         user = Mock()
+        lookup_session.scalar.side_effect = ["old-team", "new-team"]
 
         with conf_vars({("core", "multi_team"): "True"}):
             await requires_access_pool("PUT")(fastapi_request, user)
@@ -1475,18 +1528,17 @@ class TestFastApiSecurity:
         )
 
     @pytest.mark.db_test
-    @patch.object(Team, "get_name_if_exists")
     @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
     async def test_requires_access_pool_post_invalid_team_returns_400(
-        self, mock_get_auth_manager, mock_get_name_if_exists
+        self, mock_get_auth_manager, lookup_session
     ):
         """POST with a team_name that doesn't exist raises 400."""
-        mock_get_name_if_exists.return_value = None
         fastapi_request = Mock()
         fastapi_request.path_params = {}
         fastapi_request.body = AsyncMock(return_value=b"{}")
         fastapi_request.json = AsyncMock(return_value={"team_name": "nonexistent"})
         user = Mock()
+        lookup_session.scalar.return_value = None
 
         with conf_vars({("core", "multi_team"): "True"}):
             with pytest.raises(HTTPException) as exc_info:
@@ -1788,3 +1840,31 @@ class TestAuthManagerDependency:
         assert auth_manager is not None
         assert hasattr(auth_manager, "get_url_login")
         assert hasattr(auth_manager, "get_url_logout")
+
+
+@pytest.mark.parametrize(
+    ("used_by_ref", "dag_id", "watched", "expected"),
+    [
+        pytest.param({"ti_id": "ti"}, "task_dag", [1], True, id="task-trigger-of-a-readable-dag"),
+        pytest.param({"ti_id": "ti"}, "other", [1], False, id="task-trigger-not-through-its-asset"),
+        pytest.param({"callback_id": "cb"}, "callback_dag", [], True, id="callback-of-a-readable-dag"),
+        pytest.param({"callback_id": "cb"}, "task_dag", [], False, id="callback-by-the-callback-rule"),
+        pytest.param(None, None, [2, 1], True, id="watcher-of-a-readable-asset"),
+        pytest.param(None, None, [2], False, id="watcher-of-another-asset"),
+    ],
+)
+def test_permitted_trigger_filter_permits_each_kind_by_its_own_rule(used_by_ref, dag_id, watched, expected):
+    trigger = Mock(
+        spec=Trigger,
+        used_by_ref=used_by_ref,
+        dag_id=dag_id,
+        asset_watchers=[Mock(spec=AssetWatcherModel, asset_id=asset_id) for asset_id in watched],
+    )
+    readable = PermittedTriggerFilter(
+        task_dag_ids={"task_dag"},
+        callback_dag_ids={"callback_dag"},
+        asset_ids={1},
+        can_read_what_uses_triggers=True,
+    )
+
+    assert readable.permits(trigger) is expected

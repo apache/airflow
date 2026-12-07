@@ -20,11 +20,11 @@ requires = [
     "gitdb==4.0.12",
     "GitPython==3.2.1",
     "hatchling==1.33.0",
-    "packaging==26.3",
+    "packaging==26.4",
     "pathspec==1.1.1",
     "pluggy==1.7.0",
     "smmap==5.0.3",
-    "tomlkit==0.15.2",
+    "tomlkit==0.15.3",
     "trove-classifiers==2026.9.21.13",
 ]
 build-backend = "hatchling.build"
@@ -40,7 +40,7 @@ license-files = ["LICENSE", "NOTICE"]
 # We proactively exclude the next major version to avoid dependency conflicts, then test it and
 # bump the upper binding once ready. Providers that don't support it yet are marked with
 # != constraint - until they support it - which also excludes resolving uv workspace dependencies.
-requires-python = ">=3.11,!=3.15"
+requires-python = ">=3.11,!=3.15.*"
 authors = [
     { name = "Apache Software Foundation", email = "dev@airflow.apache.org" },
 ]
@@ -81,7 +81,7 @@ dependencies = [
     "asgiref>=2.3.0; python_version < '3.14'",
     "asgiref>=3.11.1; python_version >= '3.14'",
     "attrs>=22.1.0, !=25.2.0",
-    "cadwyn>=8.1.0",
+    "cadwyn>=9.0.0",
     "colorlog>=6.8.2",
     "cron-descriptor>=1.2.24",
     "croniter>=6.2.2",
@@ -163,7 +163,7 @@ dependencies = [
     "structlog>=26.1.0",
     # End of shared logging dependencies
     # Start of shared configuration dependencies
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
     # End of shared configuration dependencies
     # Start of shared listeners dependencies
     "pluggy>=1.5.0",

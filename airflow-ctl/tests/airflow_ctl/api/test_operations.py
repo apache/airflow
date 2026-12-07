@@ -22,7 +22,7 @@ import json
 import uuid
 from math import ceil
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
@@ -58,6 +58,7 @@ from airflowctl.api.datamodels.generated import (
     ConnectionBody,
     ConnectionCollectionResponse,
     ConnectionResponse,
+    ConnectionTestBody,
     ConnectionTestResponse,
     CreateAssetEventsBody,
     DAGCollectionResponse,
@@ -113,6 +114,7 @@ from airflowctl.api.datamodels.generated import (
     TaskResponse,
     TaskStateStoreCollectionResponse,
     TaskStateStoreResponse,
+    TeamName,
     TriggerDAGRunPostBody,
     VariableBody,
     VariableCollectionResponse,
@@ -122,8 +124,13 @@ from airflowctl.api.datamodels.generated import (
     XComResponse,
     XComResponseNative,
 )
-from airflowctl.api.operations import BaseOperations, _build_query_params, _tolerant_model
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.api.operations import (
+    BaseOperations,
+    ServerResponseError,
+    _build_query_params,
+    _tolerant_model,
+)
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from pydantic import NonNegativeInt
@@ -1197,19 +1204,41 @@ class TestConnectionsOperations:
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
-        response = client.connections.test(connection=self.connection)
+        response = client.connections.test(connection=ConnectionTestBody(connection_id=self.connection_id))
         assert response == connection_test_response
 
-    def test_test_uses_schema_alias_in_request_body(self):
-        # The exact body matters beyond the alias: the server fills unset fields from the stored
-        # connection, keyed off ``model_fields_set``. Sending them as null makes a stored host/port
-        # read as "changed" and the request is rejected with 400; a connection without a host gets
-        # tested with its credentials wiped.
-        connection = ConnectionBody(
-            connection_id=self.connection_id,
-            conn_type=self.conn_type,
-            schema=self.schema_,
-        )
+    @pytest.mark.parametrize(
+        ("connection", "expected_body"),
+        [
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id"), {"connection_id": "conn_id"}, id="stored"
+            ),
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id", team_name=TeamName("team_a")),
+                {"connection_id": "conn_id", "team_name": "team_a"},
+                id="stored-in-a-team",
+            ),
+            pytest.param(
+                ConnectionTestBody.model_validate(
+                    {"connection_id": "conn_id", "conn_type": "http", "schema": "https"}
+                ),
+                {
+                    "connection_id": "conn_id",
+                    "conn_type": "http",
+                    "description": None,
+                    "host": None,
+                    "login": None,
+                    "schema": "https",
+                    "port": None,
+                    "password": None,
+                    "extra": None,
+                    "team_name": None,
+                },
+                id="complete-with-unset-fields-as-null",
+            ),
+        ],
+    )
+    def test_test_request_body(self, connection, expected_body):
         connection_test_response = ConnectionTestResponse(
             status=True,
             message="message",
@@ -1217,18 +1246,27 @@ class TestConnectionsOperations:
 
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/api/v2/connections/test"
-            request_body = json.loads(request.content.decode())
-            assert request_body == {
-                "connection_id": self.connection_id,
-                "conn_type": self.conn_type,
-                "schema": self.schema_,
-            }
-            assert "schema_" not in request_body
+            assert json.loads(request.content.decode()) == expected_body
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = client.connections.test(connection=connection)
         assert response == connection_test_response
+
+    @pytest.mark.parametrize("team_name", [None, TeamName("team_a")], ids=["no-team", "team"])
+    def test_test_rejects_conn_type_without_the_rest_of_the_connection(self, team_name):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("No request should be sent")
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        with pytest.raises(
+            AirflowCtlException, match="Send only connection_id to test the stored connection"
+        ):
+            client.connections.test(
+                connection=ConnectionTestBody(
+                    connection_id=self.connection_id, conn_type=self.conn_type, team_name=team_name
+                )
+            )
 
 
 class TestDagOperations:
@@ -2978,6 +3016,117 @@ class TestAuthOperations:
             )
         )
         assert response.access_token == "NO_TOKEN"
+
+    def test_get_cli_login_metadata(self):
+        metadata = {
+            "grant_types_supported": ["password", "authorization_code"],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_endpoint": "/auth/login/cli",
+            "device_authorization_endpoint": None,
+            "token_endpoint": "/auth/token/cli",
+        }
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/prefix/api/v2/auth/cli/metadata"
+            return httpx.Response(200, json=metadata)
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.get_cli_login_metadata("http://server/prefix/")
+
+        assert response.model_dump() == metadata
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            pytest.param(httpx.Response(404, json={"detail": "Not Found"}), id="json"),
+            pytest.param(httpx.Response(404, text="Not Found"), id="text"),
+        ],
+    )
+    def test_get_cli_login_metadata_without_discovery(self, response):
+        client = make_api_client(
+            transport=httpx.MockTransport(lambda request: response), kind=ClientKind.AUTH
+        )
+
+        metadata = client.login.get_cli_login_metadata("http://server")
+
+        assert metadata.grant_types_supported == []
+        assert metadata.token_endpoint is None
+
+    def test_get_cli_login_metadata_server_error(self):
+        client = make_api_client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(403, json={"detail": "Forbidden"})),
+            kind=ClientKind.AUTH,
+        )
+
+        with pytest.raises(ServerResponseError):
+            client.login.get_cli_login_metadata("http://server")
+
+    def test_login_with_authorization_code(self):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == "http://server/auth/token/cli"
+            assert json.loads(request.content) == {
+                "grant_type": "authorization_code",
+                "code": "code",
+                "code_verifier": "verifier",
+                "redirect_uri": "http://127.0.0.1:1234/callback",
+            }
+            return httpx.Response(201, json={"access_token": "TOKEN"})
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.login_with_authorization_code(
+            "http://server/auth/token/cli",
+            code="code",
+            code_verifier="verifier",
+            redirect_uri="http://127.0.0.1:1234/callback",
+        )
+
+        assert response.access_token == "TOKEN"
+
+    @patch("airflowctl.api.client.Client.request.retry.sleep", autospec=True)
+    def test_login_with_authorization_code_retries_connect_error(self, mock_sleep):
+        outcomes: list[httpx.Response | httpx.ConnectError] = [
+            httpx.ConnectError("Connection refused"),
+            httpx.Response(201, json={"access_token": "TOKEN"}),
+        ]
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, httpx.ConnectError):
+                raise outcome
+            return outcome
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.login_with_authorization_code(
+            "http://server/auth/token/cli",
+            code="code",
+            code_verifier="verifier",
+            redirect_uri="http://127.0.0.1:1234/callback",
+        )
+
+        assert response.access_token == "TOKEN"
+        assert outcomes == []
+
+    def test_login_with_authorization_code_is_not_retried(self):
+        requests = []
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(503, json={"detail": "Unavailable"})
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        with pytest.raises(ServerResponseError):
+            client.login.login_with_authorization_code(
+                "http://server/auth/token/cli",
+                code="code",
+                code_verifier="verifier",
+                redirect_uri="http://127.0.0.1:1234/callback",
+            )
+
+        assert len(requests) == 1
 
 
 class TestXComOperations:

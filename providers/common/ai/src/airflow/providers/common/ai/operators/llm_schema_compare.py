@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.utils.prompt import describe_prompt
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 
@@ -96,7 +97,7 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
         set in the connection's extra field. ``None`` (default) reads the
@@ -214,7 +215,7 @@ class LLMSchemaCompareOperator(LLMOperator):
             self.log.warning("Table %r returned no columns — it may not exist.", table_name)
             return ""
 
-        col_info = ", ".join(f"{c['name']} {c['type']}" for c in columns)
+        col_info = format_columns_for_prompt(columns)
         parts = [f"Columns: {col_info}"]
 
         if self.context_strategy == "full":
@@ -285,11 +286,17 @@ class LLMSchemaCompareOperator(LLMOperator):
         engine = DataFusionEngine()
         return engine
 
-    def _introspect_schema_from_datafusion(self, ds_config: DataSourceConfig):
+    def _introspect_schema_from_datafusion(self, ds_config: DataSourceConfig) -> str:
         self._df_engine.register_datasource(ds_config)
-        schema_text = self._df_engine.get_schema(ds_config.table_name)
+        columns = self._df_engine.get_table_schema(ds_config.table_name)
+        col_info = format_columns_for_prompt(columns)
 
-        return f"Source: {ds_config.conn_id} \nFormat: ({ds_config.format})\nTable: {ds_config.table_name}\nColumns: {schema_text}"
+        return (
+            f"Source: {ds_config.conn_id} \n"
+            f"Format: ({ds_config.format})\n"
+            f"Table: {ds_config.table_name}\n"
+            f"Columns: {col_info}"
+        )
 
     def _build_schema_context(self) -> str:
         """Collect schemas from all configured sources each clearly."""

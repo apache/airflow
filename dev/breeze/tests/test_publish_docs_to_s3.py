@@ -17,11 +17,20 @@
 
 from __future__ import annotations
 
+import runpy
 from unittest.mock import MagicMock, PropertyMock, mock_open, patch
 
 import pytest
 
+from airflow_breeze.utils import publish_docs_to_s3
 from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish, VersionError
+
+
+@patch("boto3.client")
+def test_import_creates_no_aws_clients(mock_client):
+    runpy.run_path(publish_docs_to_s3.__file__)
+
+    mock_client.assert_not_called()
 
 
 class TestPublishDocsToS3:
@@ -184,7 +193,7 @@ class TestPublishDocsToS3:
         overwrite,
         expected_source_dest_mapping,
     ):
-        mock_path_exists.return_value = True
+        mock_path_exists.side_effect = lambda path: str(path).endswith("/stable.txt")
         mock_doc_exists.return_value = doc_exists
         mock_get_all_eligible_docs.return_value = all_eligible_docs
         self.publish_docs_to_s3.overwrite = overwrite
