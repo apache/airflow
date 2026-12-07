@@ -1761,7 +1761,6 @@ jobs:
       - migration-round-trip
       - mypy-providers
       - providers
-      - providers-branch-tip
       - tests-agent-frameworks
       - tests-airflow-ctl
       - tests-go-sdk
@@ -1839,7 +1838,6 @@ jobs:
       - migration-round-trip
       - mypy-providers
       - providers
-      - providers-branch-tip
       - tests-agent-frameworks
       - tests-airflow-ctl
       - tests-go-sdk
@@ -1927,6 +1925,8 @@ jobs:
       # Waits for the gate job, which also fails when a CI job timed out.
       - ci-passed
       - finalize-tests
+      # Not needed by `ci-passed`, so without this, the post could go out before it finishes.
+      - providers-branch-tip
       - tests-agent-frameworks
     # A no-op canary (`run-needed` is 'false') does not post; a failed check does. A failing gate
     # skips build-info and everything after it, and must still be reported. A fork's scheduled run

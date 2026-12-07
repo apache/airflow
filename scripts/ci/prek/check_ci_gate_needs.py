@@ -42,7 +42,9 @@ AIRFLOW_ROOT = Path(__file__).parents[3]
 CI_WORKFLOW = AIRFLOW_ROOT / ".github/workflows/ci-amd.yml"
 GATE_JOB = "ci-passed"
 TIMEOUT_JOB = "check-timed-out-jobs"
-EXEMPT_JOBS = {"notify-slack", "summarize-warnings"}
+# `providers-branch-tip` tests the tip of a release branch, which a PR can neither break nor fix;
+# `notify-slack` waits for it, so the canary runs still report its failures.
+EXEMPT_JOBS = {"notify-slack", "providers-branch-tip", "summarize-warnings"}
 
 
 def find_problems(jobs: dict) -> list[str]:
