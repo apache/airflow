@@ -120,8 +120,13 @@ code review checklist in [`.github/instructions/code-review.instructions.md`](..
    processing), benchmark the code before and after the change as
    [`references/performance-sensitive-components.md`](references/performance-sensitive-components.md)
    describes, and report the outcome to the user.
-8. Run `breeze verify` and execute every command it lists. The list comes from the same selective-checks logic CI uses. `breeze verify --full` shows everything CI runs for the default matrix cell, including the full suite CI adds when a change touches CI tooling or dependency files. Static checks are not listed: steps 4 and 5 cover them. Confirm the commands pass and check for CI-specific issues.
-9. Check for security issues — no secrets, no injection vulnerabilities, no unsafe patterns.
+8. If the diff changes how the scheduler schedules, locks or limits work, add the runtime
+   verification that
+   [`references/scheduler-runtime-verification.md`](references/scheduler-runtime-verification.md)
+   describes: reproduce the problem on a running deployment, run the regular workload alongside,
+   cover the scenarios the change can affect, and put the recipe and its results in the PR.
+9. Run `breeze verify` and execute every command it lists. The list comes from the same selective-checks logic CI uses. `breeze verify --full` shows everything CI runs for the default matrix cell, including the full suite CI adds when a change touches CI tooling or dependency files. Static checks are not listed: steps 4 and 5 cover them. Confirm the commands pass and check for CI-specific issues.
+10. Check for security issues — no secrets, no injection vulnerabilities, no unsafe patterns.
 
 Before pushing, always rebase your branch onto the latest target branch (usually `main`)
 to avoid merge conflicts and ensure CI runs against up-to-date code:
