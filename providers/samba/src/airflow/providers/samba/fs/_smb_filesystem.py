@@ -106,7 +106,11 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         return super().ls(path, detail=detail, **{**kwargs, **self._session_kwargs})
 
     def info(self, path, **kwargs):
-        return super().info(path, **{**kwargs, **self._session_kwargs})
+        info = super().info(path, **{**kwargs, **self._session_kwargs})
+        # fsspec names a directory with a trailing "/", so glob patterns skip it
+        # (https://github.com/fsspec/filesystem_spec/issues/2585).
+        info["name"] = info["name"].rstrip("/") or info["name"]
+        return info
 
     # fsspec answers exists, isdir and isfile with False when SMB reports an error, so a wrong password
     # or a share the user may not open would look like a missing path. Only a missing path or share is

@@ -183,6 +183,16 @@ class TestIsolatedSMBFileSystem:
 
         mock_smbclient["mkdir"].assert_not_called()
 
+    def test_glob_matches_folders(self, mock_smbclient):
+        mock_smbclient["listdir"].side_effect = lambda path, **kwargs: (
+            ["a.csv", "sub"] if path.rstrip("\\") == r"\\testhost\share\g" else []
+        )
+        mock_smbclient["stat"].side_effect = lambda path, **kwargs: make_stat(
+            stat.S_IFREG if path.endswith(".csv") else stat.S_IFDIR
+        )
+
+        assert make_fs().glob("/share/g/*") == ["/share/g/a.csv", "/share/g/sub"]
+
     def test_makedirs_creates_missing_parents(self, mock_smbclient):
         mock_smbclient["mkdir"].side_effect = [
             SMBOSError(NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, r"\\testhost\share\a\b"),
