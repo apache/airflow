@@ -877,15 +877,16 @@ class KubernetesPodOperator(BaseOperator):
 
         self.execute_async(context)
 
-    def _create_and_start_pod(self, context: Context) -> None:
+    def _create_and_start_pod(self, context: Context) -> k8s.V1Pod:
         if self.pod is None:
             self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
                 pod_request_obj=self.pod_request_obj,
                 context=context,
             )
+        pod = self.pod
         # push to xcom now so that if there is an error we still have the values
         ti = context["ti"]
-        metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         ti.xcom_push(key="pod_name", value=metadata.name)
         ti.xcom_push(key="pod_namespace", value=metadata.namespace)
 
@@ -899,8 +900,9 @@ class KubernetesPodOperator(BaseOperator):
                 context=context,
                 operator=self,
             )
+        return pod
 
-    def _await_pod_start_with_retry(self, context: Context) -> None:
+    def _await_pod_start_with_retry(self, context: Context, pod: k8s.V1Pod) -> k8s.V1Pod:
         """
         Wait for pod startup, recreating the pod if it disappears (404) before running.
 
@@ -909,12 +911,12 @@ class KubernetesPodOperator(BaseOperator):
         """
         for attempt in range(self.POD_STARTUP_NOT_FOUND_RETRIES + 1):
             try:
-                self.await_pod_start(pod=cast("k8s.V1Pod", self.pod))
-                return
+                self.await_pod_start(pod=pod)
+                return pod
             except ApiException as exc:
                 if exc.status != 404:
                     raise
-                metadata = cast("k8s.V1ObjectMeta", cast("k8s.V1Pod", self.pod).metadata)
+                metadata = cast("k8s.V1ObjectMeta", pod.metadata)
                 if attempt >= self.POD_STARTUP_NOT_FOUND_RETRIES:
                     raise PodLaunchFailedException(
                         f"Pod {metadata.namespace}/{metadata.name} was not found (404) while waiting to start "
@@ -933,7 +935,8 @@ class KubernetesPodOperator(BaseOperator):
                 )
                 time.sleep(backoff)
                 self.pod = None
-                self._create_and_start_pod(context)
+                pod = self._create_and_start_pod(context)
+        return pod
 
     def execute_sync(self, context: Context):
         result = None
@@ -948,31 +951,31 @@ class KubernetesPodOperator(BaseOperator):
                     context=context,
                     operator=self,
                 )
-            self._create_and_start_pod(context)
-            self._await_pod_start_with_retry(context)
+            pod = self._create_and_start_pod(context)
+            pod = self._await_pod_start_with_retry(context, pod)
 
-            self.await_init_containers_completion(pod=self.pod)
+            self.await_init_containers_completion(pod=pod)
             if self.callbacks:
-                pod = self.find_pod(
-                    cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+                found_pod = self.find_pod(
+                    cast("str", cast("k8s.V1ObjectMeta", pod.metadata).namespace), context=context
                 )
                 for callback in self.callbacks:
                     callback.on_pod_starting(
-                        pod=pod,
+                        pod=found_pod,
                         client=self.client,
                         mode=ExecutionMode.SYNC,
                         context=context,
                         operator=self,
                     )
 
-            self.await_pod_completion(pod=self.pod)
+            self.await_pod_completion(pod=pod)
             if self.callbacks:
-                pod = self.find_pod(
-                    cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+                found_pod = self.find_pod(
+                    cast("str", cast("k8s.V1ObjectMeta", pod.metadata).namespace), context=context
                 )
                 for callback in self.callbacks:
                     callback.on_pod_completion(
-                        pod=pod,
+                        pod=found_pod,
                         client=self.client,
                         mode=ExecutionMode.SYNC,
                         context=context,
@@ -980,7 +983,7 @@ class KubernetesPodOperator(BaseOperator):
                     )
                 for callback in self.callbacks:
                     callback.on_pod_teardown(
-                        pod=pod,
+                        pod=found_pod,
                         client=self.client,
                         mode=ExecutionMode.SYNC,
                         context=context,
@@ -988,11 +991,11 @@ class KubernetesPodOperator(BaseOperator):
                     )
 
             if self.do_xcom_push:
-                self.pod_manager.await_xcom_sidecar_container_start(pod=self.pod)
-                result = self.extract_xcom(pod=self.pod)
-            istio_enabled = self.is_istio_enabled(self.pod)
+                self.pod_manager.await_xcom_sidecar_container_start(pod=pod)
+                result = self.extract_xcom(pod=pod)
+            istio_enabled = self.is_istio_enabled(pod)
             self.remote_pod = self.pod_manager.await_pod_completion(
-                self.pod, istio_enabled, self.base_container_name, self.do_xcom_push
+                pod, istio_enabled, self.base_container_name, self.do_xcom_push
             )
         except AirflowTaskTimeout:
             # The task runner calls on_kill only after this propagates, so cleanup has to know now
