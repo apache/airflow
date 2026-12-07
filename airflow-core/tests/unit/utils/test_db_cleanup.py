@@ -2707,6 +2707,63 @@ class TestSchemaQualifiedTableConfig:
         assert config.table_name == "some_table"
         assert config.orm_model.schema is None
 
+    @pytest.mark.parametrize("first_schema", [None, "first"])
+    @pytest.mark.parametrize("operation", ["drop", "export"])
+    def test_archive_operations_preserve_unselected_tables_in_each_schema(
+        self, first_schema, operation, tmp_path
+    ):
+        configs = {
+            name: _TableConfig(table_name=name, recency_column_name="date_done")
+            for name in (
+                f"{first_schema}.celery_taskmeta" if first_schema else "celery_taskmeta",
+                "second.celery_tasksetmeta",
+            )
+        }
+        engine = sa.create_engine("sqlite:///:memory:")
+        try:
+            with Session(engine) as session, patch.dict(config_dict, configs):
+                archives = {}
+                for schema in (first_schema, "second"):
+                    if schema:
+                        session.execute(text(f"ATTACH DATABASE ':memory:' AS {schema}"))
+                    prefix = f"{schema}." if schema else ""
+                    for source in ("celery_taskmeta", "celery_tasksetmeta"):
+                        archive = f"{prefix}{ARCHIVE_TABLE_PREFIX}{source}__20260101"
+                        archives[schema, source] = archive
+                        session.execute(text(f"CREATE TABLE {archive} (id INTEGER)"))
+                        session.execute(text(f"INSERT INTO {archive} VALUES (1)"))
+                session.commit()
+
+                if operation == "export":
+                    export_archived_records(
+                        export_format="csv",
+                        output_path=str(tmp_path),
+                        table_names=list(configs),
+                        drop_archives=True,
+                        needs_confirm=False,
+                        session=session,
+                    )
+                else:
+                    drop_archived_tables(list(configs), needs_confirm=False, session=session)
+                session.commit()
+
+                for schema, preserved_source in (
+                    (first_schema, "celery_tasksetmeta"),
+                    ("second", "celery_taskmeta"),
+                ):
+                    preserved_archive = archives[schema, preserved_source]
+                    assert inspect(engine).get_table_names(schema=schema) == [
+                        preserved_archive.rsplit(".", 1)[-1]
+                    ]
+                    assert session.scalar(text(f"SELECT id FROM {preserved_archive}")) == 1
+                if operation == "export":
+                    assert {path.name for path in tmp_path.iterdir()} == {
+                        f"{archives[first_schema, 'celery_taskmeta']}.csv",
+                        f"{archives['second', 'celery_tasksetmeta']}.csv",
+                    }
+        finally:
+            engine.dispose()
+
 
 @pytest.mark.db_test
 class TestTaskRescheduleCleanup:

@@ -1020,22 +1020,26 @@ def _get_archived_table_names(table_names: list[str] | None, session: Session) -
     inspector = inspect(session.bind)
     _, effective_config_dict = _effective_table_names(table_names=table_names)
     schemas = {config.schema_name for config in effective_config_dict.values()}
-    archive_sources = {
-        config.bare_table_name
-        for name, config in effective_config_dict.items()
-        if name != "task_instance_history"
-    }
-    if "xcom_v2" in archive_sources:
-        archive_sources.add("xcom_v1")
-    if "xcom_v1" in archive_sources or "xcom_v2" in archive_sources:
-        archive_sources.add("xcom")
-    if "task_instance_history" in effective_config_dict or "task_instance" in archive_sources:
-        archive_sources.add("task_instance_history")
-    if archive_sources & {"task_instance", "dag_run"}:
-        archive_sources.update(_ATTEMPT_ARCHIVE_TABLES)
 
     archived_table_names: list[str] = []
     for schema in schemas:
+        schema_configs = {
+            name: config for name, config in effective_config_dict.items() if config.schema_name == schema
+        }
+        archive_sources = {
+            config.bare_table_name
+            for name, config in schema_configs.items()
+            if name != "task_instance_history"
+        }
+        if "xcom_v2" in archive_sources:
+            archive_sources.add("xcom_v1")
+        if "xcom_v1" in archive_sources or "xcom_v2" in archive_sources:
+            archive_sources.add("xcom")
+        if "task_instance_history" in schema_configs or "task_instance" in archive_sources:
+            archive_sources.add("task_instance_history")
+        if archive_sources & {"task_instance", "dag_run"}:
+            archive_sources.update(_ATTEMPT_ARCHIVE_TABLES)
+
         db_table_names = [
             name
             for name in (inspector.get_table_names(schema=schema) if inspector else [])
