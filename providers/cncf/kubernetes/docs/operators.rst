@@ -523,6 +523,16 @@ The operator continuously monitors the task's progress until it either succeeds 
 It retrieves logs from the driver pod and displays them in the Airflow UI.
 
 
+How does XCom work?
+^^^^^^^^^^^^^^^^^^^
+With ``do_xcom_push=True``, the operator adds an ``xcom`` ``emptyDir`` volume, a driver volume mount at
+``/airflow/xcom`` and an ``airflow-xcom-sidecar`` driver sidecar to the SparkApplication, using the same
+image, resources and security context settings as ``KubernetesPodOperator``. The driver must write the XCom
+value as JSON to ``/airflow/xcom/return.json``. The Spark operator applies sidecars and volumes through its
+mutating admission webhook, so the webhook must be enabled. If the driver in your template already defines
+an ``airflow-xcom-sidecar`` sidecar, the operator does not add the volume, mount or sidecar.
+
+
 Usage examples
 ^^^^^^^^^^^^^^
 In order to create a SparkKubernetesOperator task, you must provide a basic template that includes Spark configuration and

@@ -22,7 +22,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kubernetes.client import CoreV1Api, CustomObjectsApi, models as k8s
+from kubernetes.client import ApiClient, CoreV1Api, CustomObjectsApi, models as k8s
 
 from airflow.providers.cncf.kubernetes import pod_generator
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook, _load_body_to_dict
@@ -31,6 +31,7 @@ from airflow.providers.cncf.kubernetes.operators.custom_object_launcher import C
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN, PodGenerator
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager, PodPhase
+from airflow.providers.cncf.kubernetes.utils.xcom_sidecar import PodDefaults, build_xcom_sidecar_container
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.utils.helpers import prune_dict
 
@@ -414,8 +415,51 @@ class SparkKubernetesOperator(KubernetesPodOperator):
             custom_obj_api=self.custom_obj_api,
             template_body=template_body,
         )
+        if self.do_xcom_push:
+            # Must run after CustomObjectLauncher has merged the ``kubernetes`` section,
+            # which replaces ``volumes`` and the driver's ``volumeMounts``.
+            self._add_xcom_sidecar(self.launcher.body["spec"])
         self.pod = self.get_or_create_spark_crd(self.launcher, context)
         self.pod_request_obj = self.launcher.pod_spec
+
+    def _add_xcom_sidecar(self, spec: dict) -> None:
+        """
+        Add the xcom volume, driver volume mount and sidecar to the SparkApplication spec.
+
+        The Spark operator creates the driver pod, so the sidecar that ``KubernetesPodOperator``
+        adds to its own pod has to be requested in the SparkApplication instead.
+        """
+        driver = spec.setdefault("driver", {})
+        sidecars = driver.get("sidecars") or []
+        if any(
+            (s.get("name") if isinstance(s, dict) else getattr(s, "name", None))
+            == PodDefaults.SIDECAR_CONTAINER_NAME
+            for s in sidecars
+        ):
+            self.log.info(
+                "Driver already defines the %s sidecar, not adding another one.",
+                PodDefaults.SIDECAR_CONTAINER_NAME,
+            )
+            return
+        sidecar = build_xcom_sidecar_container(
+            sidecar_container_image=self.hook.get_xcom_sidecar_container_image(),
+            sidecar_container_resources=self.hook.get_xcom_sidecar_container_resources(),
+            sidecar_container_security_context=(
+                self.xcom_sidecar_container_security_context
+                if self.xcom_sidecar_container_security_context is not None
+                else self.hook.get_xcom_sidecar_container_security_context()
+            ),
+        )
+        api_client = ApiClient()
+        spec["volumes"] = [
+            api_client.sanitize_for_serialization(PodDefaults.VOLUME),
+            *(spec.get("volumes") or []),
+        ]
+        driver["volumeMounts"] = [
+            api_client.sanitize_for_serialization(PodDefaults.VOLUME_MOUNT),
+            *(driver.get("volumeMounts") or []),
+        ]
+        driver["sidecars"] = [*sidecars, api_client.sanitize_for_serialization(sidecar)]
 
     def find_pod(self, namespace: str, context: Context, *, exclude_checked: bool = True):
         """Override parent's find_pod to use our Spark-specific find_spark_job method."""
