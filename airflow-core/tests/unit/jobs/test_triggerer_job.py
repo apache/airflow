@@ -2072,6 +2072,24 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         rotated = tmp_path / get_trigger_log_dir(42, jobless_supervisor.id) / "rotated"
         assert list(rotated.iterdir()) == []
 
+    @pytest.mark.parametrize("stores_watcher_logs", [True, False])
+    def test_a_handler_keyed_by_task_gets_a_released_watchers_lines_if_it_stores_watcher_logs(
+        self, jobless_supervisor, mocker, tmp_path, stores_watcher_logs
+    ):
+        # As Elasticsearch: logs are keyed by task instance, but a watcher's are stored by trigger id. Released
+        # as when another triggerer takes the watcher over while this one keeps running.
+        store = self.S3RemoteLogIO(tmp_path)
+        store.log_id_template = "{dag_id}-{task_id}-{run_id}-{map_index}-{try_number}"
+        store.stores_watcher_logs = stores_watcher_logs
+        self._run(jobless_supervisor, store, mocker, tmp_path, range(5), release=True)
+
+        job_dir = tmp_path / get_trigger_log_dir(42, jobless_supervisor.id)
+        if stores_watcher_logs:
+            assert store.lines() == list(range(5))
+            assert [path for path in job_dir.rglob("*.log") if path.stat().st_size] == []
+        else:
+            assert store.lines() == []  # Taken only for task logs, so left on disk for a later start.
+
     def test_a_store_that_stays_down_keeps_one_rotated_file(self, jobless_supervisor, mocker, tmp_path):
         store = self._Store(tmp_path)
         store.down = True

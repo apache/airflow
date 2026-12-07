@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
@@ -1120,10 +1121,11 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
 
     def test_read_one_triggerer_job(self):
         self.elasticsearch_io.index_patterns = "airflow-logs-*"
+        stored = {"trigger_id": 5, "log_id": self.LOG_DIR, "triggerer_job_id": 2}
         # Newest first, as asked for.
         self.elasticsearch_io.client.search.return_value = _build_es_search_response(
-            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", "trigger_id": 5, "offset": 2},
-            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5, "offset": 1},
+            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", **stored, "offset": 2},
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", **stored, "offset": 1},
         )
 
         sources, logs = self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
@@ -1133,7 +1135,6 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
             query={"bool": {"filter": [{"term": {"trigger_id": 5}}, {"term": {"triggerer_job_id": 2}}]}},
             sort=[{"offset": {"order": "desc", "unmapped_type": "long"}}],
             size=self.elasticsearch_io.MAX_LINE_PER_PAGE,
-            source_includes=[*self.elasticsearch_io._get_source_includes(), "trigger_id"],
         )
         assert sources == ["http://localhost:9200"]
         [log] = logs
@@ -1141,6 +1142,91 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
             {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5},
             {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", "trigger_id": 5},
         ]
+
+    @pytest.mark.parametrize("log_dir", [LOG_DIR, SUPERVISOR_LOG_DIR, "triggers/trigger_id=5"])
+    def test_read_returns_a_line_as_it_was_written(self, log_dir):
+        # Core drops a line it also read from a triggerer's disk only if every field but its time is the same.
+        written = {
+            "timestamp": "2026-11-16T10:00:00.123456Z",
+            "event": "polling",
+            "level": "info",
+            "logger": "airflow.triggers.watcher",
+            "filename": "watcher.py",
+            "lineno": 12,
+            "trigger_id": 5,
+            "n": 1,
+        }
+        upload_dir = self.LOG_DIR if log_dir == "triggers/trigger_id=5" else log_dir
+        self._write(f"{upload_dir}/trigger.log", json.dumps(written))
+        [action] = self._upload(f"{upload_dir}/trigger.log")
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(action["_source"])
+
+        _, [log] = self.elasticsearch_io.read(f"{log_dir}/", None)
+
+        assert json.loads(log) == written
+
+    def test_read_of_a_line_that_was_not_json(self):
+        self._write(f"{self.LOG_DIR}/trigger.log", "not json")
+        [action] = self._upload(f"{self.LOG_DIR}/trigger.log")
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(action["_source"])
+
+        _, [log] = self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
+
+        # JSON still, or core would take it for a notice from the store.
+        assert json.loads(log) == {"event": "not json", "trigger_id": 5}
+
+    @pytest.mark.parametrize("tail_lines", [1, 200, 10_000])
+    def test_read_asks_for_the_newest_tail_lines(self, tail_lines):
+        # Core reads each triggerer on its own, and keeps the newest tail_lines of them all.
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response()
+
+        self.elasticsearch_io.read(f"{self.LOG_DIR}/", None, tail_lines=tail_lines)
+
+        assert self.elasticsearch_io.client.search.call_args.kwargs["size"] == tail_lines
+
+    @pytest.mark.parametrize(
+        ("write_to_es", "write_stdout", "stores"),
+        [(True, False, True), (False, True, True), (True, True, True), (False, False, False)],
+    )
+    def test_stores_watcher_logs_when_it_writes_them_somewhere(self, write_to_es, write_stdout, stores):
+        # Core then sends a watcher's files as to a handler that stores files, also when the watcher leaves.
+        self.elasticsearch_io.write_to_es = write_to_es
+        self.elasticsearch_io.write_stdout = write_stdout
+
+        assert self.elasticsearch_io.stores_watcher_logs is stores
+
+    def test_a_file_written_to_stdout_counts_as_stored(self, capsys):
+        # Core tells a stored file by its removal with delete_local_copy, as it uploads a link to the file.
+        self.elasticsearch_io.write_to_es = False
+        self.elasticsearch_io.write_stdout = True
+        self.elasticsearch_io.delete_local_copy = True
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        self.elasticsearch_io.upload(path, None)
+
+        assert not path.parent.exists()
+        assert json.loads(capsys.readouterr().out)["event"] == "polling"
+
+    def test_a_copy_with_other_settings_stores_with_the_same_client(self, tmp_path_factory):
+        # As core uploads a watcher's file: through a copy that uploads a link to it from another folder.
+        self.elasticsearch_io.index_patterns = "watcher-logs-*"
+        storing = copy.copy(self.elasticsearch_io)
+        storing.base_log_folder = tmp_path_factory.mktemp("upload")
+        storing.delete_local_copy = True
+        link = storing.base_log_folder / self.LOG_DIR / "trigger.log"
+        link.parent.mkdir(parents=True)
+        link.write_text(_watcher_line("polling", "2026-11-16T10:00:00Z") + "\n")
+
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True
+        ) as mock_bulk:
+            storing.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        assert mock_bulk.call_args.args[0] is self.elasticsearch_io.client
+        assert not link.exists()
+        assert storing.index_patterns == "watcher-logs-*"
+        assert self.elasticsearch_io.base_log_folder == self.base
+        assert self.elasticsearch_io.delete_local_copy is False
 
     def test_read_whole_trigger_keeps_to_watcher_lines(self):
         self.elasticsearch_io.client.search.return_value = _build_es_search_response(
