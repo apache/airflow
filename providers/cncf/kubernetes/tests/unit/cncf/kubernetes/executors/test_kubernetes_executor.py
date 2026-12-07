@@ -3896,9 +3896,12 @@ class TestKubernetesJobWatcher:
 
             mock_underscore_run.assert_called_once_with(mock.ANY, "0", mock.ANY, mock.ANY)
 
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.time.sleep")
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client"
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.time.sleep", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client",
+        autospec=True,
     )
     def test_read_timeout_resumes_watch_from_last_change(
         self, mock_get_kube_client: mock.MagicMock, mock_sleep: mock.MagicMock
@@ -3914,7 +3917,10 @@ class TestKubernetesJobWatcher:
             raise ReadTimeoutError(pool=None, url=None, message="Read timed out.")
 
         with mock.patch.object(
-            KubernetesJobWatcher, "_pod_events", side_effect=[timed_out_watch(), SystemError("sentinel")]
+            KubernetesJobWatcher,
+            "_pod_events",
+            autospec=True,
+            side_effect=[timed_out_watch(), SystemError("sentinel")],
         ) as mock_pod_events:
             with pytest.raises(SystemError, match="sentinel"):
                 self.watcher.run()
@@ -3922,7 +3928,8 @@ class TestKubernetesJobWatcher:
         assert mock_pod_events.call_args_list[1].kwargs["query_kwargs"]["resource_version"] == "500"
 
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client"
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client",
+        autospec=True,
     )
     def test_expired_resource_version_restarts_watch_from_current_state(
         self, mock_get_kube_client: mock.MagicMock
@@ -3931,7 +3938,7 @@ class TestKubernetesJobWatcher:
         expired = ApiException(status=410, reason="Expired: too old resource version: 500 (900)")
 
         with mock.patch.object(
-            KubernetesJobWatcher, "_pod_events", side_effect=[expired, SystemError("sentinel")]
+            KubernetesJobWatcher, "_pod_events", autospec=True, side_effect=[expired, SystemError("sentinel")]
         ) as mock_pod_events:
             with pytest.raises(SystemError, match="sentinel"):
                 self.watcher.run()
