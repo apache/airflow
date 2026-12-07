@@ -59,6 +59,7 @@ from airflow_breeze.global_constants import (
     NUMBER_OF_LOW_DEP_SLICES,
     PROVIDER_TEST_SPLITS,
     PROVIDERS_COMPATIBILITY_TESTS_MATRIX,
+    PROVIDERS_INTEGRATION_SERVER_VERSIONS,
     PUBLIC_AMD_RUNNERS,
     PUBLIC_ARM_RUNNERS,
     RUNS_ON_AMD_IN_MEMORY_RUNNER_TEMPLATE,
@@ -197,6 +198,7 @@ class FileGroupForCi(Enum):
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
     UV_LOCK_FILE = auto()
+    CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
     OS_DEPENDENCIES_FILES = auto()
     KERBEROS_FILES = auto()
@@ -678,6 +680,11 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         FileGroupForCi.UV_LOCK_FILE: [
             r"^uv\.lock$",
         ],
+        FileGroupForCi.CORE_PACKAGING_FILES: [
+            r"^airflow-core/pyproject\.toml$",
+            r"^airflow-core/hatch_build\.py$",
+            r"^uv\.lock$",
+        ],
         FileGroupForCi.KERBEROS_FILES: [
             r"^airflow-core/src/airflow/security/kerberos\.py$",
             r"^airflow-core/src/airflow/cli/commands/kerberos_command\.py$",
@@ -698,14 +705,15 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         # The CI image is built from these before the sources are copied in; any other change reuses the
         # cached layers, so the build-time check has nothing new to measure. Breeze's FILES_FOR_REBUILD_CHECK
         # are these or ENVIRONMENT_FILES. The build first regenerates the provider dependencies with the
-        # prek script, which is not an ENVIRONMENT_FILES match.
+        # prek script, which is not an ENVIRONMENT_FILES match. Only prek hooks read the
+        # generated/known_*.txt allowlists.
         FileGroupForCi.IMAGE_BUILD_FILES: [
             r"^scripts/ci/prek/(common_prek_utils|update_providers_dependencies)\.py$",
             r"^Dockerfile",
             r"^\.dockerignore$",
             r"^scripts/docker/",
             r".*hatch_build\.py$",
-            r"^generated/",
+            r"^generated/(?!known_[^/]*\.txt$)",
             r"^uv\.lock$",
             r".*pyproject\.toml$",
         ],
@@ -746,6 +754,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^task-sdk/tests/.*\.py$",
             r"^(airflow-core|task-sdk)/docs/.*\.(rst|md|txt|png|gif|svg|jpe?g|puml|md5sum|csv)$",
             r"^airflow-core/newsfragments/[^/]+\.rst$",
+            r"^generated/known_[^/]*\.txt$",
         ],
     }
 )
@@ -1082,6 +1091,7 @@ class SelectiveChecks:
         "_fork_push",
         "_fork_changes_truncated",
         "_fork_merge_base",
+        "_push_base_commit",
     }
 
     def __init__(
@@ -1100,6 +1110,7 @@ class SelectiveChecks:
         fork_push: bool = False,
         fork_changes_truncated: bool = False,
         fork_merge_base: str | None = None,
+        push_base_commit: str | None = None,
     ):
         """
         :param fork_push: the push happened in a contributor fork (AIP-120); ``files`` are the
@@ -1137,6 +1148,7 @@ class SelectiveChecks:
         self._fork_push = fork_push
         self._fork_changes_truncated = fork_changes_truncated
         self._fork_merge_base = fork_merge_base
+        self._push_base_commit = push_base_commit
         self._new_toml: dict[str, Any] = {}
         self._old_toml: dict[str, Any] = {}
 
@@ -1796,8 +1808,12 @@ class SelectiveChecks:
     @cached_property
     @_scoped_to_component_branch
     def run_generic_basic_tests(self) -> bool:
-        """The standalone Airflow test, which runs for every change."""
-        return True
+        """The standalone Airflow test, run for full tests, unit tests, and core packaging changes."""
+        if self.full_tests_needed or self._is_canary_run():
+            return True
+        if self._matching_files(FileGroupForCi.CORE_PACKAGING_FILES, CI_FILE_GROUP_MATCHES):
+            return True
+        return self.run_unit_tests and not self.only_text_non_doc_files_changed
 
     @cached_property
     @_scoped_to_component_branch
@@ -2649,11 +2665,11 @@ class SelectiveChecks:
         the PR's own workflow files and breeze, so a fork can request a RunsOn label directly -
         that restriction has to be enforced by the RunsOn stack and the repository's Actions
         settings, not here. Routed there: pushes, schedules and dispatches, and PRs from
-        apache/airflow branches except bots' (e.g. Dependabot's and the ``ci-upgrade-*`` PRs),
-        except the backport PRs that ``cherry_picker`` opens as ``github-actions[bot]`` from
-        ``backport-*`` branches; a committer's merge or a dispatch by a user with write access started
-        those. A fork PR goes there while it carries the ``use self-hosted runners`` label, a
-        committer has approved its head commit and no committer's request for changes is outstanding.
+        apache/airflow branches, whoever opened them. Only committers, the repository's own
+        workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
+        write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
+        label, a committer has approved its head commit and no committer's request for changes is
+        outstanding.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2671,15 +2687,6 @@ class SelectiveChecks:
         if NON_COMMITTER_BUILD_LABEL in self._pr_labels:
             return False
         pull_request = self._github_context_dict.get("event", {}).get("pull_request", {})
-        # The PR author, not github.actor: a committer rebasing a Dependabot PR becomes the actor.
-        # The branch too: anyone can open their own PR from a Dependabot branch.
-        user = pull_request.get("user") or {}
-        head_ref = pull_request.get("head", {}).get("ref", "")
-        is_automatic_backport = user.get("login") == "github-actions[bot]" and head_ref.startswith(
-            "backport-"
-        )
-        if not is_automatic_backport and (user.get("type") == "Bot" or head_ref.startswith("dependabot/")):
-            return False
         # A PR from a deleted fork has no head repo.
         head_repo = (pull_request.get("head", {}).get("repo") or {}).get("full_name")
         return head_repo == APACHE_AIRFLOW_GITHUB_REPOSITORY
@@ -2749,6 +2756,25 @@ class SelectiveChecks:
     @_scoped_to_component_branch
     def has_migrations(self) -> bool:
         return any([file.startswith("airflow-core/src/airflow/migrations/") for file in self._files])
+
+    @cached_property
+    def has_added_or_renamed_files(self) -> bool:
+        if self._commit_ref is None:
+            return True
+        base: str
+        if self._fork_push:
+            if self._fork_changes_truncated or not self._fork_merge_base:
+                return True
+            base = self._fork_merge_base
+        elif self._selective_tests_on_push and self._github_event == GithubEvents.PUSH:
+            if not self._push_base_commit:
+                return True
+            base = self._push_base_commit
+        else:
+            base = f"{self._commit_ref}^"
+        cmd = ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", base, self._commit_ref]
+        result = run_command(cmd, check=False, capture_output=True, text=True, cwd=AIRFLOW_ROOT_PATH)
+        return result.returncode != 0 or bool(result.stdout.strip())
 
     @cached_property
     @_scoped_to_component_branch
@@ -2825,7 +2851,14 @@ class SelectiveChecks:
 
     @cached_property
     def testable_providers_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # A provider dependency bump runs no unit tests, but it can break the client/server
+        # compatibility that the provider's integration tests check.
+        provider_config_changed = bool(
+            self._matching_files(
+                FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
+            )
+        )
+        if not self.run_unit_tests and not provider_config_changed:
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every provider integration.
@@ -2846,6 +2879,31 @@ class SelectiveChecks:
                 # No providers affected by the change.
                 selected = []
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
+
+    @cached_property
+    def testable_providers_integrations_matrix(self) -> str:
+        """
+        GitHub matrix ``include`` entries for the provider integration test jobs.
+
+        An integration listed in ``PROVIDERS_INTEGRATION_SERVER_VERSIONS`` gets one entry per server
+        version, carrying that version as ``<integration>-version``. The ``id`` is unique per entry so
+        each job gets distinct names and artifacts.
+        """
+        entries: list[dict[str, str]] = []
+        for integration in self.testable_providers_integrations:
+            versions = PROVIDERS_INTEGRATION_SERVER_VERSIONS.get(integration)
+            if not versions:
+                entries.append({"integration": integration, "id": integration})
+                continue
+            entries.extend(
+                {
+                    "integration": integration,
+                    "id": f"{integration}-{version}",
+                    f"{integration}-version": version,
+                }
+                for version in versions
+            )
+        return json.dumps(entries)
 
     @cached_property
     def is_committer_build(self):

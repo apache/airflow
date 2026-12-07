@@ -25,6 +25,58 @@
 Changelog
 ---------
 
+1.3.0
+.....
+
+.. warning::
+  **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``
+
+  On Airflow 3.3 and later, an agent task that can retry (``retries`` above 0, or from
+  Airflow 3.4 a ``retry_policy``) now records each model response and tool call it completes, and a retry
+  replays them instead of running them again. ``durable`` defaults to ``None`` instead of
+  ``False``. What changes on a retry:
+
+  * A tool call the failed attempt completed is not run again; its recorded result is
+    returned to the model. A tool whose effect does not outlive the attempt, such as a file in
+    a temporary directory, or whose answer has to be current, needs the metadata
+    ``{"airflow": False}`` to run on every attempt (:ref:`durable-tool-opt-out`).
+  * The agent's ``run_id``, and its ``conversation_id`` when there is no message history,
+    stay those of the first attempt on every retry, in the ``run_id`` XCom and the
+    ``gen_ai.agent.call.id`` span attribute too.
+  * Each step is one write to the task state store, which keeps model responses and masked
+    tool results in the metadata database until the agent run succeeds. A task that fails its
+    last retry keeps them, with no expiry, until its Dag run is purged or the entries are
+    deleted (:ref:`durable-journal-storage`).
+
+  On Airflow 3.3, a clear does not delete the journal, so a cleared task that failed now
+  replays what its failed attempts recorded instead of starting over; from Airflow 3.4 a
+  clear starts over unless it keeps the task state (:ref:`durable-clear`).
+
+  Where durable execution cannot apply (a ``SandboxToolset``, an ``MCPToolset`` without an
+  ``id``, a toolset in a capability the operator cannot give an id to), it stays off and the
+  task log says why; so does a ``ModelFallback`` capability, or one that selects the model for
+  each request such as ``SelectModel``, since pydantic-ai refuses a request moved to a model
+  under durable execution. A ``fallback_conn_ids`` chain keeps it. A sandbox a function or
+  ``DynamicToolset`` builds per run cannot be seen before the run, so pass ``durable=False`` to
+  that task. When the Dag changes between attempts so that the default turns it off, such as
+  a ``SelectModel`` added or ``retries`` lowered to 0, and an earlier attempt started an agent run,
+  the task fails instead of running the agent live and repeating its tool calls
+  (:ref:`durable-not-journaled`). An agent pydantic-ai refuses only once its durable run has started, such as one a
+  capability whose ``for_run`` builds it when the run starts moves to a model instance the agent
+  was not built with, runs again without durable execution. The task
+  fails instead when a step a live run would repeat already ran, such as a tool call, or when it
+  has a HITL review, so pass ``durable=False`` to that task too (:ref:`durable-not-journaled`).
+  On by default, a step result the journal cannot hold is logged and runs again on retry;
+  ``durable=True`` still fails the task on it.
+
+  To keep the previous behaviour, pass ``durable=False`` to the task.
+  ``default_args={"durable": False}`` works too, but also turns off ``durable`` on every
+  resumable operator in the Dag, such as ``KubernetesPodOperator`` (:ref:`durable-opt-out`).
+
+  A task that used ``durable=True`` on 1.0.0 or 1.1.0 and failed is retried after the upgrade
+  with its recorded steps replayed, except when that attempt's write of the list of its agent
+  runs failed: then the retry runs those steps live once.
+
 .. note::
   **Durable replay of a fallback chain**
 
@@ -99,6 +151,63 @@ Changelog
 
   A ``BatchAdapter`` written for the earlier contract keeps working: the new members have defaults.
 
+.. note::
+  The HITL review XComs ``airflow_hitl_review_agent_output_<n>`` and
+  ``airflow_hitl_review_human_feedback_<n>`` now hold ``{"text": ..., "dag_id": ...}``; in
+  1.2.0 they held the text itself. A task that pulls them reads the text from ``["text"]``.
+  See :doc:`hitl_review`.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Turn on durable execution by default for 'AgentOperator' and '@task.agent' tasks that can retry (#76917)``
+* ``Read experimental human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
+* ``Run experimental '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
+* ``Run experimental '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
+
+Features
+~~~~~~~~
+
+* ``Add experimental 'MCPToolOperator' to call a known MCP tool without a model (#77984)``
+* ``Let common.ai load an LM Studio model before a task runs (#76802)``
+* ``Add an OpenAI Codex adapter that lets Codex call common.ai toolsets (#76000)``
+* ``Include tables when 'DocumentLoaderOperator' parses DOCX files (#73926)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stop reading a DOCX at a document-wide limit in 'DocumentLoaderOperator' (#77478)``
+* ``Prevent duplicate durable agent calls after storage read failures (#76381)``
+* ``Fix a second 'run_durably_sync' call in a task failing with "Event loop is closed" (#77384)``
+* ``Keep durable replay of recorded model steps valid when the fallback model chain is edited (#76801)``
+
+Misc
+~~~~
+
+* ``Refer to credentials instead of the token in Modal sandbox error messages (#77829)``
+* ``Build DataFusion table schema text in 'LLMSQLQueryOperator', 'LLMSchemaCompareOperator' and 'DataFusionToolset' from structured column metadata, and require the next common.sql release (#73466)``
+* ``Share the error-detail truncation and stream-closing helpers between the Claude Agent SDK and Codex tool adapters (#77681)``
+* ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add Markdown pages and llms.txt generation for Common AI provider docs (#74536)``
+* ``Import task in the Common AI retry policy example (#77974)``
+* ``Rewrite the Google ADK framework guide around the toolset adapter and add an ADK data access example Dag (#77836)``
+* ``Rewrite the Modal sandbox backend page as a setup and usage guide and add a Modal example Dag (#77838)``
+* ``Rewrite the 'OpenSandbox' backend page as a setup and usage guide and add an OpenSandbox example Dag (#77832)``
+* ``Remove the links to sandbox backend pages from the SandboxToolset row of the supported services table (#77893)``
+* ``Give Common AI sandboxes their own docs section and a shorter overview (#77828)``
+* ``Add Databricks Model Serving as a common.ai model provider (#76797)``
+* ``Show how to build OpenAI Agents SDK example clients with 'OpenAIHook' (#77071)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Update durable execution and agent framework docs to say clearing a task deletes its task state by default, and when to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix the common.ai Toolsets table test failing on main (#77894)``
+
 1.2.0
 .....
 
@@ -110,6 +219,17 @@ Changelog
   group the chain raised. ``LLMRetryPolicy`` and ``ClassifierRetryPolicy`` now also match their
   ``fallback_rules`` against the last connection's error, and show the model each connection's error
   and how many durable journal steps the attempt replayed and recorded.
+
+.. note::
+  **Significant change: durable journal failures**
+
+  On Airflow < 3.3, a durable journal that cannot be read or is corrupt now
+  fails the task attempt instead of treating the journal as absent and running
+  completed LLM calls or tool operations again. Before upgrading, S3 roles for
+  durable ObjectStorage journals must grant ``s3:ListBucket`` on the bucket, in
+  addition to permissions to read, write and delete journal objects. A storage
+  read failure follows the task's retry policy; a corrupt journal is not retried
+  and must be repaired or deleted before the task is run again.
 
 .. note::
   ``@task.llm``, ``@task.agent``, ``@task.llm_sql``, ``@task.llm_branch``,
