@@ -16,7 +16,7 @@
     under the License.
 
 ``apache-airflow-providers-microsoft-identity``
-===========================================
+===============================================
 
 
 .. toctree::
