@@ -47,6 +47,7 @@ from airflow.models.log import Log
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.helpers import is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
+from airflow.utils.sqlalchemy import with_row_locks
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -790,16 +791,30 @@ class AssetManager(LoggingMixin):
         This also matches pending rows created while batching was disabled, which carry no
         ``pending_partition_key``, so a Dag that turns batching on keeps accumulating onto
         its most recent pending row.
+
+        The row stays share-locked until the caller's transaction ends, so the scheduler,
+        which claims rows with ``FOR UPDATE SKIP LOCKED``, cannot turn it into a Dag run
+        before the caller links its event to it. If the scheduler holds the row already,
+        this read waits for its commit, and the database re-checks ``created_dag_run_id``
+        on the committed row, so the caller starts a new pending row instead of linking
+        its event to a consumed one. Producers' shared locks do not conflict with each
+        other, unlike ``FOR UPDATE``, so producers that read the same keys in different
+        orders do not wait on each other here.
         """
         return session.scalar(
-            select(AssetPartitionDagRun)
-            .where(
-                AssetPartitionDagRun.partition_key == target_key,
-                AssetPartitionDagRun.target_dag_id == target_dag_id,
-                AssetPartitionDagRun.created_dag_run_id.is_(None),
-            )
-            .order_by(AssetPartitionDagRun.id.desc())
-            .limit(1)
+            with_row_locks(
+                select(AssetPartitionDagRun)
+                .where(
+                    AssetPartitionDagRun.partition_key == target_key,
+                    AssetPartitionDagRun.target_dag_id == target_dag_id,
+                    AssetPartitionDagRun.created_dag_run_id.is_(None),
+                )
+                .order_by(AssetPartitionDagRun.id.desc())
+                .limit(1),
+                session=session,
+                read=True,
+                key_share=True,
+            ).execution_options(populate_existing=True)
         )
 
     @staticmethod

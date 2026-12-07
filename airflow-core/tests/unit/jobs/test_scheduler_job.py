@@ -26,7 +26,7 @@ import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Generator, Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -17718,6 +17718,136 @@ def test_pending_apdr_select_breaks_tie_on_id(session: Session):
 
     assert first_inserted.id < second_inserted.id
     assert [a.id for a in fetched] == [first_inserted.id, second_inserted.id]
+
+
+def _create_batching_partitioned_consumer(
+    *, dag_id: str, asset: Asset, dag_maker: DagMaker, session: Session
+):
+    with dag_maker(
+        dag_id=dag_id,
+        schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+        session=session,
+    ):
+        EmptyOperator(task_id="task")
+    session.commit()
+
+
+def _get_apdr_id_for_event(event_id: int, *, session: Session) -> int:
+    return session.scalars(
+        select(PartitionedAssetKeyLog.asset_partition_dag_run_id).where(
+            PartitionedAssetKeyLog.asset_event_id == event_id
+        )
+    ).one()
+
+
+def _get_consumed_event_ids_per_run(dag_id: str, *, session: Session) -> list[set[int]]:
+    dag_runs = session.scalars(select(DagRun).where(DagRun.dag_id == dag_id).order_by(DagRun.id)).all()
+    return [{event.id for event in dag_run.consumed_asset_events} for dag_run in dag_runs]
+
+
+@pytest.mark.backend("postgres", "mysql")
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+def test_scheduler_skips_pending_apdr_that_event_registration_has_read(dag_maker: DagMaker, session: Session):
+    """A scheduler loop between the pending-row read and the event link must not claim the row.
+
+    Otherwise the event is linked to a row that already has a Dag run, and no run ever consumes it.
+    """
+    asset = Asset(name="registration-race-asset")
+    dag_id = "registration-race-consumer"
+    _create_batching_partitioned_consumer(dag_id=dag_id, asset=asset, dag_maker=dag_maker, session=session)
+    first_event = AssetManager.register_asset_change(asset=asset, partition_key="key-1", session=session)
+    session.commit()
+    first_apdr_id = _get_apdr_id_for_event(first_event.id, session=session)
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+    real_lookup = AssetManager._get_latest_pending_apdr
+    scheduler_results: list[set[str]] = []
+
+    def lookup_then_run_scheduler_loop(*, target_key, target_dag_id, session):
+        pending = real_lookup(target_key=target_key, target_dag_id=target_dag_id, session=session)
+        with create_session(scoped=False) as scheduler_session:
+            scheduler_results.append(
+                runner._create_dagruns_for_partitioned_asset_dags(session=scheduler_session)
+            )
+        return pending
+
+    with mock.patch.object(
+        AssetManager, "_get_latest_pending_apdr", autospec=True, side_effect=lookup_then_run_scheduler_loop
+    ):
+        second_event = AssetManager.register_asset_change(asset=asset, partition_key="key-1", session=session)
+    session.commit()
+
+    assert scheduler_results == [set()]
+    assert _get_apdr_id_for_event(second_event.id, session=session) == first_apdr_id
+    assert runner._create_dagruns_for_partitioned_asset_dags(session=session) == {dag_id}
+    session.commit()
+    assert _get_consumed_event_ids_per_run(dag_id, session=session) == [{first_event.id, second_event.id}]
+
+
+def _wait_for_apdr_lock_waiter_or_completion(registration: Future) -> None:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        # pg_stat_activity is snapshotted per transaction, so each check needs its own connection.
+        with settings.engine.connect() as conn:
+            if conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' "
+                    "AND query LIKE '%FROM asset_partition_dag_run%'"
+                )
+            ):
+                return
+        with contextlib.suppress(TimeoutError):
+            registration.exception(timeout=0.05)
+            return
+    pytest.fail("Event registration neither waited on the pending row lock nor finished")
+
+
+@pytest.mark.backend("postgres")
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+def test_event_registration_waiting_on_claimed_apdr_starts_new_pending_row(
+    dag_maker: DagMaker, session: Session
+):
+    """An event that registers while the scheduler holds the pending row goes to a new pending row.
+
+    The registration waits for the scheduler to commit, then must see that the row has a Dag run.
+    """
+    asset = Asset(name="claimed-row-race-asset")
+    dag_id = "claimed-row-race-consumer"
+    _create_batching_partitioned_consumer(dag_id=dag_id, asset=asset, dag_maker=dag_maker, session=session)
+    first_event = AssetManager.register_asset_change(asset=asset, partition_key="key-1", session=session)
+    session.commit()
+    first_apdr_id = _get_apdr_id_for_event(first_event.id, session=session)
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+
+    def register_second_event() -> int:
+        with create_session(scoped=False) as registration_session:
+            event = AssetManager.register_asset_change(
+                asset=asset, partition_key="key-1", session=registration_session
+            )
+            return event.id
+
+    with create_session(scoped=False) as scheduler_session:
+        assert runner._create_dagruns_for_partitioned_asset_dags(session=scheduler_session) == {dag_id}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            registration = pool.submit(register_second_event)
+            _wait_for_apdr_lock_waiter_or_completion(registration)
+            scheduler_session.commit()
+            second_event_id = registration.result(timeout=60)
+
+    second_apdr_id = _get_apdr_id_for_event(second_event_id, session=session)
+    assert second_apdr_id != first_apdr_id
+    assert session.get(AssetPartitionDagRun, second_apdr_id).created_dag_run_id is None
+    assert runner._create_dagruns_for_partitioned_asset_dags(session=session) == {dag_id}
+    session.commit()
+    assert _get_consumed_event_ids_per_run(dag_id, session=session) == [{first_event.id}, {second_event_id}]
 
 
 @pytest.mark.need_serialized_dag
