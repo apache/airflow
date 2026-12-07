@@ -98,6 +98,7 @@ from airflow_breeze.utils.docker_command_utils import (
     make_sure_builder_configured,
     perform_environment_checks,
     prepare_docker_build_command,
+    report_unused_airflow_images,
     warm_up_docker_builder,
 )
 from airflow_breeze.utils.github import download_artifact_from_pr, download_artifact_from_run_id
@@ -475,6 +476,7 @@ def pull(
         if return_code != 0:
             console_print(f"[error]There was an error when pulling CI image: {info}[/]")
             sys.exit(return_code)
+        report_unused_airflow_images(airflow_image_name=image_params.airflow_image_name)
 
 
 def run_verify_in_parallel(
@@ -972,6 +974,11 @@ def run_build_ci_image(
                 )
         if build_command_result.returncode == 0:
             mark_image_as_rebuilt(ci_image_params=ci_image_params)
+            if output is None:
+                report_unused_airflow_images(
+                    airflow_image_name=ci_image_params.airflow_image_name,
+                    docker_host=ci_image_params.docker_host,
+                )
     return build_command_result.returncode, f"Image build: {param_description}"
 
 

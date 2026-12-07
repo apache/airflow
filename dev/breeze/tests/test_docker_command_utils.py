@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
@@ -45,8 +46,10 @@ from airflow_breeze.utils.docker_command_utils import (
     fix_ownership_using_docker,
     get_images_to_pull,
     is_docker_restricted,
+    parse_docker_size,
     prepare_docker_build_command,
     pull_images_with_retries,
+    report_unused_airflow_images,
 )
 from airflow_breeze.utils.path_utils import (
     BUILD_CACHE_VOLUME,
@@ -1382,3 +1385,238 @@ def test_fix_ownership_using_docker_mounts_main_git_dir_only_when_unrestricted(
     fix_ownership_using_docker()
     docker_command = mock_run_command.call_args[0][0]
     assert ("/main/.git:/main/.git:ro" in docker_command) is expected_mounted
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [("11.07GB", 11_070_000_000), ("834.7MB", 834_700_000), ("2.01kB", 2010), ("0B", 0)],
+)
+def test_parse_docker_size(size, expected):
+    assert parse_docker_size(size) == expected
+
+
+@pytest.mark.parametrize("size", ["11.07GiB", "11.07GB (92%)"])
+def test_parse_docker_size_rejects_unknown_format(size):
+    with pytest.raises(ValueError, match="Unknown Docker size"):
+        parse_docker_size(size)
+
+
+AIRFLOW_IMAGE_NAME = "ghcr.io/apache/airflow/main/ci/python3.11"
+NAMES_BY_ID = {
+    "sha256:in-use": ["airflow-alias:latest", f"{AIRFLOW_IMAGE_NAME}:latest"],
+    "sha256:old-branch": ["ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest"],
+    "sha256:old-python": ["ghcr.io/apache/airflow/main/ci/python3.10:latest"],
+    "sha256:release": [
+        "apache/airflow:3.4.0rc1",
+        "apache/airflow:3.4.0rc1-python3.13",
+        "[fd00::1]:5000/apache/airflow:3.4.0rc1",
+    ],
+    "sha256:same-repository": [f"{AIRFLOW_IMAGE_NAME}:before-rebase"],
+    "sha256:with-container": ["apache/airflow:3.3.2"],
+    "sha256:digest-only": ["apache/airflow:<none>"],
+}
+UNIQUE_SIZES = {
+    "sha256:in-use": "11.07GB",
+    "sha256:old-branch": "10.22GB",
+    "sha256:old-python": "9.94GB",
+    "sha256:release": "3.23GB",
+    "sha256:same-repository": "1.2GB",
+    "sha256:with-container": "3.21GB",
+    "sha256:digest-only": "3.1GB",
+    "sha256:other-project": "548.1MB",
+}
+IMAGES_COMMAND = [
+    "docker",
+    "images",
+    "--no-trunc",
+    "--filter",
+    "label=org.apache.airflow.image",
+    "--filter",
+    "dangling=false",
+    "--format",
+    "{{.ID}} {{.Repository}}:{{.Tag}}",
+]
+DISK_USAGE_COMMAND = ["docker", "system", "df", "-v", "--format", "{{json .Images}}"]
+
+
+def get_docker_results(
+    names_by_id: dict[str, list[str]],
+    unique_sizes: Mapping[str, str | None],
+    images_returncode: int = 0,
+    disk_usage_returncode: int = 0,
+) -> list[subprocess.CompletedProcess]:
+    listing = "\n".join(f"{image_id} {name}" for image_id, names in names_by_id.items() for name in names)
+    disk_usage = [
+        {
+            "ID": image_id,
+            "Containers": "1" if image_id == "sha256:with-container" else "0",
+            "UniqueSize": size,
+        }
+        for image_id, size in unique_sizes.items()
+    ]
+    return [
+        subprocess.CompletedProcess(args=[], returncode=images_returncode, stdout=listing),
+        subprocess.CompletedProcess(args=[], returncode=disk_usage_returncode, stdout=json.dumps(disk_usage)),
+    ]
+
+
+def get_docker_call(command: list[str], env: dict[str, str] | None):
+    return mock.call(command, capture_output=True, text=True, check=False, quiet=True, env=env)
+
+
+@pytest.mark.parametrize(
+    ("docker_host", "env", "docker_rmi"),
+    [
+        (None, None, "docker rmi"),
+        (
+            "tcp://[fd00::1]:2375",
+            {"DOCKER_HOST": "tcp://[fd00::1]:2375"},
+            r"docker --host 'tcp://\[fd00::1]:2375' rmi",
+        ),
+    ],
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_report_unused_airflow_images_lists_every_name_of_other_images_no_container_uses(
+    mock_run_command, mock_console_print, docker_host, env, docker_rmi, monkeypatch
+):
+    monkeypatch.setenv("CI", "false")
+    mock_run_command.side_effect = get_docker_results(NAMES_BY_ID, UNIQUE_SIZES)
+
+    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME, docker_host=docker_host)
+
+    assert mock_run_command.call_args_list == [
+        get_docker_call(IMAGES_COMMAND, env),
+        get_docker_call(DISK_USAGE_COMMAND, env),
+    ]
+    assert mock_console_print.call_args_list == [
+        mock.call(
+            "\n[warning]Other Airflow images that no container uses take at least 24.6GB:[/]", highlight=False
+        ),
+        mock.call(
+            "   10.2GB  ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest",
+            highlight=False,
+            soft_wrap=True,
+        ),
+        mock.call(
+            "    9.9GB  ghcr.io/apache/airflow/main/ci/python3.10:latest", highlight=False, soft_wrap=True
+        ),
+        mock.call(
+            r"    3.2GB  apache/airflow:3.4.0rc1 apache/airflow:3.4.0rc1-python3.13 "
+            r"'\[fd00::1]:5000/apache/airflow:3.4.0rc1'",
+            highlight=False,
+            soft_wrap=True,
+        ),
+        mock.call(
+            "    1.2GB  ghcr.io/apache/airflow/main/ci/python3.11:before-rebase",
+            highlight=False,
+            soft_wrap=True,
+        ),
+        mock.call(
+            f"[info]To remove an image, pass every name on its line to `{docker_rmi}`.[/]\n",
+            highlight=False,
+            soft_wrap=True,
+        ),
+    ]
+
+
+TWO_OLD_CI_IMAGES_REPORT = [
+    "\n[warning]Other Airflow images that no container uses take at least 20.0GB:[/]",
+    "   10.0GB  ghcr.io/apache/airflow/main/ci/python3.10:latest",
+    "   10.0GB  ghcr.io/apache/airflow/v3-2-test/ci/python3.10:latest",
+    "[info]To remove an image, pass every name on its line to `docker rmi`.[/]\n",
+]
+
+
+@pytest.mark.parametrize(
+    ("unique_sizes", "expected_printed"),
+    [
+        pytest.param({"sha256:old-branch": "10GB", "sha256:old-python": "10GB"}, [], id="at-threshold"),
+        pytest.param(
+            {"sha256:old-branch": "10GB", "sha256:old-python": "10.01GB"},
+            TWO_OLD_CI_IMAGES_REPORT,
+            id="above-threshold",
+        ),
+        pytest.param(
+            {
+                "sha256:old-branch": "10GB",
+                "sha256:old-python": "10.01GB",
+                "sha256:release": "N/A",
+                "sha256:same-repository": None,
+            },
+            TWO_OLD_CI_IMAGES_REPORT,
+            id="unknown-size-skipped",
+        ),
+    ],
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_report_unused_airflow_images_threshold(
+    mock_run_command, mock_console_print, unique_sizes, expected_printed, monkeypatch
+):
+    monkeypatch.setenv("CI", "false")
+    mock_run_command.side_effect = get_docker_results(NAMES_BY_ID, unique_sizes)
+
+    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
+
+    assert [printed.args[0] for printed in mock_console_print.call_args_list] == expected_printed
+
+
+ONLY_CURRENT_IMAGE = {image_id: NAMES_BY_ID[image_id] for image_id in ("sha256:in-use", "sha256:digest-only")}
+
+
+@pytest.mark.parametrize(
+    ("ci", "docker_results", "docker_calls"),
+    [
+        pytest.param("true", get_docker_results(NAMES_BY_ID, UNIQUE_SIZES), 0, id="ci"),
+        pytest.param(
+            "false", get_docker_results(NAMES_BY_ID, UNIQUE_SIZES, images_returncode=1), 1, id="images-fail"
+        ),
+        pytest.param("false", get_docker_results({}, UNIQUE_SIZES), 1, id="no-airflow-images"),
+        pytest.param(
+            "false", get_docker_results(ONLY_CURRENT_IMAGE, UNIQUE_SIZES), 1, id="only-current-image"
+        ),
+        pytest.param(
+            "false", get_docker_results(NAMES_BY_ID, UNIQUE_SIZES, disk_usage_returncode=1), 2, id="df-fails"
+        ),
+        pytest.param(
+            "false",
+            [
+                get_docker_results(NAMES_BY_ID, UNIQUE_SIZES)[0],
+                subprocess.CompletedProcess(args=[], returncode=0, stdout="null"),
+            ],
+            2,
+            id="unexpected-df-output",
+        ),
+        pytest.param(
+            "false",
+            [
+                get_docker_results(NAMES_BY_ID, UNIQUE_SIZES)[0],
+                subprocess.CompletedProcess(args=[], returncode=0, stdout=""),
+            ],
+            2,
+            id="df-not-json",
+        ),
+        pytest.param(
+            "false",
+            [
+                get_docker_results(NAMES_BY_ID, UNIQUE_SIZES)[0],
+                subprocess.CompletedProcess(args=[], returncode=0, stdout='[{"ID": "sha256:old-branch"}]'),
+            ],
+            2,
+            id="df-missing-field",
+        ),
+    ],
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_report_unused_airflow_images_stays_silent(
+    mock_run_command, mock_console_print, ci, docker_results, docker_calls, monkeypatch
+):
+    monkeypatch.setenv("CI", ci)
+    mock_run_command.side_effect = docker_results
+
+    report_unused_airflow_images(airflow_image_name=AIRFLOW_IMAGE_NAME)
+
+    assert mock_run_command.call_count == docker_calls
+    mock_console_print.assert_not_called()

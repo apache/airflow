@@ -24,6 +24,7 @@ from unittest import mock
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
 from airflow_breeze.commands.ci_image_commands import (
     build_ci_image_if_needed,
@@ -32,10 +33,13 @@ from airflow_breeze.commands.ci_image_commands import (
     import_mount_cache,
     is_ci_image_built_from_current_sources,
     load,
+    pull,
+    run_build_ci_image,
     save,
 )
 from airflow_breeze.global_constants import CI_IMAGE_SOURCES_HASH_LABEL
 from airflow_breeze.params.build_ci_params import BuildCiParams
+from airflow_breeze.utils.console import Output
 from airflow_breeze.utils.md5_build_check import calculate_ci_sources_hash
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
@@ -371,3 +375,74 @@ def test_save_exits_with_the_snapshot_script_code(
         save_snapshot(tmp_path / "ci-image-snapshot-linux_amd64-3.11.tar.zst", tmp_path)
 
     assert exit_info.value.code == 3
+
+
+@pytest.mark.parametrize(
+    ("parallel", "returncode", "expected_calls"),
+    [
+        pytest.param(
+            False, 0, [mock.call(airflow_image_name=CI_IMAGE, docker_host="tcp://docker:2375")], id="single"
+        ),
+        pytest.param(True, 0, [], id="parallel"),
+        pytest.param(False, 1, [], id="build-fails"),
+    ],
+)
+@mock.patch("airflow_breeze.commands.ci_image_commands.report_unused_airflow_images", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.run_command", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.prepare_docker_build_command", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.get_docker_build_env", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.subprocess.run", autospec=True)
+def test_run_build_ci_image_reports_unused_images_only_after_a_single_successful_build(
+    mock_subprocess_run,
+    _mock_get_docker_build_env,
+    _mock_prepare_docker_build_command,
+    mock_run_command,
+    _mock_mark_image_as_rebuilt,
+    mock_report_unused_airflow_images,
+    parallel,
+    returncode,
+    expected_calls,
+    tmp_path,
+):
+    mock_subprocess_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+    mock_run_command.return_value = subprocess.CompletedProcess(args=[], returncode=returncode)
+    output = Output(title="3.11", file_name=str(tmp_path / "build.log")) if parallel else None
+
+    run_build_ci_image(
+        ci_image_params=BuildCiParams(python="3.11", docker_host="tcp://docker:2375"),
+        param_description="3.11",
+        output=output,
+    )
+
+    assert mock_report_unused_airflow_images.call_args_list == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("pull_result", "exit_code", "expected_calls"),
+    [
+        pytest.param((0, "pulled"), 0, [mock.call(airflow_image_name=CI_IMAGE)], id="pulled"),
+        pytest.param((1, "failed"), 1, [], id="pull-fails"),
+    ],
+)
+@mock.patch("airflow_breeze.commands.ci_image_commands.report_unused_airflow_images", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.run_pull_image", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.check_remote_ghcr_io_commands", autospec=True)
+@mock.patch("airflow_breeze.commands.ci_image_commands.perform_environment_checks", autospec=True)
+def test_pull_reports_unused_images_only_after_a_successful_pull(
+    _mock_perform_environment_checks,
+    _mock_check_remote_ghcr_io_commands,
+    mock_run_pull_image,
+    mock_report_unused_airflow_images,
+    pull_result,
+    exit_code,
+    expected_calls,
+    monkeypatch,
+):
+    monkeypatch.setenv("SKIP_SAVING_CHOICES", "true")
+    mock_run_pull_image.return_value = pull_result
+
+    result = CliRunner().invoke(pull, ["--python", "3.11"], catch_exceptions=False)
+
+    assert result.exit_code == exit_code
+    assert mock_report_unused_airflow_images.call_args_list == expected_calls

@@ -241,9 +241,8 @@ for details.
 Cleaning the environment
 ------------------------
 
-You may need to clean up your Docker environment occasionally. The images are quite big
-(1.5GB for both images needed for static code analysis and CI tests) and, if you often rebuild/update
-them, you may end up with some unused image data.
+You may need to clean up your Docker environment occasionally. The images are quite big (a CI image
+takes about 10 GB) and, if you often rebuild/update them, you may end up with some unused image data.
 
 To clean up the Docker environment:
 
@@ -255,7 +254,11 @@ To clean up the Docker environment:
 
    ``breeze cleanup`` keeps the containers of other projects. It removes the untagged images that have the
    ``org.apache.airflow.image`` label, which includes the old copies of images built from the official
-   Airflow image. With ``--all``, it also removes the tagged images that have this label.
+   Airflow image. With ``--all``, it also removes the tagged images that have this label. After
+   ``breeze ci-image build`` or ``breeze ci-image pull`` without ``--run-in-parallel`` or
+   ``--prepare-buildx-cache``, and after the automatic CI image build of commands such as ``breeze shell``,
+   Breeze lists the other tagged ones that no container uses when the layers that no other image shares
+   add up to more than 20 GB.
 
 If you run into disk space errors, consider pruning your Docker images with the ``docker system prune --all``
 command. You may need to restart the Docker Engine before running this command.
