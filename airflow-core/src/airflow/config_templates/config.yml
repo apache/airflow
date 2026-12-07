@@ -3269,12 +3269,14 @@ triggerer:
         rotated if lines were written to it since its last rotation, so a quiet watcher uploads nothing,
         and only once its previous rotated file is stored, so while the remote store can't be reached the
         new lines stay in the local file. Only used with a remote log handler that stores files, such as
-        S3, GCS or Azure Blob Storage, where each rotation is stored as its own object. Handlers that send
-        each line as it is written, such as CloudWatch, don't need it. Set to 0 to disable.
+        S3, GCS or Azure Blob Storage, where each rotation is stored as its own object: each watcher that
+        keeps logging then stores one more object per interval, never merged, so about 290 a day at 300
+        seconds. Handlers that send each line as it is written, such as CloudWatch, don't need it. Set to
+        0 to disable.
       version_added: 3.5.0
       type: integer
-      example: "300"
-      default: "0"
+      example: ~
+      default: "300"
     queues_enabled:
       description: |
         When set to True, deferred tasks will register triggers with the task queue they originated from,
