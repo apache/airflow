@@ -900,6 +900,26 @@ export type ConnectionResponse = {
 };
 
 /**
+ * Connection to test.
+ *
+ * Either only ``connection_id``, to test the stored connection as it is, or a complete
+ * connection, tested exactly as given. A stored connection's secrets are never
+ * combined with a connection supplied in the request.
+ */
+export type ConnectionTestBody = {
+    connection_id: string;
+    conn_type?: string | null;
+    description?: string | null;
+    host?: string | null;
+    login?: string | null;
+    schema?: string | null;
+    port?: number | null;
+    password?: string | null;
+    extra?: string | null;
+    team_name?: string | null;
+};
+
+/**
  * Response returned when a connection test has been enqueued for worker execution.
  */
 export type ConnectionTestQueuedResponse = {
@@ -1596,7 +1616,7 @@ export type DagVersionResponse = {
  * This is the set of allowable values for the ``warning_type`` field
  * in the DagWarning model.
  */
-export type DagWarningType = 'asset conflict' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
+export type DagWarningType = 'asset conflict' | 'asset partition pending' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
 
 /**
  * How much of a component's work has a live instance covering it.
@@ -1621,11 +1641,26 @@ export type DryRunBackfillResponse = {
 };
 
 /**
- * Event Log Collection Response.
+ * Event Log collection response supporting both offset and cursor pagination.
  */
 export type EventLogCollectionResponse = {
     event_logs: Array<EventLogResponse>;
+    /**
+     * Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.
+     */
     total_entries: number;
+    /**
+     * Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.
+     */
+    total_entries_limit?: number | null;
+    /**
+     * Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.
+     */
+    next_cursor?: string | null;
+    /**
+     * Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.
+     */
+    previous_cursor?: string | null;
 };
 
 /**
@@ -1648,6 +1683,27 @@ export type EventLogResponse = {
     dag_display_name?: string | null;
     task_display_name?: string | null;
     team_name?: string | null;
+};
+
+/**
+ * Executor info serializer for responses.
+ */
+export type ExecutorInfoResponse = {
+    status: HealthStatus | null;
+    latest_executor_heartbeat: string | null;
+    detailed_status: DetailedHealthStatus | null;
+    instances?: Array<ExecutorInstanceInfoResponse> | null;
+};
+
+/**
+ * Executor instance info serializer for responses.
+ */
+export type ExecutorInstanceInfoResponse = {
+    hostname: string | null;
+    executor: string | null;
+    latest_executor_heartbeat: string | null;
+    team_names: Array<(string)>;
+    health_check_result: HealthCheckResult | null;
 };
 
 /**
@@ -1795,6 +1851,17 @@ export type HTTPValidationError = {
 };
 
 /**
+ * Explicit outcome of a component's own last health check.
+ *
+ * Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+ * this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+ * Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+ * from "never checked" or "check is hanging", which is why this is a value of its own rather than
+ * being inferred from heartbeat recency.
+ */
+export type HealthCheckResult = 'healthy' | 'unhealthy' | 'unknown';
+
+/**
  * Health serializer for responses.
  */
 export type HealthInfoResponse = {
@@ -1802,6 +1869,7 @@ export type HealthInfoResponse = {
     scheduler: SchedulerInfoResponse;
     triggerer: TriggererInfoResponse;
     dag_processor?: DagProcessorInfoResponse | null;
+    executor?: ExecutorInfoResponse | null;
 };
 
 /**
@@ -2192,6 +2260,7 @@ export type ProviderInfoResponse = {
     bundles?: Array<ProviderIntegrationModulesInfo> | null;
     asset_uris?: Array<ProviderAssetUriInfo> | null;
     dialects?: Array<ProviderDialectInfo> | null;
+    object_storage_providers?: Array<ProviderObjectStorageProviderInfo> | null;
     transfers?: Array<ProviderTransferInfo> | null;
     connection_types?: Array<ProviderConnectionTypeInfo> | null;
     extra_links?: Array<(string)> | null;
@@ -2230,6 +2299,14 @@ export type ProviderIntegrationInfo = {
 export type ProviderIntegrationModulesInfo = {
     integration_name: string;
     python_modules: Array<(string)>;
+};
+
+/**
+ * DataFusion object storage provider provided by a provider.
+ */
+export type ProviderObjectStorageProviderInfo = {
+    storage_type?: string | null;
+    provider_class_name?: string | null;
 };
 
 /**
@@ -2978,11 +3055,58 @@ export type XComUpdateBody = {
 };
 
 /**
+ * Partition keys of an asset with their status.
+ */
+export type AssetPartitionCollectionResponse = {
+    partitions: Array<AssetPartitionResponse>;
+    total_entries: number;
+    status_counts: AssetPartitionStatusCounts;
+};
+
+/**
+ * The latest run of a producing Dag for one partition key.
+ */
+export type AssetPartitionProducerRunResponse = {
+    dag_id: string;
+    run_id: string;
+    state: DagRunState;
+    start_date: string | null;
+    end_date: string | null;
+};
+
+/**
+ * Status of one partition key of an asset.
+ */
+export type AssetPartitionResponse = {
+    partition_key: string;
+    status: 'materialized' | 'in_progress' | 'failed';
+    last_event_id: number | null;
+    last_event_timestamp: string | null;
+    last_producer_run: AssetPartitionProducerRunResponse | null;
+    consumer_runs: Array<DagRunAssetReference>;
+};
+
+export type status = 'materialized' | 'in_progress' | 'failed';
+
+/**
+ * Number of partition keys per status.
+ */
+export type AssetPartitionStatusCounts = {
+    materialized?: number;
+    in_progress?: number;
+    failed?: number;
+};
+
+/**
  * Authenticated user information serializer for responses.
  */
 export type AuthenticatedMeResponse = {
     id: string;
     username: string;
+    /**
+     * Human-readable name of the user, as returned by the auth manager.
+     */
+    display_name: string;
     /**
      * Teams the user has access to. Null when the environment does not run in multi-team mode.
      */
@@ -3336,6 +3460,28 @@ export type DeadlineResponse = {
 };
 
 /**
+ * Durable execution history of a task instance, read by the logs banner.
+ */
+export type DurableExecutionResponse = {
+    tries: Array<DurableTryResponse>;
+};
+
+/**
+ * What one try did with the external job.
+ */
+export type DurableTryResponse = {
+    try_number: number | null;
+    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
+    external_id: JsonValue;
+    status: TaskInstanceState | null;
+    submitted_at?: string | null;
+    saved_seconds: number | null;
+    previous_external_id?: JsonValue;
+};
+
+export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
+
+/**
  * Duration statistics for a DAG across historical runs.
  */
 export type DurationStats = {
@@ -3572,7 +3718,7 @@ export type LoopRunSummary = {
     loop_region_id?: string | null;
 };
 
-export type status = 'running' | 'stopped_early' | 'ran_to_cap' | 'failed' | 'skipped' | 'removed';
+export type status2 = 'running' | 'stopped_early' | 'ran_to_cap' | 'failed' | 'skipped' | 'removed';
 
 /**
  * Runtime state of one loop invocation.
@@ -4062,6 +4208,17 @@ export type NextRunAssetsData = {
 
 export type NextRunAssetsResponse2 = NextRunAssetsResponse;
 
+export type GetAssetPartitionsData = {
+    assetId: number;
+    limit?: number;
+    offset?: number;
+    orderBy?: string;
+    partitionKeyPattern?: string | null;
+    status?: Array<('materialized' | 'in_progress' | 'failed')> | null;
+};
+
+export type GetAssetPartitionsResponse = AssetPartitionCollectionResponse;
+
 export type ListBackfillsData = {
     dagId: string;
     limit?: number;
@@ -4224,7 +4381,7 @@ export type BulkConnectionsData = {
 export type BulkConnectionsResponse = BulkResponse;
 
 export type TestConnectionData = {
-    requestBody: ConnectionBody;
+    requestBody: ConnectionTestBody;
 };
 
 export type TestConnectionResponse = ConnectionTestResponse;
@@ -4775,6 +4932,10 @@ export type GetEventLogResponse = EventLogResponse;
 export type GetEventLogsData = {
     after?: string | null;
     before?: string | null;
+    /**
+     * Cursor for keyset-based pagination. Pass an empty string for the first page, then use ``next_cursor`` from the response. When ``cursor`` is provided, ``offset`` is ignored.
+     */
+    cursor?: string | null;
     dagId?: string | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
@@ -5540,6 +5701,10 @@ export type DeleteAssetStateStoreResponse = void;
 export type ListTaskStateStoreData = {
     dagId: string;
     dagRunId: string;
+    /**
+     * Include keys starting with ``__airflow_``, which Airflow writes.
+     */
+    includeReserved?: boolean;
     limit?: number;
     mapIndex?: number;
     offset?: number;
@@ -5781,6 +5946,21 @@ export type GetTriggerData = {
 
 export type GetTriggerResponse = TriggerDetailResponse;
 
+export type GetTriggerLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    /**
+     * Number of most recent log lines to return.
+     */
+    tailLines?: number;
+    /**
+     * The continuation token of an earlier response, to get only the lines logged since.
+     */
+    token?: string | null;
+    triggerId: number;
+};
+
+export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+
 export type DeleteVariableData = {
     variableKey: string;
 };
@@ -5965,6 +6145,17 @@ export type GetCallbackLogsData = {
 };
 
 export type GetCallbackLogsResponse = TaskInstancesLogResponse;
+
+export type GetDurableExecutionData = {
+    dagId: string;
+    dagRunId: string;
+    mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
+    taskId: string;
+};
+
+export type GetDurableExecutionResponse = DurableExecutionResponse;
 
 export type StructureDataData = {
     dagId: string;
@@ -6519,6 +6710,29 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/ui/assets/{asset_id}/partitions': {
+        get: {
+            req: GetAssetPartitionsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetPartitionCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/api/v2/backfills': {
         get: {
             req: ListBackfillsData;
@@ -6999,10 +7213,6 @@ export type $OpenApiTs = {
                  */
                 200: ConnectionTestResponse;
                 /**
-                 * Bad Request
-                 */
-                400: HTTPExceptionResponse;
-                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7010,6 +7220,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -9982,6 +10196,41 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/api/v2/triggers/{trigger_id}/logs': {
+        get: {
+            req: GetTriggerLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TaskInstancesLogResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
+            };
+        };
+    };
     '/api/v2/variables/{variable_key}': {
         delete: {
             req: DeleteVariableData;
@@ -10467,6 +10716,21 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/durable': {
+        get: {
+            req: GetDurableExecutionData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DurableExecutionResponse;
                 /**
                  * Validation Error
                  */

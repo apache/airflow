@@ -218,6 +218,7 @@ export const Connections = () => {
         modelName="admin:connections.connection"
         noRowsMessage={<NothingFoundInfo />}
         onStateChange={setTableURLState}
+        prefixSearch={Boolean(connectionIdPattern) && !advancedSearch.enabled}
         primaryActions={<AddConnectionButton />}
         total={data?.total_entries ?? 0}
       />

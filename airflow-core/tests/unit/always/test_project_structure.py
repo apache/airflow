@@ -21,8 +21,11 @@ import glob
 import itertools
 import mmap
 import pathlib
+import tomllib
 
 import pytest
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 
 from tests_common.test_utils.file_loading import get_imports_from_file
 from tests_common.test_utils.paths import (
@@ -44,6 +47,32 @@ class TestProjectStructure:
             else:
                 self.assert_file_contains(filename, "This module is deprecated.")
 
+    def test_requires_python_excludes_whole_minor_versions(self):
+        """``!=3.15`` only excludes 3.15.0, so excluding a minor version needs the ``!=3.15.*`` form."""
+        pyprojects = [
+            AIRFLOW_ROOT_PATH / "pyproject.toml",
+            *AIRFLOW_ROOT_PATH.glob("*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("clients/*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("dev/*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("shared/*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("providers/*/pyproject.toml"),
+            *AIRFLOW_ROOT_PATH.glob("providers/*/*/pyproject.toml"),
+        ]
+        invalid = []
+        for pyproject in pyprojects:
+            requires_python = tomllib.loads(pyproject.read_text()).get("project", {}).get("requires-python")
+            if not requires_python:
+                continue
+            for specifier in SpecifierSet(requires_python):
+                if (
+                    specifier.operator == "!="
+                    and not specifier.version.endswith(".*")
+                    and len(Version(specifier.version).release) < 3
+                ):
+                    invalid.append(f"{pyproject.relative_to(AIRFLOW_ROOT_PATH)}: {specifier}")
+
+        assert invalid == []
+
     def assert_file_not_contains(self, filename: pathlib.Path, pattern: str):
         with open(filename, "rb", 0) as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as content:
             if content.find(bytes(pattern, "utf-8")) != -1:
@@ -63,8 +92,6 @@ class TestProjectStructure:
         OVERLOOKED_TESTS = [
             "providers/amazon/tests/unit/amazon/aws/executors/batch/test_batch_executor_config.py",
             "providers/amazon/tests/unit/amazon/aws/executors/ecs/test_ecs_executor_config.py",
-            "providers/amazon/tests/unit/amazon/aws/executors/aws_lambda/test_utils.py",
-            "providers/amazon/tests/unit/amazon/aws/executors/aws_lambda/docker/test_app.py",
             "providers/amazon/tests/unit/amazon/aws/operators/test_emr.py",
             "providers/amazon/tests/unit/amazon/aws/operators/test_sagemaker.py",
             "providers/amazon/tests/unit/amazon/aws/sensors/test_emr.py",
@@ -72,7 +99,6 @@ class TestProjectStructure:
             "providers/celery/tests/unit/celery/executors/test_celery_executor_utils.py",
             "providers/cncf/kubernetes/tests/unit/cncf/kubernetes/executors/test_kubernetes_executor_utils.py",
             "providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_exceptions.py",
-            "providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_kube_config.py",
             "providers/cncf/kubernetes/tests/unit/cncf/kubernetes/test_python_kubernetes_script.py",
             "providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_delete_from.py",
             "providers/common/compat/tests/unit/common/compat/standard/test_utils.py",

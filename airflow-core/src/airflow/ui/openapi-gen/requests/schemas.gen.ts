@@ -2990,6 +2990,126 @@ export const $ConnectionResponse = {
     description: 'Connection serializer for responses.'
 } as const;
 
+export const $ConnectionTestBody = {
+    properties: {
+        connection_id: {
+            type: 'string',
+            maxLength: 200,
+            pattern: '^[\\w.-]+$',
+            title: 'Connection Id'
+        },
+        conn_type: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Conn Type'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        host: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Host'
+        },
+        login: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login'
+        },
+        schema: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Schema'
+        },
+        port: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Port'
+        },
+        password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Password'
+        },
+        extra: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra'
+        },
+        team_name: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 50
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Team Name'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['connection_id'],
+    title: 'ConnectionTestBody',
+    description: `Connection to test.
+
+Either only \`\`connection_id\`\`, to test the stored connection as it is, or a complete
+connection, tested exactly as given. A stored connection's secrets are never
+combined with a connection supplied in the request.`
+} as const;
+
 export const $ConnectionTestQueuedResponse = {
     properties: {
         token: {
@@ -5713,7 +5833,7 @@ export const $DagVersionResponse = {
 
 export const $DagWarningType = {
     type: 'string',
-    enum: ['asset conflict', 'duplicate dag id', 'non-existent pool', 'runtime varying value', 'task group cycle'],
+    enum: ['asset conflict', 'asset partition pending', 'duplicate dag id', 'non-existent pool', 'runtime varying value', 'task group cycle'],
     title: 'DagWarningType',
     description: `Enum for DAG warning types.
 
@@ -5803,13 +5923,50 @@ export const $EventLogCollectionResponse = {
         },
         total_entries: {
             type: 'integer',
-            title: 'Total Entries'
+            title: 'Total Entries',
+            description: 'Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.'
+        },
+        total_entries_limit: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Total Entries Limit',
+            description: 'Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.'
+        },
+        next_cursor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Cursor',
+            description: 'Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.'
+        },
+        previous_cursor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Previous Cursor',
+            description: 'Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.'
         }
     },
     type: 'object',
     required: ['event_logs', 'total_entries'],
     title: 'EventLogCollectionResponse',
-    description: 'Event Log Collection Response.'
+    description: 'Event Log collection response supporting both offset and cursor pagination.'
 } as const;
 
 export const $EventLogResponse = {
@@ -5977,6 +6134,119 @@ export const $EventLogResponse = {
     required: ['event_log_id', 'when', 'dag_id', 'task_id', 'run_id', 'map_index', 'try_number', 'event', 'logical_date', 'owner', 'owner_display_name', 'extra'],
     title: 'EventLogResponse',
     description: 'Event Log Response.'
+} as const;
+
+export const $ExecutorInfoResponse = {
+    properties: {
+        status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/HealthStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        latest_executor_heartbeat: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Latest Executor Heartbeat'
+        },
+        detailed_status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/DetailedHealthStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        instances: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/ExecutorInstanceInfoResponse'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Instances'
+        }
+    },
+    type: 'object',
+    required: ['status', 'latest_executor_heartbeat', 'detailed_status'],
+    title: 'ExecutorInfoResponse',
+    description: 'Executor info serializer for responses.'
+} as const;
+
+export const $ExecutorInstanceInfoResponse = {
+    properties: {
+        hostname: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hostname'
+        },
+        executor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Executor'
+        },
+        latest_executor_heartbeat: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Latest Executor Heartbeat'
+        },
+        team_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Team Names'
+        },
+        health_check_result: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/HealthCheckResult'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['hostname', 'executor', 'latest_executor_heartbeat', 'team_names', 'health_check_result'],
+    title: 'ExecutorInstanceInfoResponse',
+    description: 'Executor instance info serializer for responses.'
 } as const;
 
 export const $ExternalLogUrlResponse = {
@@ -6497,6 +6767,19 @@ export const $HTTPValidationError = {
     title: 'HTTPValidationError'
 } as const;
 
+export const $HealthCheckResult = {
+    type: 'string',
+    enum: ['healthy', 'unhealthy', 'unknown'],
+    title: 'HealthCheckResult',
+    description: `Explicit outcome of a component's own last health check.
+
+Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+from "never checked" or "check is hanging", which is why this is a value of its own rather than
+being inferred from heartbeat recency.`
+} as const;
+
 export const $HealthInfoResponse = {
     properties: {
         metadatabase: {
@@ -6512,6 +6795,16 @@ export const $HealthInfoResponse = {
             anyOf: [
                 {
                     '$ref': '#/components/schemas/DagProcessorInfoResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        executor: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/ExecutorInfoResponse'
                 },
                 {
                     type: 'null'
@@ -8159,6 +8452,20 @@ export const $ProviderInfoResponse = {
             ],
             title: 'Dialects'
         },
+        object_storage_providers: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/ProviderObjectStorageProviderInfo'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Object Storage Providers'
+        },
         transfers: {
             anyOf: [
                 {
@@ -8484,6 +8791,36 @@ export const $ProviderIntegrationModulesInfo = {
     required: ['integration_name', 'python_modules'],
     title: 'ProviderIntegrationModulesInfo',
     description: 'Python modules an integration contributes for one kind of functionality.'
+} as const;
+
+export const $ProviderObjectStorageProviderInfo = {
+    properties: {
+        storage_type: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Storage Type'
+        },
+        provider_class_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Provider Class Name'
+        }
+    },
+    type: 'object',
+    title: 'ProviderObjectStorageProviderInfo',
+    description: 'DataFusion object storage provider provided by a provider.'
 } as const;
 
 export const $ProviderPluginInfo = {
@@ -11701,6 +12038,154 @@ export const $XComUpdateBody = {
     description: 'Payload serializer for updating an XCom entry.'
 } as const;
 
+export const $AssetPartitionCollectionResponse = {
+    properties: {
+        partitions: {
+            items: {
+                '$ref': '#/components/schemas/AssetPartitionResponse'
+            },
+            type: 'array',
+            title: 'Partitions'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        },
+        status_counts: {
+            '$ref': '#/components/schemas/AssetPartitionStatusCounts'
+        }
+    },
+    type: 'object',
+    required: ['partitions', 'total_entries', 'status_counts'],
+    title: 'AssetPartitionCollectionResponse',
+    description: 'Partition keys of an asset with their status.'
+} as const;
+
+export const $AssetPartitionProducerRunResponse = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        state: {
+            '$ref': '#/components/schemas/DagRunState'
+        },
+        start_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Start Date'
+        },
+        end_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'End Date'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'run_id', 'state', 'start_date', 'end_date'],
+    title: 'AssetPartitionProducerRunResponse',
+    description: 'The latest run of a producing Dag for one partition key.'
+} as const;
+
+export const $AssetPartitionResponse = {
+    properties: {
+        partition_key: {
+            type: 'string',
+            title: 'Partition Key'
+        },
+        status: {
+            type: 'string',
+            enum: ['materialized', 'in_progress', 'failed'],
+            title: 'Status'
+        },
+        last_event_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Event Id'
+        },
+        last_event_timestamp: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Event Timestamp'
+        },
+        last_producer_run: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/AssetPartitionProducerRunResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        consumer_runs: {
+            items: {
+                '$ref': '#/components/schemas/DagRunAssetReference'
+            },
+            type: 'array',
+            title: 'Consumer Runs'
+        }
+    },
+    type: 'object',
+    required: ['partition_key', 'status', 'last_event_id', 'last_event_timestamp', 'last_producer_run', 'consumer_runs'],
+    title: 'AssetPartitionResponse',
+    description: 'Status of one partition key of an asset.'
+} as const;
+
+export const $AssetPartitionStatusCounts = {
+    properties: {
+        materialized: {
+            type: 'integer',
+            title: 'Materialized',
+            default: 0
+        },
+        in_progress: {
+            type: 'integer',
+            title: 'In Progress',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'AssetPartitionStatusCounts',
+    description: 'Number of partition keys per status.'
+} as const;
+
 export const $AuthenticatedMeResponse = {
     properties: {
         id: {
@@ -11710,6 +12195,11 @@ export const $AuthenticatedMeResponse = {
         username: {
             type: 'string',
             title: 'Username'
+        },
+        display_name: {
+            type: 'string',
+            title: 'Display Name',
+            description: 'Human-readable name of the user, as returned by the auth manager.'
         },
         teams: {
             anyOf: [
@@ -11728,7 +12218,7 @@ export const $AuthenticatedMeResponse = {
         }
     },
     type: 'object',
-    required: ['id', 'username'],
+    required: ['id', 'username', 'display_name'],
     title: 'AuthenticatedMeResponse',
     description: 'Authenticated user information serializer for responses.'
 } as const;
@@ -12972,6 +13462,86 @@ export const $DeadlineResponse = {
     required: ['id', 'deadline_time', 'missed', 'created_at', 'dag_id', 'dag_run_id', 'callback_id', 'callback_type'],
     title: 'DeadlineResponse',
     description: 'Deadline serializer for responses.'
+} as const;
+
+export const $DurableExecutionResponse = {
+    properties: {
+        tries: {
+            items: {
+                '$ref': '#/components/schemas/DurableTryResponse'
+            },
+            type: 'array',
+            title: 'Tries'
+        }
+    },
+    type: 'object',
+    required: ['tries'],
+    title: 'DurableExecutionResponse',
+    description: 'Durable execution history of a task instance, read by the logs banner.'
+} as const;
+
+export const $DurableTryResponse = {
+    properties: {
+        try_number: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Try Number'
+        },
+        decision: {
+            type: 'string',
+            enum: ['submitted', 'resubmitted', 'reconnected', 'already_succeeded', 'resumed'],
+            title: 'Decision'
+        },
+        external_id: {
+            '$ref': '#/components/schemas/JsonValue'
+        },
+        status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TaskInstanceState'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        submitted_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Submitted At'
+        },
+        saved_seconds: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Saved Seconds'
+        },
+        previous_external_id: {
+            '$ref': '#/components/schemas/JsonValue'
+        }
+    },
+    type: 'object',
+    required: ['try_number', 'decision', 'external_id', 'status', 'saved_seconds'],
+    title: 'DurableTryResponse',
+    description: 'What one try did with the external job.'
 } as const;
 
 export const $DurationStats = {
