@@ -39,19 +39,26 @@ This ADR records the Go spelling of it.
 2. **Builders live in packages used as namespaces**: `schedule`, `mapper` and `python` under
    `github.com/apache/airflow/go-sdk`. They return the `airflow.Timetable`,
    `airflow.PartitionMapper` and `airflow.Trigger` interfaces, so `airflow` imports none of them.
-   Each interface has one exported method that returns the value's serialized JSON, since a type
+   Each interface has one exported method that returns the value's parse-time JSON, since a type
    in another package cannot implement an unexported method.
 3. **Required builder arguments are positional; optional ones are a trailing options struct**, as
    `airflow.Dag(id, spec ...DagSpec)` takes its spec. A field is a pointer only when its zero value
    is a valid setting that differs from unset, such as `RunOffset *int`, as in the generated
    `DagSpec`. Otherwise the zero value means unset.
 4. **`DagSpec.Schedule` changes from `string` to `airflow.Timetable`.** `schedule.Literal("@daily")`
-   wraps a cron expression or preset and keeps today's meaning of a string schedule: it returns the
-   envelope the serializer writes for that string today (`NullTimetable` for `""`, `OnceTimetable`,
-   `ContinuousTimetable` or `CronTriggerTimetable`), and the schedule checks, including
-   `@continuous` with `MaxActiveRuns`, still run on it. This breaks
-   `Schedule: "@daily"`, which is acceptable while the SDK is experimental, and lets the compiler
-   reject any other type.
+   wraps a cron expression or preset and sends the string, which the Dag processor turns into a
+   timetable as core ADR-0019 decision 8 says. A nil `Schedule` keeps today's meaning of an empty
+   string: it is sent as null and the Dag runs only when something triggers it. `schedule.None()` is
+   the explicit spelling of nil and sends the same, and `schedule.Literal` with an empty or blank
+   string returns a `Timetable` that carries the error, as do `AssetOrTime` and `AssetAndTime` given
+   `Literal` or `None` as their timetable. `airflow.Dag` panics with it, as it does for other spec
+   errors. Every check treats nil and `None()` as no schedule, including the `Catchup` check. The
+   schedule checks run on `Literal`, and `MaxActiveRuns` must be 1 for both
+   `schedule.Literal("@continuous")` and `schedule.Continuous()`. This breaks `Schedule: "@daily"`
+   and lets the compiler reject any other type. The [Lang SDK
+   docs](../../airflow-core/docs/authoring-and-scheduling/language-sdks/index.rst) still mark the
+   SDKs experimental, so the break ships in a minor release, with a significant newsfragment that
+   shows the migration.
 5. **`TaskSpec` gets `Inlets` and `Outlets`.**
 6. **`airflow.AssetExtra` aliases `map[string]any`** for asset and event `extra`, so a plain map
    literal still fits. It is defined in `sdk` and re-exported by `airflow`.
@@ -65,6 +72,8 @@ This ADR records the Go spelling of it.
    `airflow.Ascending` and `airflow.Descending`. `Order` replaces Python's `ascending` because its
    zero value, `Ascending`, is Python's default. `Limit: 0` means no limit. Durations are
    `time.Duration` and datetimes are `time.Time`.
+9. **`sdk.DagRun` (core ADR-0019 decision 12) gets `PartitionKey *string` and `PartitionDate
+   *time.Time`**, nil when the run has no partition.
 
 ## Signatures
 
@@ -75,8 +84,8 @@ type AssetLike interface {                                 // Asset, AssetRef, A
     AssetKey() sdk.AssetKey
 }
 type AssetExpression interface{ AssetExpressionJSON() map[string]any }  // AssetLike, or AllOf / AnyOf
-type Timetable interface{ TimetableJSON() map[string]any }              // {"__type", "__var"}
-type PartitionMapper interface{ PartitionMapperJSON() map[string]any }  // {"__type", "__var"}
+type Timetable interface{ TimetableJSON() any }                         // a Literal string, or {"__type", "__kwargs"}
+type PartitionMapper interface{ PartitionMapperJSON() map[string]any }  // {"__type", "__kwargs"}
 type Trigger interface{ TriggerJSON() map[string]any }                  // {"classpath", "kwargs", "queue"}
 
 type Asset struct {
@@ -178,7 +187,7 @@ type TriggeringAssetEvent struct {                        // from consumed_asset
 }
 
 // package schedule
-func Literal(expression string) airflow.Timetable           // cron expression or preset, in the Dag timezone
+func Literal(expression string) airflow.Timetable           // cron expression or preset, sent as the string
 type RunImmediately struct {                              // zero value is Python's False; setting both
     Always bool                                             // fields is rejected. Python's None (10% of
     Within time.Duration                                    // the interval) is not exposed.
@@ -458,13 +467,18 @@ func load(actx airflow.Context) error {
 
 ## Consequences
 
-- Every existing `Schedule: "..."` must become `Schedule: schedule.Literal("...")`. The schema that
-  `internal/genspec` injects for `schedule`, its test and the field's doc comment change with it.
+- Every existing `Schedule: "..."` must become `Schedule: schedule.Literal("...")`, and
+  `Schedule: ""` becomes no `Schedule`. The schema that `internal/genspec` injects for `schedule`,
+  its test and the field's doc comment change with it.
 - Every fake `sdk.Client`, such as in tests, gains the `AssetClient` methods.
 - `internal/genspec` stops excluding `inlets` and `outlets`, and the serializer encodes them.
   `serializeTimetable`, `checkSchedule` and `checkDagSpec`, which take a string today, take a
-  `Timetable`. The spec copy gains an interface case, since it returns interface values as they
-  are, so the `Extra` maps and `Watchers` inside an asset and a `Timetable` would stay shared.
+  `Timetable`. `serializeTimetable` sends a `Literal` as its string and nil as null instead of the
+  null, cron, once and continuous envelopes it writes today. Their constants, `cronPresets` and the
+  `create_cron_data_intervals` note that cites #67938 go away, and the panic list in the `Dag` doc
+  comment adds a blank `Literal`. The spec copy gains an interface case, since it returns interface
+  values as they are, so the `Extra` maps and `Watchers` inside an asset and a `Timetable` would
+  stay shared.
 - `AssetStateStore` returns an error for an asset outside the task's inlets and outlets, as Python
   raises `KeyError`.
 - The accessor returns an error for an asset outside the task's outlets, and for `Add` on a non-alias

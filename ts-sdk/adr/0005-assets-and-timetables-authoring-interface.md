@@ -38,7 +38,9 @@ This ADR records the TypeScript spelling of it.
    `./mappers` and `./python`. `Timetable`, `PartitionMapper`, `Window`, `WaitPolicy` and
    `TriggerRef` are opaque types exported from the package root.
 3. **`DagSpec.schedule` becomes `string | Timetable`.** The generated field is widened in the
-   generator, so it stays `readonly`. A string keeps its current meaning.
+   generator, so it stays `readonly`. A string keeps its current meaning and is sent as the string,
+   which the Dag processor turns into a timetable (core ADR-0019 decision 8). An empty or blank
+   string is still rejected at build time.
 4. **`inlets` and `outlets` are `TaskSpec` fields.** The schema generator stops excluding them, so
    `TaskSpec` accepts them.
 5. **Outlet and triggering events are on `getContext()`; inlet events and the asset state store
@@ -50,6 +52,8 @@ This ADR records the TypeScript spelling of it.
    exported beside `JsonValue`.
 8. **Durations are seconds as a `number`; datetimes are a `Date` or an ISO 8601 string with an
    offset.** A string without an offset is rejected at build time.
+9. **The `dagRun` of the task context (core ADR-0019 decision 12) gets `partitionKey: string | null`
+   and `partitionDate: Date | null`**, null when the run has no partition.
 
 ## Signatures
 
@@ -310,10 +314,12 @@ dag.task("load", async () => {
 
 - Widening `DagSpec.schedule` keeps every existing Dag compiling, since a string is still accepted.
 - The spec freezer accepts the SDK's opaque `Timetable`, `Asset` and ref values, which it rejects as
-  non-plain objects today. `serializeTimetable` takes a `Timetable` as well as a string. In the
-  schema generator, the `tsType` of `schedule` in `DAG_FIELDS` is widened, while `inlets` and
-  `outlets` leave `UNEXPRESSIBLE_TASK_FIELDS` and need a type override path for task fields, which
-  only Dag fields have today. The generated key tables change with them.
+  non-plain objects today. `serializeTimetable` takes a `Timetable` as well as a string, and sends a
+  string or unset schedule as the string or null instead of the timetable envelopes it writes today,
+  and its `create_cron_data_intervals` TODO for #67938 goes away. In the schema generator, the
+  `tsType` of `schedule` in `DAG_FIELDS` is widened, while `inlets` and `outlets` leave
+  `UNEXPRESSIBLE_TASK_FIELDS` and need a type override path for task fields, which only Dag fields
+  have today. The generated key tables change with them.
 - `assetStateStore()` throws for an asset outside the task's inlets and outlets, as Python raises
   `KeyError`.
 - `outletEvents()` for an asset outside the task's outlets throws, and `add()` on a non-alias
