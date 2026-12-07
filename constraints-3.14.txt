@@ -190,7 +190,7 @@ apache-airflow-providers-smtp==3.2.2
 apache-airflow-providers-snowflake==6.21.0
 apache-airflow-providers-sqlite==4.3.4
 apache-airflow-providers-ssh==7.0.3
-apache-airflow-providers-standard==2.0.0rc1
+apache-airflow-providers-standard==1.22.0
 apache-airflow-providers-tableau==5.7.1
 apache-airflow-providers-telegram==4.10.1
 apache-airflow-providers-teradata==3.7.2
