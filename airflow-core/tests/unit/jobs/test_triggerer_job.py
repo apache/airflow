@@ -1259,9 +1259,9 @@ def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expecte
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
-        dag_bag=mocker.Mock(),
-        render_log_fname=mocker.Mock(),
-        session=mocker.Mock(),
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
     )
 
     assert workload is not None
@@ -1273,10 +1273,10 @@ def test_create_workload_sets_watched_assets(jobless_supervisor, mocker, expecte
 
 def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervisor, mocker):
     """The supervisor should re-attach trigger_id and a watcher's assets to lines going to its output."""
-    fallback = mocker.Mock()
-    mocker.patch("airflow.sdk.log.configure_logging")
-    mocker.patch("airflow.sdk.log.logging_processors", return_value=[])
-    mocker.patch.object(structlog, "get_logger", return_value=fallback)
+    fallback = mocker.Mock(spec=FilteringBoundLogger)
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True, return_value=[])
+    mocker.patch.object(structlog, "get_logger", autospec=True, return_value=fallback)
 
     jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
 
@@ -1292,14 +1292,14 @@ def test_process_log_messages_adds_trigger_id_and_watched_assets(jobless_supervi
 
 def test_process_log_messages_leaves_trigger_id_to_the_trigger_log_factory(jobless_supervisor, mocker):
     """A line with a log file gets its trigger_id from the factory, not passed along twice."""
-    fallback = mocker.Mock()
-    trigger_log = mocker.Mock()
-    jobless_supervisor.logger_cache[42] = mocker.Mock(return_value=trigger_log)
+    fallback = mocker.Mock(spec=FilteringBoundLogger)
+    trigger_log = mocker.Mock(spec=TriggerLoggingFactory)
+    jobless_supervisor.logger_cache[42] = mocker.Mock(spec=TriggerLoggingFactory, return_value=trigger_log)
     jobless_supervisor.watched_assets[42] = {"my_asset": "s3://bucket/key"}
 
-    mocker.patch("airflow.sdk.log.configure_logging")
-    mocker.patch("airflow.sdk.log.logging_processors", return_value=[])
-    mocker.patch.object(structlog, "get_logger", return_value=fallback)
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True, return_value=[])
+    mocker.patch.object(structlog, "get_logger", autospec=True, return_value=fallback)
 
     gen = jobless_supervisor._process_log_messages_from_subprocess()
     next(gen)  # prime the generator
