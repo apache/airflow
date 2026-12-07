@@ -29,14 +29,27 @@ from uuid6 import uuid7
 from airflow._shared.timezones import timezone
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.jobs.job import Job, JobState
+from airflow.models.asset import (
+    AssetModel,
+    DagScheduleAssetReference,
+    TaskInletAssetReference,
+    TaskOutletAssetReference,
+)
 from airflow.models.dag import DagModel
 from airflow.models.dag_processor_publication_receipt import DagProcessorPublicationReceipt
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagwarning import DagWarning
+from airflow.models.errors import ParseImportError
 from airflow.utils.session import create_session
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags, clear_db_jobs
+from tests_common.test_utils.db import (
+    clear_db_assets,
+    clear_db_dag_bundles,
+    clear_db_dags,
+    clear_db_import_errors,
+    clear_db_jobs,
+)
 
 pytestmark = pytest.mark.db_test
 
@@ -70,10 +83,14 @@ def _set_sqlite_variable_limit(engine, limit):
 @pytest.fixture(autouse=True)
 def clean_db():
     clear_db_jobs()
+    clear_db_assets()
+    clear_db_import_errors()
     clear_db_dags()
     clear_db_dag_bundles()
     yield
     clear_db_jobs()
+    clear_db_assets()
+    clear_db_import_errors()
     clear_db_dags()
     clear_db_dag_bundles()
 
@@ -363,6 +380,72 @@ def test_cleanup_drains_stale_dag_warnings_in_committed_batches(mock_session, se
 
     assert committed_counts == [4, 2, 1]
     assert [warning.dag_id for warning in session.scalars(select(DagWarning))] == ["dag_3"]
+
+
+@mock.patch("airflow.dag_processing.maintenance.create_session", autospec=True)
+def test_cleanup_removes_asset_references_of_stale_dags_in_committed_batches(mock_session, session, caplog):
+    inactive = DagBundleModel(name="removed")
+    inactive.active = False
+    session.add_all([inactive, DagBundleModel(name="live")])
+    session.flush()
+    session.add_all(
+        [
+            # Stale in an active bundle: may come back on the next parse, so both keep their references.
+            DagModel(dag_id="broken", bundle_name="live", relative_fileloc="broken.py", is_stale=True),
+            DagModel(dag_id="dynamic", bundle_name="live", relative_fileloc="gen.py", is_stale=True),
+            # Made stale by this cleanup pass because its bundle is inactive.
+            DagModel(dag_id="legacy_0", bundle_name="removed", is_stale=False),
+            # A leftover import error in a disabled bundle does not keep the references.
+            DagModel(dag_id="legacy_1", bundle_name="removed", relative_fileloc="legacy.py", is_stale=True),
+            DagModel(dag_id="legacy_2", bundle_name="removed", is_stale=True),
+            DagModel(dag_id="current", bundle_name="live", is_stale=False),
+            ParseImportError(bundle_name="live", filename="broken.py", stacktrace="SyntaxError"),
+            ParseImportError(bundle_name="removed", filename="legacy.py", stacktrace="SyntaxError"),
+        ]
+    )
+    asset = AssetModel(name="s://x/", uri="s://x/")
+    session.add(asset)
+    session.flush()
+    for dag_id in ("broken", "dynamic", "legacy_0", "legacy_1", "legacy_2", "current"):
+        session.add_all(
+            [
+                DagScheduleAssetReference(dag_id=dag_id, asset=asset),
+                TaskOutletAssetReference(dag_id=dag_id, task_id="producer", asset=asset),
+                TaskInletAssetReference(dag_id=dag_id, task_id="consumer", asset=asset),
+            ]
+        )
+    session.commit()
+    committed_dag_ids = []
+
+    def get_referencing_dag_ids(observer):
+        return sorted(
+            {
+                *observer.scalars(select(DagScheduleAssetReference.dag_id)),
+                *observer.scalars(select(TaskOutletAssetReference.dag_id)),
+                *observer.scalars(select(TaskInletAssetReference.dag_id)),
+            }
+        )
+
+    @contextmanager
+    def observe_commits():
+        with create_session(scoped=False) as maintenance_session:
+            yield maintenance_session
+        with create_session(scoped=False) as observer:
+            remaining = get_referencing_dag_ids(observer)
+        if not committed_dag_ids or committed_dag_ids[-1] != remaining:
+            committed_dag_ids.append(remaining)
+
+    mock_session.side_effect = observe_commits
+    cleanup_processor_metadata(batch_size=2)
+
+    assert committed_dag_ids == [
+        ["broken", "current", "dynamic", "legacy_0", "legacy_1", "legacy_2"],
+        ["broken", "current", "dynamic", "legacy_2"],
+        ["broken", "current", "dynamic"],
+    ]
+    assert [
+        entry["dag_ids"] for entry in caplog if entry["event"] == "Removed asset references of stale Dags"
+    ] == [["legacy_0", "legacy_1"], ["legacy_2"]]
 
 
 @pytest.mark.backend("sqlite")
