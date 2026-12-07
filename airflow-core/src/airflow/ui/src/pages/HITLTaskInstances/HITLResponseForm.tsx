@@ -108,12 +108,23 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
   return (
     <Box mt={4}>
       {hitlDetail.response_received ? (
-        <Text color="fg.muted" fontSize="sm">
-          {translate("response.received")}
-          <Time datetime={hitlDetail.responded_at} format={DEFAULT_DATETIME_FORMAT} />
-          {hitlDetail.responded_by_user
-            ? ` ${translate("common:table.from").toLowerCase()} ${hitlDetail.responded_by_user.name}`
-            : undefined}
+        <>
+          <Text color="fg.muted" fontSize="sm">
+            {translate("response.received")}
+            <Time datetime={hitlDetail.responded_at} format={DEFAULT_DATETIME_FORMAT} />
+            {hitlDetail.responded_by_user
+              ? ` ${translate("common:table.from").toLowerCase()} ${hitlDetail.responded_by_user.name}`
+              : undefined}
+          </Text>
+          <Text data-testid="hitl-outcome" fontWeight="semibold" mt={2}>
+            {translate(hitlDetail.responded_by_user ? "response.outcome" : "response.timedOut", {
+              options: (hitlDetail.chosen_options ?? []).join(", "),
+            })}
+          </Text>
+        </>
+      ) : isPending && (hitlDetail.defaults?.length ?? 0) > 0 ? (
+        <Text color="fg.muted" data-testid="hitl-timeout-default" fontSize="sm">
+          {translate("response.defaultOnTimeout", { options: hitlDetail.defaults?.join(", ") })}
         </Text>
       ) : undefined}
       <Box mb={4} mt={4} overflow="visible">

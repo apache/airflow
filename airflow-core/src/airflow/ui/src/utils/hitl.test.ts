@@ -80,15 +80,22 @@ describe("isHighlightOption", () => {
     expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
   });
 
-  it("highlights only the chosen option after a response", () => {
+  it("styles every option alike for a pending request with an empty chosen_options", () => {
+    const hitlDetail = createMockHITLDetail({ chosen_options: [], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
+  });
+
+  it("highlights no option after a response, even one preloaded through the URL", () => {
     const hitlDetail = createMockHITLDetail({
       chosen_options: ["Reject"],
       options: ["Approve", "Reject"],
       response_received: true,
     });
 
-    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(false);
-    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Approve", hitlDetail, ["Approve"])).toBe(false);
+    expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
   });
 });
 
