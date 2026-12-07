@@ -22,6 +22,7 @@ import uuid
 from unittest import mock
 
 import pytest
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -75,6 +76,39 @@ class _BucketlessStore(_FlatObjectStore):
         raise FileNotFoundError(path)
 
 
+class _VendorError(Exception):
+    """Stands in for an SDK exception that the filesystem does not translate, like adlfs's."""
+
+
+class _PlainVendorErrorStore(_FlatObjectStore):
+    """A flat store whose upload raises an untranslated vendor error; its protocol is ``memory``, not adlfs's."""
+
+    def pipe_file(self, path, value, **kwargs):
+        raise _VendorError(path)
+
+
+class _UntranslatedErrorStore(_PlainVendorErrorStore):
+    """The same, but claiming adlfs's protocols."""
+
+    protocol = ("abfs", "az", "abfss")
+
+
+class _BrokenProbeStore(_UntranslatedErrorStore):
+    def exists(self, path, **kwargs):
+        raise RuntimeError("the existence check failed")
+
+
+class _PermissionDeniedStore(_FlatObjectStore):
+    def pipe_file(self, path, value, **kwargs):
+        raise PermissionError(path)
+
+
+class _AdlfsPermissionDeniedStore(_PermissionDeniedStore):
+    """Claims adlfs's protocols and has no bucket, so only the ``OSError`` rule keeps the error's type."""
+
+    protocol = ("abfs", "az", "abfss")
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
@@ -90,6 +124,31 @@ def _register(monkeypatch, fs):
 @pytest.fixture
 def flat_fs(monkeypatch):
     return _register(monkeypatch, _FlatObjectStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def untranslated_fs(monkeypatch):
+    return _register(monkeypatch, _UntranslatedErrorStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def plain_vendor_error_fs(monkeypatch):
+    return _register(monkeypatch, _PlainVendorErrorStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def adlfs_permission_denied_fs(monkeypatch):
+    return _register(monkeypatch, _AdlfsPermissionDeniedStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def broken_probe_fs(monkeypatch):
+    return _register(monkeypatch, _BrokenProbeStore(global_store=False, skip_instance_cache=True))
+
+
+@pytest.fixture
+def permission_denied_fs(monkeypatch):
+    return _register(monkeypatch, _PermissionDeniedStore(global_store=False, skip_instance_cache=True))
 
 
 @pytest.fixture
@@ -345,6 +404,74 @@ class TestNoBucketCreation:
 
         with pytest.raises(FileNotFoundError):
             await backend.make_dir("/workspace/a")
+
+
+@pytest.mark.anyio
+class TestUntranslatedUploadErrors:
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_missing_bucket_is_file_not_found(self, untranslated_fs, operation):
+        backend = _new_flat_backend(untranslated_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(FileNotFoundError):
+            await getattr(backend, operation)(*args)
+
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_other_errors_pass_through_when_the_bucket_exists(self, untranslated_fs, operation):
+        MemoryFileSystem.pipe_file(untranslated_fs, f"/bucket-{untranslated_fs.conn_id}/other", b"x")
+        backend = _new_flat_backend(untranslated_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(_VendorError):
+            await getattr(backend, operation)(*args)
+
+
+@pytest.mark.anyio
+class TestUploadErrorsKeepTheirType:
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_other_filesystems_keep_their_exception_even_if_the_bucket_is_missing(
+        self, plain_vendor_error_fs, operation
+    ):
+        backend = _new_flat_backend(plain_vendor_error_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(_VendorError):
+            await getattr(backend, operation)(*args)
+
+    async def test_permission_error_on_a_local_root_passes_through(self, tmp_path):
+        backend = ObjectStorageWorkspace(f"file://{tmp_path}/memory")
+
+        with mock.patch.object(LocalFileSystem, "pipe_file", autospec=True, side_effect=PermissionError):
+            with pytest.raises(PermissionError):
+                await backend.write_bytes("/workspace/a/b", b"x")
+
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_permission_error_passes_through_even_if_the_bucket_is_missing(
+        self, permission_denied_fs, operation
+    ):
+        backend = _new_flat_backend(permission_denied_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(PermissionError):
+            await getattr(backend, operation)(*args)
+
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_os_error_passes_through_on_adlfs_even_if_the_container_is_missing(
+        self, adlfs_permission_denied_fs, operation
+    ):
+        backend = _new_flat_backend(adlfs_permission_denied_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(PermissionError):
+            await getattr(backend, operation)(*args)
+
+    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
+    async def test_original_error_wins_when_the_bucket_check_fails(self, broken_probe_fs, operation):
+        backend = _new_flat_backend(broken_probe_fs)
+        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+
+        with pytest.raises(_VendorError):
+            await getattr(backend, operation)(*args)
 
 
 @requires_harness
