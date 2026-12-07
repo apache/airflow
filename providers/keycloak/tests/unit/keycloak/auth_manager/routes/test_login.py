@@ -157,31 +157,63 @@ class TestLoginRouter:
         assert response.status_code == 403
         mock_get_keycloak_client.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("error", "expected_status", "expected_text"),
+        [
+            pytest.param("invalid_request", 403, "Keycloak refused the login", id="refused"),
+            pytest.param("access_denied", 403, "Keycloak refused the login", id="denied"),
+            pytest.param("server_error", 503, "Keycloak is unavailable", id="server-error"),
+            pytest.param("temporarily_unavailable", 503, "Keycloak is unavailable", id="unavailable"),
+        ],
+    )
     @patch("airflow.providers.keycloak.auth_manager.routes.login.log", spec=logging.Logger)
     @patch(
         "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
         autospec=True,
     )
-    def test_login_callback_with_keycloak_error(self, mock_get_keycloak_client, mock_log, client):
+    def test_login_callback_with_keycloak_error(
+        self, mock_get_keycloak_client, mock_log, client, error, expected_status, expected_text
+    ):
         response = client.get(
             AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback",
             params={
-                "error": "invalid_request",
-                "error_description": "Invalid parameter: code challenge method is not configured one",
+                "error": error,
+                "error_description": "line one\nline two" + "x" * 300,
                 "state": "state",
             },
             follow_redirects=False,
             cookies={"_oauth_state": "state", "_oauth_code_verifier": "verifier"},
         )
 
-        assert response.status_code == 403
-        assert response.text == "Keycloak refused the login"
+        assert response.status_code == expected_status
+        assert response.text == expected_text
         mock_log.warning.assert_called_once_with(
-            "Keycloak refused the login: %s (%s)",
-            "invalid_request",
-            "Invalid parameter: code challenge method is not configured one",
+            "Keycloak refused the login: %r (%r)", error, ("line one\nline two" + "x" * 300)[:200]
         )
         mock_get_keycloak_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("params", "cookies"),
+        [
+            pytest.param({"error": "invalid_request"}, {}, id="no-state"),
+            pytest.param({"error": "invalid_request", "state": "state"}, {}, id="no-state-cookie"),
+            pytest.param(
+                {"error": "invalid_request", "state": "other"}, {"_oauth_state": "state"}, id="state-mismatch"
+            ),
+        ],
+    )
+    @patch("airflow.providers.keycloak.auth_manager.routes.login.log", spec=logging.Logger)
+    def test_login_callback_with_keycloak_error_requires_state(self, mock_log, client, params, cookies):
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback",
+            params=params,
+            follow_redirects=False,
+            cookies=cookies,
+        )
+
+        assert response.status_code == 403
+        assert response.text == "Invalid OAuth state parameter"
+        mock_log.warning.assert_not_called()
 
     @pytest.mark.parametrize(
         ("failing_call", "error", "expected_status", "expected_detail"),
@@ -236,7 +268,7 @@ class TestLoginRouter:
         )
 
         assert response.status_code == expected_status
-        assert response.json() == {"detail": expected_detail}
+        assert response.text == expected_detail
         assert "_token" not in response.cookies
         mock_get_auth_manager.return_value.generate_jwt.assert_not_called()
 
@@ -521,7 +553,10 @@ class TestLoginRouter:
         assert any(c.startswith('_login_next_url=""') and "Max-Age=0" in c for c in set_cookies)
 
     def test_login_callback_without_code(self, client):
-        response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback")
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback?state=state",
+            cookies={"_oauth_state": "state"},
+        )
         assert response.status_code == 400
 
     @pytest.mark.parametrize(
