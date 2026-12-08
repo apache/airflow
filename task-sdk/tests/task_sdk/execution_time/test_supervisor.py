@@ -6946,3 +6946,24 @@ class TestLengthPrefixedFrameReader:
                 break
 
         assert received == [_RequestFrame(id=42, body={"key": "foo"})]
+
+    def test_nonblocking_request_can_arrive_after_its_header(self):
+        received = []
+
+        def collect_frames():
+            while True:
+                received.append((yield))
+
+        request = _RequestFrame(id=42, body={"key": "foo"})
+        wire = request.as_bytes()
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            reader.setblocking(False)
+            read, _ = supervisor.length_prefixed_frame_reader(collect_frames(), on_close=reader.close)
+            assert read(reader)
+            writer.sendall(wire[:4])
+            assert read(reader)
+            assert not received
+            writer.sendall(wire[4:])
+            assert read(reader)
+        assert received == [request]

@@ -1166,7 +1166,10 @@ class WatchedSubprocess:
         else:
             err_resp = self._serialize_response(error) if error else None
             frame = _ResponseFrame(id=request_id, error=err_resp)
-        self.stdin.sendall(frame.as_bytes())
+        self._send_frame(frame.as_bytes())
+
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        self.stdin.sendall(data)
 
     def _deserialize_request(self, body: dict[str, Any] | None) -> dict[str, Any] | None:
         if self._subprocess_schema_version is None or body is None:
@@ -2930,7 +2933,10 @@ def length_prefixed_frame_reader(
         nonlocal buffer, length_needed, pos, header_buffer
 
         if length_needed is None:
-            chunk = sock.recv(4 - len(header_buffer))
+            try:
+                chunk = sock.recv(4 - len(header_buffer))
+            except BlockingIOError:
+                return True
             if not chunk:
                 return False
             header_buffer.extend(chunk)
@@ -2941,7 +2947,10 @@ def length_prefixed_frame_reader(
             buffer = memoryview(bytearray(length_needed))
             header_buffer = bytearray()
         if length_needed and buffer:
-            n = sock.recv_into(buffer[pos:])
+            try:
+                n = sock.recv_into(buffer[pos:])
+            except BlockingIOError:
+                return True
             if n == 0:
                 # EOF
                 return False

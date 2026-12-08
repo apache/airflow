@@ -37,7 +37,7 @@ import typing
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
-from socket import socket, socketpair
+from socket import SO_SNDBUF, SOL_SOCKET, socket, socketpair
 from typing import Any, ClassVar
 from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -438,10 +438,9 @@ def supervisor_builder(mocker, session):
             session.flush()
 
         process = mocker.Mock(spec=psutil.Process, pid=10 * job.id + 1)
-        # Create a mock stdin that has both write and sendall methods
         mock_stdin = mocker.Mock(spec=socket)
         mock_stdin.write = mocker.Mock()
-        mock_stdin.sendall = mocker.Mock()
+        mock_stdin.send.side_effect = len
 
         proc = TriggerRunnerSupervisor(
             process_log=mocker.Mock(spec=FilteringBoundLogger),
@@ -484,9 +483,9 @@ class InProcessTriggerComms:
 
     async def asend(self, msg: ToTriggerSupervisor) -> ToTriggerRunner | None:
         frame = _RequestFrame(id=next(self._ids), body=msg.model_dump())
-        self._stdin.sendall.reset_mock()
+        self._stdin.send.reset_mock()
         self._requests.send(self._request_decoder.decode(frame.as_bytes()[4:]))
-        (raw,), _ = self._stdin.sendall.call_args
+        (raw,), _ = self._stdin.send.call_args
         response = self._response_decoder.decode(raw[4:])
         assert response.id == frame.id
         assert response.error is None, response.error
@@ -727,7 +726,7 @@ def jobless_supervisor(mocker):
     process = mocker.Mock(spec=psutil.Process, pid=42)
     mock_stdin = mocker.Mock(spec=socket)
     mock_stdin.write = mocker.Mock()
-    mock_stdin.sendall = mocker.Mock()
+    mock_stdin.send.side_effect = len
 
     supervisor = TriggerRunnerSupervisor(
         process_log=mocker.Mock(spec=FilteringBoundLogger),
@@ -763,6 +762,50 @@ def test_start_without_job_generates_uuid_id(mocker):
     assert isinstance(captured["id"], uuid.UUID)
     assert captured["job"] is None
     fake_proc.send_msg.assert_called_once()
+
+
+def test_supervisor_drains_logs_while_runner_reply_is_blocked(jobless_supervisor, mocker):
+    supervisor = jobless_supervisor
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
+    requests, runner_requests = socketpair()
+    logs, runner_logs = socketpair()
+    with requests, runner_requests, logs, runner_logs, selectors.DefaultSelector() as selector:
+        supervisor.stdin = requests
+        supervisor.selector = selector
+        requests.setsockopt(SOL_SOCKET, SO_SNDBUF, 4096)
+        requests.setblocking(False)
+        runner_requests.setblocking(False)
+        close = mocker.Mock(spec=supervisor._on_socket_closed)
+        read_request = mocker.Mock(spec=supervisor._on_socket_closed, return_value=True)
+        read_log = mocker.Mock(spec=supervisor._on_socket_closed, side_effect=lambda sock: sock.recv(4096))
+        selector.register(requests, selectors.EVENT_READ, (read_request, close))
+        selector.register(logs, selectors.EVENT_READ, (read_log, close))
+
+        filler = b"x" * 4096
+        filled = 0
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                filled += requests.send(filler)
+        runner_logs.sendall(b"a pending log line")
+        message = OKResponse(ok=True)
+        supervisor.send_msg(message, request_id=42)
+        assert selector.get_key(requests).events == selectors.EVENT_WRITE
+
+        supervisor._service_subprocess(0)
+        read_log.assert_called_once_with(logs)
+        read_request.assert_not_called()
+
+        while filled:
+            filled -= len(runner_requests.recv(filled))
+        assert not supervisor._has_unread_runner_request()
+        supervisor._service_subprocess(0)
+        assert selector.get_key(requests).events == selectors.EVENT_READ
+        runner_requests.settimeout(5)
+        with runner_requests.makefile("rb") as replies:
+            length = int.from_bytes(replies.read(4), byteorder="big")
+            reply = msgspec.msgpack.decode(replies.read(length), type=_ResponseFrame)
+        assert reply.id == 42
+        assert reply.body == message.model_dump()
 
 
 def test_heartbeat_raises_without_job(jobless_supervisor, mocker):

@@ -1052,7 +1052,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def _has_unread_runner_request(self) -> bool:
         """Return whether data from the runner is waiting unread on the request socket."""
-        return any(key.fileobj is self.stdin for key, _ in self.selector.select(timeout=0))
+        return any(
+            key.fileobj is self.stdin and events & selectors.EVENT_READ
+            for key, events in self.selector.select(timeout=0)
+        )
 
     def heartbeat_callback(self, session: Session | None = None) -> None:
         stats.incr("triggerer_heartbeat", 1, 1, tags=prune_dict({"team_name": self.team_name}))
@@ -1553,6 +1556,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         *,
         data: dict[socket, bytes],
     ):
+        requests.setblocking(False)
         super()._register_pipe_readers(stdout, stderr, requests, logs, data=data)
 
         # We want to handle logging differently here, so un-register the one our parent class created
@@ -1565,6 +1569,34 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self._process_log_messages_from_subprocess(), on_close=self._on_socket_closed
             ),
         )
+
+    @staticmethod
+    def _write_response_bytes(sock: socket, data: memoryview) -> memoryview:
+        try:
+            sent = sock.send(data)
+        except BlockingIOError:
+            return data
+        if not sent:
+            raise BrokenPipeError("Trigger runner closed the response socket")
+        return data[sent:]
+
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        remaining = self._write_response_bytes(self.stdin, memoryview(data))
+        if not remaining:
+            return
+
+        reader = self.selector.get_key(self.stdin)
+
+        def write_response(sock: socket) -> bool:
+            nonlocal remaining
+            remaining = self._write_response_bytes(sock, remaining)
+            if not remaining:
+                self.selector.modify(sock, selectors.EVENT_READ, reader.data)
+            return True
+
+        # The runner can be waiting for us to drain its logs before it reads the reply. While the
+        # response is pending, leave the log readers running and pause reads on the request socket.
+        self.selector.modify(self.stdin, selectors.EVENT_WRITE, (write_response, reader.data[1]))
 
     def _process_log_messages_from_subprocess(self) -> Generator[None, bytes | bytearray, None]:
         import msgspec
