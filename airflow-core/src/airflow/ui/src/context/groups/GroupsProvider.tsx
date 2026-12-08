@@ -137,7 +137,8 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
   const { mapIndex, taskId: selectedTaskId } = useParams();
 
   useExpandSelectedMappedTask({
-    ancestorGroupIds: selectedTaskId === undefined ? [] : findGroupAncestorIds(structure.nodes, selectedTaskId),
+    ancestorGroupIds:
+      selectedTaskId === undefined ? [] : findGroupAncestorIds(structure.nodes, selectedTaskId),
     mapIndex,
     mappedTaskIds,
     openGroupIds,

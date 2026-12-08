@@ -204,7 +204,13 @@ describe("Graph", () => {
     vi.mocked(useStructureServiceStructureData).mockReturnValue({
       data: {
         edges: [],
-        nodes: [{ children: [{ id: "ingest.load", is_mapped: true, label: "load" }], id: "ingest", label: "ingest" }],
+        nodes: [
+          {
+            children: [{ id: "ingest.load", is_mapped: true, label: "load" }],
+            id: "ingest",
+            label: "ingest",
+          },
+        ],
       },
     } as unknown as ReturnType<typeof useStructureServiceStructureData>);
     vi.mocked(useGroups).mockReturnValue({
@@ -230,12 +236,20 @@ describe("Graph", () => {
       openGroupIds: ["load"],
     } as unknown as ReturnType<typeof useGroups>);
     vi.mocked(useMappedTaskInstances).mockReturnValue([
-      { data: { task_instances: [], total_entries: 0 }, isPlaceholderData: false, page: 0, runId: "run_1", taskId: "load" },
-    ] as unknown as ReturnType<typeof useMappedTaskInstances>);
+      {
+        data: { task_instances: [], total_entries: 0 },
+        isPlaceholderData: false,
+        page: 0,
+        runId: "run_1",
+        taskId: "load",
+      },
+    ]);
 
     render(<Graph />, { wrapper: Wrapper });
 
-    expect(vi.mocked(useGraphLayout)).toHaveBeenLastCalledWith(expect.objectContaining({ mappedRowCounts: {} }));
+    expect(vi.mocked(useGraphLayout)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mappedRowCounts: {} }),
+    );
     vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
     vi.mocked(useMappedTaskInstances).mockReturnValue([]);
   });

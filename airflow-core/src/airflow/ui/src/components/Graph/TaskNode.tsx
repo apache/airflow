@@ -206,7 +206,10 @@ export const TaskNode = ({
                 </StateBadge>
               </HStack>
             )}
-            {isMappedOpen && mappedInstances !== undefined && mappedInstances.length > 0 && runId !== undefined ? (
+            {isMappedOpen &&
+            mappedInstances !== undefined &&
+            mappedInstances.length > 0 &&
+            runId !== undefined ? (
               <MappedTaskList
                 dagId={routeDagId}
                 instances={mappedInstances}

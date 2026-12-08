@@ -26,6 +26,8 @@ import { useLocalStorage } from "usehooks-ts";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
@@ -41,8 +43,6 @@ import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
-import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
-import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
@@ -124,7 +124,7 @@ export const Graph = () => {
   const { expandedTaskIds, getPage } = useMappedExpansion();
   // Only tasks whose groups are open have a node to list them in.
   const shownTaskIds = expandedTaskIds.filter((id) =>
-    findGroupAncestorIds(graphData.nodes, id).every((groupId) => openGroupIds.includes(groupId)),
+    findGroupAncestorIds(graphData.nodes, id).every((ancestorId) => openGroupIds.includes(ancestorId)),
   );
   const mappedResults = useMappedTaskInstances({
     dagId,
@@ -177,7 +177,8 @@ export const Graph = () => {
         ...node.data,
         isSelected: isNodeSelected(node.id),
         mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
-        mappedTotal: mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
+        mappedTotal:
+          mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
         taskInstance,
       },
     };

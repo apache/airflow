@@ -149,21 +149,14 @@ export const flattenGraphNodes = (
  * rather than guessed at.
  */
 export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTISummaries>): Set<string> => {
-  const reported = new Set<string>();
-  const expanded = new Set<string>();
+  const mappedSummaries = [...summaries]
+    .flatMap((summary) => summary.task_instances)
+    .filter((ti) => ti.mapped_count !== null && ti.mapped_count !== undefined);
+  const expanded = new Set(
+    mappedSummaries.filter((ti) => (ti.mapped_count ?? 0) > 0).map((ti) => ti.task_id),
+  );
 
-  for (const summary of summaries) {
-    for (const ti of summary.task_instances) {
-      if (ti.mapped_count !== null && ti.mapped_count !== undefined) {
-        reported.add(ti.task_id);
-        if (ti.mapped_count > 0) {
-          expanded.add(ti.task_id);
-        }
-      }
-    }
-  }
-
-  return new Set([...reported].filter((taskId) => !expanded.has(taskId)));
+  return new Set(mappedSummaries.map((ti) => ti.task_id).filter((taskId) => !expanded.has(taskId)));
 };
 
 export const findGroupAncestorIds = (nodes: Array<NodeResponse>, nodeId: string): Array<string> => {

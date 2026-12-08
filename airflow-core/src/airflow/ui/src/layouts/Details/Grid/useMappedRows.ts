@@ -119,6 +119,7 @@ export const useMappedRows = ({
       runIds.map((runId) => ({ page: getPage(taskId), runId, taskId })),
     ),
   });
+
   useClampMappedPages(results);
   const { cells, renderedLabels, totals } = summarizeMappedPages(results);
   const rowsKey = [

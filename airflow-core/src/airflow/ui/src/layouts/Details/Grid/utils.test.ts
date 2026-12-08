@@ -129,7 +129,14 @@ describe("mapped task row selection", () => {
 
 describe("findGroupAncestorIds", () => {
   const nodes = [
-    { children: [{ id: "load", label: "load" }, { children: [{ id: "check", label: "check" }], id: "ingest.quality", label: "quality" }], id: "ingest", label: "ingest" },
+    {
+      children: [
+        { id: "load", label: "load" },
+        { children: [{ id: "check", label: "check" }], id: "ingest.quality", label: "quality" },
+      ],
+      id: "ingest",
+      label: "ingest",
+    },
     { id: "done", label: "done" },
   ] as unknown as Parameters<typeof findGroupAncestorIds>[0];
 

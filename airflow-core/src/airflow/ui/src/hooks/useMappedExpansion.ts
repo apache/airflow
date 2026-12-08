@@ -18,8 +18,9 @@
  */
 import { useEffect } from "react";
 
-import { useGroups } from "src/context/groups";
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+
+import { useGroups } from "src/context/groups";
 import type { MappedPageResult } from "src/queries/useMappedTaskInstances";
 
 /** Which mapped tasks are expanded (shared with task groups) and the page of map indexes each one shows. */
