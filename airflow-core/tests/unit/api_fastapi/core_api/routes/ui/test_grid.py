@@ -937,7 +937,7 @@ class TestGetGridDataEndpoint:
                 "state": "running",
                 "task_id": "mapped_task_group.subtask",
                 "task_display_name": "mapped_task_group.subtask",
-                "child_states": None,
+                "child_states": {"success": 1, "running": 1, "none": 1},
                 "dag_version_number": 1,
                 "has_note": False,
                 "max_end_date": "2024-12-30T01:02:03Z",

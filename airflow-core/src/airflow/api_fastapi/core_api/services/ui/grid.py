@@ -208,7 +208,10 @@ def _find_aggregates(
 
     if node is None:
         return
-    if isinstance(node, SerializedMappedOperator):
+    # A task inside a mapped task group is not a MappedOperator, but it runs once per map index all the same.
+    if isinstance(node, SerializedMappedOperator) or (
+        isinstance(node, SerializedBaseOperator) and node.get_closest_mapped_task_group() is not None
+    ):
         mapped_summary = summary.with_placeholder_state()
         yield (
             {
