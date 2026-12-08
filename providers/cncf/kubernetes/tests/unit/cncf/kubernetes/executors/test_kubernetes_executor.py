@@ -61,6 +61,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils impor
     collect_pod_failure_details,
     get_base_pod_from_template,
 )
+from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     add_unique_suffix,
     annotations_for_logging_task_metadata,
@@ -5311,6 +5312,13 @@ class TestKubernetesCallbackPods:
     def key(self):
         return CallbackKey(id=CALLBACK_ID)
 
+    @pytest.fixture
+    def kube_config(self):
+        # Attributes KubeConfig sets in __init__, with their defaults, are not on the class the spec reads.
+        return mock.MagicMock(
+            spec=KubeConfig, worker_pod_pending_fatal_container_state_reasons=[], kube_client_request_args={}
+        )
+
     @pytest.mark.parametrize(
         ("job_image", "config_image", "expected_image"),
         [
@@ -5360,9 +5368,11 @@ class TestKubernetesCallbackPods:
             pytest.param("Running", None, "DELETED", datetime(2026, 1, 1), id="deleted-while-running"),
         ],
     )
-    def test_watcher_reports_failed_callback(self, mocker, phase, reason, event_type, deletion_timestamp):
+    def test_watcher_reports_failed_callback(
+        self, mocker, kube_config, phase, reason, event_type, deletion_timestamp
+    ):
         watcher_queue = mocker.create_autospec(Queue, instance=True)
-        watcher = KubernetesJobWatcher("airflow", watcher_queue, "0", "123", mock.MagicMock())
+        watcher = KubernetesJobWatcher("airflow", watcher_queue, "0", "123", kube_config)
         pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
                 name="callback-pod",
@@ -5383,8 +5393,8 @@ class TestKubernetesCallbackPods:
         assert watch.annotations == {"callback_id": CALLBACK_ID}
 
     @pytest.mark.parametrize("phase", ["Succeeded", "Failed"])
-    def test_watcher_forwards_only_callback_annotations(self, mocker, phase):
-        watcher = KubernetesJobWatcher("airflow", Queue(), "0", "123", mock.MagicMock())
+    def test_watcher_forwards_only_callback_annotations(self, mocker, kube_config, phase):
+        watcher = KubernetesJobWatcher("airflow", Queue(), "0", "123", kube_config)
         pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
                 name="callback-pod",
