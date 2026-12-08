@@ -196,8 +196,8 @@ importers:
         specifier: ^1.65.2
         version: 1.65.2
       '@rolldown/plugin-babel':
-        specifier: ^0.3.1
-        version: 0.3.1(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
+        specifier: ^0.3.2
+        version: 0.3.2(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
       '@stylistic/eslint-plugin':
         specifier: ^6.0.1
         version: 6.0.1(eslint@10.15.0(jiti@1.21.7))(oxlint@1.95.0(oxlint-tsgolint@7.0.2009))
@@ -233,7 +233,7 @@ importers:
         version: typescript@7.0.2
       '@vitejs/plugin-react':
         specifier: ^6.3.1
-        version: 6.3.1(@rolldown/plugin-babel@0.3.1(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
+        version: 6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
@@ -1126,8 +1126,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@rolldown/plugin-babel@0.3.1':
-    resolution: {integrity: sha512-NVChbrs6m9iEEOqOdreNHRgmwq6KPNCrbzzQw+Eqtp3pPQgXSpiWrQwB8lUObZX+lXqmWAbpo9Q/Mp6yFgy8yg==}
+  '@rolldown/plugin-babel@0.3.2':
+    resolution: {integrity: sha512-nIv2+a7docQQnftHn6WD5cYXQrYBt7ZrbBXq46eGwX4xndGMgvQ00Keb9DUo/g9dUZjZIpkgsi578XdkqJd9gg==}
     engines: {node: '>=22.12.0 || ^24.0.0'}
     peerDependencies:
       '@babel/core': ^7.29.0 || ^8.0.0-rc.1
@@ -2107,8 +2107,8 @@ packages:
     resolution: {integrity: sha512-BNoCY6SXXPQ7gF2opIP4GBE+Xw7U+pHMYKuzjgCN3GwiaIR09UUeKfheyIry77QtrCBlC0KK0q5/TER/tYh3PQ==}
     engines: {node: '>= 0.4'}
 
-  artichokie@0.4.5:
-    resolution: {integrity: sha512-ma9643oYgSgA6CeDvKIU0zxL1eKOkbgH8/v83xFpFYB2VOPFoEmmg1iC+ooHFjLIJ3qdtfwPbEKpIW3/YxPovg==}
+  artichokie@0.4.6:
+    resolution: {integrity: sha512-1vpYKZI45wWwiw+lMx39oQCURKMdaOsPlM93s2hHDZFiIpa7b+64bUhxtZ4DNm3n+a2dL8kUou76rlC3s7/Yqw==}
     engines: {node: ^18.0.0 || >=20.0.0}
 
   assertion-error@2.0.1:
@@ -5664,10 +5664,10 @@ snapshots:
   '@rolldown/binding-win32-x64-msvc@1.3.4':
     optional: true
 
-  '@rolldown/plugin-babel@0.3.1(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))':
+  '@rolldown/plugin-babel@0.3.2(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))':
     dependencies:
       '@babel/core': 7.29.7
-      artichokie: 0.4.5
+      artichokie: 0.4.6
       picomatch: 4.0.7
       rolldown: 1.3.4
     optionalDependencies:
@@ -6261,12 +6261,12 @@ snapshots:
       d3-time-format: 4.1.0
       internmap: 2.0.3
 
-  '@vitejs/plugin-react@6.3.1(@rolldown/plugin-babel@0.3.1(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))':
+  '@vitejs/plugin-react@6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
       vite: 8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1)
     optionalDependencies:
-      '@rolldown/plugin-babel': 0.3.1(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
+      '@rolldown/plugin-babel': 0.3.2(@babel/core@7.29.7)(@babel/runtime@7.29.17)(rolldown@1.3.4)(vite@8.4.1(@types/node@26.6.11)(jiti@1.21.7)(yaml@2.9.1))
       babel-plugin-react-compiler: 1.0.0
 
   '@vitest/coverage-v8@5.1.2(vitest@5.1.2)':
@@ -7017,7 +7017,7 @@ snapshots:
       get-intrinsic: 1.3.0
       is-array-buffer: 3.0.5
 
-  artichokie@0.4.5: {}
+  artichokie@0.4.6: {}
 
   assertion-error@2.0.1: {}
 
