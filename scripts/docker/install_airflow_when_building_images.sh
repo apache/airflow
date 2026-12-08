@@ -61,6 +61,14 @@ function has_providers_excluded_for_python() {
     esac
 }
 
+function lock_full_workspace() {
+    # On 3.15, excluded workspace members can require an older interpreter to resolve the full lock.
+    # Allow uv to download a compatible interpreter into the build cache if none is installed.
+    # The image's own interpreter is still used to install and run the filtered packages.
+    UV_PYTHON="" UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${UV_CACHE_DIR:-${HOME}/.cache/uv}/python}" \
+        uv lock "$@"
+}
+
 # uv sync --all-packages installs every workspace member, including providers excluded for this Python
 # version and the third-party packages only they reach. Exporting the lock for the members that are kept
 # installs the same pins without them: uv emits their closure with the hashes and the markers that
@@ -106,7 +114,7 @@ function install_workspace_without_excluded_providers() (
     echo
     if [[ ${allow_relock} == "allow-relock" ]]; then
         set -x
-        uv lock --check --python "${python_bin}" --no-python-downloads --no-managed-python || lock_status=$?
+        lock_full_workspace --check || lock_status=$?
         set +x
     fi
     # uv lock --check exits 1 for a lock that does not match the manifests and 2 when it cannot check at
@@ -130,7 +138,7 @@ function install_workspace_without_excluded_providers() (
         echo "${COLOR_BLUE}Falling back to re-resolving dependencies (uv lock, then filtered install).${COLOR_RESET}"
         echo
         set -x
-        uv lock --python "${python_bin}" --no-python-downloads --no-managed-python
+        lock_full_workspace
         set +x
     fi
     set -x
@@ -188,7 +196,7 @@ function install_from_sources() {
         echo
         if has_providers_excluded_for_python; then
             set -x
-            uv lock --resolution highest --python "$(command -v python3)" --no-python-downloads --no-managed-python
+            lock_full_workspace --resolution highest
             set +x
             install_workspace_without_excluded_providers
             return

@@ -484,6 +484,29 @@ def test_python_image_digests_are_read_from_the_mirror(monkeypatch):
     ]
 
 
+def test_version_upgrade_uses_only_the_pinned_debian_variants(monkeypatch, tmp_path):
+    from ci.prek import upgrade_important_versions as uiv
+
+    pins = tmp_path / "pins.json"
+    pins.write_text(f'{{"3.15.3-debian13-dev": "{OLD_DIGEST}"}}')
+    monkeypatch.setattr(uiv, "PYTHON_IMAGE_DIGESTS_PATH", pins)
+    response = mock.MagicMock(spec=uiv.requests.Response)
+    response.text = "tags:\n  - 3.15.4-debian13-dev\n"
+    with mock.patch.object(uiv.requests, "get", autospec=True, return_value=response) as get:
+        assert uiv.get_latest_python_version("3.15") == "3.15.4"
+    get.assert_called_once_with(
+        uiv.HARDENED_PYTHON_CATALOG_URL.format(debian="13", python_major_minor="3.15"),
+        headers={"User-Agent": "Python requests"},
+    )
+    with mock.patch.object(
+        uiv, "get_mirrored_python_image_digest", autospec=True, return_value=NEW_DIGEST
+    ) as get_digest:
+        assert uiv.fetch_python_image_digests({"3.15": "3.15.4"}) == {
+            "3.15.4-debian13-dev": NEW_DIGEST,
+        }
+    get_digest.assert_called_once_with("3.15.4-debian13-dev")
+
+
 def test_python_image_digest_exits_when_the_tag_is_not_mirrored(monkeypatch):
     from ci.prek import upgrade_important_versions as uiv
 

@@ -1342,6 +1342,10 @@ runs on ``main``, so the change that adds a version to Airflow could not pin a m
 A preview version is mirrored at the newest patchlevel Docker publishes and skipped until Docker
 publishes one. It has no pin to move past and no OS-dependencies images.
 
+For supported Python versions, the mirror and the upgrade job include additional Debian variants
+when Airflow pins images for those variants. The hardened Python 3.15 image is available on Debian 13
+(Trixie).
+
 
 Build the OS-dependencies images
 """"""""""""""""""""""""""""""""
