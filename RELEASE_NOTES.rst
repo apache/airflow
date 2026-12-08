@@ -37,7 +37,7 @@ Significant Changes
   - only ``connection_id``: the stored connection is tested as it is, or the response is a 404 when it does not exist or cannot be read. ``team_name`` may be sent along with it for a team connection kept only in a secrets backend, which has no stored team to read.
   - a complete connection, with every field present (``null`` when unset): it is tested exactly as sent, and nothing is read from a stored connection with the same ``connection_id``.
 
-  A partial request, or one that contains masked values (``***``), is rejected with a 422. ``conn_type`` is no longer required in this request. Testing a saved connection from the UI and ``airflowctl connections test`` are updated accordingly. To test a stored connection with ``airflowctl``, pass only ``--connection-id``: a ``--conn-type`` without the rest of the connection is now rejected. (#76458)
+  A partial request, or one that contains masked values (``***``), is rejected with a 422. ``conn_type`` is no longer required in this request. Testing a saved connection from the UI uses the new request form. The latest ``airflowctl`` release at the time of writing (0.1.6) still sends the old request form, so ``airflowctl connections test`` gets a 422 from Airflow 3.4.1 until an ``airflowctl`` release with the matching change is available. Use the UI or the REST API meanwhile. With an ``airflowctl`` that has the change, pass only ``--connection-id`` to test a stored connection: a ``--conn-type`` without the rest of the connection is rejected. (#76458)
 
 - Dag bundles have their own read permission
 
@@ -183,7 +183,11 @@ Bug Fixes
 - UI: Fix select filter pills staying open in Safari (#76013)
 - UI: Preserve task instance bulk selections across pages (#75905)
 - UI: Restore the default Graph view layout (#76488)
-
+- Mask the whole secret when one registered secret is a prefix of another, so a multi-line secret logged in one piece no longer leaks its short lines (#76142)
+- Fix writing a Dag with deadline alerts again from its stored data failing with ``AttributeError`` (#78026)
+- UI: Show Dag bundles whose Dags all sit at the bundle root in the Dags page folder tree (#78133)
+- UI: Fix Calendar view colors and legend labels so cells with different run counts no longer share a color and the legend shows only ranges present in the data (#78309)
+- Fix the PROD image log groomer trying to delete the logs directory itself when the logs volume is empty (#77196)
 
 Miscellaneous
 ^^^^^^^^^^^^^
@@ -213,7 +217,11 @@ Miscellaneous
 - UI: Load the React plugin compatibility runtime only when a plugin needs it (#75083)
 - UI: Show the user's display name in the "Signed in as" menu (#76812)
 - UI: Keep the end of long task names visible in the grid and graph (#77649)
-
+- UI: Highlight the table row under the mouse on the list pages (#78102)
+- UI: Add an accessible name to the Dag search input (#77608)
+- Bump the core UI dependencies, including ``mermaid`` to ``12.4.0``, ``react-router-dom`` to ``7.18.7`` and ``vite`` to ``8.4.0`` (#78085)
+- Stop installing ``prek`` in the PROD image, which makes the image about 44 MB smaller (#78199)
+- Stop image scanners reporting superseded OS packages in hardened images (#78184)
 
 Doc Only Changes
 ^^^^^^^^^^^^^^^^
@@ -246,6 +254,9 @@ Doc Only Changes
 - Fix the hourly-to-daily rollup example in the partitioned asset docs (#77668)
 - Describe multiple callbacks as a regular capability in the callbacks docs (#77975)
 - Show the task lifecycle as small state diagrams (#75534)
+- Add ``TriggerRule`` to the Airflow 3 upgrade guide (#78366)
+- Clarify the Python defaults for Airflow images on the supported versions page (#78290)
+- Fix the task instance Queue label in the Traditional Chinese (zh-TW) UI translations (#78270)
 
 Airflow 3.4.0 (2026-11-06)
 --------------------------
