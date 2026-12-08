@@ -3228,6 +3228,16 @@ triggerer:
       type: integer
       example: ~
       default: "30"
+    log_upload_workers:
+      description: |
+        How many finished triggers' logs a single Triggerer uploads to remote storage at once.
+        Uploads run on a thread pool so a slow remote store cannot block the triggerer's main
+        loop behind a batch of finished triggers. Raise it if remote log uploads fall behind
+        when many triggers finish together.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "4"
     watcher_log_to_stdout:
       description: |
         Also write an asset watcher's lines to the triggerer's standard output, in addition to the watcher's

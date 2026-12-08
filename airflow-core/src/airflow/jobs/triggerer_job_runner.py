@@ -201,7 +201,7 @@ _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 
 # Workers for the pool that uploads finished triggers' logs: enough to overlap
 # slow remote uploads without hitting the remote store with an unbounded burst.
-_LOG_UPLOAD_MAX_WORKERS = 4
+_LOG_UPLOAD_MAX_WORKERS: int = conf.getint("triggerer", "log_upload_workers", fallback=4)
 
 # Task instance of the trigger whose request the supervisor is handling, sent to the API as
 # ``TRIGGER_TI_ID_HEADER``.
@@ -758,8 +758,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     _pending_log_uploads: dict[str, list[Future[None]]] = attrs.field(factory=dict, init=False, repr=False)
 
     # Guards ``_pending_log_uploads``: entries are added on the main loop and removed
-    # from the pool's worker threads in ``_on_log_upload_done``.
-    _pending_log_uploads_lock: threading.Lock = attrs.field(factory=threading.Lock, init=False, repr=False)
+    # from the pool's worker threads in ``_on_log_upload_done``. An RLock because
+    # kill() can run in a signal handler on the main thread while it holds the lock,
+    # and cancelling a queued future there runs ``_on_log_upload_done`` on that
+    # same thread, which takes the lock again.
+    _pending_log_uploads_lock: threading.RLock = attrs.field(factory=threading.RLock, init=False, repr=False)
 
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
     # FinishedTriggers message
@@ -1210,13 +1213,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return
         self._trigger_log_errors_at.pop(trigger_id, None)
         if factory := self.logger_cache.pop(trigger_id, None):
-            future = self._log_upload_executor.submit(self._upload_trigger_log, factory, trigger_id)
+            future = self._log_upload_executor.submit(self._upload_and_close_trigger_log, factory, trigger_id)
             with self._pending_log_uploads_lock:
                 self._pending_log_uploads.setdefault(factory.log_path, []).append(future)
             future.add_done_callback(functools.partial(self._on_log_upload_done, factory.log_path))
 
     def _on_log_upload_done(self, log_path: str, future: Future[None]) -> None:
-        # Safety net: _upload_trigger_log catches everything it can, but log
+        # Safety net: _upload_and_close_trigger_log catches everything it can, but log
         # anything unexpected that still escaped so a failed upload is never silent.
         try:
             exc = future.exception()
@@ -1236,7 +1239,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     del self._pending_log_uploads[log_path]
 
     @staticmethod
-    def _upload_trigger_log(factory: TriggerLoggingFactory, trigger_id: int) -> None:
+    def _upload_and_close_trigger_log(factory: TriggerLoggingFactory, trigger_id: int) -> None:
         """Upload a finished trigger's log to remote storage, then close its file."""
         try:
             factory.upload_to_remote()

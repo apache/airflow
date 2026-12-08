@@ -37,7 +37,7 @@ import time
 import typing
 import uuid
 from collections.abc import AsyncIterator
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from pathlib import Path
 from socket import socket, socketpair
 from typing import Any, ClassVar
@@ -749,7 +749,7 @@ def jobless_supervisor(mocker):
     supervisor._log_upload_executor.shutdown(wait=True)
 
 
-def _drain_log_uploads(supervisor, timeout: float = 10.0) -> None:
+def _wait_for_log_uploads(supervisor, timeout: float = 10.0) -> None:
     """Block until every log upload submitted so far has finished.
 
     Unlike ``shutdown(wait=True)`` this leaves the pool usable, so it is the
@@ -759,12 +759,13 @@ def _drain_log_uploads(supervisor, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while True:
         with supervisor._pending_log_uploads_lock:
-            pending = bool(supervisor._pending_log_uploads)
-        if not pending:
+            futures = [future for pending in supervisor._pending_log_uploads.values() for future in pending]
+        if not futures:
             return
-        if time.monotonic() > deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise AssertionError("timed out waiting for pending log uploads to finish")
-        time.sleep(0.01)
+        wait(futures, timeout=remaining)
 
 
 def test_start_without_job_generates_uuid_id(mocker):
@@ -1840,7 +1841,7 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
 
     msg = messages.TriggerStateChanges(finished=[42])
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
-    _drain_log_uploads(jobless_supervisor)
+    _wait_for_log_uploads(jobless_supervisor)
 
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
@@ -3403,19 +3404,28 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
     """A batch of finished triggers must not block _handle_request behind slow uploads.
 
-    Regression test for https://github.com/apache/airflow/issues/77278: uploads ran
-    inline, one after another, so a batch of finished triggers held the supervisor's
-    main loop past the runner health-check threshold and it stopped heartbeating.
+    Every upload blocks on an event that is only set after _handle_request has
+    returned, so if the uploads ran inline on the main loop the request could
+    never complete; the uploads timing out instead keeps a failure bounded.
     """
     trigger_ids = list(range(40))
     uploaded: list[int] = []
     closed: list[int] = []
+    release_uploads = threading.Event()
+    workers_busy = threading.Event()
+    started = 0
+    started_lock = threading.Lock()
 
     def make_factory(trigger_id: int) -> MagicMock:
         factory = MagicMock(spec=TriggerLoggingFactory)
 
         def upload() -> None:
-            time.sleep(0.05)
+            nonlocal started
+            with started_lock:
+                started += 1
+                if started == jobless_supervisor._log_upload_executor._max_workers:
+                    workers_busy.set()
+            release_uploads.wait(timeout=10)
             uploaded.append(trigger_id)
 
         factory.upload_to_remote.side_effect = upload
@@ -3426,21 +3436,15 @@ def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
     jobless_supervisor.running_triggers.update(trigger_ids)
 
     msg = messages.TriggerStateChanges(finished=trigger_ids)
-    start = time.monotonic()
     jobless_supervisor._handle_request(msg, log=MagicMock(spec=FilteringBoundLogger), req_id=0)
-    blocked = time.monotonic() - start
 
-    # Inline, these uploads would take len(trigger_ids) * 0.05 = 2s; on the pool
-    # the request returns after only submitting them. Assert it returns well
-    # before the inline cost, with a margin for slow CI (half the inline cost),
-    # and that not all uploads have finished yet — 40 uploads at 0.05s on
-    # 4 workers need at least 0.5s of worker time, so a prompt return proves
-    # the work happened off the main loop.
-    inline_cost = len(trigger_ids) * 0.05
-    assert blocked < inline_cost / 2
-    assert len(uploaded) < len(trigger_ids)
+    # _handle_request returned while every pool worker is still blocked in an
+    # upload and none has finished: the uploads are running off the main loop.
+    assert workers_busy.wait(timeout=5)
+    assert not uploaded
 
-    _drain_log_uploads(jobless_supervisor)
+    release_uploads.set()
+    _wait_for_log_uploads(jobless_supervisor)
     assert sorted(uploaded) == trigger_ids
     assert sorted(closed) == trigger_ids
     assert not jobless_supervisor.logger_cache
@@ -3502,7 +3506,7 @@ def test_create_workload_defers_while_previous_log_upload_pending(jobless_superv
     assert trigger.id not in jobless_supervisor.logger_cache
 
     release_upload.set()
-    _drain_log_uploads(jobless_supervisor)
+    _wait_for_log_uploads(jobless_supervisor)
     assert log_path not in jobless_supervisor._pending_log_uploads
     factory.close.assert_called_once()
 
@@ -3552,10 +3556,6 @@ def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_super
     assert started_b.wait(timeout=5)
     assert len(jobless_supervisor._pending_log_uploads[log_path]) == 2
 
-    def pending_count() -> int:
-        with jobless_supervisor._pending_log_uploads_lock:
-            return len(jobless_supervisor._pending_log_uploads.get(log_path, []))
-
     trigger = _callback_trigger(mocker, callback_id, trigger_id=8)
     create_kwargs = {
         "trigger": trigger,
@@ -3567,20 +3567,20 @@ def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_super
 
     if release_first == "first":
         release, released_factory, other_release = release_a, factory_a, release_b
+        released_future = jobless_supervisor._pending_log_uploads[log_path][0]
     else:
         release, released_factory, other_release = release_b, factory_b, release_a
+        released_future = jobless_supervisor._pending_log_uploads[log_path][1]
     release.set()
-    deadline = time.monotonic() + 5
-    while pending_count() != 1:
-        if time.monotonic() > deadline:
-            raise AssertionError("first upload of the shared path did not finish")
-        time.sleep(0.01)
-    # The other upload is still running, so creation must still defer.
+    done, _ = wait([released_future], timeout=5)
+    assert done, "first upload of the shared path did not finish"
+    # The other upload is still running, so creation must still defer, whether
+    # or not the finished upload's done callback has removed it yet.
     assert jobless_supervisor._create_workload(**create_kwargs) is None
     released_factory.close.assert_called_once()
 
     other_release.set()
-    _drain_log_uploads(jobless_supervisor)
+    _wait_for_log_uploads(jobless_supervisor)
     assert jobless_supervisor._create_workload(**create_kwargs) is not None
     assert jobless_supervisor.logger_cache[trigger.id].log_path == log_path
 
@@ -3665,29 +3665,68 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
     factory.upload_to_remote.assert_not_called()
 
 
-def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker):
-    """A forced kill that drops nothing must not warn about dropped uploads."""
+@pytest.mark.execution_timeout(30)
+def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(jobless_supervisor, mocker):
+    """kill(SIGKILL) must not deadlock when it interrupts the lock holder.
+
+    kill() can run in a signal handler on the main thread while that thread
+    holds the pending-uploads lock. Cancelling the queued future runs its
+    done callback on this thread, and the callback takes the lock again, so
+    the lock has to be reentrant for the forced exit to complete.
+    """
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+    release_uploads = threading.Event()
+    workers_started = [threading.Event() for _ in range(4)]
 
-    jobless_supervisor.kill(signal.SIGKILL)
+    def blocked_upload(started: threading.Event) -> None:
+        started.set()
+        release_uploads.wait(timeout=10)
 
-    mock_log.warning.assert_not_called()
+    workers = [
+        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
+    ]
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    try:
+        for started in workers_started:
+            assert started.wait(timeout=10)
+
+        jobless_supervisor.logger_cache[7] = factory
+        jobless_supervisor.finalize_trigger_log(7)
+        (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
+
+        with jobless_supervisor._pending_log_uploads_lock:
+            jobless_supervisor.kill(signal.SIGKILL)
+
+        assert queued.cancelled()
+        mock_log.warning.assert_called_once_with(
+            "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+            count=1,
+            log_paths=["some/path.log"],
+        )
+    finally:
+        release_uploads.set()
+        for worker in workers:
+            worker.result(timeout=10)
 
 
-def test_kill_with_sigkill_does_not_block_on_pending_uploads_lock(jobless_supervisor, mocker):
-    """Logging the dropped uploads must never hang a forced exit.
+@pytest.mark.parametrize("hold_lock", [False, True])
+def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker, hold_lock):
+    """A forced kill that drops nothing must not warn about dropped uploads.
 
-    kill() can run in a signal handler that interrupted the main thread
-    while it held the pending-uploads lock; the snapshot behind the drop
-    warning is best-effort and skips instead of blocking on that lock.
+    With ``hold_lock`` the pending-uploads lock is already held when kill()
+    runs, as it can be when kill() runs in a signal handler that interrupted
+    the main thread: logging the dropped uploads is best-effort and must
+    never hang a forced exit.
     """
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
 
-    with jobless_supervisor._pending_log_uploads_lock:
+    lock = jobless_supervisor._pending_log_uploads_lock if hold_lock else contextlib.nullcontext()
+    with lock:
         jobless_supervisor.kill(signal.SIGKILL)
 
     mock_log.warning.assert_not_called()
@@ -7051,7 +7090,7 @@ class TestCheckForUnhandledTriggers:
         jobless_supervisor.running_triggers = {42}
 
         jobless_supervisor.check_for_unhandled_triggers(set())
-        _drain_log_uploads(jobless_supervisor)
+        _wait_for_log_uploads(jobless_supervisor)
 
         factory.upload_to_remote.assert_called_once()
         factory.close.assert_called_once()
@@ -7069,7 +7108,7 @@ class TestCheckForUnhandledTriggers:
         jobless_supervisor.running_triggers = {1, 2}
 
         jobless_supervisor.check_for_unhandled_triggers(set())
-        _drain_log_uploads(jobless_supervisor)
+        _wait_for_log_uploads(jobless_supervisor)
 
         assert not jobless_supervisor.logger_cache
         assert all(factory.close.called for factory in factories.values())
