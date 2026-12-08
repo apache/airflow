@@ -65,6 +65,9 @@ from airflow.providers.keycloak.auth_manager.services.token import (
 log = logging.getLogger(__name__)
 login_router = AirflowRouter(tags=["KeycloakAuthManagerLogin"])
 
+KEYCLOAK_SIDE_LOGIN_ERRORS = frozenset({"server_error", "temporarily_unavailable"})
+_MAX_LOGGED_ERROR_LENGTH = 200
+
 
 def _build_code_challenge(code_verifier: str) -> str:
     """Return the RFC 7636 ``S256`` code challenge of ``code_verifier``."""
@@ -168,13 +171,25 @@ def login_cli(
 @login_router.get("/login_callback")
 def login_callback(request: Request):
     """Authenticate the user."""
-    code = request.query_params.get("code")
-    if not code:
-        return HTMLResponse("Missing code", status_code=400)
+    # Before the error check, so that a forged ``?error=`` link cannot write to the log.
     state_q = request.query_params.get("state", "")
     state_c = request.cookies.get(COOKIE_NAME_OAUTH_STATE, "")
     if not state_q or not state_c or not secrets.compare_digest(state_q, state_c):
         return HTMLResponse("Invalid OAuth state parameter", status_code=403)
+    if error := request.query_params.get("error"):
+        # RFC 6749 section 4.1.2.1: Keycloak redirects back with an error instead of a code, for example
+        # when the client requires a PKCE method other than S256.
+        log.warning(
+            "Keycloak refused the login: %r (%r)",
+            error[:_MAX_LOGGED_ERROR_LENGTH],
+            request.query_params.get("error_description", "")[:_MAX_LOGGED_ERROR_LENGTH],
+        )
+        if error in KEYCLOAK_SIDE_LOGIN_ERRORS:
+            return HTMLResponse("Keycloak is unavailable", status_code=503)
+        return HTMLResponse("Keycloak refused the login", status_code=403)
+    code = request.query_params.get("code")
+    if not code:
+        return HTMLResponse("Missing code", status_code=400)
     code_verifier = request.cookies.get(COOKIE_NAME_OAUTH_CODE_VERIFIER)
     if not code_verifier:
         return HTMLResponse("Missing PKCE code verifier", status_code=403)
@@ -182,13 +197,18 @@ def login_callback(request: Request):
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
 
-    tokens = client.token(
-        grant_type="authorization_code",
-        code=code,
-        redirect_uri=str(redirect_uri),
-        code_verifier=code_verifier,
-    )
-    user = build_user_from_userinfo(client, tokens)
+    try:
+        with translate_keycloak_outage(rejected_detail="Invalid authorization code"):
+            tokens = client.token(
+                grant_type="authorization_code",
+                code=code,
+                redirect_uri=str(redirect_uri),
+                code_verifier=code_verifier,
+            )
+        with translate_keycloak_outage():
+            user = build_user_from_userinfo(client, tokens)
+    except HTTPException as e:
+        return HTMLResponse(e.detail, status_code=e.status_code)
     token = get_auth_manager().generate_jwt(user)
     request.state.jwt_token_issued = True
 
