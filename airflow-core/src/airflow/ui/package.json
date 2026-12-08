@@ -91,7 +91,7 @@
     "@typescript-eslint/utils": "^8.74.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "@vitejs/plugin-react": "^6.3.1",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "babel-plugin-react-compiler": "^1.0.0",
     "eslint-plugin-i18next": "^6.1.5",
     "eslint-plugin-perfectionist": "^5.14.0",
@@ -107,7 +107,7 @@
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.3.8",
     "vite-plugin-css-injected-by-js": "^5.0.3",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "web-worker": "^1.5.0"
   },
   "packageManager": "pnpm@10.28.1",
