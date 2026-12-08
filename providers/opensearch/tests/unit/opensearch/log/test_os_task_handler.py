@@ -965,6 +965,10 @@ class TestOpensearchRemoteLogIO:
             assert "http_auth" not in opensearch_io.client.transport.kwargs
 
 
+# The assets of an asset watcher, as the triggerer adds them to each of its lines: one name extends the other.
+WATCHED_ASSETS = {"orders": "s3://bucket/orders", "orders.daily": "s3://bucket/orders/daily"}
+
+
 def _watcher_line(event: str, timestamp: str | None = "2026-11-16T10:00:00Z", trigger_id: int = 5) -> str:
     fields: dict[str, object] = {"event": event, "level": "info", "trigger_id": trigger_id}
     if timestamp is not None:
@@ -997,7 +1001,11 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
 
     @pytest.fixture
     def bulk(self):
-        with patch("airflow.providers.opensearch.log.os_task_handler.helpers.bulk", autospec=True) as bulk:
+        with patch(
+            "airflow.providers.opensearch.log.os_task_handler.helpers.bulk",
+            autospec=True,
+            return_value=(0, []),
+        ) as bulk:
             yield bulk
 
     def _write(self, relative_path: str, *lines: str) -> Path:
@@ -1046,6 +1054,23 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
         assert action["_source"]["triggerer_supervisor_id"] == self.SUPERVISOR_ID
         assert "triggerer_job_id" not in action["_source"]
         assert action["_source"]["log_id"] == self.SUPERVISOR_LOG_DIR
+
+    def test_upload_stores_watched_assets_as_name_and_uri_pairs(self, bulk, capsys):
+        # As a map, each asset name would be a field of the index, and "orders.daily" would clash with "orders".
+        self.opensearch_io.write_stdout = True
+        line = {**json.loads(_watcher_line("polling")), "watched_assets": WATCHED_ASSETS}
+        self._write(f"{self.LOG_DIR}/trigger.log", json.dumps(line))
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        pairs = [
+            {"name": "orders", "uri": "s3://bucket/orders"},
+            {"name": "orders.daily", "uri": "s3://bucket/orders/daily"},
+        ]
+        [action] = self._sent(bulk)
+        assert action["_source"]["watched_assets"] == pairs
+        [entry] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert entry["watched_assets"] == pairs
 
     def test_upload_of_absolute_path_inside_log_folder(self, bulk):
         path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
@@ -1190,6 +1215,25 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             {"_index": "airflow-logs", "_source": {"event": "b"}, "_id": "id-b"},
         ]
 
+    def test_write_to_opensearch_sends_every_chunk(self, bulk):
+        assert self.opensearch_io._write_to_opensearch([{"event": "a"}, {"event": "b"}])
+
+        # Not raised at the first chunk with a rejected line, so the chunks after it are still sent.
+        assert bulk.call_args.kwargs["raise_on_error"] is False
+
+    def test_write_to_opensearch_fails_on_a_rejected_line(self, bulk, caplog):
+        rejected = {"index": {"_id": "id-b", "status": 400, "error": {"type": "mapper_parsing_exception"}}}
+        bulk.return_value = (1, [rejected])
+
+        with caplog.at_level(logging.ERROR):
+            stored = self.opensearch_io._write_to_opensearch(
+                [{"event": "a"}, {"event": "b"}], ["id-a", "id-b"]
+            )
+
+        assert stored is False
+        assert "Bulk upload failed for 1 log(s)" in caplog.text
+        assert "mapper_parsing_exception" in caplog.text
+
     def test_read_one_triggerer_job(self):
         self.opensearch_io.index_patterns = "airflow-logs-*"
         stored = {"trigger_id": 5, "log_id": self.LOG_DIR, "triggerer_job_id": 2}
@@ -1269,6 +1313,7 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             "filename": "watcher.py",
             "lineno": 12,
             "trigger_id": 5,
+            "watched_assets": WATCHED_ASSETS,
         }
         upload_dir = self.LOG_DIR if log_dir == "triggers/trigger_id=5" else log_dir
         self._write(f"{upload_dir}/trigger.log", json.dumps(written))

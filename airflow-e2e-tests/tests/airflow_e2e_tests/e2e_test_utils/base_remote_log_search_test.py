@@ -30,6 +30,8 @@ class BaseRemoteLoggingSearchTest:
 
     Subclasses must set:
         - ``search_url``: base URL of the search backend, e.g. ``"http://localhost:9200"``
+
+    and set ``stores_watcher_logs`` once the backend's log handler stores an asset watcher's own log.
     """
 
     airflow_client = AirflowClient()
@@ -41,9 +43,55 @@ class BaseRemoteLoggingSearchTest:
     expected_message = "finished"
     search_url: str  # set by subclass, e.g. "http://localhost:9200"
     expected_log_id_prefix = f"{dag_id}-{task_id}-"
+    stores_watcher_logs = False
+    watcher_dag_id = "example_asset_watcher_logs"
+    watcher_asset_name = "asset_watcher_logs_e2e"
+    # Watched by the asset watcher of ``watcher_dag_id``, in the triggerer's container.
+    watched_file = "/tmp/asset_watcher_logs_e2e"
+    # A watcher starts only once the Dag processor parses its Dag again after the Dag is unpaused.
+    watcher_start_max_retries = 36
 
     def _get_session(self):
         return create_request_session_with_retries(status_forcelist=[429, 500, 502, 503, 504])
+
+    @staticmethod
+    def _exec_in_triggerer(compose_instance, command: list[str]) -> None:
+        compose_instance.exec_in_container(command=command, service_name="airflow-triggerer")
+
+    def _wait_for_running_watcher(self) -> int:
+        """Return the trigger id of the asset watcher once a triggerer runs it."""
+        watchers: list[dict] = []
+        for _ in range(self.watcher_start_max_retries):
+            watchers = [
+                watcher
+                for asset in self.airflow_client.get_assets(name_pattern=self.watcher_asset_name)
+                if asset["name"] == self.watcher_asset_name
+                for watcher in asset["watchers"]
+            ]
+            if watchers and watchers[0]["status"] == "running":
+                return watchers[0]["trigger_id"]
+            time.sleep(self.retry_interval_in_seconds)
+        pytest.fail(f"The asset watcher of {self.watcher_dag_id} did not start running. Watchers: {watchers}")
+
+    def _wait_for_stored_watcher_lines(self, trigger_id: int) -> list[str]:
+        """Return the watcher's lines in the search backend once one of them names the watched file."""
+        session = self._get_session()
+        events: list[str] = []
+        for _ in range(self.max_retries):
+            response = session.post(
+                f"{self.search_url}/{self.target_index}/_search",
+                json={"size": 100, "query": {"term": {"trigger_id": trigger_id}}},
+            )
+            if response.status_code != 404:
+                response.raise_for_status()
+                events = [hit["_source"].get("event", "") for hit in response.json()["hits"]["hits"]]
+                if any(self.watched_file in event for event in events):
+                    return events
+            time.sleep(self.retry_interval_in_seconds)
+        pytest.fail(
+            f"Expected a line of trigger {trigger_id} naming {self.watched_file!r} in index "
+            f"{self.target_index}, got: {events}"
+        )
 
     def _matches_expected_log(self, log_source: dict, run_id: str) -> bool:
         log_id = log_source.get("log_id", "")
@@ -148,3 +196,29 @@ class BaseRemoteLoggingSearchTest:
         assert len(error_detail) > 0, "Expected error_detail to have at least one exception"
         assert error_detail[0]["exc_type"] == "RuntimeError"
         assert "This is a test exception for stacktrace rendering" in error_detail[0]["exc_value"]
+
+    def test_asset_watcher_logs(self, compose_instance):
+        """
+        Test that an asset watcher's lines are read back from the search backend once they are gone from disk.
+
+        A watcher has no task instance to key its log by. The triggerer uploads each line of the watcher's file
+        as it rotates out, which ``WATCHER_LOG_ROTATION_ENV`` in conftest makes happen after every line.
+        """
+        if not self.stores_watcher_logs:
+            pytest.skip("The log handler of this search backend does not store asset watcher logs")
+
+        self.airflow_client.un_pause_dag(self.watcher_dag_id)
+        trigger_id = self._wait_for_running_watcher()
+
+        self._exec_in_triggerer(compose_instance, ["touch", self.watched_file])
+        stored = self._wait_for_stored_watcher_lines(trigger_id)
+
+        # All Airflow containers share the log folder, so the watcher's lines are now only in the backend.
+        self._exec_in_triggerer(
+            compose_instance, ["rm", "-r", f"/opt/airflow/logs/triggers/trigger_id={trigger_id}"]
+        )
+
+        content = self.airflow_client.get_trigger_logs(trigger_id).get("content", [])
+        events = {item.get("event") for item in content if isinstance(item, dict)}
+        missing = [line for line in stored if line not in events]
+        assert not missing, f"Expected the trigger logs to contain {missing}, got: {content}"

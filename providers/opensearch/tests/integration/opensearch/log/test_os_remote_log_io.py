@@ -255,3 +255,60 @@ class TestOpensearchRemoteLogIOIntegration:
     def test_asset_watcher_log_read_before_any_upload(self):
         """Nothing stored yet, not even the index: no lines, not an error."""
         assert self.opensearch_io.read("triggers/trigger_id=5/triggerer_job_id=2/", None) == ([], [])
+
+    @staticmethod
+    def _write_watcher_lines(tmp_path, relative_path, lines):
+        log_file = tmp_path / relative_path
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return relative_path
+
+    def _read_watcher_lines(self, trigger_id, tail_lines=None):
+        _, log_messages = self.opensearch_io.read(f"triggers/trigger_id={trigger_id}/", None, tail_lines)
+        return [json.loads(line) for log in log_messages for line in log.splitlines()]
+
+    def test_asset_watchers_whose_asset_names_extend_each_other(self, tmp_path):
+        """Both watchers' lines are stored, though one asset's name extends the other's with a dot."""
+        watched = {5: {"orders": "s3://bucket/orders"}, 6: {"orders.daily": "s3://bucket/orders/daily"}}
+        for trigger_id, assets in watched.items():
+            line = {
+                "timestamp": "2026-11-16T10:00:00Z",
+                "event": "polling",
+                "level": "info",
+                "trigger_id": trigger_id,
+                "watched_assets": assets,
+            }
+            path = f"triggers/trigger_id={trigger_id}/triggerer_job_id=2/trigger.log"
+            self.opensearch_io.upload(self._write_watcher_lines(tmp_path, path, [line]), None)
+        self.opensearch_io.client.indices.refresh(index=self.target_index)
+
+        for trigger_id, assets in watched.items():
+            assert [line["watched_assets"] for line in self._read_watcher_lines(trigger_id)] == [assets]
+
+    def test_a_rejected_watcher_line_loses_only_itself(self, tmp_path):
+        """The lines after a line the index rejects are stored, also past the first chunk the upload sends."""
+        self.opensearch_io.delete_local_copy = True
+        self.opensearch_io.client.indices.create(
+            index=self.target_index, body={"mappings": {"properties": {"attempt": {"type": "long"}}}}
+        )
+        lines = [
+            {
+                "timestamp": f"2026-11-16T10:00:00.{number:06d}Z",
+                "event": f"line {number}",
+                "level": "info",
+                "trigger_id": 5,
+                "attempt": "not a number" if number == 1 else number,
+            }
+            for number in range(1200)
+        ]
+        path = self._write_watcher_lines(
+            tmp_path, "triggers/trigger_id=5/triggerer_job_id=2/trigger.log", lines
+        )
+
+        self.opensearch_io.upload(path, None)
+        self.opensearch_io.client.indices.refresh(index=self.target_index)
+
+        events = [line["event"] for line in self._read_watcher_lines(5, tail_lines=2000)]
+        assert events == [f"line {number}" for number in range(1200) if number != 1]
+        # Not every line was stored, so the file is kept.
+        assert (tmp_path / path).exists()

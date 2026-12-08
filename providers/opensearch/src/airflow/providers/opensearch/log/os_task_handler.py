@@ -1106,6 +1106,11 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         for line in log_lines:
             offset = max(_get_timestamp_ns(line.get("timestamp")) or 0, offset + 1)
             line[self.offset_field] = offset
+            # As name and uri pairs, as the index would make each key of a map a field: asset names would fill
+            # its field limit, and a name that extends another with a dot would get every line of one of the
+            # two watchers rejected.
+            if isinstance(assets := line.get("watched_assets"), dict):
+                line["watched_assets"] = [{"name": name, "uri": uri} for name, uri in assets.items()]
 
         if self.write_stdout:
             for line in log_lines:
@@ -1173,16 +1178,17 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             for action, doc_id in zip(bulk_actions, doc_ids, strict=True):
                 action["_id"] = doc_id
         try:
-            _ = helpers.bulk(self.client, bulk_actions)
-            return True
-        except helpers.BulkIndexError as bie:
-            self.log.exception("Bulk upload failed for %d log(s)", len(bie.errors))
-            for error in bie.errors:
-                self.log.exception(error)
-            return False
+            # Every chunk is sent, so a line the index rejects loses only itself, not the lines after it.
+            _, errors = helpers.bulk(self.client, bulk_actions, raise_on_error=False)
         except Exception as e:
             self.log.exception("Unable to insert logs into OpenSearch. Reason: %s", str(e))
             return False
+        if errors:
+            self.log.error("Bulk upload failed for %d log(s)", len(errors))
+            for error in errors:
+                self.log.error(error)
+            return False
+        return True
 
     def read(
         self, relative_path: str, ti: RuntimeTI | None, tail_lines: int | None = None
@@ -1292,6 +1298,12 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         else:
             added = {"log_id", self.offset_field, _TRIGGERER_JOB_ID_FIELD, _TRIGGERER_SUPERVISOR_ID_FIELD}
             line = {key: value for key, value in source.items() if key not in added}
+            # ``upload`` stores the watched assets as name and uri pairs; they were written as a map.
+            assets = line.get("watched_assets")
+            if isinstance(assets, list) and all(
+                isinstance(asset, dict) and asset.keys() == {"name", "uri"} for asset in assets
+            ):
+                line["watched_assets"] = {asset["name"]: asset["uri"] for asset in assets}
         # Core keeps only the lines that carry the watcher's trigger_id.
         line["trigger_id"] = trigger_id
         return line

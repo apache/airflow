@@ -196,9 +196,13 @@ Asset watcher logs
 ''''''''''''''''''
 
 On Airflow 3.5.0 or above, each asset watcher logs to its own file on the triggerer, and the file is sent to
-remote logging when the watcher leaves the triggerer, when the triggerer stops, and as each older part is moved
-aside by ``[triggerer] watcher_log_max_bytes``. An asset watcher has no task instance, so with ``write_to_os``
-its lines are stored by trigger instead, in the same ``target_index``, with these extra fields:
+remote logging when the triggerer stops, and as each older part is moved aside by
+``[triggerer] watcher_log_max_bytes``. The file of a watcher that leaves a triggerer which keeps running is sent
+only by an Airflow core that checks the handler's ``stores_watcher_logs``, which this handler sets. An Airflow
+core that does not check it takes this handler for one that stores task logs only, and does not send that file.
+
+An asset watcher has no task instance, so with ``write_to_os`` its lines are stored by trigger instead, in the
+same ``target_index``, with these extra fields:
 
 ``trigger_id``
     The id of the watcher's trigger. Every watcher line carries it.
@@ -211,16 +215,26 @@ its lines are stored by trigger instead, in the same ``target_index``, with thes
     Instead of ``triggerer_job_id``, for a triggerer that runs without a job: the id (a UUID) of its
     supervisor. A separate field, so that ``triggerer_job_id`` only ever holds numbers.
 
+The triggerer writes a watcher's assets on each line as ``watched_assets``, a map from each asset's name to its
+URI. It is stored as a list of ``name`` and ``uri`` pairs instead, because the index would make each key of a
+map a field: asset names would fill its limit of fields, and a name that extends another with a dot, such as
+``orders`` and ``orders.daily``, would get every line of one of the two watchers rejected. It is read back as
+the map.
+
 ``log_id`` is ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer id>``, and ``offset`` is the
 line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
 under an id made from its content, so a file sent again replaces its earlier copy instead of being stored
-twice. With ``[logging] delete_local_logs``, a file is removed from the triggerer once it is stored.
+twice. With ``[logging] delete_local_logs``, a file is removed from the triggerer once it is stored. A line the
+index rejects is logged by the process that sends the file, and the lines after it are still stored; the file
+then counts as not stored, so it is not removed.
 
 ``GET /api/v2/triggers/{trigger_id}/logs`` reads a watcher's lines from ``index_patterns``, for each triggerer
-that ran it, as they were written: the newest 1000 of them, or the newest ``tail_lines`` on an Airflow that
-passes ``tail_lines`` to the handler. An ``index_patterns_callable`` is called with ``None`` for them, as
-there is no task instance. With ``write_stdout``, the same fields are written to stdout for a log shipper to
-forward, and the file counts as stored once written there.
+that ran it, as they were written. An Airflow core that passes ``tail_lines`` to the handler's ``read`` gets the
+newest ``tail_lines`` of them. One that passes it only to a handler's ``stream`` gets the newest 1000 stored
+lines, however many it asks for, and does not say that older lines were left out. An
+``index_patterns_callable`` is called with ``None`` for them, as there is no task instance. With
+``write_stdout``, the same fields are written to stdout for a log shipper to forward, and the file counts as
+stored once written there.
 
 .. _write-logs-elasticsearch-tls:
 
