@@ -114,15 +114,22 @@ The ``AirflowSkills`` capability
 
 :class:`~airflow.providers.common.ai.skills.AirflowSkills` offers the same Agent Skills as a
 pydantic-ai capability, built on ``pydantic-ai-harness``'s ``Skills``. The model sees each
-skill's name and description in the prompt and loads the instructions with
-``load_capability``. Airflow adds what the harness does not: ``GitSkills`` sources with
-credentials from an Airflow connection, a ``read_skill_resource`` tool and a
-``run_skill_script`` tool. Both tools refuse a skill until the model has loaded it.
+skill's name and description in the prompt and loads the instructions with ``load_capability``, or
+with ``load_skill`` when its ``SKILL.md`` is lowered, as described below. Airflow adds what the
+harness does not: ``GitSkills`` sources with credentials from an Airflow connection, a
+``read_skill_resource`` tool and a ``run_skill_script`` tool. Both tools refuse a skill until the
+model has loaded it.
 
 With ``pydantic-ai-harness`` 0.75 or later, a skill whose ``SKILL.md`` has lower authority than
 ``operator`` is offered through ``list_skills`` and ``load_skill(name=...)`` instead of
-``load_capability``. A successful ``load_skill`` counts as a load: it is counted in the skills XCom
-under ``load_skill``, and it lets ``read_skill_resource`` and ``run_skill_script`` use that skill.
+``load_capability``. Under ``AirflowSkills``, a skill is lowered only when its ``SKILL.md``
+resolves, after following symbolic links, to a path outside both the skill's own directory and the
+worker process's current directory. A target inside the current directory stays ``operator``, and
+so does a skill directory outside the current directory, such as a cloned ``GitSkills`` repository,
+when its ``SKILL.md`` is a regular file. ``list_skills`` and ``load_skill`` are registered only when
+a run offers at least one lowered skill; a lowered skill is not in the ``load_capability`` catalog.
+A successful ``load_skill`` counts as a load: it is counted in the skills XCom under
+``load_skill``, and it lets ``read_skill_resource`` and ``run_skill_script`` use that skill.
 
 .. code-block:: python
 
@@ -163,9 +170,12 @@ is not listed in the skills XCom, and its resources and scripts are refused as a
 
 Where it differs from ``AgentSkillsToolset``:
 
-- The model loads a skill with ``load_capability`` instead of ``load_skill``. The catalog is in the
-  prompt with both, and ``AirflowSkills`` has no ``list_skills`` tool. Skills are found one level
-  below each source directory; ``AgentSkillsToolset`` also finds skills nested deeper.
+- The model loads a skill with ``load_capability`` instead of ``load_skill``, unless the skill is
+  offered through ``load_skill`` because its ``SKILL.md`` is lowered, as described above. The
+  catalog is in the prompt with both, and ``AirflowSkills`` has a ``list_skills`` tool only in that
+  case.
+  Skills are found one level below each source directory; ``AgentSkillsToolset`` also finds
+  skills nested deeper.
 - A skill's directory is not given to the model as an absolute path, because a cloned directory
   is different on every attempt. A leading ``${SKILL_DIR}/`` or ``${CLAUDE_SKILL_DIR}/`` in the path
   given to ``read_skill_resource`` or ``run_skill_script`` names the skill's own directory, and a
@@ -391,6 +401,7 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
      - ``resources=False``
    * - ``list_skills`` and ``load_skill`` tools
      - ``load_capability``; the catalog was already in the prompt, and there is no ``list_skills``
+       unless a skill is offered through ``load_skill``
    * - ``exclude_resources=[...]``, ``max_retries=...``
      - The same parameters
    * - Skills XCom and AI Model tab: a load is a ``load_skill`` call
@@ -405,8 +416,9 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
      - Not found, and no warning or error says so. Check your layout: each skill directory must sit
        directly in a source directory.
 
-``exclude_tools`` has no other counterpart: ``AirflowSkills`` has no ``list_skills`` or ``load_skill``
-tool to hide. To offer fewer skills, use ``include`` or ``exclude``.
+``exclude_tools`` has no other counterpart: ``AirflowSkills`` has no parameter that hides
+``list_skills`` or ``load_skill``, which are registered only when a skill is offered through
+``load_skill``. To offer fewer skills, use ``include`` or ``exclude``.
 
 .. code-block:: python
 
