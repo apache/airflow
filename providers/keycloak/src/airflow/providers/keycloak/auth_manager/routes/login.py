@@ -17,13 +17,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import secrets
 from typing import Annotated, Literal, cast
 from urllib.parse import quote, urljoin
 
 from fastapi import HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
@@ -46,6 +48,7 @@ from airflow.providers.keycloak.auth_manager.constants import (
     COOKIE_NAME_ACCESS_TOKEN,
     COOKIE_NAME_ID_TOKEN,
     COOKIE_NAME_LOGIN_NEXT_URL,
+    COOKIE_NAME_OAUTH_CODE_VERIFIER,
     COOKIE_NAME_OAUTH_STATE,
     COOKIE_NAME_REFRESH_TOKEN,
 )
@@ -61,6 +64,17 @@ from airflow.providers.keycloak.auth_manager.services.token import (
 
 log = logging.getLogger(__name__)
 login_router = AirflowRouter(tags=["KeycloakAuthManagerLogin"])
+
+
+def _build_code_challenge(code_verifier: str) -> str:
+    """Return the RFC 7636 ``S256`` code challenge of ``code_verifier``."""
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _set_login_cookie(response: Response, name: str, value: str, *, path: str, secure: bool) -> None:
+    """Set a cookie that only has to last from ``/login`` to ``/login_callback``."""
+    response.set_cookie(name, value, max_age=300, path=path, httponly=True, secure=secure)
 
 
 def _login_callback_url(request: Request) -> str:
@@ -85,24 +99,26 @@ def login(request: Request) -> RedirectResponse:
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
     state = secrets.token_urlsafe(32)
-    auth_url = client.auth_url(redirect_uri=str(redirect_uri), scope="openid", state=state)
+    # 86 characters, within the 43 to 128 that RFC 7636 allows.
+    code_verifier = secrets.token_urlsafe(64)
+    auth_url = client.auth_url(
+        redirect_uri=str(redirect_uri),
+        scope="openid",
+        state=state,
+        code_challenge=_build_code_challenge(code_verifier),
+        code_challenge_method="S256",
+    )
     response = RedirectResponse(auth_url)
     secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
     cookie_path = get_cookie_path()
-    response.set_cookie(
-        COOKIE_NAME_OAUTH_STATE, state, max_age=300, path=cookie_path, httponly=True, secure=secure
+    _set_login_cookie(response, COOKIE_NAME_OAUTH_STATE, state, path=cookie_path, secure=secure)
+    _set_login_cookie(
+        response, COOKIE_NAME_OAUTH_CODE_VERIFIER, code_verifier, path=cookie_path, secure=secure
     )
     # Remember where the user was going so the callback can send them back there
     next_url = request.query_params.get("next")
     if next_url and is_safe_url(next_url, request=request):
-        response.set_cookie(
-            COOKIE_NAME_LOGIN_NEXT_URL,
-            next_url,
-            max_age=300,
-            path=cookie_path,
-            httponly=True,
-            secure=secure,
-        )
+        _set_login_cookie(response, COOKIE_NAME_LOGIN_NEXT_URL, next_url, path=cookie_path, secure=secure)
     else:
         # Do not let a target left over from an earlier, unfinished login be used
         response.delete_cookie(COOKIE_NAME_LOGIN_NEXT_URL, path=cookie_path, httponly=True, secure=secure)
@@ -159,6 +175,9 @@ def login_callback(request: Request):
     state_c = request.cookies.get(COOKIE_NAME_OAUTH_STATE, "")
     if not state_q or not state_c or not secrets.compare_digest(state_q, state_c):
         return HTMLResponse("Invalid OAuth state parameter", status_code=403)
+    code_verifier = request.cookies.get(COOKIE_NAME_OAUTH_CODE_VERIFIER)
+    if not code_verifier:
+        return HTMLResponse("Missing PKCE code verifier", status_code=403)
 
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
@@ -167,6 +186,7 @@ def login_callback(request: Request):
         grant_type="authorization_code",
         code=code,
         redirect_uri=str(redirect_uri),
+        code_verifier=code_verifier,
     )
     user = build_user_from_userinfo(client, tokens)
     token = get_auth_manager().generate_jwt(user)
@@ -205,7 +225,8 @@ def login_callback(request: Request):
                 httponly=True,
             )
 
-    response.delete_cookie(COOKIE_NAME_LOGIN_NEXT_URL, path=cookie_path, secure=secure, httponly=True)
+    for name in (COOKIE_NAME_LOGIN_NEXT_URL, COOKIE_NAME_OAUTH_CODE_VERIFIER, COOKIE_NAME_OAUTH_STATE):
+        response.delete_cookie(name, path=cookie_path, secure=secure, httponly=True)
     return response
 
 

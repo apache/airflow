@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlsplit
 
 from datafusion import SessionContext
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import BaseHook, Connection
 from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.exceptions import (
@@ -356,7 +358,28 @@ class DataFusionEngine(LoggingMixin):
         # Azure storage account names are capped at 24 characters.
         return netloc.split(".", 1)[0][:24]
 
-    def get_schema(self, table_name: str):
-        """Get the schema of a table."""
-        schema = str(self.session_context.table(table_name).schema())
-        return schema
+    def get_table_schema(self, table_name: str) -> list[dict[str, str]]:
+        """
+        Return column names and types for a table from its Arrow schema.
+
+        :param table_name: Name of the table registered in the session context.
+        :return: List of dicts with ``name`` and ``type`` keys, the same shape as
+            ``DbApiHook.get_table_schema()``.
+        """
+        table = self.session_context.table(table_name)
+        return [{"name": f.name, "type": str(f.type)} for f in table.schema()]
+
+    def get_schema(self, table_name: str) -> str:
+        """
+        Return the Arrow schema of a table as a string.
+
+        Deprecated: use :meth:`get_table_schema`, which returns structured column metadata.
+
+        :param table_name: Name of the table registered in the session context.
+        """
+        warnings.warn(
+            "DataFusionEngine.get_schema() is deprecated. Use DataFusionEngine.get_table_schema() instead.",
+            AirflowProviderDeprecationWarning,
+            stacklevel=2,
+        )
+        return str(self.session_context.table(table_name).schema())

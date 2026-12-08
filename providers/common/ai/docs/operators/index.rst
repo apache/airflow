@@ -52,6 +52,9 @@ to pick the one that fits your use case:
    * - Multi-turn reasoning with tools (DB queries, API calls, etc.)
      - :class:`~airflow.providers.common.ai.operators.agent.AgentOperator`
      - ``@task.agent``
+   * - Call one known tool on an MCP server, with no model
+     - :class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator`
+     - *(no decorator)*
    * - Parse files (PDF, DOCX, CSV, etc.) into document dicts for embedding
      - :class:`~airflow.providers.common.ai.operators.document_loader.DocumentLoaderOperator`
      - *(no decorator)*
@@ -135,3 +138,4 @@ Operator guides
     Detect schema drift <llm_schema_compare>
     Batch processing <llm_batch>
     Agents with tools <agent>
+    Call one MCP tool <mcp>
