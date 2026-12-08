@@ -172,7 +172,8 @@ task-specific ``JWT`` token. The local CLI returns keys by default and only show
 If Dag author code exposes sensitive information in another way (for example via environment variables),
 those values will not be masked automatically. The same applies to the exception message of a failed trigger, which is
 stored and shown in the API and UI; Airflow masks only the secrets it knows about, so triggers should keep secrets out of
-exception messages.
+exception messages. Assets have no team, so with ``[core] multi_team`` on, an asset watcher's error is shown to anyone
+who can read one of its assets, whatever their team.
 
 Audit log users
 ...............
