@@ -4651,9 +4651,6 @@ class TestTriggerRunner:
         )
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
-        mock_trigger.on_timeout = AsyncMock()
-        mock_trigger.cleanup = AsyncMock()
 
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
@@ -4691,7 +4688,10 @@ class TestTriggerRunner:
             nonlocal portal_available
             portal_available = greenback.has_portal()
 
-        mock_trigger.on_timeout = AsyncMock(side_effect=on_timeout)
+        mock_trigger.on_timeout = AsyncMock(
+            spec=BaseTrigger.on_timeout,
+            side_effect=on_timeout,
+        )
 
         async def run():
             task = asyncio.create_task(trigger_runner.run_trigger(1, mock_trigger))
@@ -4932,9 +4932,6 @@ class TestTriggerRunner:
         mock_trigger.run.side_effect = asyncio.CancelledError(cancel_message)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
-        mock_trigger.on_timeout = AsyncMock()
-        mock_trigger.cleanup = AsyncMock()
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         getattr(mock_trigger, hook_name).side_effect = RuntimeError("external API down")
@@ -5209,7 +5206,6 @@ class TestTriggerRunner:
             await asyncio.sleep(9999)
 
         setattr(mock_trigger, hook_name, hanging_hook)
-        mock_trigger.cleanup = AsyncMock()
 
         with patch("airflow.jobs.triggerer_job_runner._ON_CANCEL_TIMEOUT", 0.01):
             with pytest.raises(asyncio.CancelledError):
