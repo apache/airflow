@@ -23,6 +23,7 @@ from typing import TypedDict
 from unittest import mock
 
 import pytest
+import sqlglot
 from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 
@@ -1580,7 +1581,12 @@ class TestNarrowRestrictedTables:
             pytest.param(
                 "TABLE customers",
                 "postgres",
-                _build_unnamed_table_statement_refusal("an Alias statement"),
+                # sqlglot < 30.37 parses TABLE t as exp.Alias, which has no table to narrow; later
+                # versions parse it as SELECT * FROM t, and the rewritten text is no longer valid
+                # TABLE syntax, so it is refused when the rewrite is read back
+                _NOT_NARROWED
+                if isinstance(sqlglot.parse_one("TABLE customers", read="postgres"), exp.Select)
+                else _build_unnamed_table_statement_refusal("an Alias statement"),
                 id="table-shorthand",
             ),
             pytest.param(
