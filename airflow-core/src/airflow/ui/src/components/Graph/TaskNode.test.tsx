@@ -165,6 +165,12 @@ describe("TaskNode mapped toggle", () => {
 
     expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toBeInTheDocument();
   });
+
+  it("leaves the count to the toggle and marks the name with an empty bracket", () => {
+    renderMapped({ child_states: { failed: 1, success: 2 } });
+
+    expect(screen.getByRole("link", { name: "mapped [ ]" })).toBeInTheDocument();
+  });
 });
 
 describe("readableTextForFill", () => {

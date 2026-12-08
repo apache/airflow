@@ -163,7 +163,6 @@ export const TaskNode = ({
               {isGroup ? <AiOutlineGroup /> : <TaskIcon />}
               <LinkOverlay asChild>
                 <TaskLink
-                  childCount={thisChildCount}
                   hasTaskInstance={hasTaskInstance}
                   id={id}
                   isGroup={isGroup}
