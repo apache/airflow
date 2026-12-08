@@ -67,11 +67,11 @@ type CallbackFn = (ctx: CallbackContext) => void | Promise<void>;
 type Callback = CallbackFn | PythonCallbackRef;
 type Callbacks = Callback | Callback[];
 
+// New DagSpec and TaskSpec fields. The other fields stay as they are.
 interface DagSpec {
   readonly onSuccessCallback?: Callbacks;
   readonly onFailureCallback?: Callbacks;
   readonly deadline?: DeadlineAlert[];
-  /* ... */
 }
 interface TaskSpec {
   readonly onExecuteCallback?: Callbacks;
@@ -79,24 +79,29 @@ interface TaskSpec {
   readonly onFailureCallback?: Callbacks;
   readonly onRetryCallback?: Callbacks;
   readonly onSkippedCallback?: Callbacks;
-  /* ... */
+  // emailOnFailure and emailOnRetry are removed.
 }
 
 interface CallbackContext {
   readonly source: "task" | "dag" | "deadline";
-  readonly ti: TaskInstance | null;     // task callbacks: ADR-0018's ti, whose dagRun can be null
-  readonly dagRun: DagRun | null;       // Dag and deadline callbacks
-  readonly error: string | null;        // failure and retry callbacks
-  readonly reason: string | null;       // Dag callbacks
-  readonly deadline: { id: string; deadlineTime: Date } | null;   // deadline callbacks
+  readonly ti: TaskInstance | null;      // task callbacks: ADR-0018's ti, whose dagRun can be null
+  readonly dagRun: DagRun | null;        // Dag and deadline callbacks
+  readonly error: string | null;         // failure and retry callbacks
+  readonly reason: string | null;        // Dag callbacks
+  readonly deadline: DeadlineInfo | null;   // deadline callbacks
+}
+interface DeadlineInfo {
+  readonly id: string;
+  readonly deadlineTime: Date;
 }
 
 interface DeadlineAlert {
   readonly name?: string;
   readonly reference: DeadlineReference;
-  readonly interval: number;
+  readonly interval: number;             // seconds
   readonly callback: CallbackFn | PythonCallbackRef | PythonAsyncCallbackRef;   // a named CallbackFn
 }
+interface DeadlineReference {}           // opaque, built by the deadlines module or deadlineReferenceRef
 
 // @apache-airflow/ts-sdk/deadlines
 function dagRunLogicalDate(): DeadlineReference;
@@ -105,6 +110,8 @@ function fixedDatetime(at: Date | string): DeadlineReference;   // a string need
 function averageRuntime(options?: { maxRuns?: number; minRuns?: number }): DeadlineReference;
 
 // @apache-airflow/ts-sdk/python
+interface PythonCallbackRef {}           // opaque plain object, built by callbackRef
+interface PythonAsyncCallbackRef {}      // opaque plain object, built by asyncCallbackRef
 function callbackRef(path: string, kwargs?: JsonObject, options?: { executor?: string }): PythonCallbackRef;
 function asyncCallbackRef(path: string, kwargs?: JsonObject, options?: { queue?: string }): PythonAsyncCallbackRef;
 function deadlineReferenceRef(path: string, kwargs?: JsonObject): DeadlineReference;
@@ -142,6 +149,7 @@ const dag = new Dag("daily_report", {
   ],
 });
 
+// An inline function is fine outside a deadline alert.
 dag.task(async function load() { /* ... */ }, {
   onExecuteCallback: (ctx) => console.log(`starting try ${ctx.ti?.tryNumber}`),
   onFailureCallback: [
