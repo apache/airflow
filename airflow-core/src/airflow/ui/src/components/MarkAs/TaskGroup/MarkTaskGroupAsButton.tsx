@@ -18,8 +18,8 @@
  */
 import { useState } from "react";
 
-import type { ButtonProps } from "@chakra-ui/react";
 import { Box, HStack, useDisclosure } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiX } from "react-icons/fi";
 import { LuCheck } from "react-icons/lu";
@@ -39,7 +39,7 @@ import MarkTaskGroupAsDialog from "./MarkTaskGroupAsDialog";
 type Props = {
   readonly groupTaskInstance: LightGridTaskInstanceSummary;
   readonly isHotkeyEnabled?: boolean;
-} & ButtonProps;
+} & IconButtonProps;
 
 export const MarkTaskGroupAsButton = ({ groupTaskInstance, isHotkeyEnabled = false, ...rest }: Props) => {
   const { onClose, onOpen, open } = useDisclosure();

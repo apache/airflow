@@ -18,7 +18,8 @@
  */
 import { useState, type ReactElement } from "react";
 
-import { Heading, VStack, type ButtonProps } from "@chakra-ui/react";
+import { Heading, VStack } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 
 import { Dialog, IconButton, MARKDOWN_DIALOG_STORAGE_KEY, ResizableWrapper } from "src/system-components";
 
@@ -35,7 +36,7 @@ const DisplayMarkdownButton = ({
   readonly icon?: ReactElement;
   readonly mdContent: string;
   readonly text: string;
-} & ButtonProps) => {
+} & IconButtonProps) => {
   const [isDocsOpen, setIsDocsOpen] = useState(false);
 
   return (

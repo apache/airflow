@@ -18,8 +18,8 @@
  */
 import type { ReactNode } from "react";
 
-import type { ButtonGroupProps } from "@chakra-ui/react";
-import { Button, ButtonGroup } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- shows the selected option by switching variant, outside Flo's five variants
+import { Button, ButtonGroup, type ButtonGroupProps } from "@chakra-ui/react";
 
 import { IconButton } from ".";
 
@@ -48,7 +48,7 @@ export const ButtonGroupToggle = <T extends string = string>({
   const ButtonComponent = isIcon ? IconButton : Button;
 
   return (
-    <ButtonGroup attached colorPalette="brand" variant="outline" {...rest}>
+    <ButtonGroup attached variant="outline" {...rest}>
       {options.map((option) => {
         const isSelected = option.value === value;
         const label = typeof option.label === "function" ? option.label(isSelected) : option.label;

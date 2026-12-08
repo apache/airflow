@@ -18,9 +18,11 @@
  */
 import { useState } from "react";
 
-import { Button, Flex, useDisclosure } from "@chakra-ui/react";
+import { Flex, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
+
+import { Button } from "flo";
 
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
@@ -71,7 +73,7 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
           onOpen();
         }}
         size="sm"
-        variant="outline"
+        variant="secondary"
       >
         <CgRedo />
         {translate("dags:runAndTaskActions.clear.button", { type: translate("dagRun_other") })}

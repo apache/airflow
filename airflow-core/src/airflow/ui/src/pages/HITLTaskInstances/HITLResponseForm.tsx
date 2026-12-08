@@ -18,10 +18,13 @@
  */
 import { useRef, useState } from "react";
 
-import { Button, Box, Spacer, HStack, Text } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { Box, Spacer, HStack, Text, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiSend } from "react-icons/fi";
 import { useSearchParams } from "react-router-dom";
+
+import { Button } from "flo";
 
 import type { HITLDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
 
@@ -147,7 +150,7 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
           <Spacer />
           {shouldRenderOptionButton || isApprovalTask ? (
             hitlDetail.options.map((option) => (
-              <Button
+              <ChakraButton
                 colorPalette={isHighlightOption(option, hitlDetail, preloadedHITLOptions) ? "brand" : "gray"}
                 data-testid={`hitl-option-${option}`}
                 disabled={errors || isSubmitting || !isPending || hitlDetail.response_received}
@@ -156,7 +159,7 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
                 variant={isHighlightOption(option, hitlDetail, preloadedHITLOptions) ? "solid" : "subtle"}
               >
                 {option}
-              </Button>
+              </ChakraButton>
             ))
           ) : hitlDetail.response_received ? undefined : (
             <>

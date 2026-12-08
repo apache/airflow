@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiUploadCloud } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Modal } from "src/system-components";
 
@@ -34,7 +36,7 @@ const ImportVariablesButton = ({ disabled }: Props) => {
 
   return (
     <>
-      <Button disabled={disabled} onClick={onOpen} variant="outline">
+      <Button disabled={disabled} onClick={onOpen} variant="secondary">
         <FiUploadCloud /> {translate("variables.import.title")}
       </Button>
 

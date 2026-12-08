@@ -18,8 +18,10 @@
  */
 import { useState } from "react";
 
-import { Flex, Heading, Button } from "@chakra-ui/react";
+import { Flex, Heading } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { TaskInstanceCollectionResponse } from "openapi/requests/types.gen";
 
@@ -63,7 +65,7 @@ const FailedLogs = ({
             bg="bg.panel"
             fontSize="sm"
             onClick={toggleWrap}
-            variant="outline"
+            variant="secondary"
           >
             {translate(`common:wrap.${wrap ? "un" : ""}wrap`)}
           </Button>

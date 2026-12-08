@@ -18,10 +18,13 @@
  */
 import { useEffect } from "react";
 
-import { Button, ButtonGroup, HStack, Input, Portal, Separator, Text, VStack } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { HStack, Input, Portal, Separator, Text, VStack, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiFilter, FiInfo } from "react-icons/fi";
 import { useParams, useSearchParams } from "react-router-dom";
+
+import { Button, ButtonGroup } from "flo";
 
 import { IconButton, Tooltip, Menu } from "src/system-components";
 
@@ -156,7 +159,7 @@ export const TaskStreamFilter = () => {
                     buildFilterSearch({ depth, downstream: down, root: currentTaskId, upstream: up });
 
                   return (
-                    <Button
+                    <ChakraButton
                       color={active ? "white" : undefined}
                       colorPalette={active ? "brand" : "gray"}
                       disabled={currentTaskId === undefined}
@@ -173,7 +176,7 @@ export const TaskStreamFilter = () => {
                       width="100%"
                     >
                       {translate(`dag:panel.taskStreamFilter.options.${label}`)}
-                    </Button>
+                    </ChakraButton>
                   );
                 })}
               </VStack>
@@ -225,8 +228,8 @@ export const TaskStreamFilter = () => {
                   <FiInfo size={12} />
                 </Tooltip>
               </HStack>
-              <ButtonGroup attached variant="outline" width="100%">
-                <Button
+              <ButtonGroup attached variant="secondary" width="100%">
+                <ChakraButton
                   disabled={!hasActiveFilter}
                   flex="1"
                   onClick={() => {
@@ -236,8 +239,8 @@ export const TaskStreamFilter = () => {
                   variant={mode === "static" ? "solid" : "outline"}
                 >
                   {translate("dag:panel.taskStreamFilter.modes.static")}
-                </Button>
-                <Button
+                </ChakraButton>
+                <ChakraButton
                   disabled={!hasActiveFilter}
                   flex="1"
                   onClick={() => {
@@ -247,7 +250,7 @@ export const TaskStreamFilter = () => {
                   variant={mode === "traverse" ? "solid" : "outline"}
                 >
                   {translate("dag:panel.taskStreamFilter.modes.traverse")}
-                </Button>
+                </ChakraButton>
               </ButtonGroup>
             </VStack>
 
@@ -264,7 +267,7 @@ export const TaskStreamFilter = () => {
                       upstream: false,
                     })
                   }
-                  variant="outline"
+                  variant="secondary"
                   width="100%"
                 >
                   {translate("dag:panel.taskStreamFilter.clearFilter")}

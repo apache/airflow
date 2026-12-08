@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, type ButtonProps, useDisclosure } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- shares its props with an IconButton, which takes Chakra's variants until Icon Button moves into Flo
+import { useDisclosure, Button, type ButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
 

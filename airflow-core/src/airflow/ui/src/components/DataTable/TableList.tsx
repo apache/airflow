@@ -18,10 +18,12 @@
  */
 import { Fragment, type ReactNode } from "react";
 
-import { Button, Icon, Table, Text } from "@chakra-ui/react";
+import { Icon, Table, Text } from "@chakra-ui/react";
 import { flexRender, type RowData, type Table as TanStackTable } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { TiArrowSortedDown, TiArrowSortedUp, TiArrowUnsorted } from "react-icons/ti";
+
+import { Button } from "flo";
 
 import { Tooltip } from "src/system-components";
 
@@ -88,7 +90,7 @@ export const TableList = <TData extends RowData>({
                           gap={1}
                           onClick={column.getToggleSortingHandler()}
                           p={0}
-                          variant="plain"
+                          variant="link"
                         >
                           {text}
                           {rightIcon}

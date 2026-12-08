@@ -18,7 +18,8 @@
  */
 import type { ReactNode } from "react";
 
-import { Button, HStack, Text } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: colorPalette set at runtime
+import { HStack, Text, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { AssetAliasResponse, AssetWatcherResponse } from "openapi/requests/types.gen";
@@ -45,9 +46,9 @@ export const ListPopover = ({ colorPalette, count, items, noun }: ListPopoverPro
     // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount unmountOnExit>
       <Popover.Trigger asChild disabled={items.length === 0}>
-        <Button colorPalette={colorPalette} variant="outline">
+        <ChakraButton colorPalette={colorPalette} variant="outline">
           {formatNumber(count ?? items.length, i18n.language)} {noun}
-        </Button>
+        </ChakraButton>
       </Popover.Trigger>
       <Popover.Content css={{ "--popover-bg": "colors.bg.emphasized" }} width="fit-content">
         <Popover.Arrow />

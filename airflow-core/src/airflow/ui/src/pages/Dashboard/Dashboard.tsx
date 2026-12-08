@@ -18,11 +18,13 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Flex, Heading, Separator, VStack } from "@chakra-ui/react";
+import { Box, Flex, Heading, Separator, VStack } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { LuChevronDown } from "react-icons/lu";
 import { useLocalStorage } from "usehooks-ts";
+
+import { Button } from "flo";
 
 import { usePluginServiceGetPlugins } from "openapi/queries";
 import type { ReactAppResponse, UIAlert } from "openapi/requests/types.gen";
@@ -95,7 +97,7 @@ export const Dashboard = () => {
                       color="fg.muted"
                       onClick={() => setIsCollapsed(false)}
                       size="sm"
-                      variant="plain"
+                      variant="link"
                     >
                       {translate("alerts.showMoreAlerts", { count: restAlerts.length })}
                     </Button>

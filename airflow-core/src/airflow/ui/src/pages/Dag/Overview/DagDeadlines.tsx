@@ -18,9 +18,11 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Flex, Heading, Separator, Skeleton, VStack } from "@chakra-ui/react";
+import { Box, Flex, Heading, Separator, Skeleton, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiClock } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useDeadlinesServiceGetDagDeadlineAlerts } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";

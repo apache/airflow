@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Separator, Text, VStack } from "@chakra-ui/react";
+import { Box, Separator, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiClock } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useDeadlinesServiceGetDagDeadlineAlerts } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
@@ -62,7 +64,7 @@ export const DeadlineAlertsBadge = ({ dagId }: { readonly dagId: string }) => {
     // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount unmountOnExit>
       <Popover.Trigger asChild>
-        <Button color="fg.info" size="xs" variant="outline">
+        <Button color="fg.info" size="xs" variant="secondary">
           <FiClock />
           {translate("deadlineAlerts.count", { count: data?.total_entries ?? alerts.length })}
         </Button>

@@ -18,13 +18,16 @@
  */
 import { defineConfig, type SystemConfig, type SystemStyleObject } from "@chakra-ui/react";
 
+import { buttonRecipe } from "../button";
 import { colors } from "./colors";
 import { fontSizes, lineHeights, radii, semanticRadii, shadows, spacing } from "./scales";
 import { semanticColors } from "./semanticColors";
 
-/** Flo's part of the system: the tokens and scales. The app merges it after Chakra's config. */
+/** Flo's part of the system: the tokens, the scales and the recipes of the components Flo owns. The app
+ * merges it after Chakra's config. */
 export const floConfig: SystemConfig = defineConfig({
   theme: {
+    recipes: { button: buttonRecipe },
     semanticTokens: { colors: semanticColors, radii: semanticRadii, shadows },
     tokens: { colors, fontSizes, lineHeights, radii, spacing },
   },

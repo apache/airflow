@@ -363,7 +363,7 @@
               "src/utils/registerPluginDependencies.ts",
               "src/utils/registerPluginDependencies.test.ts"
             ],
-            "owned": []
+            "owned": ["Button", "ButtonGroup", "ButtonPropsProvider"]
           }
         ],
         "airflow/naming-convention": "error",

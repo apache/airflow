@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Badge, Box, Button, HStack, useDisclosure } from "@chakra-ui/react";
+import { Badge, Box, HStack, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiX } from "react-icons/fi";
 import { LuCheck } from "react-icons/lu";
+
+import { Button } from "flo";
 
 import type { DagRunMutableStates, DAGRunResponse } from "openapi/requests/types.gen";
 
@@ -61,7 +63,7 @@ const BulkMarkDagRunsAsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
     <Box>
       <Menu.Root positioning={{ gutter: 0, placement: "top" }}>
         <Menu.Trigger asChild>
-          <Button variant="outline">
+          <Button variant="secondary">
             <HStack gap={1} mx={1}>
               <LuCheck />
               <span>/</span>

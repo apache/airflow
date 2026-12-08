@@ -18,8 +18,8 @@
  */
 import { useState } from "react";
 
-import type { ButtonProps } from "@chakra-ui/react";
 import { HStack, useDisclosure } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiX } from "react-icons/fi";
 import { LuCheck } from "react-icons/lu";
@@ -39,7 +39,7 @@ import MarkTaskInstanceAsDialog from "./MarkTaskInstanceAsDialog";
 type Props = {
   readonly isHotkeyEnabled?: boolean;
   readonly taskInstance: TaskInstanceResponse;
-} & ButtonProps;
+} & IconButtonProps;
 
 export const MarkTaskInstanceAsButton = ({ isHotkeyEnabled = false, taskInstance, ...rest }: Props) => {
   const { onClose, onOpen, open } = useDisclosure();

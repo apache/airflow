@@ -18,9 +18,11 @@
  */
 import { useEffect } from "react";
 
-import { Box, VStack, Heading, Text, Button, Container, HStack, Code } from "@chakra-ui/react";
+import { Box, VStack, Heading, Text, Container, HStack, Code } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useRouteError, isRouteErrorResponse } from "react-router-dom";
+
+import { Button } from "flo";
 
 import { Logo } from "src/components/Logo";
 
@@ -85,12 +87,12 @@ export const ErrorPage = () => {
                 void Promise.resolve(navigate("/"));
               }}
               size="lg"
-              variant="outline"
+              variant="secondary"
             >
               {translate("error.home")}
             </Button>
             {error === null || error === undefined ? undefined : (
-              <Button onClick={() => globalThis.location.reload()} size="lg" variant="outline">
+              <Button onClick={() => globalThis.location.reload()} size="lg" variant="secondary">
                 {translate("error.reload")}
               </Button>
             )}

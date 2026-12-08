@@ -33,16 +33,6 @@ import type { Theme } from "openapi/requests/types.gen";
 
 // Component recipes stay here until each component moves into Flo.
 const appTheme: ThemingConfig = {
-  recipes: {
-    // IconButton in Chakra v3 uses the button recipe (it is a Button with px/py:0).
-    // Overriding defaultVariants here sets the default size for both Button and IconButton.
-    button: {
-      base: {
-        colorPalette: "brand",
-      },
-      defaultVariants: { size: "sm" } as Record<string, string>,
-    },
-  },
   slotRecipes: {
     // Nearly all dialogs in the app use size="xl"; make it the default.
     dialog: {

@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+
+import { Button } from "flo";
 
 import type { HITLDetail } from "openapi/requests/types.gen";
 
@@ -42,7 +44,7 @@ export const NeedsReviewBadge = ({ pendingActions }: Props) => {
       <NeedsReviewIndicator count={pendingActions.length} onClick={onOpen} />
       <HITLReviewModal
         headerAction={
-          <Button asChild size="sm" variant="outline">
+          <Button asChild size="sm" variant="secondary">
             <Link onClick={onClose} to="/required_actions?response_received=false">
               {translate("review.viewAll")}
             </Link>

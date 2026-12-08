@@ -59,8 +59,8 @@ Two lint rules hold these: `airflow/flo-boundary` and `airflow/no-raw-style-valu
   directly, with an override comment on the line above that says why:
 
   ```ts
-  // oxlint-disable-next-line airflow/flo-boundary -- <why Flo's values don't fit this use>
-  import { SomeComponent } from "@chakra-ui/react";
+  // oxlint-disable-next-line airflow/flo-boundary -- shows the selected option by switching variant
+  import { Button } from "@chakra-ui/react";
   ```
 
   If the same need comes up in many places, it belongs in Flo instead.
@@ -71,6 +71,22 @@ Two lint rules hold these: `airflow/flo-boundary` and `airflow/no-raw-style-valu
 
 Each component Flo owns gets a section here when it moves in: the values it takes and which to use
 for which job.
+
+### Button
+
+`variant` takes five values, one for each job a button does. Each carries its palette, so Button takes no
+`colorPalette`.
+
+| Variant | Job | Look |
+| --- | --- | --- |
+| `primary` (default) | The main action of a view | Chakra's `solid`, brand |
+| `secondary` | Any other action | Chakra's `outline`, brand |
+| `ghost` | A quiet action in dense content: a row, card, list or popover | Chakra's `ghost`, brand |
+| `link` | An action that reads as text | Chakra's `plain`, brand |
+| `destructive` | The confirm of a delete | Chakra's `solid`, danger |
+
+A selected or current button imports Chakra's Button with an override, until Flo draws a selected
+look. Chakra's IconButton and CloseButton draw with this recipe too, and take Chakra's own variants.
 
 ## Review checklist
 

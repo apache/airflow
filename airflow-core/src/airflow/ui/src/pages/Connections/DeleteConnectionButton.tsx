@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, Code, Text, useDisclosure } from "@chakra-ui/react";
+import { Code, Text, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Modal, IconButton } from "src/system-components";
 
@@ -50,13 +52,13 @@ const DeleteConnectionButton = ({ connectionId, disabled }: Props) => {
       <Modal
         footerActions={
           <Button
-            colorPalette="danger"
             loading={isPending}
             onClick={() => {
               mutate({
                 connectionId,
               });
             }}
+            variant="destructive"
           >
             <FiTrash2 /> <Text fontWeight="bold">{translate("deleteActions.modal.confirmButton")}</Text>
           </Button>

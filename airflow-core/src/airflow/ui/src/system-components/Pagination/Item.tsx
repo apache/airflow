@@ -18,8 +18,14 @@
  */
 import { forwardRef } from "react";
 
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import {
+  Pagination as ChakraPagination,
+  usePaginationContext,
+  Button as ChakraButton,
+} from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- pagination marks the current page by switching variant, outside Flo's five variants
 import type { ButtonProps } from "@chakra-ui/react";
-import { Button, Pagination as ChakraPagination, usePaginationContext } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import { formatNumber } from "src/utils/formatNumber";
@@ -45,9 +51,9 @@ export const Item = forwardRef<HTMLButtonElement, ChakraPagination.ItemProps>((p
 
   return (
     <ChakraPagination.Item ref={ref} {...props} asChild>
-      <Button size={size} variant={variant}>
+      <ChakraButton size={size} variant={variant}>
         {formatNumber(props.value, i18n.language)}
-      </Button>
+      </ChakraButton>
     </ChakraPagination.Item>
   );
 });

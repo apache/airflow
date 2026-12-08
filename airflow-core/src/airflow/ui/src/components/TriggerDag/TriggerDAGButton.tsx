@@ -18,11 +18,14 @@
  */
 import { useState } from "react";
 
-import { Button, ButtonGroup, useDisclosure } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { useDisclosure, Button as ChakraButton } from "@chakra-ui/react";
 import type { DagRunType } from "openapi-gen/requests/types.gen";
 import { useTranslation } from "react-i18next";
 import { FiChevronDown, FiPlay } from "react-icons/fi";
 import { useParams } from "react-router-dom";
+
+import { ButtonGroup } from "flo";
 
 import { useDagRunServiceGetDagRun } from "openapi/queries";
 
@@ -117,7 +120,7 @@ export const TriggerDAGButton = ({
   const hasConfigOptions = hasDagRunConfig(selectedDagRun?.conf);
 
   const triggerButton = withText ? (
-    <Button
+    <ChakraButton
       aria-label={translate("triggerDag.title")}
       // Square off the shared edges by hand: the main button keeps its left radius only
       borderRightRadius={hasConfigOptions ? "none" : undefined}
@@ -128,7 +131,7 @@ export const TriggerDAGButton = ({
     >
       <FiPlay />
       {translate("triggerDag.button")}
-    </Button>
+    </ChakraButton>
   ) : (
     <IconButton
       aria-label={translate("triggerDag.title")}

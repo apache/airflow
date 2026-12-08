@@ -18,8 +18,10 @@
  */
 import type { ComponentProps, ReactNode } from "react";
 
-import { Button, type ButtonProps, type Dialog as ChakraDialog, Flex } from "@chakra-ui/react";
+import { type Dialog as ChakraDialog, Flex } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button, type ButtonProps } from "flo";
 
 import { Dialog } from "../Dialog";
 
@@ -82,7 +84,7 @@ export const Modal = ({
           {footerActions}
           {hideCancelAction ? undefined : (
             <Dialog.ActionTrigger asChild>
-              <Button variant="outline" {...cancelActionProps}>
+              <Button variant="secondary" {...cancelActionProps}>
                 {cancelActionProps?.children ?? translate("modal.cancel")}
               </Button>
             </Dialog.ActionTrigger>

@@ -18,7 +18,8 @@
  */
 import { useState } from "react";
 
-import { Badge, Box, Button, Text } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the failed palette
+import { Badge, Box, Text, Button as ChakraButton } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -88,7 +89,7 @@ const createColumns = (
       original.import_error_count === 0 ? (
         <ImportErrorCount count={original.import_error_count} />
       ) : original.can_read_import_error ? (
-        <Button
+        <ChakraButton
           colorPalette="failed"
           onClick={() => {
             onShowImportError(original.relative_fileloc);
@@ -100,7 +101,7 @@ const createColumns = (
           {translate("browse:dagBundles.files.showImportError", {
             count: original.import_error_count,
           })}
-        </Button>
+        </ChakraButton>
       ) : (
         <Tooltip content={translate("browse:dagBundles.files.importErrorForbidden")}>
           <Badge colorPalette="failed" h={8} variant="subtle">

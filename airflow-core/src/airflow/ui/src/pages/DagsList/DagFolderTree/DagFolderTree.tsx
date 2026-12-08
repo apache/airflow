@@ -20,7 +20,6 @@ import { useState } from "react";
 
 import {
   Box,
-  Button,
   createTreeCollection,
   Heading,
   Skeleton,
@@ -30,6 +29,8 @@ import {
 } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBox, FiChevronRight, FiFolder } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import type { DagFolderResponse } from "openapi/requests/types.gen";
 

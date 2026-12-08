@@ -18,11 +18,13 @@
  */
 import { useEffect, useState } from "react";
 
-import { Input, Button, Box, Spacer, HStack, Field, Heading, Stack, VStack, Spinner } from "@chakra-ui/react";
+import { Input, Box, Spacer, HStack, Field, Heading, Stack, VStack, Spinner } from "@chakra-ui/react";
 import { Select } from "chakra-react-select";
 import { useForm, Controller } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiSave } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Accordion } from "src/system-components";
 

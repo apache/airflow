@@ -18,7 +18,8 @@
  */
 import { forwardRef } from "react";
 
-import { Button, Pagination as ChakraPagination } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { Pagination as ChakraPagination, Button as ChakraButton } from "@chakra-ui/react";
 import { HiMiniEllipsisHorizontal } from "react-icons/hi2";
 
 import { paginationContext } from "./context";
@@ -30,9 +31,9 @@ export const Ellipsis = forwardRef<HTMLDivElement, ChakraPagination.EllipsisProp
 
   return (
     <ChakraPagination.Ellipsis ref={ref} {...props} asChild>
-      <Button as="span" size={size} variant={variantMap.ellipsis}>
+      <ChakraButton as="span" size={size} variant={variantMap.ellipsis}>
         <HiMiniEllipsisHorizontal />
-      </Button>
+      </ChakraButton>
     </ChakraPagination.Ellipsis>
   );
 });

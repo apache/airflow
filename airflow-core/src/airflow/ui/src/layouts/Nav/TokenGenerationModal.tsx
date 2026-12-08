@@ -18,9 +18,12 @@
  */
 import { useCallback, useState } from "react";
 
-import { Box, Button, Flex, HStack, Text } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { Box, Flex, HStack, Text, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useAuthLinksServiceGenerateToken } from "openapi/queries";
 import type { GenerateTokenResponse } from "openapi/requests/types.gen";
@@ -107,12 +110,18 @@ const TokenGenerationModal = ({ isOpen, onClose }: TokenGenerationModalProps) =>
         <Box>
           <Text mb={3}>{translate("tokenGeneration.selectType")}</Text>
           <HStack gap={3} mb={4}>
-            <Button onClick={() => setTokenType("api")} variant={tokenType === "api" ? "solid" : "outline"}>
+            <ChakraButton
+              onClick={() => setTokenType("api")}
+              variant={tokenType === "api" ? "solid" : "outline"}
+            >
               {translate("tokenGeneration.apiToken")}
-            </Button>
-            <Button onClick={() => setTokenType("cli")} variant={tokenType === "cli" ? "solid" : "outline"}>
+            </ChakraButton>
+            <ChakraButton
+              onClick={() => setTokenType("cli")}
+              variant={tokenType === "cli" ? "solid" : "outline"}
+            >
               {translate("tokenGeneration.cliToken")}
-            </Button>
+            </ChakraButton>
           </HStack>
           <Button loading={isPending} onClick={handleGenerate} width="full">
             {translate("tokenGeneration.generate")}

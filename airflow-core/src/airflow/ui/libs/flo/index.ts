@@ -21,3 +21,4 @@
  * Flo, the Airflow UI's component layer over Chakra. App code imports it only from `flo`.
  */
 export { floConfig, floDeploymentConfig, type FloDeploymentTheme } from "./theme";
+export * from "./button";
