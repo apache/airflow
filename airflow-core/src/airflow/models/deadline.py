@@ -493,7 +493,7 @@ class ReferenceModels:
             return dagrun.queued_at
 
     class DagRunExecutionStartedDeadline(BaseDeadlineReference):
-        """A deadline reference based on when the DagRun enters the running state."""  #
+        """A deadline reference based on when the DagRun enters the running state."""
 
         evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
 
