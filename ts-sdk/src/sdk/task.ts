@@ -28,6 +28,35 @@ import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
 import type { LoopContext } from "./loop.js";
 
+/** How a Dag run was created, as `DagRun.runType` names it. */
+export type DagRunType =
+  | "backfill"
+  | "scheduled"
+  | "manual"
+  | "operator_triggered"
+  | "asset_triggered"
+  | "asset_materialization";
+
+/** The Dag run that the current task instance belongs to. */
+export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
+  /** Identifier of the Dag being run. */
+  readonly dagId: string;
+  /** Identifier of the Dag run. */
+  readonly runId: string;
+  /** Logical date of the Dag run, or `null` when the run has none. */
+  readonly logicalDate: Date | null;
+  /** Start of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalStart: Date | null;
+  /** End of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalEnd: Date | null;
+  /** Earliest time the Dag run can start, set even when the run has no logical date. */
+  readonly runAfter: Date;
+  /** How the Dag run was created, such as `"scheduled"` or `"manual"`. */
+  readonly runType: DagRunType;
+  /** `conf` of the Dag run, or `{}` when the run has none. */
+  readonly conf: TConf;
+}
+
 /** Runtime metadata for the current task invocation. */
 export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   /** Identifier of the Dag containing this task. */
@@ -40,8 +69,8 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly tryNumber: number;
   /** -1 for non-mapped tasks, 0..N-1 for mapped instances. */
   readonly mapIndex: number;
-  /** `conf` of the Dag run, or `{}` when the run has none. */
-  readonly conf: TConf;
+  /** The Dag run that this task instance belongs to. */
+  readonly dagRun: DagRun<TConf>;
   /**
    * AbortSignal that fires when Airflow terminates the task subprocess
    * with SIGTERM or SIGINT.
@@ -107,16 +136,16 @@ export function getTaskScope(accessor: ScopeAccessor): TaskScope {
  * }
  * ```
  *
- * The generic `TConf` lets callers narrow `conf` when the shape is known:
+ * The generic `TConf` lets callers narrow `dagRun.conf` when the shape is known:
  *
  * ```ts
- * const { conf } = getContext<{ date: string }>();
+ * const { conf } = getContext<{ date: string }>().dagRun;
  * // conf is { date: string }
  * ```
  *
  * @throws when called outside a task handler.
  */
-export function getContext<TConf = TaskContext["conf"]>(): TaskContext<TConf> {
+export function getContext<TConf = DagRun["conf"]>(): TaskContext<TConf> {
   return getTaskScope("getContext").ctx as TaskContext<TConf>;
 }
 

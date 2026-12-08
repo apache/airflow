@@ -401,7 +401,7 @@ async function handleTask(
     return response;
   }
 
-  const ctx = buildContext(details, signal);
+  const ctx = buildContext(details, signal, logs);
   const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
@@ -571,14 +571,32 @@ function responseType(body: unknown): string {
   return "unknown";
 }
 
-function buildContext(details: StartupDetails, signal: AbortSignal): TaskContext {
+function toDate(value: string | null | undefined, logs: LogChannel): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isNaN(date.getTime())) return date;
+  logs.warning("Ignoring unparsable date-time in run context", { value });
+  return null;
+}
+
+function buildContext(details: StartupDetails, signal: AbortSignal, logs: LogChannel): TaskContext {
+  const dagRun = details.ti_context.dag_run;
   return {
     dagId: details.ti.dag_id,
     taskId: details.ti.task_id,
     runId: details.ti.run_id,
     tryNumber: details.ti.try_number,
     mapIndex: details.ti.map_index ?? -1,
-    conf: (details.ti_context.dag_run?.conf ?? {}) as TaskContext["conf"],
+    dagRun: {
+      dagId: dagRun.dag_id,
+      runId: dagRun.run_id,
+      logicalDate: toDate(dagRun.logical_date, logs),
+      dataIntervalStart: toDate(dagRun.data_interval_start, logs),
+      dataIntervalEnd: toDate(dagRun.data_interval_end, logs),
+      runAfter: new Date(dagRun.run_after),
+      runType: dagRun.run_type,
+      conf: (dagRun.conf ?? {}) as TaskContext["dagRun"]["conf"],
+    },
     signal,
   };
 }

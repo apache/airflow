@@ -1189,6 +1189,8 @@ class TestGoogleBaseAsyncHook:
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.token = "ACCESS_TOKEN"
         mock_credentials.universe_domain = "googleapis.com"
+        # google-auth reads the universe domain from the scoped copy it makes of the source credentials.
+        mock_credentials.with_scopes.return_value = mock_credentials
         mock_auth_default.return_value = (mock_credentials, "PROJECT_ID")
         monkeypatch.setenv(
             "AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT",
@@ -1213,6 +1215,7 @@ class TestGoogleBaseAsyncHook:
     async def test_get_token_impersonation_conn(self, mock_auth_default, monkeypatch, requests_mock) -> None:
         mock_credentials = mock.MagicMock(spec=google.auth.compute_engine.Credentials)
         mock_credentials.universe_domain = "googleapis.com"
+        mock_credentials.with_scopes.return_value = mock_credentials
         mock_auth_default.return_value = (mock_credentials, "PROJECT_ID")
         monkeypatch.setenv(
             "AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT",
