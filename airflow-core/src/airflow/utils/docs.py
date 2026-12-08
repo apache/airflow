@@ -28,11 +28,19 @@ _DOCS_BASE_URL = "https://airflow.apache.org/docs/apache-airflow/"
 def _is_unpublished_docs_version(version: str) -> bool:
     try:
         parsed = Version(version)
+        latest_published = Version(LATEST_PUBLISHED_AIRFLOW_VERSION)
     except InvalidVersion:
         return True
-    if parsed.is_prerelease or parsed.is_postrelease or parsed.local is not None or len(parsed.release) != 3:
+    if (
+        str(parsed) != version
+        or parsed.epoch != 0
+        or parsed.is_prerelease
+        or parsed.is_postrelease
+        or parsed.local is not None
+        or len(parsed.release) != 3
+    ):
         return True
-    return parsed > Version(LATEST_PUBLISHED_AIRFLOW_VERSION)
+    return (parsed.major, parsed.minor) > (latest_published.major, latest_published.minor)
 
 
 def get_docs_url(page: str | None = None) -> str:

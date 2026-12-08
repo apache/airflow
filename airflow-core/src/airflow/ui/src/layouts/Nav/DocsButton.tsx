@@ -23,7 +23,7 @@ import { FiBookOpen, FiExternalLink } from "react-icons/fi";
 import { Menu } from "src/system-components";
 
 import { useConfig } from "src/queries/useConfig";
-import { getAirflowDocsUrl } from "src/utils/links";
+import { getAirflowDocsUrl } from "src/utils/docsLinks";
 import type { NavItemResponse } from "src/utils/types";
 
 import { NavButton } from "./NavButton";

@@ -27,14 +27,17 @@ class TestGetDocsUrl:
     @pytest.mark.parametrize(
         ("version", "page", "expected_url"),
         [
-            ("3.4.0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.5.0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("4.0.0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
             (
-                "3.4.0.dev0",
+                "3.5.0.dev0",
                 "migrations-ref.html",
                 "https://airflow.apache.org/docs/apache-airflow/stable/migrations-ref.html",
             ),
-            ("3.4.0rc1", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
-            ("3.3.1", None, "https://airflow.apache.org/docs/apache-airflow/3.3.1/"),
+            ("3.4.1", None, "https://airflow.apache.org/docs/apache-airflow/3.4.1/"),
+            ("3.4.1.dev0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.4.1rc1", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.4.0", None, "https://airflow.apache.org/docs/apache-airflow/3.4.0/"),
             (
                 "3.2.0",
                 "project.html",
@@ -42,11 +45,18 @@ class TestGetDocsUrl:
             ),
             ("2.0.0.dev0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
             ("1.10.10", None, "https://airflow.apache.org/docs/apache-airflow/1.10.10/"),
+            ("", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("invalid", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("1!3.4.0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.4.0.post1", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.4.0+local", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("3.4", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("1.7.1.2", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            (" 3.4.0 ", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
+            ("v3.4.0", None, "https://airflow.apache.org/docs/apache-airflow/stable/"),
         ],
     )
+    @mock.patch("airflow.utils.docs.LATEST_PUBLISHED_AIRFLOW_VERSION", "3.4.0")
     def test_should_return_link(self, version, page, expected_url):
-        with (
-            mock.patch("airflow.version.version", version),
-            mock.patch("airflow.utils.docs.LATEST_PUBLISHED_AIRFLOW_VERSION", "3.3.1"),
-        ):
+        with mock.patch("airflow.version.version", version):
             assert expected_url == get_docs_url(page)

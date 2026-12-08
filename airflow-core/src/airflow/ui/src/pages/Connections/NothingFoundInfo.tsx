@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 
 import { useVersionServiceGetVersion } from "openapi/queries";
 
-import { getAirflowDocsUrl } from "src/utils/links";
+import { getAirflowDocsUrl } from "src/utils/docsLinks";
 
 export const NothingFoundInfo = () => {
   const { t: translate } = useTranslation("admin");

@@ -89,7 +89,7 @@ TS_LICENSE_HEADER = """\
 
 
 def get_latest_published_airflow_version() -> str:
-    return SUPPORTED_VERSIONS[0][1]
+    return get_stable_version()
 
 
 def render_python_latest_published_airflow_version(version: str) -> str:
@@ -105,6 +105,13 @@ def render_typescript_latest_published_airflow_version(version: str) -> str:
     )
 
 
+def write_text_if_changed(file: Path, content: str) -> bool:
+    if file.exists() and file.read_text() == content:
+        return False
+    file.write_text(content)
+    return True
+
+
 def write_generated_latest_published_constants() -> None:
     version = get_latest_published_airflow_version()
     replace_text_between(
@@ -113,7 +120,10 @@ def write_generated_latest_published_constants() -> None:
         end=PYTHON_CONSTANT_END,
         replacement_text=render_python_latest_published_airflow_version(version),
     )
-    TS_CONSTANT_PATH.write_text(render_typescript_latest_published_airflow_version(version))
+    write_text_if_changed(
+        TS_CONSTANT_PATH,
+        render_typescript_latest_published_airflow_version(version),
+    )
 
 
 # The README pins the latest stable release in the Requirements table header and in the
@@ -132,9 +142,15 @@ def get_stable_version() -> str:
 
 def replace_text_between(file: Path, start: str, end: str, replacement_text: str):
     original_text = file.read_text()
-    leading_text = original_text.split(start)[0]
-    trailing_text = original_text.split(end)[1]
-    file.write_text(leading_text + start + replacement_text + end + trailing_text)
+    if original_text.count(start) != 1 or original_text.count(end) != 1:
+        raise RuntimeError(f"Expected markers {start!r} and {end!r} once in {file}")
+    leading_text, rest = original_text.split(start)
+    if end not in rest:
+        raise RuntimeError(f"End marker {end!r} does not follow start marker {start!r} in {file}")
+    trailing_text = rest.split(end)[1]
+    updated_text = leading_text + start + replacement_text + end + trailing_text
+    if updated_text != original_text:
+        file.write_text(updated_text)
 
 
 def update_stable_version_in_readme(text: str, stable_version: str) -> str:
