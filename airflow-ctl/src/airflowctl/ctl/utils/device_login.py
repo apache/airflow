@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 _SLOW_DOWN_INCREMENT = 5
 _MAX_BACKOFF_INTERVAL = 60
+# A poll cut short by the deadline can still use an approved code on the server, so each poll gets this long.
+_MIN_POLL_TIME = 5.0
 # A proxy, the API server or its identity provider answers these while it restarts or is overloaded.
 _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
@@ -101,7 +103,7 @@ def wait_for_device_token(
     # The server's interval, raised by ``slow_down`` and rate limiting. Failed polls back off from it
     # until a poll reaches the token endpoint again.
     base_interval = interval = authorization.interval
-    if interval >= wait:
+    if interval + _MIN_POLL_TIME > wait:
         raise AirflowCtlDeviceCodeLoginException(
             f"The server asks to poll every {interval} seconds, "
             f"which leaves no time to poll within the {wait:g} second timeout."
@@ -109,10 +111,16 @@ def wait_for_device_token(
     _show_device_code(authorization)
     poll_failed = False
     last_failure: str | None = None
+    last_poll_start = deadline - _MIN_POLL_TIME
     while True:
-        if time.monotonic() + interval >= deadline:
-            raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
-        time.sleep(interval)
+        now = time.monotonic()
+        next_poll = now + interval
+        if next_poll > last_poll_start:
+            # A backed-off interval is shortened for a last poll, but never below the server's interval.
+            next_poll = last_poll_start
+            if next_poll < now + base_interval:
+                raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
+        time.sleep(next_poll - now)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))

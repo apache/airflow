@@ -278,9 +278,9 @@ def test_wait_for_device_token_raises_other_errors(clock, error):
 @pytest.mark.parametrize(
     ("timeout", "expires_in", "expected_request_timeouts"),
     [
-        pytest.param(12, 600, [7, 2], id="timeout"),
-        pytest.param(300, 12, [7, 2], id="code-lifetime"),
-        pytest.param(10, 600, [5], id="no-poll-at-deadline"),
+        pytest.param(20, 600, [15, 10, 5], id="timeout"),
+        pytest.param(300, 20, [15, 10, 5], id="code-lifetime"),
+        pytest.param(12, 600, [7], id="no-poll-without-time-to-complete"),
     ],
 )
 def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_request_timeouts):
@@ -303,15 +303,32 @@ def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_re
 
 
 def test_wait_for_device_token_does_not_poll_after_late_sleep(clock):
-    clock.oversleep = 0.4
-    request_token = mock.create_autospec(
-        _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
-    )
+    clock.oversleep = 8
+    request_token = mock.create_autospec(_request_token)
 
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match="No login completed"):
-        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=10.5)
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=12)
 
-    assert request_token.call_args_list == [mock.call(pytest.approx(5.1))]
+    request_token.assert_not_called()
+
+
+def test_wait_for_device_token_polls_once_more_before_deadline_after_backoff(clock):
+    polls: list[tuple[float, float]] = []
+
+    def answer(timeout: float) -> str:
+        polls.append((clock.now, timeout))
+        if clock.now < 180:
+            raise _status_error(400, json={"detail": "authorization_pending"})
+        if clock.now < 290:
+            raise _status_error(503, json={"detail": "Keycloak is unavailable"})
+        return "TOKEN"
+
+    request_token = mock.create_autospec(_request_token, side_effect=answer)
+
+    token = wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+    assert token == "TOKEN"
+    assert polls[-5:] == [(180, 120), (190, 110), (210, 90), (250, 50), (295, 5)]
 
 
 def test_wait_for_device_token_reports_failed_polls(clock, capsys):
@@ -319,6 +336,7 @@ def test_wait_for_device_token_reports_failed_polls(clock, capsys):
         httpx.ConnectError("connection refused"),
         httpx.ConnectError("connection refused"),
         _status_error(400, json={"detail": "authorization_pending"}),
+        _status_error(503, json={"detail": "Keycloak is unavailable"}),
         _status_error(503, json={"detail": "Keycloak is unavailable"}),
         _status_error(503, json={"detail": "Keycloak is unavailable"}),
     )
@@ -329,7 +347,7 @@ def test_wait_for_device_token_reports_failed_polls(clock, capsys):
     assert str(exc_info.value) == (
         "No login completed within 60 seconds. The last poll failed: 503 Service Unavailable."
     )
-    assert clock.sleeps == [5, 10, 20, 5, 10]
+    assert clock.sleeps == [5, 10, 20, 5, 10, 5]
     warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("Polling failed")]
     assert warnings == [
         "Polling failed (connection refused), still waiting...",
@@ -344,7 +362,10 @@ def test_wait_for_device_token_reports_failed_polls(clock, capsys):
             3, 5, "poll every 5 seconds, which leaves no time to poll within the 3 second", id="short-timeout"
         ),
         pytest.param(
-            5, 5, "poll every 5 seconds, which leaves no time to poll within the 5 second", id="equal-timeout"
+            9,
+            5,
+            "poll every 5 seconds, which leaves no time to poll within the 9 second",
+            id="no-time-to-complete",
         ),
         pytest.param(
             300,
