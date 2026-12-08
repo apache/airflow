@@ -120,7 +120,15 @@ class TestDatabricksDataQualityHook:
         with pytest.raises(DatabricksDataQualityError, match=f"entered {state}"):
             await DatabricksDataQualityHook().a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=100)
 
-    @pytest.mark.parametrize("state", [None, "MONITOR_REFRESH_STATE_UNKNOWN", "NEW_STATE", [], {}])
+    @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
+    def test_unknown_state_fails_status_lookup(self, mock_api):
+        mock_api.return_value = {"refresh_id": REFRESH_ID, "state": "MONITOR_REFRESH_STATE_UNKNOWN"}
+        with pytest.raises(
+            DatabricksDataQualityError, match=f"MONITOR_REFRESH_STATE_UNKNOWN for refresh {REFRESH_ID}"
+        ):
+            DatabricksDataQualityHook().get_refresh_state(TABLE_ID, REFRESH_ID)
+
+    @pytest.mark.parametrize("state", [None, "NEW_STATE", [], {}])
     @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
     @pytest.mark.asyncio
     async def test_unknown_refresh_state(self, mock_get, state):

@@ -22,10 +22,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from airflow.providers.databricks.exceptions import (
-    DatabricksDataQualityRefreshFailed,
+    DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
 )
-from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook, _read_retry_args
+from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook, _build_read_retry_args
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 
@@ -73,7 +73,7 @@ class DatabricksDataQualityRefreshTrigger(BaseTrigger):
                 databricks_conn_id=self.databricks_conn_id,
                 retry_limit=self.retry_limit,
                 retry_delay=self.retry_delay,
-                retry_args=_read_retry_args(self.retry_args, self.retry_limit),
+                retry_args=_build_read_retry_args(self.retry_args, self.retry_limit),
                 caller=type(self).__name__,
             )
             await hook.a_wait_for_refresh(
@@ -82,7 +82,7 @@ class DatabricksDataQualityRefreshTrigger(BaseTrigger):
                 timeout=self.timeout,
                 polling_period_seconds=self.polling_period_seconds,
             )
-        except DatabricksDataQualityRefreshFailed as err:
+        except DatabricksDataQualityRefreshFailedError as err:
             status = err.state
         except DatabricksDataQualityTimeout:
             status = "timeout"

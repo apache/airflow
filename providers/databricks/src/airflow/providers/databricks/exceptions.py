@@ -44,7 +44,7 @@ class DatabricksDataQualityError(AirflowException):
     """Raised when a data quality refresh fails or returns an invalid response."""
 
 
-class DatabricksDataQualityRefreshFailed(DatabricksDataQualityError):
+class DatabricksDataQualityRefreshFailedError(DatabricksDataQualityError):
     """Raised when Databricks reports a failed or canceled refresh."""
 
     def __init__(self, refresh_id: int, state: str) -> None:

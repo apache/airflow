@@ -23,7 +23,7 @@ import pytest
 
 from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityError,
-    DatabricksDataQualityRefreshFailed,
+    DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
 )
 from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook
@@ -49,7 +49,7 @@ def trigger():
     [
         (None, "success"),
         (
-            DatabricksDataQualityRefreshFailed(42, "MONITOR_REFRESH_STATE_CANCELED"),
+            DatabricksDataQualityRefreshFailedError(42, "MONITOR_REFRESH_STATE_CANCELED"),
             "MONITOR_REFRESH_STATE_CANCELED",
         ),
         (DatabricksDataQualityTimeout("expired"), "timeout"),

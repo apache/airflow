@@ -45,7 +45,10 @@ while waiting. The default comes from ``[operators] default_deferrable``. Failed
 and unrecognized states fail the task. A successful refresh means the monitor computed the metrics.
 A downstream task can evaluate those metrics against your quality thresholds. ``polling_period_seconds`` defaults to 30 seconds.
 ``timeout`` defaults to 3600 seconds and bounds the wait after submission, including status requests,
-retries and sleeps. In deferred mode the scheduler allows another 60 seconds for event delivery. A timeout does not cancel the remote refresh.
+retries and sleeps. A timeout leaves the remote refresh running.
+
+If the workspace requires a proxy, set the ``proxies`` extra on the :ref:`Databricks connection <howto/connection:databricks>`.
+Polling uses this setting in both the worker and the triggerer, even when ``HTTPS_PROXY`` is set in the environment.
 
 Set ``wait_for_termination=False`` to return after submission. Both modes return the submitted
 ``refresh_id`` through XCom. The refresh processes data already available in the table; it does
@@ -57,8 +60,11 @@ Table and status reads allow three HTTP attempts by default. Configure read atte
 
 On Airflow 3.3 and later, durable execution saves the table and refresh IDs before waiting.
 A retry reconnects to an active refresh and returns the saved ID if the refresh already succeeded.
-A failed, canceled or missing refresh can be submitted again. An unrecognized state fails the try. On older Airflow, with ``durable=False``, or
-after a clear that discards task state, a new try can submit another refresh. If the worker loses
+A failed, canceled or missing refresh can be submitted again. If Databricks reports
+``MONITOR_REFRESH_STATE_UNKNOWN``, the try fails and the saved ID is available for the next retry.
+
+On Airflow versions before 3.3, each retry can submit another refresh. On newer versions,
+this can also happen if you set ``durable=False`` or clear the saved task state. If the worker loses
 the submission response or stops before saving the IDs, even a durable retry can submit again.
 The example sets ``retries=0`` to avoid automatic task retries in that case.
 

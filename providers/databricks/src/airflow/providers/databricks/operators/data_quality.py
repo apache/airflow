@@ -29,14 +29,14 @@ from airflow.providers.common.compat.sdk import BaseOperator, ResumableJobMixin,
 from airflow.providers.databricks.exceptions import (
     DatabricksApiError,
     DatabricksDataQualityError,
-    DatabricksDataQualityRefreshFailed,
+    DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
 )
 from airflow.providers.databricks.hooks.data_quality import (
     _FAILURE_STATES,
     _PENDING_STATES,
     DatabricksDataQualityHook,
-    _read_retry_args,
+    _build_read_retry_args,
 )
 from airflow.providers.databricks.triggers.data_quality import DatabricksDataQualityRefreshTrigger
 from airflow.providers.databricks.utils.retry import validate_deferrable_databricks_retry_args
@@ -110,7 +110,7 @@ class DatabricksDataQualityRefreshOperator(ResumableJobMixin, BaseOperator):
             databricks_conn_id=self.databricks_conn_id,
             retry_limit=self.databricks_retry_limit,
             retry_delay=self.databricks_retry_delay,
-            retry_args=_read_retry_args(self.databricks_retry_args, self.databricks_retry_limit),
+            retry_args=_build_read_retry_args(self.databricks_retry_args, self.databricks_retry_limit),
             caller=type(self).__name__,
         )
 
@@ -181,7 +181,7 @@ class DatabricksDataQualityRefreshOperator(ResumableJobMixin, BaseOperator):
         if event.get("status") == "timeout":
             raise DatabricksDataQualityTimeout(f"Data quality refresh {ref['refresh_id']} timed out.")
         if event.get("status") in _FAILURE_STATES:
-            raise DatabricksDataQualityRefreshFailed(ref["refresh_id"], event["status"])
+            raise DatabricksDataQualityRefreshFailedError(ref["refresh_id"], event["status"])
         if event.get("status") != "success":
             raise DatabricksDataQualityError(
                 f"Data quality refresh {ref['refresh_id']} failed. Check the triggerer logs."

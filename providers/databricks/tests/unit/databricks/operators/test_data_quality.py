@@ -25,6 +25,7 @@ from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 from airflow.providers.databricks.exceptions import (
     DatabricksApiError,
     DatabricksDataQualityError,
+    DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
 )
 from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook
@@ -102,13 +103,6 @@ class TestDatabricksDataQualityRefreshOperator:
         [
             (None, DatabricksDataQualityError),
             (
-                {
-                    "ref": {"table_id": "table-id", "refresh_id": 42},
-                    "status": "MONITOR_REFRESH_STATE_CANCELED",
-                },
-                DatabricksDataQualityError,
-            ),
-            (
                 {"ref": {"table_id": "other", "refresh_id": 42}, "status": "success"},
                 DatabricksDataQualityError,
             ),
@@ -126,6 +120,14 @@ class TestDatabricksDataQualityRefreshOperator:
         task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
         with pytest.raises(error):
             task.execute_complete({}, event, ref={"table_id": "table-id", "refresh_id": 42})
+
+    @pytest.mark.parametrize("state", ["MONITOR_REFRESH_STATE_FAILED", "MONITOR_REFRESH_STATE_CANCELED"])
+    def test_terminal_failure_preserves_refresh_state(self, state):
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+        ref = {"table_id": "table-id", "refresh_id": 42}
+        with pytest.raises(DatabricksDataQualityRefreshFailedError) as exc:
+            task.execute_complete({}, {"ref": ref, "status": state}, ref=ref)
+        assert exc.value.state == state
 
     @mock.patch("aiohttp.ClientSession.get", autospec=True)
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
@@ -146,6 +148,27 @@ class TestDatabricksDataQualityRefreshOperator:
         assert [call.args[1] for call in get.call_args_list] == [
             "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes/42"
         ] * 2
+
+    def test_read_retry_limit_with_custom_retry_args(self, requests_mock, monkeypatch):
+        monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")
+        read = requests_mock.get(
+            "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes/42",
+            [
+                {"status_code": 503},
+                {"status_code": 503},
+                {"json": {"refresh_id": 42, "state": "MONITOR_REFRESH_STATE_SUCCESS"}},
+            ],
+        )
+        task = DatabricksDataQualityRefreshOperator(
+            task_id="refresh",
+            table_name="catalog.schema.table",
+            databricks_retry_limit=2,
+            databricks_retry_args={"reraise": True},
+        )
+        with pytest.raises(DatabricksApiError) as exc:
+            task.get_job_status({"table_id": "table-id", "refresh_id": 42}, {})
+        assert exc.value.http_status_code == 503
+        assert read.call_count == 2
 
     def test_submit_503_with_custom_retry_args(self, requests_mock, monkeypatch):
         monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")
@@ -188,6 +211,11 @@ class TestDatabricksDataQualityRefreshOperator:
         status = task.get_job_status(ref, {})
         assert not task.is_job_active(status)
         assert not task.is_job_succeeded(status)
+
+    @mock.patch.object(DatabricksDataQualityHook, "get_refresh_state", autospec=True)
+    def test_forbidden_status_lookup_propagates(self, read):
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+        ref = {"table_id": "table-id", "refresh_id": 42}
         read.side_effect = DatabricksApiError("forbidden", http_status_code=403)
         with pytest.raises(DatabricksApiError, match="forbidden"):
             task.get_job_status(ref, {})
