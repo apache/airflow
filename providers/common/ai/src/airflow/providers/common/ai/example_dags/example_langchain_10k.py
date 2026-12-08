@@ -45,7 +45,7 @@ detail while Airflow provides the orchestration.
 
 .. code-block:: text
 
-    analyst_input     (HITLEntryOperator)
+    analyst_input     (HITLEntryOperator; Airflow 3.1+)
         -> get_question        (@task)
         -> get_tickers         (@task)
         -> decompose_question  (@task.llm, structured output)
@@ -55,7 +55,7 @@ detail while Airflow provides the orchestration.
         -> collect_results      (@task)
         -> synthesize_report    (LLMOperator, UsageLimits + structured output)
         -> format_report        (@task, readable text for reviewer)
-        -> review_report        (ApprovalOperator)
+        -> review_report        (ApprovalOperator; Airflow 3.1+)
 
 **What this makes visible that a notebook hides:**
 
@@ -65,7 +65,9 @@ detail while Airflow provides the orchestration.
   is unavailable, only that instance retries.
 * The synthesis step's token budget (``UsageLimits``) and output schema
   (``AnalysisReport``) are auditable in XCom.
-* An analyst reviews the report before it reaches the investment committee.
+* On Airflow 3.1+, an analyst enters the question and reviews the report
+  before it reaches the investment committee. Before 3.1, the question and
+  tickers come from the Dag params and the report is left in XCom.
 
 **LangChain-specific components used:**
 
@@ -105,7 +107,7 @@ import json
 import os
 import re
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -293,6 +295,7 @@ DEFAULT_QUESTION = (
 # [START example_langchain_10k_index]
 @dag(
     schedule="@weekly",
+    start_date=datetime(2025, 1, 1),
     catchup=False,
     params={
         "tickers": Param(
@@ -378,12 +381,18 @@ example_langchain_10k_index()
         "tickers": Param(
             DEFAULT_TICKERS,
             type="string",
-            description="Comma-separated stock tickers (must match indexed companies)",
+            description=(
+                "Comma-separated stock tickers (must match indexed companies). Used only before "
+                "Airflow 3.1; on 3.1+ the analyst enters them in Required Actions."
+            ),
         ),
         "question": Param(
             DEFAULT_QUESTION,
             type="string",
-            description="Financial comparison question (asked again in the UI on Airflow 3.1+)",
+            description=(
+                "Financial comparison question. Used only before Airflow 3.1; "
+                "on 3.1+ the analyst enters it in Required Actions."
+            ),
         ),
     },
     tags=["example", "langchain", "10k"],
