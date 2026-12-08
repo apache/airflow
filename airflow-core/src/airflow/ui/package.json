@@ -46,7 +46,7 @@
     "chartjs-plugin-annotation": "^3.1.0",
     "culori": "^4.0.2",
     "dayjs": "^1.11.23",
-    "elkjs": "^0.12.1",
+    "elkjs": "^0.12.2",
     "html-to-image": "^1.11.13",
     "i18next": "^27.2.11",
     "i18next-browser-languagedetector": "^8.3.1",
