@@ -65,7 +65,7 @@
     "react-innertext": "^1.1.5",
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^4.24.1",
-    "react-router-dom": "^7.18.6",
+    "react-router-dom": "^7.18.7",
     "react-syntax-highlighter": "^16.1.2",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
