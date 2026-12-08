@@ -45,7 +45,7 @@ You can install this package on top of an existing Airflow installation (see ``R
 for the minimum Airflow version supported) via
 ``pip install apache-airflow-providers-apache-kafka``
 
-The package supports the following python versions: 3.11,3.12,3.13,3.14
+The package supports the following python versions: 3.11,3.12,3.13,3.14,3.15
 
 Requirements
 ------------
@@ -58,7 +58,8 @@ PIP package                                 Version required
 ``asgiref``                                 ``>=2.3.0; python_version < "3.14"``
 ``asgiref``                                 ``>=3.11.1; python_version >= "3.14"``
 ``confluent-kafka``                         ``>=2.6.0; python_version < "3.14"``
-``confluent-kafka``                         ``>=2.13.2; python_version >= "3.14"``
+``confluent-kafka``                         ``>=2.13.2; python_version == "3.14"``
+``confluent-kafka``                         ``>=2.16.2; python_version >= "3.15"``
 ==========================================  ======================================
 
 Optional cross provider package dependencies
@@ -84,13 +85,13 @@ Dependent package                                                               
 Optional dependencies
 ----------------------
 
-====================  ====================================================
+====================  =============================================================
 Extra                 Dependencies
-====================  ====================================================
-``google``            ``apache-airflow-providers-google``
+====================  =============================================================
+``google``            ``apache-airflow-providers-google; python_version != "3.15"``
 ``msk``               ``aws-msk-iam-sasl-signer-python>=1.0.1``
 ``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-====================  ====================================================
+====================  =============================================================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-apache-kafka/3.1.0/changelog.html>`_.
