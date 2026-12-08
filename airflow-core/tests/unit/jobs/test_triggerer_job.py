@@ -1713,8 +1713,8 @@ def test_trigger_logger_fd_closed_when_upload_to_remote_raises(jobless_superviso
 
 def test_finished_trigger_log_gets_the_lines_still_unread_on_the_log_socket(jobless_supervisor, mocker):
     """The runner sends a trigger's last lines before reporting it finished, but on another socket."""
-    mocker.patch("airflow.sdk.log.configure_logging")
-    mocker.patch("airflow.sdk.log.logging_processors")
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True)
     mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
     selector = selectors.DefaultSelector()
