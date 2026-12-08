@@ -1231,8 +1231,8 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             )
 
         assert stored is False
-        assert "Bulk upload failed for 1 log(s)" in caplog.text
-        assert "mapper_parsing_exception" in caplog.text
+        assert {"event": "Bulk upload failed for 1 log(s)", "log_level": "error"} in caplog
+        assert {"event": str(rejected), "log_level": "error"} in caplog
 
     def test_read_one_triggerer_job(self):
         self.opensearch_io.index_patterns = "airflow-logs-*"
