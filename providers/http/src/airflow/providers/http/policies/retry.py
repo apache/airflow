@@ -53,7 +53,9 @@ with contextlib.suppress(ImportError):
 
     _RESPONSE_ERRORS += (HTTPStatusError,)
 
-# A 4xx that can succeed on a retry of the same request.
+# A 4xx that can succeed on a retry of the same request. 409 and 423 do so only on some services
+# (an operation still in progress, not a resource that already exists), and the status cannot
+# tell the two apart, so they are left to the task's retries instead of failing the task.
 _TRANSIENT_CLIENT_ERRORS = frozenset(
     {
         HTTPStatus.REQUEST_TIMEOUT,

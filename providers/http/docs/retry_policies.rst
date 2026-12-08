@@ -71,6 +71,13 @@ What the policy decides
 A retry the policy asks for still counts against the task's ``retries``. When a wait is cut to
 ``max_retry_after``, the retry comes back before the server asked and may be refused again.
 
+``409`` and ``423`` get no decision because the status does not say which case it is. Some services answer
+``409`` while another operation on the resource is still running, and the same request succeeds a little later.
+Others answer it when the resource already exists, for example a Dag run triggered a second time with the same
+``run_id``, and every retry fails the same way. With no decision such a task uses up its ``retries``, as it does
+without the policy. For a service where ``409`` never clears, put your own policy that fails on it in front of
+this one, as in :ref:`howto/retry-policy:HttpStatusRetryPolicy:combining`.
+
 Which failures it reads
 -----------------------
 
@@ -85,6 +92,8 @@ The policy reads the status from:
 
 A deferred ``HttpSensor`` keeps polling on an error status and does not fail with it, so the policy has
 nothing to read there.
+
+.. _howto/retry-policy:HttpStatusRetryPolicy:combining:
 
 Combining it with other policies
 --------------------------------
