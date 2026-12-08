@@ -4468,6 +4468,7 @@
                                 "default": {},
                                 "additionalProperties": {
                                     "type": [
+                                        "array",
                                         "boolean",
                                         "null",
                                         "number",

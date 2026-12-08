@@ -381,3 +381,31 @@ metadata:
         assert team_bundle["kwargs"]["git_conn_id"] == "GITHUB__team_repo"
         assert team_bundle["kwargs"]["subdir"] == "team-dags"
         assert team_bundle["kwargs"]["tracking_ref"] == "main"
+
+    def test_dag_bundle_config_list_kwargs_accept_list_values(self):
+        """A list in a dag bundle kwargs (e.g. sparse_dirs) passes the schema and reaches the config."""
+        docs = render_chart(
+            values={
+                "dagProcessor": {
+                    "dagBundleConfigList": [
+                        {
+                            "name": "git-dag-bundle",
+                            "classpath": "airflow.providers.git.bundles.git.GitDagBundle",
+                            "kwargs": {
+                                "tracking_ref": "main",
+                                "sparse_dirs": ["dags", "includes"],
+                            },
+                        },
+                    ],
+                },
+            },
+            show_only=["templates/configmaps/configmap.yaml"],
+        )
+
+        cfg = jmespath.search('data."airflow.cfg"', docs[0])
+        match = re.search(r"dag_bundle_config_list\s*=\s*(.+)", cfg)
+        assert match is not None, "dag_bundle_config_list not found in config"
+
+        bundles = json.loads(match.group(1).strip())
+        assert len(bundles) == 1
+        assert bundles[0]["kwargs"] == {"tracking_ref": "main", "sparse_dirs": ["dags", "includes"]}
