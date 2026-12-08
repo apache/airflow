@@ -373,14 +373,28 @@ prek installs Node, promptfoo and the agent SDKs for you.
   MODEL=claude-haiku-4-5-20251001 prek run run-skill-eval --hook-stage manual --all-files
   ```
 
-- Repeat each case. Each case runs once by default, which is usually enough,
-  because a clear rule tends to give the same answer every time. Repeat when a
-  case flips between runs or between columns and you need to know whether the
-  instructions or chance caused it.
+- Repeat each case. Each case runs once by default. Answers can differ from
+  run to run, so a single changed cell does not prove that your change caused
+  it. A `guide` case about a simple rule tends to give the same answer every
+  time, but an `agent` case varies more: the agent may skip the skill in one
+  run and follow it in the next. Repeat `agent` cases, and any case that flips
+  between runs or between columns.
 
   ```bash
   EVAL_REPEAT=3 prek run run-skill-eval --hook-stage manual --all-files
   ```
+
+  Each cell then shows `passed/N` for that version:
+
+  | `main` | `working` | Reading |
+  |---|---|---|
+  | 3/3 | 0/3 | Your change broke the case. Chance alone rarely flips three out of three. |
+  | 0/3 | 3/3 | Your change fixed the case. |
+  | 3/3 | 2/3 (or the reverse) | Not distinguishable with N=3. Read the failing answer in the report, or repeat more. |
+  | 0/3 | 0/3 | The case fails every time: the rule is missing or the expected answer is out of date. |
+
+  A cell of `N/N` means the instructions work every time (pass^k). A cell of at
+  least 1 means they work at least once (pass@k).
 
 - Browse past results in the browser. Press Ctrl-C to stop the server.
 
