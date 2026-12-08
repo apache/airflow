@@ -170,7 +170,9 @@ task-specific ``JWT`` token. The local CLI returns keys by default and only show
 ``--show-values`` is used.
 
 If Dag author code exposes sensitive information in another way (for example via environment variables),
-those values will not be masked automatically.
+those values will not be masked automatically. The same applies to the exception message of a failed trigger, which is
+stored and shown in the API and UI; Airflow masks only the secrets it knows about, so triggers should keep secrets out of
+exception messages.
 
 Audit log users
 ...............
