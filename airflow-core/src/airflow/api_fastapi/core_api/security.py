@@ -1653,6 +1653,8 @@ _P = ParamSpec("_P")
 async def _run_auth_check(check: Callable[_P, None], *args: _P.args, **kwargs: _P.kwargs) -> None:
     # The auth manager interface is sync, and a remote one (Keycloak) makes an HTTP call per check,
     # so on the event loop one slow answer would stall every request the server is handling.
+    # It shares FastAPI's threadpool with the sync dependencies on purpose, so a stalled auth manager
+    # makes requests wait for a worker instead of starting threads without a bound.
     await run_in_threadpool(check, *args, **kwargs)
 
 
