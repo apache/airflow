@@ -174,7 +174,7 @@ Two cases raise something else:
 * A request made directly on the session from ``HttpAsyncHook.session()`` raises ``aiohttp.ClientResponseError``.
 
 On Airflow 3.3 and later, a :ref:`retry policy <apache-airflow:concepts:retry-policies>` can use them to stop
-retrying a request that will be refused again, and to wait as long as a rate-limited service asked:
+retrying a request that will be refused again, and to wait as long as the server asked in ``Retry-After``:
 
 .. code-block:: python
 
@@ -190,11 +190,13 @@ retrying a request that will be refused again, and to wait as long as a rate-lim
             if not isinstance(exception, HttpErrorException) or exception.http_status_code is None:
                 return RetryDecision.default()
             status = exception.http_status_code
-            if status == 429:
+            if exception.retry_after is not None:
                 # The server chooses this number, so cap it.
-                wait = min(exception.retry_after, 3600) if exception.retry_after is not None else 60
-                return RetryDecision.retry(delay=timedelta(seconds=wait), reason="HTTP 429: rate limited")
-            if 400 <= status < 500 and status not in (408, 425):
+                wait = min(exception.retry_after, 3600)
+                return RetryDecision.retry(
+                    delay=timedelta(seconds=wait), reason=f"HTTP {status}: waiting as the server asked"
+                )
+            if 400 <= status < 500 and status not in (408, 409, 423, 425, 429):
                 return RetryDecision.fail(reason=f"HTTP {status}: the same request would be refused again")
             return RetryDecision.default()
 
@@ -207,5 +209,5 @@ retrying a request that will be refused again, and to wait as long as a rate-lim
         retry_policy=HttpStatusPolicy(),
     )
 
-Every failure the policy does not decide on, such as a ``500`` or a ``408``, follows the task's own ``retries``
-and ``retry_delay``.
+Every failure the policy does not decide on, such as a ``500``, or a ``429`` without ``Retry-After``, follows the
+task's own ``retries`` and ``retry_delay``.
