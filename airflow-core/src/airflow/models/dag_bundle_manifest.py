@@ -39,7 +39,7 @@ class DagBundleManifest(Base):
     __tablename__ = "dag_bundle_manifest"
 
     bundle_name: Mapped[str] = mapped_column(StringID(length=250), primary_key=True)
-    bundle_version: Mapped[str] = mapped_column(StringID(length=200), primary_key=True)
+    bundle_version: Mapped[str] = mapped_column(StringID(length=250), primary_key=True)
     manifest: Mapped[dict[str, Any]] = mapped_column(sa.JSON(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
 
@@ -48,14 +48,14 @@ class DagBundleManifestRef(Base):
     """
     Release reference of a manifest-backed Dag bundle, which names its current version.
 
-    ``revision`` makes replacing the payload a compare-and-swap. ``version`` repeats the payload's
+    ``revision`` makes replacing the payload a compare-and-swap. ``bundle_version`` repeats the payload's
     version so cleanup can match it without reading JSON.
     """
 
     __tablename__ = "dag_bundle_manifest_ref"
 
     bundle_name: Mapped[str] = mapped_column(StringID(length=250), primary_key=True)
-    version: Mapped[str | None] = mapped_column(StringID(length=200), nullable=True)
+    bundle_version: Mapped[str | None] = mapped_column(StringID(length=250), nullable=True)
     payload: Mapped[dict[str, Any]] = mapped_column(sa.JSON(), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

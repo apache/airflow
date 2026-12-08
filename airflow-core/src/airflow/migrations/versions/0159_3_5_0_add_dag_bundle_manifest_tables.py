@@ -44,7 +44,7 @@ def upgrade():
     op.create_table(
         "dag_bundle_manifest",
         sa.Column("bundle_name", StringID(length=250), nullable=False),
-        sa.Column("bundle_version", StringID(length=200), nullable=False),
+        sa.Column("bundle_version", StringID(length=250), nullable=False),
         sa.Column("manifest", sa.JSON(), nullable=False),
         sa.Column("created_at", UtcDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("bundle_name", "bundle_version", name=op.f("dag_bundle_manifest_pkey")),
@@ -52,7 +52,7 @@ def upgrade():
     op.create_table(
         "dag_bundle_manifest_ref",
         sa.Column("bundle_name", StringID(length=250), nullable=False),
-        sa.Column("version", StringID(length=200), nullable=True),
+        sa.Column("bundle_version", StringID(length=250), nullable=True),
         sa.Column("payload", sa.JSON(), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
         sa.Column("updated_at", UtcDateTime(), nullable=False),
