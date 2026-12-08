@@ -343,7 +343,8 @@ def collect_table_references(
       table-valued functions (``dblink``), ``TABLE('name')`` row sources
       (``exp.TableFromRows``), ``SHOW``, dynamic SQL (``EXEC``/``Command``), the
       ``TABLE <name>`` shorthand (which sqlglot parses incorrectly, leaking the
-      ``TABLE`` keyword as a column), a **quoted identifier** (case-sensitive on the engine but
+      ``TABLE`` keyword as a column), ``x IN <name>`` (a table on SQLite and ClickHouse, parsed as
+      a column), a **quoted identifier** (case-sensitive on the engine but
       matched case-insensitively here, so ``"Orders"`` could otherwise reach a table
       distinct from the allow-listed ``orders``), **any inline comment** --
       comments are where parser-vs-engine differentials hide (MySQL executable
@@ -446,6 +447,12 @@ def collect_table_references(
             for col in stmt.find_all(exp.Column)
         ):
             unverifiable.append("a TABLE <name> shorthand")
+            continue
+
+        # SQLite and ClickHouse read ``x IN customers`` as a table, but sqlglot
+        # models the name as a column in ``exp.In``'s ``field`` arg, with no ``exp.Table``.
+        if any(node.args.get("field") for node in stmt.find_all(exp.In)):
+            unverifiable.append("an IN <table name> form")
             continue
 
         target_ids = _find_write_target_ids(stmt)
@@ -785,8 +792,9 @@ def narrow_restricted_tables(
     query or that writes, a statement that may name a table without a table node (``PRAGMA``,
     ``SHOW``, a statement sqlglot keeps as a command), a reference taken for a CTE inside a
     same-named CTE's own definition, a restricted table outside FROM or JOIN or with syntax
-    attached to it (``TABLESAMPLE``, ``PIVOT``, hints, ...), and a result that does not parse back
-    to the expected subqueries.
+    attached to it (``TABLESAMPLE``, ``PIVOT``, hints, ...), ``x IN <name>`` while any table is
+    restricted (SQLite and ClickHouse read the name as a table, sqlglot as a column), and a result
+    that does not parse back to the expected subqueries.
 
     :param statement: The one statement parsed from ``sql``, not a copy: the positions of its
         names in ``sql`` are used.
@@ -809,6 +817,14 @@ def narrow_restricted_tables(
         raise SQLSafetyError(
             "Query uses a statement that cannot be narrowed to allowed_columns: "
             f"{_describe_statement(statement)}. Use {schema_tool_name} to see the columns you may query."
+        )
+    # SQLite and ClickHouse read ``x IN customers`` as a table, but sqlglot parses
+    # the name as a column, not a table. It cannot be told which table it names, so it is refused
+    # whenever any table is restricted, and not only when the statement also names one.
+    if column_policy and any(node.args.get("field") for node in statement.find_all(exp.In)):
+        raise SQLSafetyError(
+            "Query uses a form that cannot be narrowed to allowed_columns: IN <name> with a table name. "
+            "Use IN (SELECT <allowed column> FROM <table>) instead."
         )
     references = _find_restricted_references(statement, column_policy, default_schema)
     if not references:

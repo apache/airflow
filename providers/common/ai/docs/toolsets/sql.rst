@@ -332,6 +332,9 @@ message that names the reason. Among these:
   parentheses, ``FROM (customers)``, or as the target of ``SELECT ... INTO``.
 - A ``WITH RECURSIVE`` CTE named like a restricted table that uses that name in its own
   definition. Rename the CTE.
+- ``IN <name>`` with a bare name, which SQLite and ClickHouse read as a table. It is refused on
+  every dialect while any table is restricted, whichever table it names. Write ``IN (SELECT <allowed column>
+  FROM <table>)`` instead.
 
 For example, ``SELECT name FROM customers TABLESAMPLE SYSTEM (10)`` on PostgreSQL is refused
 with:

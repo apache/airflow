@@ -214,7 +214,7 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   reference names a CTE only when spelled in the same case (see :ref:`sql-toolset-name-matching`).
 - Constructs the list cannot describe are rejected outright while it is active:
   table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
-  ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
+  ``TABLE <name>`` shorthand, ``x IN <name>`` with a bare name, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
   (file/program I/O), and **inline comments** -- because parser-vs-engine differences
   hide in comments (MySQL executes ``/*! ... */`` while sqlglot and other engines
   ignore it).
@@ -283,7 +283,8 @@ table, ``PRAGMA`` and ``SHOW`` whatever they name, an ``INSERT``, ``UPDATE``, ``
 ``MERGE`` or ``CREATE TABLE ... AS`` that reaches a restricted table, a restricted table
 with syntax attached to it (``TABLESAMPLE``, ``PIVOT``, ``ONLY``, a table hint, time
 travel) or outside a plain ``FROM`` or ``JOIN`` item, and a ``WITH RECURSIVE`` CTE named
-like a restricted table that uses that name in its own definition.
+like a restricted table that uses that name in its own definition, and ``IN <name>`` with a
+bare name, on every dialect, whichever table it names.
 
 Like ``allowed_tables``, this is an application-level guardrail and not a boundary: it
 relies on the parser reading the query as the database does, so combine it with the

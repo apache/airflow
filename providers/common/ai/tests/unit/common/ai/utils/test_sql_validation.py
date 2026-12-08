@@ -847,6 +847,35 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="postgres"))
         assert scan.unverifiable_sources
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM orders WHERE (1, 'a') IN customers",
+            "SELECT * FROM orders WHERE id IN customers",
+            "SELECT * FROM orders WHERE id NOT IN customers",
+            "SELECT * FROM orders WHERE id IN main.customers",
+            'SELECT * FROM orders WHERE id IN "customers"',
+        ],
+        ids=["tuple", "bare", "not-in", "qualified", "quoted"],
+    )
+    def test_flags_sqlite_in_table_name_as_unverifiable(self, sql):
+        """SQLite reads ``x IN customers`` as a subquery over the table; sqlglot parses a column."""
+        scan = collect_table_references(parse_sql(sql, dialect="sqlite"))
+        assert scan.unverifiable_sources == ["an IN <table name> form"]
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM orders WHERE id IN (SELECT id FROM orders)",
+            "SELECT * FROM orders WHERE id IN (1, 2)",
+            "SELECT * FROM orders WHERE id IN (1)",
+        ],
+        ids=["subquery", "list", "single"],
+    )
+    def test_does_not_flag_ordinary_in(self, sql):
+        scan = collect_table_references(parse_sql(sql, dialect="sqlite"))
+        assert scan.unverifiable_sources == []
+
     @pytest.mark.parametrize("sql", ["LIST @mystage", "LS @mystage"], ids=["list", "ls"])
     def test_flags_snowflake_stage_listing_as_unverifiable(self, sql):
         """Snowflake LIST/LS @stage mis-parse to a bare aliased expression (Column AS
@@ -1570,6 +1599,33 @@ class TestNarrowRestrictedTables:
             _narrow(sql, dialect)
 
     @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT id FROM orders WHERE (1, 'a') IN customers",
+            "SELECT id FROM customers WHERE id IN customers",
+            "SELECT id FROM orders WHERE id NOT IN customers",
+            "SELECT id FROM orders WHERE id IN main.customers",
+            'SELECT id FROM orders WHERE id IN "customers"',
+        ],
+        ids=["no-restricted-table-in-from", "restricted-table-in-from", "not-in", "qualified", "quoted"],
+    )
+    def test_refuses_in_with_a_table_name(self, sql):
+        message = (
+            "Query uses a form that cannot be narrowed to allowed_columns: IN <name> with a table name. "
+            "Use IN (SELECT <allowed column> FROM <table>) instead."
+        )
+        with pytest.raises(SQLSafetyError, match=f"^{re.escape(message)}$"):
+            _narrow(sql, "sqlite")
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["SELECT id FROM orders WHERE id IN (1, 2)", "SELECT id FROM orders WHERE id IN (SELECT 1)"],
+        ids=["list", "subquery"],
+    )
+    def test_in_without_a_table_name_is_not_refused(self, sql):
+        assert _narrow(sql, "sqlite") == sql
+
+    @pytest.mark.parametrize(
         ("sql", "statement"),
         [
             pytest.param("DESCRIBE customers", "a Describe statement on customers", id="names-the-table"),
@@ -1673,6 +1729,17 @@ class TestNarrowRestrictedTables:
             narrowed = _narrow("SELECT * FROM customers", "sqlite", columns=columns)
             with pytest.raises(sqlite3.OperationalError, match="no such column: region"):
                 connection.execute(narrowed).fetchall()
+
+    def test_sqlite_in_table_name_reads_hidden_columns_and_is_refused(self):
+        sql = "SELECT id FROM orders WHERE (1, 'a', 'a@x.com') IN customers"
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute("CREATE TABLE customers (id INTEGER, name TEXT, email TEXT)")
+            connection.execute("INSERT INTO customers VALUES (1, 'a', 'a@x.com')")
+            connection.execute("CREATE TABLE orders (id INTEGER)")
+            connection.execute("INSERT INTO orders VALUES (7)")
+            assert connection.execute(sql).fetchall() == [(7,)]
+            with pytest.raises(SQLSafetyError, match="IN <name> with a table name"):
+                _narrow(sql, "sqlite")
 
     @pytest.mark.parametrize("dialect", ["postgres", "mysql", "tsql", "bigquery", "snowflake"])
     def test_the_selected_columns_do_not_depend_on_the_dialect(self, dialect):
