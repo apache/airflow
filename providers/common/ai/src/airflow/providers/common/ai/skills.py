@@ -345,9 +345,11 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         See :ref:`howto/stability`.
 
     Builds on pydantic-ai-harness's ``Skills`` capability. The model sees each skill's name and
-    description and loads its instructions with ``load_capability``. Airflow adds what the harness
-    does not: sourcing from :class:`GitSkills` with credentials from an Airflow connection, and two
-    tools, ``read_skill_resource`` and ``run_skill_script``. Both refuse a skill until it is loaded.
+    description and loads its instructions with ``load_capability``, or with ``load_skill`` when its
+    ``SKILL.md`` resolves outside both the skill's directory and the worker's current directory
+    (harness 0.75+). Airflow adds what the harness does not: sourcing from :class:`GitSkills` with
+    credentials from an Airflow connection, and two tools, ``read_skill_resource`` and
+    ``run_skill_script``. Both refuse a skill until it is loaded.
 
     Sources are resolved when a run starts, not when the Dag is parsed, and cloned repositories
     are removed when the run ends. ``${SKILL_DIR}/`` and ``${CLAUDE_SKILL_DIR}/`` at the start of a
