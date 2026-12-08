@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import warnings
 from pathlib import Path
@@ -236,4 +237,7 @@ class TestFindPathFromDirectory:
             detected = {Path(p).name for p in find_path_from_directory(tmp_path, ".airflowignore", "glob")}
 
         assert detected == {"keep.py"}
-        assert "Ignoring invalid glob pattern" in caplog.text
+        assert any(
+            r.levelno == logging.WARNING and r.msg.startswith("Ignoring invalid glob pattern")
+            for r in caplog.records
+        )
