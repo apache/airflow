@@ -26,7 +26,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -933,7 +933,7 @@ class TestElasticsearchRemoteLogIO:
     def test_read_returns_no_logs_when_ti_is_none(self):
         assert self.elasticsearch_io.read("executor_callbacks/dag/run/cb", None) == ([], [])
 
-    @patch("airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk")
+    @patch("airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True)
     def test_write_to_es_passes_raise_on_error_false_and_returns_true(self, mock_bulk):
         mock_bulk.return_value = (2, [])
         log_lines = [{"message": "line 1"}, {"message": "line 2"}]
@@ -949,12 +949,12 @@ class TestElasticsearchRemoteLogIO:
             stats_only=False,
         )
 
-    @patch("airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk")
+    @patch("airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True)
     def test_write_to_es_logs_errors_and_returns_false_on_partial_failure(self, mock_bulk):
         error_item = {"index": {"status": 400, "error": "mapper_parsing_exception"}}
         mock_bulk.return_value = (1, [error_item])
 
-        with patch.object(self.elasticsearch_io.log, "error") as mock_error:
+        with patch.object(self.elasticsearch_io.log, "error", autospec=True) as mock_error:
             result = self.elasticsearch_io._write_to_es([{"message": "bad"}, {"message": "good"}])
 
         assert result is False
@@ -963,10 +963,12 @@ class TestElasticsearchRemoteLogIO:
         mock_error.assert_any_call("Elasticsearch bulk index error: %s", error_item)
 
     @patch(
-        "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", side_effect=RuntimeError("boom")
+        "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk",
+        autospec=True,
+        side_effect=RuntimeError("boom"),
     )
     def test_write_to_es_returns_false_on_exception(self, mock_bulk):
-        with patch.object(self.elasticsearch_io.log, "exception") as mock_exception:
+        with patch.object(self.elasticsearch_io.log, "exception", autospec=True) as mock_exception:
             result = self.elasticsearch_io._write_to_es([{"message": "line 1"}])
 
         assert result is False
@@ -998,12 +1000,13 @@ class TestElasticsearchRemoteLogIO:
             patch.object(
                 elasticsearch.Elasticsearch,
                 "bulk",
+                autospec=True,
                 side_effect=[
-                    MagicMock(body={"errors": True, "items": first_chunk_items}),
-                    MagicMock(body={"errors": False, "items": second_chunk_items}),
+                    SimpleNamespace(body={"errors": True, "items": first_chunk_items}),
+                    SimpleNamespace(body={"errors": False, "items": second_chunk_items}),
                 ],
             ) as mock_bulk,
-            patch.object(self.elasticsearch_io.log, "error") as mock_error,
+            patch.object(self.elasticsearch_io.log, "error", autospec=True) as mock_error,
         ):
             result = self.elasticsearch_io._write_to_es(log_lines)
 
