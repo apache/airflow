@@ -22,8 +22,13 @@ from unittest import mock
 import pytest
 
 from airflow.models import TaskInstance
+from airflow.models.dag import DagModel
+from airflow.models.dagrun import DagRun
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.ti_deps.deps.dag_unpaused_dep import DagUnpausedDep
+
+from tests_common.test_utils.asserts import assert_queries_count
 
 pytestmark = pytest.mark.db_test
 
@@ -49,3 +54,34 @@ class TestDagUnpausedDep:
         ti = TaskInstance(task=task, dag_version_id=mock.MagicMock())
 
         assert DagUnpausedDep().is_met(ti=ti)
+
+
+@pytest.mark.db_test
+def test_uses_loaded_dag_model_without_an_extra_query(dag_maker, session):
+    with dag_maker(dag_id="paused-dag", serialized=True, session=session):
+        EmptyOperator(task_id="task")
+    dr = dag_maker.create_dagrun()
+    dag_model = session.get(DagModel, "paused-dag")
+    assert dag_model is not None
+    dag_model.is_paused = True
+    session.flush()
+
+    (ti,) = DagRun.fetch_task_instances(dag_id="paused-dag", run_id=dr.run_id, session=session)
+
+    with assert_queries_count(0):
+        assert not DagUnpausedDep().is_met(ti=ti, session=session)
+
+
+@pytest.mark.db_test
+def test_falls_back_to_a_query_when_dag_model_is_not_loaded(dag_maker, session):
+    with dag_maker(dag_id="paused-dag", serialized=True, session=session):
+        EmptyOperator(task_id="task")
+    dag_model = session.get(DagModel, "paused-dag")
+    assert dag_model is not None
+    dag_model.is_paused = True
+    session.flush()
+
+    ti = mock.MagicMock(dag_id="paused-dag", dag_model=None)
+
+    with assert_queries_count(1):
+        assert DagUnpausedDep._is_dag_paused(ti, session)
