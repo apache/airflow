@@ -174,8 +174,9 @@ Where it differs from ``AgentSkillsToolset``:
   offered through ``load_skill`` because its ``SKILL.md`` is lowered, as described above. The
   catalog is in the prompt with both, and ``AirflowSkills`` has a ``list_skills`` tool only in that
   case.
-  Skills are found one level below each source directory; ``AgentSkillsToolset`` also finds
-  skills nested deeper.
+  Skills are found one level below each source directory. ``AgentSkillsToolset`` also finds skills
+  nested up to three levels down; ``AirflowSkills`` does not load them and logs a warning that names
+  up to five of the ``SKILL.md`` files it skipped and counts the rest.
 - A skill's directory is not given to the model as an absolute path, because a cloned directory
   is different on every attempt. A leading ``${SKILL_DIR}/`` or ``${CLAUDE_SKILL_DIR}/`` in the path
   given to ``read_skill_resource`` or ``run_skill_script`` names the skill's own directory, and a
@@ -413,8 +414,9 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
        ``SSL_CERT_FILE``, ``TMPDIR`` or ``TZ``, does not fail at start: it finds the variable unset, so
        a request that needs the proxy or certificate setting fails, and the time zone is the system's.
    * - A skill nested more than one level below a source
-     - Not found, and no warning or error says so. Check your layout: each skill directory must sit
-       directly in a source directory.
+     - Not loaded. ``AirflowSkills`` logs a warning that lists the ``SKILL.md`` files it found two or
+       three directories below a source, up to five paths and a count of the rest. Move each skill to
+       its own directory directly in a source directory.
 
 ``exclude_tools`` has no other counterpart: ``AirflowSkills`` has no parameter that hides
 ``list_skills`` or ``load_skill``, which are registered only when a skill is offered through

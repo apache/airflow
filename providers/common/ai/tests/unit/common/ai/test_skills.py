@@ -51,6 +51,7 @@ from airflow.providers.common.ai.exceptions import SkillsConfigurationError
 from airflow.providers.common.ai.skills import (
     AirflowSkills,
     GitSkills,
+    _find_nested_skill_files,
     _import_harness_skills,
     _materialize_skills,
     _SkillsLocation,
@@ -446,6 +447,105 @@ class TestAirflowSkillsRun:
         } in caplog
         assert len([event for event in caplog.messages if "inherit_env" in event]) == 1
         assert "secret-value" not in str(caplog.messages)
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("nested", ["group/beta/SKILL.md", "a/b/c/SKILL.md"])
+    async def test_a_skill_nested_below_one_level_is_warned_about_once_and_its_sibling_still_loads(
+        self, tmp_path, caplog, nested
+    ):
+        write_skill(tmp_path, "alpha")
+        nested_file = tmp_path / nested
+        nested_file.parent.mkdir(parents=True)
+        nested_file.write_text("---\nname: beta\ndescription: the beta skill\n---\nInstructions for beta\n")
+        agent = Agent(
+            build_calling_model(("load_capability", {"id": "alpha"})),
+            capabilities=[AirflowSkills([tmp_path])],
+        )
+
+        result = await agent.run("go")
+
+        warnings = [message for message in caplog.messages if "nested more than one level" in message]
+        assert len(warnings) == 1
+        assert nested in warnings[0]
+        assert get_tool_returns(result)["load_capability"]["message"].startswith("Capability 'alpha' loaded")
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            pytest.param("alpha/references/example/SKILL.md", id="inside_a_skill"),
+            pytest.param(".git/x/SKILL.md", id="git_directory"),
+            pytest.param("a/b/c/d/SKILL.md", id="too_deep"),
+            pytest.param(None, id="clean_layout"),
+        ],
+    )
+    async def test_files_that_are_not_stranded_skills_are_not_warned_about(self, tmp_path, caplog, extra):
+        write_skill(tmp_path, "alpha")
+        if extra:
+            extra_file = tmp_path / extra
+            extra_file.parent.mkdir(parents=True)
+            extra_file.write_text("---\nname: other\ndescription: other\n---\nbody\n")
+        agent = Agent(
+            build_calling_model(("load_capability", {"id": "alpha"})),
+            capabilities=[AirflowSkills([tmp_path])],
+        )
+
+        await agent.run("go")
+
+        assert not [message for message in caplog.messages if "nested more than one level" in message]
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_1_PLUS,
+        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
+    )
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("count", [5, 6])
+    async def test_the_nested_skill_warning_lists_five_paths_and_counts_the_rest(
+        self, tmp_path, caplog, count
+    ):
+        write_skill(tmp_path, "alpha")
+        for index in range(count):
+            nested_file = tmp_path / "g" / f"s{index}" / "SKILL.md"
+            nested_file.parent.mkdir(parents=True)
+            nested_file.write_text(f"---\nname: s{index}\ndescription: nested\n---\nbody\n")
+        agent = Agent(
+            build_calling_model(("load_capability", {"id": "alpha"})),
+            capabilities=[AirflowSkills([tmp_path])],
+        )
+
+        await agent.run("go")
+
+        (warning,) = [message for message in caplog.messages if "nested more than one level" in message]
+        for index in range(5):
+            assert f"g/s{index}/SKILL.md" in warning
+        if count == 5:
+            assert warning.endswith("g/s4/SKILL.md")
+        else:
+            assert warning.endswith("and 1 more")
+            assert "g/s5/SKILL.md" not in warning
+
+    @pytest.mark.parametrize("layout", ["symlink", "source_is_a_skill"])
+    def test_find_nested_skill_files_ignores_symlinks_and_the_source_itself(self, tmp_path, layout):
+        source = tmp_path / "source"
+        source.mkdir()
+        if layout == "symlink":
+            outside = tmp_path / "outside" / "beta"
+            outside.mkdir(parents=True)
+            (outside / "SKILL.md").write_text("---\nname: beta\ndescription: beta\n---\nbody\n")
+            (source / "a").mkdir()
+            (source / "a" / "link").symlink_to(tmp_path / "outside", target_is_directory=True)
+        else:
+            (source / "SKILL.md").write_text("---\nname: source\ndescription: source\n---\nbody\n")
+
+        assert _find_nested_skill_files(str(source)) == []
 
     @pytest.mark.asyncio
     async def test_a_skill_that_was_not_loaded_is_refused_until_it_is(self, tmp_path):
