@@ -67,6 +67,11 @@ class _FakeCursor:
         return chunk
 
 
+def _get_view_names(schema: str | None = None, **kw) -> list[str]:
+    """Spec for the Inspector view-name methods, which SQLAlchemy 1.4 does not all have."""
+    raise NotImplementedError
+
+
 def _make_mock_db_hook(
     table_names: list[str] | None = None,
     table_schema: list[dict[str, str]] | None = None,
@@ -3056,7 +3061,7 @@ class TestSQLToolsetAllowedColumns:
     def test_view_joined_with_restricted_table_is_found(self, view_method):
         ts = _make_column_toolset(allowed_tables=["customers", "v_cust"])
         # Assigned rather than taken from the spec: SQLAlchemy 1.4's Inspector has no materialized views.
-        setattr(ts._hook.inspector, view_method, MagicMock(return_value=["v_cust"]))
+        setattr(ts._hook.inspector, view_method, MagicMock(spec=_get_view_names, return_value=["v_cust"]))
         columns = {
             "customers": _CUSTOMER_COLUMNS,
             "v_cust": [{"name": "customer_id", "type": "INTEGER"}, {"name": "label", "type": "VARCHAR"}],
@@ -3083,7 +3088,9 @@ class TestSQLToolsetAllowedColumns:
         ts = _make_column_toolset(
             schema=schema, allowed_tables=["mv_cust"], allowed_columns={"mv_cust": ["id", "label"]}
         )
-        ts._hook.inspector.get_materialized_view_names = MagicMock(return_value=["mv_cust"])
+        ts._hook.inspector.get_materialized_view_names = MagicMock(
+            spec=_get_view_names, return_value=["mv_cust"]
+        )
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: columns
 
         data = json.loads(_call(ts, "get_schema", {"table_name": "mv_cust"}))
@@ -3104,7 +3111,9 @@ class TestSQLToolsetAllowedColumns:
         if lacks_method:
             del ts._hook.inspector.get_materialized_view_names
         else:
-            ts._hook.inspector.get_materialized_view_names = MagicMock(side_effect=NotImplementedError)
+            ts._hook.inspector.get_materialized_view_names = MagicMock(
+                spec=_get_view_names, side_effect=NotImplementedError
+            )
         ts._hook.get_table_columns_with_comments.side_effect = lambda table, schema=None: [
             {"name": "id", "type": "INTEGER"},
             {"name": "secret", "type": "VARCHAR"},
@@ -3117,7 +3126,9 @@ class TestSQLToolsetAllowedColumns:
     def test_list_tables_leaves_out_views_and_materialized_views(self):
         ts = _make_column_toolset(allowed_tables=["customers", "v_cust", "mv_cust"])
         ts._hook.inspector.get_view_names.return_value = ["v_cust"]
-        ts._hook.inspector.get_materialized_view_names = MagicMock(return_value=["mv_cust"])
+        ts._hook.inspector.get_materialized_view_names = MagicMock(
+            spec=_get_view_names, return_value=["mv_cust"]
+        )
 
         data = json.loads(_call(ts, "list_tables", {}))
 
