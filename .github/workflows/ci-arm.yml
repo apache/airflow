@@ -192,6 +192,7 @@ jobs:
       'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 15
     outputs:
+      airflow-ctl-compat-tests-matrix: ${{ steps.selective-checks.outputs.airflow-ctl-compat-tests-matrix }}
       all-python-versions-list-as-string: >-
         ${{ steps.selective-checks.outputs.all-python-versions-list-as-string }}
       arm-runners: ${{ steps.selective-checks.outputs.arm-runners }}
@@ -1238,6 +1239,7 @@ jobs:
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       run-ui-e2e-tests: ${{ needs.build-info.outputs.run-ui-e2e-tests }}
       run-airflow-ctl-integration-tests: ${{ needs.build-info.outputs.run-airflow-ctl-integration-tests }}
+      airflow-ctl-compat-tests-matrix: ${{ needs.build-info.outputs.airflow-ctl-compat-tests-matrix }}
       run-generic-prod-image-tests: ${{ needs.build-info.outputs.run-generic-prod-image-tests }}
     if: needs.build-info.outputs.prod-image-build == 'true'
 

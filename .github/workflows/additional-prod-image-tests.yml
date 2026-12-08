@@ -131,6 +131,13 @@ on:  # yamllint disable-line rule:truthy
         description: "Whether to run Airflow CTL integration tests (true/false)"
         required: true
         type: string
+      airflow-ctl-compat-tests-matrix:
+        description: >-
+          JSON matrix of released Airflow and Python versions to run the airflowctl integration tests
+          against; "[]" skips them.
+        required: false
+        default: "[]"
+        type: string
       run-generic-prod-image-tests:
         description: >-
           Whether to run the tests of the PROD image itself (true/false): not on the release branch of a
@@ -563,3 +570,40 @@ jobs:
       - name: "Run airflowctl integration tests"
         run: breeze testing airflow-ctl-integration-tests
     if: inputs.run-airflow-ctl-integration-tests == 'true'
+
+  airflow-ctl-compat-tests:
+    timeout-minutes: 60
+    name: "Airflow CTL integration tests with Airflow ${{ matrix.compat.airflow-version }}"
+    runs-on: ${{ format(fromJSON(inputs.runners)[0], '8+16', '32+64') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        compat: ${{ fromJSON(inputs.airflow-ctl-compat-tests-matrix) }}
+    env:
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      VERBOSE: "true"
+    steps:
+      - name: "Cleanup repo"
+        shell: bash
+        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: "Merge with the base branch"
+        if: inputs.merge-with != ''
+        uses: ./.github/actions/merge-with-base
+        with:
+          merge-with: ${{ inputs.merge-with }}
+      - name: "Install Breeze"
+        uses: ./.github/actions/breeze
+      - name: "Run airflowctl integration tests against Airflow ${{ matrix.compat.airflow-version }}"
+        run: >
+          breeze testing airflow-ctl-integration-tests
+          --python "${PYTHON_VERSION}"
+          --airflow-version "${AIRFLOW_VERSION}"
+        env:
+          PYTHON_VERSION: "${{ matrix.compat.python-version }}"
+          AIRFLOW_VERSION: "${{ matrix.compat.airflow-version }}"
+    if: inputs.airflow-ctl-compat-tests-matrix != '[]'

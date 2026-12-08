@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 
 from airflow_breeze.branch_defaults import AIRFLOW_BRANCH, DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.global_constants import (
+    AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT,
     ALL_PYTHON_MAJOR_MINOR_VERSIONS,
     ALL_TEST_TYPE,
     APACHE_AIRFLOW_GITHUB_REPOSITORY,
@@ -164,6 +165,7 @@ class FileGroupForCi(Enum):
     TS_SDK_DOCS_FILES = auto()
     AIRFLOW_CTL_FILES = auto()
     AIRFLOW_CTL_INTEGRATION_TEST_FILES = auto()
+    AIRFLOW_CTL_COMPAT_FILES = auto()
     BREEZE_INTEGRATION_TEST_FILES = auto()
     REMOTE_LOGGING_E2E_SHARED_FILES = auto()
     REMOTE_LOGGING_E2E_S3_FILES = auto()
@@ -660,6 +662,10 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         ],
         FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES: [
             r"^airflow-ctl-tests/.*\.py$",
+        ],
+        FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES: [
+            r"^\.github/workflows/additional-prod-image-tests\.yml$",
+            r"^airflow-core/docs/howto/docker-compose/docker-compose\.yaml$",
         ],
         FileGroupForCi.DEVEL_TOML_FILES: [
             r"^devel-common/pyproject\.toml$",
@@ -1710,6 +1716,43 @@ class SelectiveChecks:
         )
 
     @cached_property
+    def airflow_ctl_compat_tests_matrix(self) -> str:
+        """JSON matrix of released Airflow versions the airflowctl integration tests run against."""
+        if self._component_branch is not None or self._platform == CI_ARM_PLATFORM:
+            return json.dumps([])
+        if not (
+            self._is_canary_run()
+            or FULL_TESTS_NEEDED_LABEL in self._pr_labels
+            or self._fork_changes_truncated
+            or any(
+                self._matching_files(group, CI_FILE_GROUP_MATCHES)
+                for group in (
+                    FileGroupForCi.AIRFLOW_CTL_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES,
+                )
+            )
+        ):
+            return json.dumps([])
+        from packaging.version import Version
+
+        versioned_checks = sorted(
+            (
+                (Version(str(check["airflow-version"])), check)
+                for check in self._released_compatibility_checks
+            ),
+            key=lambda versioned_check: versioned_check[0],
+        )
+        latest_patch_per_minor = {version.release[:2]: check for version, check in versioned_checks}
+        newest = list(latest_patch_per_minor.values())[-AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT:]
+        return json.dumps(
+            [
+                {"python-version": check["python-version"], "airflow-version": check["airflow-version"]}
+                for check in newest
+            ]
+        )
+
+    @cached_property
     def run_scripts_tests(self) -> bool:
         return self._should_be_run(FileGroupForCi.SCRIPTS_FILES)
 
@@ -1880,6 +1923,7 @@ class SelectiveChecks:
             or self.run_go_sdk_e2e_tests
             or self.run_openlineage_e2e_tests
             or self.run_openlineage_e2e_compat_tests
+            or self.airflow_ctl_compat_tests_matrix != "[]"
             or self.run_ts_sdk_e2e_tests
             or self.run_yaml_dag_e2e_tests
             or self.run_lang_sdk_xcom_e2e_tests
@@ -2819,24 +2863,34 @@ class SelectiveChecks:
         return True
 
     @cached_property
-    def providers_compatibility_tests_matrix(self) -> str:
-        """Provider compatibility input matrix for the current run.
+    def _released_compatibility_checks(self) -> list[dict[str, str | list[str]]]:
+        """Entries of ``PROVIDERS_COMPATIBILITY_TESTS_MATRIX`` for released Airflow versions.
 
-        Filters out python versions that are not built. Also drops the entry whose
-        ``airflow-version`` matches the current branch version: on a ``vX-Y-test``
-        branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
+        Drops the entry whose ``airflow-version`` matches the current branch version: on a
+        ``vX-Y-test`` branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
         commit before it is released, so compat jobs that pull the released
         ``apache/airflow:X.Y.0`` image/package would fail until GA. The entry starts
         running again once the branch bumps to the next patch (``X.Y.1``) and ``X.Y.0``
         is a real release.
         """
         current_airflow_version = get_airflow_version()
+        return [
+            check
+            for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+            if check["airflow-version"] != current_airflow_version
+        ]
+
+    @cached_property
+    def providers_compatibility_tests_matrix(self) -> str:
+        """Provider compatibility input matrix for the current run.
+
+        Filters out python versions that are not built.
+        """
         return json.dumps(
             [
                 check
-                for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+                for check in self._released_compatibility_checks
                 if check["python-version"] in self.python_versions
-                and check["airflow-version"] != current_airflow_version
             ]
         )
 

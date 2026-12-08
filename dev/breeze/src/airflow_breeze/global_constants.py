@@ -972,6 +972,8 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     },
 ]
 
+AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT = 2
+
 ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION: dict[str, str] = {
     "3.10": "3.10.22",
     "3.11": "3.11.18",
