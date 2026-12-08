@@ -3444,11 +3444,42 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         for dag_model in dag_models:
             if dag_model.exceeds_max_non_backfill:
+                active_run_ids = session.scalars(
+                    select(DagRun.run_id)
+                    .where(
+                        DagRun.dag_id == dag_model.dag_id,
+                        DagRun.state.in_((DagRunState.RUNNING, DagRunState.QUEUED)),
+                        DagRun.run_type != DagRunType.BACKFILL_JOB,
+                    )
+                    .order_by(DagRun.run_id)
+                ).all()
+                active_tasks = (
+                    session.execute(
+                        select(TaskInstance.run_id, TaskInstance.task_id, TaskInstance.state)
+                        .where(
+                            TaskInstance.dag_id == dag_model.dag_id,
+                            TaskInstance.run_id.in_(active_run_ids),
+                            TaskInstance.state.in_(ACTIVE_STATES),
+                        )
+                        .order_by(TaskInstance.run_id, TaskInstance.task_id)
+                    ).all()
+                    if active_run_ids
+                    else []
+                )
                 self.log.warning(
                     "Dag run cannot be created; max active runs exceeded.",
                     dag_id=dag_model.dag_id,
                     max_active_runs=dag_model.max_active_runs,
                     active_runs=active_runs_of_dags.get(dag_model.dag_id),
+                    active_run_ids=active_run_ids,
+                    active_tasks=[
+                        {
+                            "run_id": run_id,
+                            "task_id": task_id,
+                            "state": state if isinstance(state, str) else state.value,
+                        }
+                        for run_id, task_id, state in active_tasks
+                    ],
                 )
                 continue
             if dag_model.timetable_partitioned is False:
