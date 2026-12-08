@@ -302,6 +302,22 @@ def _list_absolute_directories(locations: list[_SkillsLocation]) -> list[str]:
     return [os.path.abspath(location.directory) for location in reversed(locations)]
 
 
+def _find_nested_skill_files(directory: str) -> list[str]:
+    # A SKILL.md two or three directories below the source, which the harness does not see; a skill's own
+    # subtree and anything below depth 3 are left alone, as the old walker never found those as skills.
+    found = []
+    for root, dirs, files in os.walk(directory):
+        depth = len(Path(root).relative_to(directory).parts)
+        dirs[:] = [name for name in dirs if name != ".git"]
+        if depth >= 1 and "SKILL.md" in files:
+            if depth >= 2:
+                found.append((Path(root) / "SKILL.md").relative_to(directory).as_posix())
+            dirs[:] = []
+        elif depth >= 3:
+            dirs[:] = []
+    return sorted(found)
+
+
 def _discard_run(
     runs: dict[str, dict[str, Path]], run_id: str, skill_dirs: dict[str, Path], cleanup: Callable[[], None]
 ) -> None:
@@ -505,6 +521,14 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
                 if skill.model_invocable
             )
             offered = await skills.for_run(ctx)
+            nested = [path for directory in directories for path in _find_nested_skill_files(directory)]
+            if nested:
+                shown = ", ".join(nested[:5]) + (f" and {len(nested) - 5} more" if len(nested) > 5 else "")
+                log.warning(
+                    "AirflowSkills does not load skills nested more than one level below a source; "
+                    "move each one to a directory directly in the source: %s",
+                    shown,
+                )
         except (ValueError, TypeError) as error:
             cleanup()
             raise SkillsConfigurationError(f"AirflowSkills could not load its skills: {error}") from error
