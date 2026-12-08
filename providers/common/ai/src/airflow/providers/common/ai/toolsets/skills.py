@@ -83,7 +83,7 @@ class AgentSkillsToolset(AbstractToolset):
     .. deprecated::
         ``AgentSkillsToolset`` wraps ``SkillsToolset``, which ``pydantic-ai-skills`` 2.0 removed, so it
         needs ``pydantic-ai-skills`` below 2. Use
-        :class:`~airflow.providers.common.ai.skills.AirflowSkills` with
+        :class:`~airflow.providers.common.ai.skills.AgentSkills` with
         ``AgentOperator(capabilities=[...])`` instead. This toolset will be removed in a future
         release, and the ``pydantic-ai-skills`` package it needs will then leave the ``skills`` extra.
 
@@ -122,7 +122,7 @@ class AgentSkillsToolset(AbstractToolset):
         warnings.warn(
             "AgentSkillsToolset is deprecated because it wraps SkillsToolset, which pydantic-ai-skills 2.0 "
             "removed, so it only works with pydantic-ai-skills below 2 and will be removed in a future "
-            "release. Use airflow.providers.common.ai.skills.AirflowSkills with "
+            "release. Use airflow.providers.common.ai.skills.AgentSkills with "
             "AgentOperator(capabilities=[...]) instead.",
             category=AirflowProviderDeprecationWarning,
             stacklevel=2,

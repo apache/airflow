@@ -24,7 +24,7 @@ output is a list of directory paths, the interchange format every Agent Skills i
 consumes (pydantic-ai-skills, LangChain DeepAgents, Strands), so the same Airflow credential
 handling works across frameworks.
 
-For pydantic-ai use :class:`AirflowSkills`, or the deprecated
+For pydantic-ai use :class:`AgentSkills`, or the deprecated
 :class:`~airflow.providers.common.ai.toolsets.skills.AgentSkillsToolset` binding. For other frameworks,
 resolve the directories yourself::
 
@@ -33,7 +33,7 @@ resolve the directories yourself::
     with resolve_skills(["./skills", GitSkills(repo_url="https://...", conn_id="github")]) as dirs:
         # LangChain DeepAgents
         agent = create_deep_agent(model=..., skills=dirs)
-        # ...or Strands
+        # ...or Strands, whose own AgentSkills plugin is not the capability above
         agent = Agent(plugins=[AgentSkills(skills=dirs)])
 
 Resolution (connection lookup, clone) happens when ``resolve_skills`` is entered,
@@ -79,7 +79,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-__all__ = ["AirflowSkills", "GitSkills", "SkillSource", "resolve_skills"]
+__all__ = ["AgentSkills", "GitSkills", "SkillSource", "resolve_skills"]
 
 
 @dataclass
@@ -137,7 +137,7 @@ class _SkillsLocation:
 
 @dataclass(frozen=True)
 class _PublishedSkills:
-    """What a run of ``AirflowSkills`` publishes to the skills XCom when it ends."""
+    """What a run of ``AgentSkills`` publishes to the skills XCom when it ends."""
 
     run_id: str | None
     locations: tuple[_SkillsLocation, ...]
@@ -201,7 +201,7 @@ def _clone_git(source: GitSkills) -> tuple[str, str, str | None]:
     # Never drop into an interactive credential prompt on the worker.
     base_env = {"GIT_TERMINAL_PROMPT": "0"}
 
-    temp_dir = tempfile.mkdtemp(prefix="airflow_skills_")
+    temp_dir = tempfile.mkdtemp(prefix="agent_skills_")
     hook = None
     try:
         if source.conn_id:
@@ -274,8 +274,8 @@ def resolve_skills(sources: list[SkillSource]) -> Iterator[list[str]]:
     Resolve skill *sources* to local ``SKILL.md`` directories.
 
     Yields a list of directory paths suitable for any Agent Skills loader
-    (pydantic-ai-skills, LangChain DeepAgents ``skills=``, Strands
-    ``AgentSkills(skills=...)``). Cloned repositories are removed on exit, so use
+    (pydantic-ai-skills, LangChain DeepAgents ``skills=``, Strands' own
+    ``AgentSkills(skills=...)`` plugin). Cloned repositories are removed on exit, so use
     the returned directories inside the ``with`` block.
     """
     locations, cleanup = _materialize_skills(sources)
@@ -291,7 +291,7 @@ def _import_harness_skills() -> tuple[type[Skills[Any]], type[LocalWorkspaceBack
         from pydantic_ai_harness.skills import Skills
     except ImportError as e:
         raise SkillsConfigurationError(
-            "AirflowSkills requires pydantic-ai-harness. Install the 'skills' extra: "
+            "AgentSkills requires pydantic-ai-harness. Install the 'skills' extra: "
             "pip install 'apache-airflow-providers-common-ai[skills]'."
         ) from e
     return Skills, LocalWorkspaceBackend
@@ -329,13 +329,13 @@ def _discard_run(
 def _reject_bare_string(parameter: str, value: object) -> None:
     if isinstance(value, str):
         raise TypeError(
-            f"AirflowSkills {parameter} must be a collection, not a string: "
+            f"AgentSkills {parameter} must be a collection, not a string: "
             f"pass {parameter}=[{value!r}], not {parameter}={value!r}."
         )
 
 
-def _attribute_airflow_skills_call(call: ToolCallPart) -> tuple[str, str] | None:
-    # Exact names, not suffixes: AirflowSkills cannot be ``prefixed()``, and a suffix match would count
+def _attribute_agent_skills_call(call: ToolCallPart) -> tuple[str, str] | None:
+    # Exact names, not suffixes: AgentSkills cannot be ``prefixed()``, and a suffix match would count
     # the tools of a prefixed AgentSkillsToolset on the same agent.
     args = call.args_as_dict()
     if call.tool_name == "load_capability" and isinstance(skill_name := args.get("id"), str):
@@ -351,7 +351,7 @@ def _attribute_airflow_skills_call(call: ToolCallPart) -> tuple[str, str] | None
     return None
 
 
-class AirflowSkills(AbstractCapability[AgentDepsT]):
+class AgentSkills(AbstractCapability[AgentDepsT]):
     """
     Offer `Agent Skills <https://agentskills.io>`__ from local directories and Git repositories to an agent.
 
@@ -432,12 +432,12 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         _reject_bare_string("exclude_resources", exclude_resources)
         _reject_bare_string("inherit_env", inherit_env)
         if not sources:
-            raise ValueError("AirflowSkills needs at least one source.")
+            raise ValueError("AgentSkills needs at least one source.")
         if include is not None and exclude is not None:
             raise ValueError("include and exclude cannot be used together.")
         if scripts is not None and scripts != "worker":
             raise ValueError(
-                f"AirflowSkills scripts must be 'worker' or None, got {scripts!r}. Running scripts in a "
+                f"AgentSkills scripts must be 'worker' or None, got {scripts!r}. Running scripts in a "
                 "sandbox needs a way to copy skills into it, which is not available yet."
             )
         env_names = list(inherit_env)
@@ -470,8 +470,8 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         cls, capabilities: Sequence[AbstractCapability[AgentDepsT]]
     ) -> AbstractCapability[AgentDepsT]:
         raise SkillsConfigurationError(
-            "An agent can have only one AirflowSkills, because its file tools share one toolset id. "
-            "Put every source in a single AirflowSkills."
+            "An agent can have only one AgentSkills, because its file tools share one toolset id. "
+            "Put every source in a single AgentSkills."
         )
 
     def get_toolset(self) -> AbstractToolset[Any] | None:
@@ -490,7 +490,7 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         try:
             locations, cleanup = _materialize_skills(self._sources)
         except (ValueError, TypeError) as error:
-            raise SkillsConfigurationError(f"AirflowSkills could not load its skills: {error}") from error
+            raise SkillsConfigurationError(f"AgentSkills could not load its skills: {error}") from error
         run_id = ctx.run_id or ""
         try:
             directories = _list_absolute_directories(locations)
@@ -525,13 +525,13 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
             if nested:
                 shown = ", ".join(nested[:5]) + (f" and {len(nested) - 5} more" if len(nested) > 5 else "")
                 log.warning(
-                    "AirflowSkills does not load skills nested more than one level below a source; "
+                    "AgentSkills does not load skills nested more than one level below a source; "
                     "move each one to a directory directly in the source: %s",
                     shown,
                 )
         except (ValueError, TypeError) as error:
             cleanup()
-            raise SkillsConfigurationError(f"AirflowSkills could not load its skills: {error}") from error
+            raise SkillsConfigurationError(f"AgentSkills could not load its skills: {error}") from error
         except BaseException:
             cleanup()
             raise
@@ -579,7 +579,7 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         publish_skills_xcom(
             run_id=published.run_id,
             messages=self._run_messages.messages,
-            attribute=_attribute_airflow_skills_call,
+            attribute=_attribute_agent_skills_call,
             list_offered=lambda: published.skills,
             locations=published.locations,
         )

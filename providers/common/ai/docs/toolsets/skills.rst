@@ -17,15 +17,15 @@
 
 .. _agent-skills:
 
-Agent Skills: ``AirflowSkills``
-===============================
+Agent Skills: ``AgentSkills``
+=============================
 
 .. note::
 
     Experimental: this can change or be removed in a minor release of this provider.
     See :ref:`howto/stability`.
 
-:class:`~airflow.providers.common.ai.skills.AirflowSkills` loads
+:class:`~airflow.providers.common.ai.skills.AgentSkills` loads
 `Agent Skills <https://agentskills.io>`__ -- ``SKILL.md`` bundles (instructions,
 and optionally scripts and resources) that the model discovers and loads *on
 demand*. Only a compact catalog of skill names and descriptions sits in the
@@ -34,7 +34,7 @@ tokens until used (progressive disclosure).
 
 It is a pydantic-ai capability built on ``pydantic-ai-harness``'s
 `Skills <https://github.com/pydantic/pydantic-ai-harness/tree/main/pydantic_ai_harness/skills>`__.
-The harness loads a skill's ``SKILL.md`` instructions; ``AirflowSkills`` adds resources, scripts and
+The harness loads a skill's ``SKILL.md`` instructions; ``AgentSkills`` adds resources, scripts and
 ``GitSkills``. It replaces the deprecated
 :ref:`AgentSkillsToolset <agent-skills-deprecated-toolset>`; see :ref:`agent-skills-migration`
 to move an existing Dag over.
@@ -102,17 +102,17 @@ patterns are refused by ``read_skill_resource``:
 ``exclude_resources`` limits the two skill tools only. A script that does run can still read any
 file in the skill's directory, which is why the example sets ``scripts=None`` as well.
 
-.. _agent-skills-airflow-skills:
+.. _agent-skills-capability:
 
-The ``AirflowSkills`` capability
---------------------------------
+The ``AgentSkills`` capability
+------------------------------
 
 .. note::
 
     Experimental: this can change or be removed in a minor release of this provider.
     See :ref:`howto/stability`.
 
-:class:`~airflow.providers.common.ai.skills.AirflowSkills` offers the same Agent Skills as a
+:class:`~airflow.providers.common.ai.skills.AgentSkills` offers the same Agent Skills as a
 pydantic-ai capability, built on ``pydantic-ai-harness``'s ``Skills``. The model sees each
 skill's name and description in the prompt and loads the instructions with ``load_capability``, or
 with ``load_skill`` when its ``SKILL.md`` is lowered, as described below. Airflow adds what the
@@ -122,7 +122,7 @@ model has loaded it.
 
 With ``pydantic-ai-harness`` 0.75 or later, a skill whose ``SKILL.md`` has lower authority than
 ``operator`` is offered through ``list_skills`` and ``load_skill(name=...)`` instead of
-``load_capability``. Under ``AirflowSkills``, a skill is lowered only when its ``SKILL.md``
+``load_capability``. Under ``AgentSkills``, a skill is lowered only when its ``SKILL.md``
 resolves, after following symbolic links, to a path outside both the skill's own directory and the
 worker process's current directory. A target inside the current directory stays ``operator``, and
 so does a skill directory outside the current directory, such as a cloned ``GitSkills`` repository,
@@ -136,14 +136,14 @@ A successful ``load_skill`` counts as a load: it is counted in the skills XCom u
     from pathlib import Path
 
     from airflow.providers.common.ai.operators.agent import AgentOperator
-    from airflow.providers.common.ai.skills import AirflowSkills, GitSkills
+    from airflow.providers.common.ai.skills import AgentSkills, GitSkills
 
     AgentOperator(
         task_id="report",
         prompt="Build last week's revenue report.",
         llm_conn_id="pydanticai_default",
         capabilities=[
-            AirflowSkills(
+            AgentSkills(
                 sources=[
                     Path(__file__).parent / "skills",
                     GitSkills(repo_url="https://github.com/my-org/agent-skills", conn_id="github_skills"),
@@ -172,10 +172,10 @@ Where it differs from ``AgentSkillsToolset``:
 
 - The model loads a skill with ``load_capability`` instead of ``load_skill``, unless the skill is
   offered through ``load_skill`` because its ``SKILL.md`` is lowered, as described above. The
-  catalog is in the prompt with both, and ``AirflowSkills`` has a ``list_skills`` tool only in that
+  catalog is in the prompt with both, and ``AgentSkills`` has a ``list_skills`` tool only in that
   case.
   Skills are found one level below each source directory. ``AgentSkillsToolset`` also finds skills
-  nested up to three levels down; ``AirflowSkills`` does not load them and logs a warning that names
+  nested up to three levels down; ``AgentSkills`` does not load them and logs a warning that names
   up to five of the ``SKILL.md`` files it skipped and counts the rest.
 - A skill's directory is not given to the model as an absolute path, because a cloned directory
   is different on every attempt. A leading ``${SKILL_DIR}/`` or ``${CLAUDE_SKILL_DIR}/`` in the path
@@ -255,9 +255,9 @@ Parameters
 - ``max_retries``: How many times the model may correct failed calls to one of the two tools.
   Default ``None``, the agent's ``retries``. See :ref:`toolset-retry-budget`.
 
-An agent can have only one ``AirflowSkills``; put every source in it. Its tools belong to a toolset
-with the id ``airflow_skills``. With ``durable=True``, another toolset with that id, or a second
-``AirflowSkills``, fails when the Dag loads. A second ``AirflowSkills`` that the Dag load does not
+An agent can have only one ``AgentSkills``; put every source in it. Its tools belong to a toolset
+with the id ``agent_skills``. With ``durable=True``, another toolset with that id, or a second
+``AgentSkills``, fails when the Dag loads. A second ``AgentSkills`` that the Dag load does not
 catch fails when the run starts: one on an agent that is not ``durable``, or nested inside another
 capability, or built by a capability function.
 
@@ -285,11 +285,11 @@ the disk:
 Seeing which skills a run used
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When ``AirflowSkills`` or ``AgentSkillsToolset`` runs inside an Airflow task, it publishes on XCom,
+When ``AgentSkills`` or ``AgentSkillsToolset`` runs inside an Airflow task, it publishes on XCom,
 under the key ``__AIRFLOW__COMMON_AI_SKILLS__``, every skill it offered the agent: its name and
 description, where it came from, and how many times the agent loaded it and called
 ``read_skill_resource`` and ``run_skill_script`` for it. A load is a ``load_capability`` call for
-``AirflowSkills``, or a ``load_skill`` call for a skill it offers that way, and a ``load_skill``
+``AgentSkills``, or a ``load_skill`` call for a skill it offers that way, and a ``load_skill``
 call for ``AgentSkillsToolset``; all are counted under ``load_skill``, which is what the AI Model
 tab uses to show a skill as loaded. A local skill names its path on the worker. A
 ``GitSkills`` skill names the repository, its path inside the repository,
@@ -318,7 +318,7 @@ repository again, so the source shows the commit the latest run cloned. An
 ``DynamicToolset``, is built and cloned again on every model step unless you pass
 ``DynamicToolset(fn, per_run_step=False)``.
 Several ``AgentSkillsToolset`` on one agent, each wrapped with ``prefixed()`` to keep their tool
-names apart, share the same list. An agent that has both an ``AirflowSkills`` and an
+names apart, share the same list. An agent that has both an ``AgentSkills`` and an
 ``AgentSkillsToolset`` publishes one list with the skills of both; for a skill name both offer, the
 run's calls are those counted by ``AgentSkillsToolset``, which publishes last. Nothing is published when
 the task sets ``do_xcom_push=False``.
@@ -332,7 +332,7 @@ without retrying, because every attempt would fail the same way. That covers a m
 ``pydantic-ai-harness`` or GitPython, a local source that does not exist, an ``include`` or
 ``exclude`` naming a skill no source holds, a ``GitSkills`` whose ``repo_url`` embeds a username or
 password, uses ``http://`` together with ``conn_id``, or whose ``path`` is absolute or leaves the
-repository or does not exist in the cloned repository, and a second ``AirflowSkills`` that the Dag
+repository or does not exist in the cloned repository, and a second ``AgentSkills`` that the Dag
 load did not catch.
 A clone that fails raises ``RuntimeError`` instead, and the task retries as often as its
 ``retries`` allows. That includes a mistyped ``repo_url`` and a ``conn_id`` for which no connection
@@ -366,10 +366,10 @@ Version requirements
 
 ``pydantic-ai-harness`` is before its 1.0 release, and each release pins ``pydantic-ai-slim`` to the
 exact same version, so installing the ``skills`` extra decides which ``pydantic-ai-slim`` you get.
-``AirflowSkills`` needs ``pydantic-ai-harness>=0.66.0``, and reads skills through harness's
+``AgentSkills`` needs ``pydantic-ai-harness>=0.66.0``, and reads skills through harness's
 ``LocalWorkspaceBackend``, which works on POSIX systems only.
 
-``AirflowSkills`` keeps each run's skill directories in the memory of the worker process. It has been
+``AgentSkills`` keeps each run's skill directories in the memory of the worker process. It has been
 tested with Airflow's own durable execution (``durable=True``). A Temporal activity can run in a
 different process, which does not hold that state. The DBOS and Prefect engines of pydantic-ai have
 not been tested.
@@ -382,17 +382,17 @@ Migrating from ``AgentSkillsToolset``
 ``AgentSkillsToolset`` is deprecated and emits an ``AirflowProviderDeprecationWarning`` when you create
 it. It wraps ``SkillsToolset`` from ``pydantic-ai-skills``, which 2.0 removed, so the ``skills`` extra
 keeps ``pydantic-ai-skills`` below 2. It will be removed in a later release of this provider, and ``pydantic-ai-skills``, the package it
-needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills``.
+needs, will then leave the ``skills`` extra. New code should use ``AgentSkills``.
 
 .. list-table::
    :header-rows: 1
    :widths: 45 55
 
    * - ``AgentSkillsToolset``
-     - ``AirflowSkills``
+     - ``AgentSkills``
    * - ``AgentSkillsToolset(sources=[...])``
-     - ``AirflowSkills(sources=[...])``. ``AgentSkillsToolset`` also accepts a source that is itself a
-       single skill directory, with ``SKILL.md`` directly in it; ``AirflowSkills`` rejects it, so pass
+     - ``AgentSkills(sources=[...])``. ``AgentSkillsToolset`` also accepts a source that is itself a
+       single skill directory, with ``SKILL.md`` directly in it; ``AgentSkills`` rejects it, so pass
        its parent directory instead.
    * - ``toolsets=[...]`` on the operator
      - ``capabilities=[...]``
@@ -414,11 +414,11 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
        ``SSL_CERT_FILE``, ``TMPDIR`` or ``TZ``, does not fail at start: it finds the variable unset, so
        a request that needs the proxy or certificate setting fails, and the time zone is the system's.
    * - A skill nested more than one level below a source
-     - Not loaded. ``AirflowSkills`` logs a warning that lists the ``SKILL.md`` files it found two or
+     - Not loaded. ``AgentSkills`` logs a warning that lists the ``SKILL.md`` files it found two or
        three directories below a source, up to five paths and a count of the rest. Move each skill to
        its own directory directly in a source directory.
 
-``exclude_tools`` has no other counterpart: ``AirflowSkills`` has no parameter that hides
+``exclude_tools`` has no other counterpart: ``AgentSkills`` has no parameter that hides
 ``list_skills`` or ``load_skill``, which are registered only when a skill is offered through
 ``load_skill``. To offer fewer skills, use ``include`` or ``exclude``.
 
@@ -444,11 +444,11 @@ needs, will then leave the ``skills`` extra. New code should use ``AirflowSkills
         task_id="report",
         prompt="Build last week's revenue report.",
         llm_conn_id="pydanticai_default",
-        capabilities=[AirflowSkills(sources=[Path(__file__).parent / "skills"], scripts=None)],
+        capabilities=[AgentSkills(sources=[Path(__file__).parent / "skills"], scripts=None)],
     )
 
-How ``AirflowSkills`` behaves differently is listed under
-:ref:`AirflowSkills <agent-skills-airflow-skills>` above, from where skills are found to what a
+How ``AgentSkills`` behaves differently is listed under
+:ref:`AgentSkills <agent-skills-capability>` above, from where skills are found to what a
 script path means.
 
 .. _agent-skills-deprecated-toolset:
@@ -457,7 +457,7 @@ script path means.
 -----------------------------------
 
 .. deprecated::
-    Use :ref:`AirflowSkills <agent-skills-airflow-skills>` instead. See :ref:`agent-skills-migration`.
+    Use :ref:`AgentSkills <agent-skills-capability>` instead. See :ref:`agent-skills-migration`.
 
 :class:`~airflow.providers.common.ai.toolsets.skills.AgentSkillsToolset` is a pydantic-ai toolset
 backed by the community `pydantic-ai-skills <https://github.com/DougTrajano/pydantic-ai-skills>`__
@@ -514,7 +514,7 @@ the resource tools only; a skill's scripts can still read them, so pair it with
 Using Agent Skills with other frameworks
 ----------------------------------------
 
-``AirflowSkills`` is a pydantic-ai capability, so it can also be passed to the ``capabilities=``
+``AgentSkills`` is a pydantic-ai capability, so it can also be passed to the ``capabilities=``
 list of a plain ``pydantic_ai.Agent`` you build yourself, not just ``AgentOperator``.
 
 Because Agent Skills is a cross-framework format, the connection handling is also
@@ -534,7 +534,7 @@ resolves sources to local ``SKILL.md`` directories that any loader accepts:
     with resolve_skills(sources) as dirs:
         # LangChain DeepAgents
         agent = create_deep_agent(model="openai:gpt-5.4", skills=dirs)
-        # ...or Strands
+        # ...or Strands, whose own AgentSkills plugin is not the capability above
         agent = Agent(plugins=[AgentSkills(skills=dirs)])
 
 ``resolve_skills`` needs the Git provider (for ``GitSkills``) but not pydantic-ai,
@@ -547,7 +547,7 @@ When to choose it
 an endpoint: how this team writes a report, which checks run before a release,
 what the house conventions are. A skill is a directory of instructions and
 optional scripts, and
-:class:`~airflow.providers.common.ai.skills.AirflowSkills` makes it
+:class:`~airflow.providers.common.ai.skills.AgentSkills` makes it
 discoverable. See :ref:`agent-skills` for the layout.
 
 **What it cannot do**
@@ -556,7 +556,7 @@ discoverable. See :ref:`agent-skills` for the layout.
   keeps matches out of resource discovery and out of ``read_skill_resource``,
   and it does not stop ``run_skill_script`` from reading them off disk. For
   genuinely sensitive files, pair it with ``scripts=None``.
-- It does not move script execution anywhere safer. Nothing in ``AirflowSkills``
+- It does not move script execution anywhere safer. Nothing in ``AgentSkills``
   routes scripts into a sandbox, so unless you pass ``scripts=None``, a skill's
   scripts run as a subprocess of the worker with the worker's reach. If that is
   not acceptable, pass ``scripts=None`` or put the work behind ``SandboxToolset``

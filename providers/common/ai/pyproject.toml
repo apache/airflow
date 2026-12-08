@@ -136,7 +136,7 @@ dependencies = [
 # Shield capabilities such as InputGuard, OutputGuard, ToolGuard, and CostTracking.
 "shields" = ["pydantic-ai-shields>=0.3.4"]
 # Agent Skills (agentskills.io) support. pydantic-ai-harness's Skills capability discovers the
-# skills and offers their instructions; AirflowSkills adds the resource and script tools on top.
+# skills and offers their instructions; AgentSkills adds the resource and script tools on top.
 # pydantic-ai-skills is kept only for the deprecated AgentSkillsToolset, which wraps SkillsToolset,
 # removed in pydantic-ai-skills 2.0, so it stays below 2. It leaves this extra when
 # AgentSkillsToolset is removed. The git provider supplies GitHook +

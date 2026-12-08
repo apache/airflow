@@ -71,7 +71,7 @@ building a wrapper here.
 - Operators: `src/airflow/providers/common/ai/operators/`
 - Decorators: `src/airflow/providers/common/ai/decorators/`
 - Toolsets: `src/airflow/providers/common/ai/toolsets/`
-- Agent Skills (the `AirflowSkills` capability and the `GitSkills` source):
+- Agent Skills (the `AgentSkills` capability and the `GitSkills` source):
   `src/airflow/providers/common/ai/skills.py`; its file tools are in
   `src/airflow/providers/common/ai/utils/skill_files.py`
 - Tests: `tests/unit/common/ai/`

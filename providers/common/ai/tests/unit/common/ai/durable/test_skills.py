@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-AirflowDurability with ``AirflowSkills``, through a real agent loop.
+AirflowDurability with ``AgentSkills``, through a real agent loop.
 
 A skill script runs on the worker, so a retry that ran it again would repeat its side effects.
 """
@@ -31,7 +31,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.journal import DurableJournal, journal_scope
-from airflow.providers.common.ai.skills import AirflowSkills, GitSkills
+from airflow.providers.common.ai.skills import AgentSkills, GitSkills
 
 from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
 from unit.common.ai.durable.test_capability import Calls, attempt
@@ -50,7 +50,7 @@ class TestWorkerScripts:
             return Agent(
                 FunctionModel(load_run_then_answer(calls, counter, fail_final=fail_final)),
                 name="skills-agent",
-                capabilities=[AirflowSkills([library]), AirflowDurability()],
+                capabilities=[AgentSkills([library]), AirflowDurability()],
             )
 
         with pytest.raises(RuntimeError, match="worker died"):
@@ -88,7 +88,7 @@ class TestWorkerScripts:
                 FunctionModel(load_run_then_answer(calls, counter, fail_final=fail_final)),
                 name="skills-agent",
                 capabilities=[
-                    AirflowSkills([GitSkills(repo_url="https://github.com/org/repo")]),
+                    AgentSkills([GitSkills(repo_url="https://github.com/org/repo")]),
                     AirflowDurability(),
                 ],
             )

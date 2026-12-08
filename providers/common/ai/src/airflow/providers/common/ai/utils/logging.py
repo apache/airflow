@@ -96,7 +96,7 @@ def _log_cache_and_cost(logger: Logger | logging.Logger, usage: RunUsage) -> Non
 # name" entry in docs/observability.rst for exactly which operators publish it.
 MODEL_NAME_XCOM_KEY = "__AIRFLOW__COMMON_AI_MODEL_NAME__"
 
-# Skills an AirflowSkills or AgentSkillsToolset offered the agent, where each came from, and which skill
+# Skills an AgentSkills or AgentSkillsToolset offered the agent, where each came from, and which skill
 # tools the agent called for it. Read by the AI Model tab. See the "Skills" entry in docs/observability.rst.
 SKILLS_XCOM_KEY = "__AIRFLOW__COMMON_AI_SKILLS__"
 

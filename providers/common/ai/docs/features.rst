@@ -124,9 +124,9 @@ checklist.
      - ``sql``, plus ``apache-airflow-providers-common-sql[datafusion]``, and its
        ``apache.iceberg`` extra for Iceberg
    * - :doc:`AgentSkillsToolset <toolsets/skills>` (deprecated)
-     - Loads ``SKILL.md`` instruction bundles when the model asks for one. Use ``AirflowSkills``.
+     - Loads ``SKILL.md`` instruction bundles when the model asks for one. Use ``AgentSkills``.
      - ``skills``; on Airflow 2, install ``pydantic-ai-skills>=1.2.0,<2``
-   * - :ref:`AirflowSkills <agent-skills-airflow-skills>`
+   * - :ref:`AgentSkills <agent-skills-capability>`
      - The capability form of the same Agent Skills, built on ``pydantic-ai-harness``'s ``Skills``,
        with resource and script tools.
      - ``skills``; on Airflow 2, install ``pydantic-ai-harness[skills]>=0.66.0``, since the Git provider

@@ -143,7 +143,7 @@ class TestToolRegistration:
         )
 
     def test_toolset_id_is_stable(self, skill_dir):
-        assert make_toolset(skill_dir).id == "airflow_skills"
+        assert make_toolset(skill_dir).id == "agent_skills"
 
     @pytest.mark.parametrize(
         ("max_retries", "expected"),

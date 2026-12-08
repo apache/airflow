@@ -99,7 +99,7 @@ How it works
   push it; like ``run_id`` and ``usage``, with ``enable_hitl_review`` it is the initial
   run's model, not a human-feedback regeneration's, since ``regenerate_with_feedback``
   doesn't re-push it.
-* **Skills.** ``AirflowSkills``, and the deprecated ``AgentSkillsToolset``, publish the skills they
+* **Skills.** ``AgentSkills``, and the deprecated ``AgentSkillsToolset``, publish the skills they
   offered the agent, where each came from (a local path, or a repository, path and commit) and the
   skill tools the agent called for each, under the namespaced key ``__AIRFLOW__COMMON_AI_SKILLS__``.
   See :ref:`agent-skills-observability`.
