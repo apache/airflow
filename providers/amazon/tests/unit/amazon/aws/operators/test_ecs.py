@@ -219,7 +219,7 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         if fetch_logs:
             self.ecs.task_log_fetcher.stop.assert_called_once_with()
 
-    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock)
+    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock, spec=True)
     def test_on_kill_preserve_task_does_not_create_client(self, client_mock):
         self.set_up_operator(stop_task_on_kill=False)
         self.ecs.arn = f"arn:aws:ecs:eu-west-3:012345678910:task/{TASK_ID}"
@@ -232,7 +232,7 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         client_mock.assert_not_called()
 
     @pytest.mark.parametrize("missing", ["client", "arn"], ids=["missing-client", "missing-arn"])
-    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock)
+    @mock.patch.object(EcsBaseOperator, "client", new_callable=PropertyMock, spec=True)
     def test_on_kill_stops_log_fetcher_without_ecs_task_details(self, client_mock, missing):
         client_mock.return_value = None if missing == "client" else self.client
         self.ecs.arn = None if missing == "arn" else f"arn:aws:ecs:eu-west-3:012345678910:task/{TASK_ID}"
