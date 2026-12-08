@@ -100,7 +100,7 @@
     "happy-dom": "^21.0.4",
     "msw": "^3.0.8",
     "openapi-merge-cli": "^2.0.3",
-    "oxfmt": "0.80.0",
+    "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "ts-morph": "^27.0.2",
