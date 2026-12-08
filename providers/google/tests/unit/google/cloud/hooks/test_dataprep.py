@@ -886,7 +886,7 @@ class TestGoogleDataprepHookRaiseForStatus:
 
 
 class TestGoogleDataprepHookCreatingCalls:
-    """A POST that was answered is not a POST that was lost, so it must not be sent again."""
+    """A 200 whose body cannot be decoded was still accepted, so the call must not be sent again."""
 
     CREATING_CALLS: dict[str, dict] = {
         "run_job_group": {"body_request": DATA},
@@ -909,7 +909,7 @@ class TestGoogleDataprepHookCreatingCalls:
     @pytest.mark.parametrize(("method", "kwargs"), list(CREATING_CALLS.items()))
     @patch("airflow.providers.google.cloud.hooks.dataprep.requests.post")
     def test_accepted_but_unreadable_body_does_not_send_the_request_again(self, mock_post, method, kwargs):
-        accepted = mock.MagicMock()
+        accepted = mock.MagicMock(spec=requests.Response)
         accepted.json.side_effect = JSONDecodeError("Expecting value", "", 0)
         mock_post.return_value = accepted
         creating_call = getattr(self.hook, method)
@@ -922,9 +922,10 @@ class TestGoogleDataprepHookCreatingCalls:
 
     @patch(
         "airflow.providers.google.cloud.hooks.dataprep.requests.post",
-        side_effect=[ConnectionError(), mock.MagicMock()],
+        side_effect=[ConnectionError(), mock.MagicMock(spec=requests.Response)],
     )
-    def test_a_request_that_never_arrived_is_still_retried(self, mock_post):
+    def test_connection_error_is_still_retried(self, mock_post):
+        """A ConnectionError can also follow an accepted POST, so it stays retryable."""
         self.hook.create_flow.retry.sleep = mock.Mock()
 
         self.hook.create_flow(body_request=DATA)
