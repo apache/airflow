@@ -34,7 +34,7 @@ dependencies = [
     "kgb>=7.2.0",
     "requests_mock>=1.11.0",
     "rich>=13.6.0",
-    "ruff==0.17.3",
+    "ruff==0.17.6",
     "semver>=3.0.2",
     "typer>=0.22.0",
     "time-machine[dateutil]>=3.0.0",
@@ -88,6 +88,7 @@ dependencies = [
     "sphinx-copybutton>=0.5.2",
     "sphinx-design>=0.5.0",
     "sphinx-jinja>=2.0.2",
+    "sphinx-llm>=1.1.0,<1.2",  # airflow_llms_txt subclasses its Markdown translator
     "sphinx-rtd-theme>=2.0.0",
     "sphinx>=7",
     "sphinxcontrib-applehelp>=1.0.4",

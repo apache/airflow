@@ -1,7 +1,7 @@
 // generated with @7nohe/openapi-react-query-codegen@1.6.2 
 
 import { type QueryClient } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
+import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
 import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
 import * as Common from "./common";
 /**
@@ -771,6 +771,9 @@ export const prefetchUseConfigServiceGetConfigs = (queryClient: QueryClient) => 
 /**
 * List Dag Warnings
 * Get a list of Dag warnings.
+*
+* Some warnings are computed for a whole Dag file rather than for a single Dag.
+* Their message is replaced with a placeholder when the file also defines Dags the user cannot read.
 * @param data The data for the request.
 * @param data.dagId
 * @param data.warningType
@@ -984,10 +987,12 @@ export const prefetchUseDagServiceGetDagTimetableTypesUi = (queryClient: QueryCl
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
 * path can exist in several bundles, so every folder is paired with its bundle
-* name to keep them apart. Dags located directly at the bundle root have no folder
-* and are not represented here. The result powers the folder navigation tree in
-* the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
-* groups it under its bundle when more than one bundle is present.
+* name to keep them apart. Dags located directly at the bundle root are
+* represented by an empty ``folder`` string so root-only bundles appear
+* alongside multi-folder bundles and bundle roots stay distinguishable. The
+* result powers the folder navigation tree in the UI, which reconstructs the
+* hierarchy by splitting each path on ``/`` and groups it under its bundle
+* when more than one bundle is present.
 *
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
@@ -1936,19 +1941,21 @@ export const prefetchUseAssetStateStoreServiceGetAssetStateStore = (queryClient:
 * @param data.regionIndex
 * @param data.limit
 * @param data.offset
+* @param data.includeReserved Include keys starting with ``__airflow_``, which Airflow writes.
 * @returns TaskStateStoreCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseTaskStateStoreServiceListTaskStateStore = (queryClient: QueryClient, { dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
+export const prefetchUseTaskStateStoreServiceListTaskStateStore = (queryClient: QueryClient, { dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
+  includeReserved?: boolean;
   limit?: number;
   mapIndex?: number;
   offset?: number;
   regionId?: string;
   regionIndex?: number;
   taskId: string;
-}) => queryClient.prefetchQuery({ queryKey: Common.UseTaskStateStoreServiceListTaskStateStoreKeyFn({ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }), queryFn: () => TaskStateStoreService.listTaskStateStore({ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }) });
+}) => queryClient.prefetchQuery({ queryKey: Common.UseTaskStateStoreServiceListTaskStateStoreKeyFn({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }), queryFn: () => TaskStateStoreService.listTaskStateStore({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }) });
 /**
 * Get Task State Store
 * Get a single task state store entry.
@@ -2143,6 +2150,36 @@ export const prefetchUseTriggerServiceGetTriggers = (queryClient: QueryClient, {
 export const prefetchUseTriggerServiceGetTrigger = (queryClient: QueryClient, { triggerId }: {
   triggerId: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTriggerServiceGetTriggerKeyFn({ triggerId }), queryFn: () => TriggerService.getTrigger({ triggerId }) });
+/**
+* Get Trigger Logs
+* Get the most recent lines a trigger logged, whatever its kind.
+*
+* For a deferred task's trigger, the trigger part of that task try's log; for a callback's trigger, the
+* callback's log; for an asset watcher, its own log files. Lines come from the triggerer running it now,
+* from remote logging, and from the API server's own log folder, merged in time order. The trigger must be
+* visible to the caller, as in GET /triggers/{trigger_id}, and the logs of the task, callback or Dag that uses
+* it readable.
+*
+* A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
+* lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
+* way any more, as when the trigger moved to another triggerer: ask again without one.
+*
+* An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
+* same token.
+* @param data The data for the request.
+* @param data.triggerId
+* @param data.tailLines Number of most recent log lines to return.
+* @param data.token The continuation token of an earlier response, to get only the lines logged since.
+* @param data.accept
+* @returns TaskInstancesLogResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseTriggerServiceGetTriggerLogs = (queryClient: QueryClient, { accept, tailLines, token, triggerId }: {
+  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  tailLines?: number;
+  token?: string;
+  triggerId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseTriggerServiceGetTriggerLogsKeyFn({ accept, tailLines, token, triggerId }), queryFn: () => TriggerService.getTriggerLogs({ accept, tailLines, token, triggerId }) });
 /**
 * Get Variable
 * Get a variable entry.
@@ -2426,6 +2463,27 @@ export const prefetchUseDeadlinesServiceGetCallbackLogs = (queryClient: QueryCli
   dagId: string;
   dagRunId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDeadlinesServiceGetCallbackLogsKeyFn({ accept, callbackId, dagId, dagRunId }), queryFn: () => DeadlinesService.getCallbackLogs({ accept, callbackId, dagId, dagRunId }) });
+/**
+* Get Durable Execution
+* Get the durable execution history of a task instance; empty when the task is not durable.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.dagRunId
+* @param data.taskId
+* @param data.mapIndex
+* @param data.regionId
+* @param data.regionIndex
+* @returns DurableExecutionResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseDurableExecutionServiceGetDurableExecution = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
+  dagId: string;
+  dagRunId: string;
+  mapIndex?: number;
+  regionId?: string;
+  regionIndex?: number;
+  taskId: string;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseDurableExecutionServiceGetDurableExecutionKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => DurableExecutionService.getDurableExecution({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
 * Structure Data
 * Get Structure Data.
