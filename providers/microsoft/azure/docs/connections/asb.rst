@@ -49,9 +49,13 @@ Connection String (optional)
     Specify the Azure Service bus connection string ID used for the initial connection.
     Please find the documentation on how to generate connection string in azure service bus
     `Get connection string`_
-    It is stored in the connection's password field. Connections that keep it in the schema
-    field still work, but moving it to the password field keeps it masked like any other password.
+    It is stored in the connection's password field, so it is masked like any other password.
     It can be left out to fall back on DefaultAzureCredential_.
+
+Legacy Connection String (optional)
+    The connection string of connections created before it moved to the Connection String field,
+    stored in the connection's schema field and returned unmasked. It is used only when Connection
+    String is empty. Move its value to Connection String and clear this field.
 
 Fully Qualified Namespace (optional)
    Specify the fully qualified Service Bus namespace that the connection is associated with. This is likely to be similar to ``{yournamespace}.servicebus.windows.net``.

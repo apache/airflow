@@ -28,13 +28,17 @@ Changelog
 ---------
 
 .. note::
-  The Azure Service Bus connection now keeps its connection string in the password field, relabelled
-  "Connection String" in the connection form; connections that keep it in the schema field still work.
-  The hooks now read the password field first. A connection that has a value in the password field
-  as well as its connection string in the schema field now uses the password value. The form never
-  showed the password field for this connection type, so this is unlikely, but a connection defined
-  through an environment variable, a secrets backend or the CLI could have one; clear it, or move
-  the connection string to the password field.
+  The Azure Service Bus connection now keeps its connection string in the password field, labelled
+  "Connection String" in the connection form, where it is masked like any other password. The schema
+  field, which held it before and is returned unmasked, is now labelled "Legacy Connection String"
+  and is still used when Connection String is empty. Move the connection string of existing
+  connections to Connection String and clear Legacy Connection String.
+
+  The hooks read the password field first, and log a warning when both fields are set. A connection
+  that has a value in the password field as well as its connection string in the schema field now
+  uses the password value. The form never showed the password field for this connection type, so this
+  is unlikely, but a connection defined through an environment variable, a secrets backend or the CLI
+  could have one; clear it, or move the connection string to the password field.
 
 15.5.0
 ......
