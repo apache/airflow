@@ -1569,6 +1569,36 @@ def is_unchanged_without_project_ci(client: GitHubClient, repo: str, pr: PullReq
     )
 
 
+def is_project_ci_rerun_authorized(client: GitHubClient, repo: str, pr_number: int) -> bool:
+    """Require write or higher permission for the latest project CI label actor."""
+    events = client.rest_get(
+        f"repos/{repo}/issues/{pr_number}/events?per_page=100",
+        paginate=True,
+    )
+    relevant = [
+        event
+        for event in events
+        if event.get("event") in ("labeled", "unlabeled")
+        and (event.get("label") or {}).get("name") == LABEL_USE_PROJECT_CI
+    ]
+    if not relevant:
+        return False
+
+    latest = max(
+        relevant,
+        key=lambda event: (event["created_at"], event["id"]),
+    )
+    if latest["event"] != "labeled":
+        return False
+
+    actor = (latest.get("actor") or {}).get("login")
+    if not actor:
+        return False
+
+    permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
+    return permission.get("permission") in ("write", "maintain", "admin")
+
+
 def find_project_ci_label_heads(client: GitHubClient, repo: str) -> set[str]:
     """The head commits of the open pull requests carrying `use project ci`."""
     return {
@@ -2460,10 +2490,7 @@ class BypassFinder:
             and run.event == "pull_request"
             and run.workflow_file == CI_WORKFLOW_FILE
             and run.created_at >= pr.created_at
-            and (
-                pr.last_base_change_at is None
-                or run.created_at >= pr.last_base_change_at
-            )
+            and (pr.last_base_change_at is None or run.created_at >= pr.last_base_change_at)
         ]
         latest = max(runs, key=lambda run: (run.created_at, run.id), default=None)
         if (
@@ -2988,8 +3015,7 @@ def apply_plan(
             if not e.is_permanent_rerun_refusal:
                 raise
             plan.attention.append(
-                f"Workflow run {rerun_run_id} is unavailable; "
-                "project CI requires a new run"
+                f"Workflow run {rerun_run_id} is unavailable; project CI requires a new run"
             )
     if plan.marker_comment is not None:
         if pr.marker_comment_id is not None:
@@ -3396,19 +3422,15 @@ def run_reconcile(
             if release_run is not None:
                 live = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
                 if live["head"]["sha"] != pr.head_sha:
-                    raise PullRequestChangedError(
-                        "head changed before the project CI rerun"
-                    )
+                    raise PullRequestChangedError("head changed before the project CI rerun")
                 if live["base"]["ref"] != pr.base_ref:
-                    raise PullRequestChangedError(
-                        "base changed before the project CI rerun"
-                    )
-                if LABEL_USE_PROJECT_CI not in {
-                    label["name"] for label in live["labels"]
-                }:
-                    raise PullRequestChangedError(
-                        "use project ci was removed before the rerun"
-                    )
+                    raise PullRequestChangedError("base changed before the project CI rerun")
+                if LABEL_USE_PROJECT_CI not in {label["name"] for label in live["labels"]}:
+                    raise PullRequestChangedError("use project ci was removed before the rerun")
+            if release_run is not None and not is_project_ci_rerun_authorized(client, repo, pr.number):
+                plan.attention.append("Project CI rerun requires a label actor with write permission")
+                release_run = None
+
             draft_change = apply_plan(
                 client, pr, plan, rerun_run_id=release_run.id if release_run is not None else None
             )
