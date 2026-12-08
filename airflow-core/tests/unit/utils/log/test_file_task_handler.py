@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -223,6 +224,113 @@ class TestFileTaskHandlerReadFromLocal:
 
         assert len(sources) == 1
         assert "through-symlink content" in self._drain(streams[0])
+
+    @staticmethod
+    def _external_file(tmp_path: Path, name: str) -> Path:
+        external_dir = tmp_path / "external"
+        external_dir.mkdir(exist_ok=True)
+        external_file = external_dir / name
+        external_file.write_text("external content\n")
+        return external_file
+
+    def test_skips_file_replaced_by_symlink_after_it_was_resolved(self, tmp_path):
+        """The file is opened without following a symlink put in its place after resolution."""
+        base_log_folder = tmp_path / "logs"
+        log_dir = base_log_folder / "dag" / "run" / "task"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "1.log"
+        log_file.write_text("legitimate log line\n")
+        external_file = self._external_file(tmp_path, "other.txt")
+
+        realpath = os.path.realpath
+
+        def realpath_then_replace(path):
+            resolved = realpath(path)
+            if Path(path) == log_file:
+                log_file.unlink()
+                log_file.symlink_to(external_file)
+            return resolved
+
+        handler = FileTaskHandler(base_log_folder=str(base_log_folder))
+        with patch(
+            "airflow.utils.log.file_task_handler.os.path.realpath",
+            autospec=True,
+            side_effect=realpath_then_replace,
+        ):
+            sources, streams = handler._read_from_local(log_file)
+
+        assert sources == []
+        assert streams == []
+
+    def test_skips_directory_replaced_by_symlink_after_it_was_resolved(self, tmp_path):
+        """A parent directory replaced by a symlink after resolution is not followed either."""
+        base_log_folder = tmp_path / "logs"
+        log_dir = base_log_folder / "dag" / "run" / "task"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "1.log"
+        log_file.write_text("legitimate log line\n")
+        external_file = self._external_file(tmp_path, "1.log")
+
+        realpath = os.path.realpath
+
+        def realpath_then_replace(path):
+            resolved = realpath(path)
+            if Path(path) == log_file:
+                log_dir.rename(log_dir.parent / "moved")
+                log_dir.symlink_to(external_file.parent)
+            return resolved
+
+        handler = FileTaskHandler(base_log_folder=str(base_log_folder))
+        with patch(
+            "airflow.utils.log.file_task_handler.os.path.realpath",
+            autospec=True,
+            side_effect=realpath_then_replace,
+        ):
+            sources, streams = handler._read_from_local(log_file)
+
+        assert external_file.read_text() == "external content\n"
+        assert sources == []
+        assert streams == []
+
+    def test_skips_path_whose_realpath_raises(self, tmp_path):
+        """A path ``os.path.realpath`` cannot resolve is skipped; the other files are still read."""
+        log_file = tmp_path / "1.log"
+        log_file.write_text("legitimate log line\n")
+        unresolvable = tmp_path / "1.log.other"
+        unresolvable.write_text("other\n")
+
+        realpath = os.path.realpath
+
+        def realpath_or_raise(path):
+            if Path(path) == unresolvable:
+                raise OSError(22, "Invalid argument")
+            return realpath(path)
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        with patch(
+            "airflow.utils.log.file_task_handler.os.path.realpath",
+            autospec=True,
+            side_effect=realpath_or_raise,
+        ):
+            sources, streams = handler._read_from_local(log_file)
+
+        assert sources == [str(log_file)]
+        assert "legitimate log line" in self._drain(streams[0])
+
+    def test_skips_symlink_to_base_log_folder_itself(self, tmp_path):
+        """A glob hit that resolves to the base log folder itself is skipped, not an error."""
+        base_log_folder = tmp_path / "logs"
+        log_dir = base_log_folder / "dag" / "run" / "task"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "1.log"
+        log_file.write_text("legitimate log line\n")
+        (log_dir / "1.log.base").symlink_to(base_log_folder)
+
+        handler = FileTaskHandler(base_log_folder=str(base_log_folder))
+        sources, streams = handler._read_from_local(log_file)
+
+        assert sources == [str(log_file)]
+        assert "legitimate log line" in self._drain(streams[0])
 
 
 class TestFileTaskHandlerExecutorLogs:
