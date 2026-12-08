@@ -312,6 +312,7 @@ def _create_dag_run(session, num: int = 2):
             run_id=f"source_run_id_{i}",
             run_type=DagRunType.MANUAL,
             logical_date=DEFAULT_DATE + timedelta(days=i - 1),
+            run_after=DEFAULT_DATE + timedelta(days=i - 1),
             start_date=DEFAULT_DATE,
             data_interval=(DEFAULT_DATE, DEFAULT_DATE),
             state=DagRunState.SUCCESS,
@@ -1238,6 +1239,43 @@ class TestGetAssetEvents(TestAssets):
 
         assert response.status_code == 200, response.text
         assert [row["source_task_instance_id"] for row in response.json()["asset_events"]] == [None]
+        assert [row["source_dag_run"] for row in response.json()["asset_events"]] == [None]
+
+    def test_reports_the_source_dag_run_without_a_logical_date(self, test_client, session):
+        assets = _create_assets(session)
+        run_after = DEFAULT_DATE + timedelta(hours=1)
+        session.add(
+            DagRun(
+                dag_id="source_dag_id",
+                run_id="manual_run",
+                run_type=DagRunType.MANUAL,
+                logical_date=None,
+                run_after=run_after,
+                state=DagRunState.SUCCESS,
+            )
+        )
+        session.add(
+            AssetEvent(
+                asset_id=assets[0].id,
+                source_dag_id="source_dag_id",
+                source_run_id="manual_run",
+                source_task_id="source_task_id",
+                source_map_index=-1,
+                timestamp=DEFAULT_DATE,
+            )
+        )
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200, response.text
+        (event,) = response.json()["asset_events"]
+        assert event["source_dag_run"] == {
+            "dag_id": "source_dag_id",
+            "run_id": "manual_run",
+            "logical_date": None,
+            "run_after": from_datetime_to_zulu_without_ms(run_after),
+        }
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_reports_the_source_task_instance_region(self, test_client, dag_maker, session):
@@ -1314,6 +1352,12 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_dag_run": {
+                        "dag_id": "source_dag_id",
+                        "run_id": "source_run_id_1",
+                        "logical_date": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
+                        "run_after": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
+                    },
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1345,6 +1389,14 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_dag_run": {
+                        "dag_id": "source_dag_id",
+                        "run_id": "source_run_id_2",
+                        "logical_date": from_datetime_to_zulu_without_ms(
+                            DEFAULT_DATE + timedelta(days=1),
+                        ),
+                        "run_after": from_datetime_to_zulu_without_ms(DEFAULT_DATE + timedelta(days=1)),
+                    },
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -1588,6 +1640,12 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_dag_run": {
+                        "dag_id": "source_dag_id",
+                        "run_id": "source_run_id_1",
+                        "logical_date": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
+                        "run_after": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
+                    },
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1619,6 +1677,14 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_dag_run": {
+                        "dag_id": "source_dag_id",
+                        "run_id": "source_run_id_2",
+                        "logical_date": from_datetime_to_zulu_without_ms(
+                            DEFAULT_DATE + timedelta(days=1),
+                        ),
+                        "run_after": from_datetime_to_zulu_without_ms(DEFAULT_DATE + timedelta(days=1)),
+                    },
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -2786,6 +2852,7 @@ class TestPostAssetEvents(TestAssets):
             "source_task_instance_id": None,
             "source_region_id": None,
             "source_region_index": None,
+            "source_dag_run": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
@@ -2888,6 +2955,7 @@ class TestPostAssetEvents(TestAssets):
             "source_task_instance_id": None,
             "source_region_id": None,
             "source_region_index": None,
+            "source_dag_run": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,

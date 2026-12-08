@@ -81,9 +81,20 @@ export type AssetEventResponse = {
     source_task_instance_id?: string | null;
     source_region_id?: string | null;
     source_region_index?: number | null;
+    source_dag_run?: AssetEventSourceDagRun | null;
     created_dagruns: Array<DagRunAssetReference>;
     timestamp: string;
     partition_key?: string | null;
+};
+
+/**
+ * The Dag run that produced an asset event.
+ */
+export type AssetEventSourceDagRun = {
+    dag_id: string;
+    run_id: string;
+    logical_date: string | null;
+    run_after: string;
 };
 
 /**

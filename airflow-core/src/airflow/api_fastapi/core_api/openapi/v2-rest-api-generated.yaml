@@ -13121,6 +13121,10 @@ components:
           - type: integer
           - type: 'null'
           title: Source Region Index
+        source_dag_run:
+          anyOf:
+          - $ref: '#/components/schemas/AssetEventSourceDagRun'
+          - type: 'null'
         created_dagruns:
           items:
             $ref: '#/components/schemas/DagRunAssetReference'
@@ -13144,6 +13148,32 @@ components:
       - timestamp
       title: AssetEventResponse
       description: Asset event serializer for responses.
+    AssetEventSourceDagRun:
+      properties:
+        dag_id:
+          type: string
+          title: Dag Id
+        run_id:
+          type: string
+          title: Run Id
+        logical_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Logical Date
+        run_after:
+          type: string
+          format: date-time
+          title: Run After
+      type: object
+      required:
+      - dag_id
+      - run_id
+      - logical_date
+      - run_after
+      title: AssetEventSourceDagRun
+      description: The Dag run that produced an asset event.
     AssetExpressionAlias:
       properties:
         alias:
