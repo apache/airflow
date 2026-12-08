@@ -1044,9 +1044,13 @@ def test_load_triggers_leaves_room_for_draining_triggers(
     proc.cancelling_triggers = set(cancelling)
     proc.releasing_triggers = set(releasing)
 
-    assign_unassigned = mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned")
-    mocker.patch("airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", return_value=[4])
-    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers")
+    assign_unassigned = mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.assign_unassigned", autospec=True
+    )
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.Trigger.ids_for_triggerer", return_value=[4], autospec=True
+    )
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
 
     proc.load_triggers()
 
@@ -1090,7 +1094,7 @@ def test_load_triggers_does_not_assign_past_capacity_while_draining(session, sup
     """A triggerer still cancelling a full capacity of old triggers is not handed new ones."""
     _deferred_triggers_in_db(session, 1)
     supervisor = supervisor_builder()
-    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers")
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
     draining = set(range(10_000, 10_000 + supervisor.capacity))
     supervisor.running_triggers = set(draining)
     supervisor.cancelling_triggers = set(draining)
@@ -1106,7 +1110,7 @@ def test_load_triggers_fills_only_the_slots_left_by_assigned_and_draining_trigge
     """Triggers assigned in the DB and triggers still draining both count; only the rest is filled."""
     already_assigned, *unassigned = _deferred_triggers_in_db(session, 4)
     supervisor = supervisor_builder(job=_alive_triggerer_job(session))
-    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers")
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
     session.execute(
         update(Trigger).where(Trigger.id == already_assigned).values(triggerer_id=supervisor.job.id)
     )
@@ -1127,7 +1131,7 @@ def test_load_triggers_reuses_capacity_once_draining_triggers_finish(session, su
     """When the runner reports draining triggers finished, their slots go to new triggers."""
     trigger_ids = _deferred_triggers_in_db(session, 2)
     supervisor = supervisor_builder()
-    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers")
+    mocker.patch.object(TriggerRunnerSupervisor, "update_triggers", autospec=True)
     draining = set(range(10_000, 10_000 + supervisor.capacity))
     supervisor.running_triggers = set(draining)
     supervisor.cancelling_triggers = set(draining)
