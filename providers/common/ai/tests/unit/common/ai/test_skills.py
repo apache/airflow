@@ -346,7 +346,7 @@ class TestAirflowSkillsConstruction:
 
         assert (capability.get_toolset() is not None) is expected
 
-    @pytest.mark.parametrize("inherit_env", ["PATH", ["PATH", 1], [""]])
+    @pytest.mark.parametrize("inherit_env", [["PATH", 1], [""]])
     def test_inherit_env_must_be_a_collection_of_names(self, inherit_env):
         with pytest.raises(TypeError, match="inherit_env must be a collection of non-empty variable names"):
             AirflowSkills(["skills"], inherit_env=inherit_env)
@@ -358,8 +358,9 @@ class TestAirflowSkillsConstruction:
             ("include", "pdf"),
             ("exclude", "pdf"),
             ("exclude_resources", "*.env"),
+            ("inherit_env", "PATH"),
         ],
-        ids=["sources", "include", "exclude", "exclude_resources"],
+        ids=["sources", "include", "exclude", "exclude_resources", "inherit_env"],
     )
     def test_a_collection_parameter_given_a_bare_string_is_rejected(self, parameter, value):
         kwargs = {"sources": ["skills"], parameter: value}

@@ -412,6 +412,7 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
         _reject_bare_string("include", include)
         _reject_bare_string("exclude", exclude)
         _reject_bare_string("exclude_resources", exclude_resources)
+        _reject_bare_string("inherit_env", inherit_env)
         if not sources:
             raise ValueError("AirflowSkills needs at least one source.")
         if include is not None and exclude is not None:
@@ -421,9 +422,9 @@ class AirflowSkills(AbstractCapability[AgentDepsT]):
                 f"AirflowSkills scripts must be 'worker' or None, got {scripts!r}. Running scripts in a "
                 "sandbox needs a way to copy skills into it, which is not available yet."
             )
-        env_names = [inherit_env] if isinstance(inherit_env, str) else list(inherit_env)
-        if isinstance(inherit_env, str) or not all(isinstance(name, str) and name for name in env_names):
-            raise TypeError("inherit_env must be a collection of non-empty variable names, not a string.")
+        env_names = list(inherit_env)
+        if not all(isinstance(name, str) and name for name in env_names):
+            raise TypeError("inherit_env must be a collection of non-empty variable names.")
         self._sources = list(sources)
         self._include = include
         self._exclude = exclude
