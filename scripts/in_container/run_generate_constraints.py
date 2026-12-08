@@ -820,7 +820,7 @@ def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
             "--no-sources",
             "--exact",
             "--strict",
-            f"apache-airflow[all]=={AIRFLOW_VERSION}",
+            f"apache-airflow=={AIRFLOW_VERSION}",
             f"apache-airflow-core[all]=={AIRFLOW_CORE_VERSION}",
             f"apache-airflow-task-sdk=={AIRFLOW_TASK_SDK_VERSION}",
             "./airflow-ctl",
