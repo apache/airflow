@@ -3034,7 +3034,6 @@ def process_log_messages_from_subprocess(
                 event["invalid_timestamp"] = event.pop("timestamp")
 
         if exc := event.pop("exception", None):
-            # TODO: convert the dict back to a pretty stack trace
             event["error_detail"] = exc
 
         if level := NAME_TO_LEVEL.get(event.pop("level")):
