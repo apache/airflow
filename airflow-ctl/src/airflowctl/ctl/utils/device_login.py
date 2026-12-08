@@ -42,7 +42,8 @@ def _find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
         return None
     try:
         body = error.response.json()
-    except ValueError:
+    except (ValueError, httpx.ResponseNotRead):
+        # The client raises before reading the body of an error response that is not JSON.
         return None
     if not isinstance(body, dict):
         return None
@@ -90,6 +91,10 @@ def wait_for_device_token(
         time.sleep(interval)
         try:
             return request_token()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            # The request was never sent, so it cannot have used the code.
+            interval += _SLOW_DOWN_INCREMENT
+            continue
         except httpx.TransportError:
             # RFC 8628 section 3.5: after a connection timeout or failure, poll less often and keep going.
             poll_failed = True

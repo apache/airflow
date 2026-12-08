@@ -39,6 +39,11 @@ AUTHORIZATION = DeviceAuthorization(
 )
 
 
+class _UnreadStream(httpx.SyncByteStream):
+    def __iter__(self):
+        yield b"<html>Bad Request</html>"
+
+
 def _status_error(status_code: int, **kwargs) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://server/auth/token/cli")
     response = httpx.Response(status_code, request=request, **kwargs)
@@ -95,6 +100,11 @@ def _make_request_token(*outcomes: str | httpx.HTTPError) -> mock.Mock:
         pytest.param(_status_error(400, json={"detail": [{"msg": "invalid"}]}), None, id="validation"),
         pytest.param(_status_error(400, json=["authorization_pending"]), None, id="not-an-object"),
         pytest.param(_status_error(400, text="authorization_pending"), None, id="not-json"),
+        pytest.param(
+            _status_error(400, headers={"content-type": "text/html"}, stream=_UnreadStream()),
+            None,
+            id="not-json-not-read",
+        ),
         pytest.param(_status_error(403, json={"detail": "authorization_pending"}), None, id="not-400"),
     ],
 )
@@ -186,6 +196,25 @@ def test_wait_for_device_token_code_used_after_failed_poll(clock, failures):
 
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match="Run the login again"):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(httpx.ConnectError("connection refused"), id="connection-error"),
+        pytest.param(httpx.ConnectTimeout("timed out"), id="connect-timeout"),
+        pytest.param(httpx.PoolTimeout("timed out"), id="pool-timeout"),
+    ],
+)
+def test_wait_for_device_token_code_rejected_after_unsent_poll(clock, failure):
+    rejection = _status_error(403, json={"detail": "Invalid device code"})
+    request_token = _make_request_token(failure, rejection)
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+    assert exc_info.value is rejection
+    assert clock.sleeps == [5, 10]
 
 
 @pytest.mark.parametrize(
