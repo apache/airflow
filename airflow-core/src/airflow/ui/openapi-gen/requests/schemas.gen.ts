@@ -12385,10 +12385,14 @@ export const $CalendarTimeRangeCollectionResponse = {
             },
             type: 'array',
             title: 'Dag Runs'
+        },
+        planned_runs_capped: {
+            type: 'boolean',
+            title: 'Planned Runs Capped'
         }
     },
     type: 'object',
-    required: ['total_entries', 'dag_runs'],
+    required: ['total_entries', 'dag_runs', 'planned_runs_capped'],
     title: 'CalendarTimeRangeCollectionResponse',
     description: 'Response model for calendar time range results.'
 } as const;
