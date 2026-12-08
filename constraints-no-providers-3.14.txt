@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-05T04:23:04.339169
+# This constraints file was automatically generated on 2026-12-08T09:53:09.952748
 # via `uv sync --resolution highest` for the "v3-4-test" branch of Airflow.
 # This variant of constraints install just the 'bare' 'apache-airflow' package build from the HEAD of
 # the branch, without installing any of the providers.
@@ -36,26 +36,26 @@ cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 colorlog==6.12.0
-cron_descriptor==2.3.7
+cron_descriptor==2.3.11
 croniter==7.0.0
 cryptography==50.0.2
 dill==0.4.1
 dnspython==2.9.2
 email-validator==2.4.0
 fastapi-cli==0.0.34
-fastapi==0.165.0
+fastapi==0.165.1
 fsspec==2026.9.0
 googleapis-common-protos==1.76.0
 greenback==1.3.0
 greenlet==3.5.6
-grpcio==1.85.4
+grpcio==1.86.0
 h11==0.16.0
-httpcore2==2.16.2
+httpcore2==2.17.1
 httpcore==1.0.9
 httptools==0.9.0
-httpx2==2.16.2
+httpx2==2.17.1
 httpx==0.28.1
-idna==3.20
+idna==3.21
 importlib_metadata==8.9.0
 isoduration==20.11.0
 itsdangerous==2.2.0
@@ -71,16 +71,16 @@ methodtools==0.4.7
 more-itertools==11.2.1
 msgspec==0.22.0
 natsort==8.4.0
-opentelemetry-api==1.45.2
-opentelemetry-exporter-http-transport==0.66b2
-opentelemetry-exporter-otlp-common==0.66b2
-opentelemetry-exporter-otlp-proto-common==1.45.2
-opentelemetry-exporter-otlp-proto-grpc==1.45.2
-opentelemetry-exporter-otlp-proto-http==1.45.2
-opentelemetry-exporter-otlp==1.45.2
-opentelemetry-proto==1.45.2
-opentelemetry-sdk==1.45.2
-opentelemetry-semantic-conventions==0.66b2
+opentelemetry-api==1.45.3
+opentelemetry-exporter-http-transport==0.66b3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-exporter-otlp==1.45.3
+opentelemetry-proto==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-semantic-conventions==0.66b3
 outcome==1.3.0.post0
 packaging==26.4
 pathlib_abc==0.5.2
@@ -91,7 +91,7 @@ protobuf==6.33.6
 psutil==7.2.2
 pycparser==3.12
 pydantic-extra-types==2.11.1
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 pydantic==2.14.4
 pydantic_core==2.50.5
 pygtrie==2.6.2
@@ -127,7 +127,7 @@ tzdata==2026.6
 universal_pathlib==0.3.11
 urllib3==2.8.0
 uuid6==2025.0.1
-uv==0.13.10
+uv==0.13.12
 uvicorn==0.55.0
 uvloop==0.23.0
 watchfiles==1.3.0
