@@ -31,6 +31,9 @@ Changelog
    ``CopyFromExternalStageToSnowflakeOperator`` now passes each entry of ``files`` as a literal file name:
    backslashes are escaped automatically. If you doubled backslashes in ``files`` yourself, remove the extra ones.
 
+   The upcoming release supports Python 3.15 with ``snowflake-sqlalchemy>=2.1.0``
+   and ``snowflake-connector-python>=5.2.0``.
+
 6.22.0
 ......
 

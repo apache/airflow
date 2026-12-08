@@ -49,6 +49,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: System :: Monitoring",
 ]
 requires-python = ">=3.11"
@@ -72,7 +73,8 @@ dependencies = [
     "jpype1>=1.5.0; python_version == '3.12' and (sys_platform != 'darwin' or platform_machine != 'arm64')",
     "jpype1>=1.5.1,!=1.7.0; python_version == '3.13' and sys_platform == 'darwin' and platform_machine == 'arm64'",
     "jpype1>=1.5.1; python_version == '3.13' and (sys_platform != 'darwin' or platform_machine != 'arm64')",
-    "jpype1>=1.7.0; python_version >= '3.14'",
+    "jpype1>=1.7.0; python_version == '3.14'",
+    "jpype1>=1.8.1; python_version >= '3.15'",
 ]
 
 # The optional dependencies should be modified in place in the generated file
