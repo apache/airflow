@@ -21,7 +21,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import Barrier, Event
 from unittest import mock
 from uuid import UUID
@@ -42,7 +42,12 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 )
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun, TaskInstance, TIRunContext
 from airflow.api_fastapi.execution_api.datamodels.token import DagProcessorClaims, DagProcessorToken
-from airflow.api_fastapi.execution_api.routes.dag_parsing import DagParsingRoute, _validate_job, get_bundles
+from airflow.api_fastapi.execution_api.routes.dag_parsing import (
+    DagParsingRoute,
+    _compute_payload_hash,
+    _validate_job,
+    get_bundles,
+)
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.api_fastapi.execution_api.versions import bundle
 from airflow.callbacks.callback_requests import (
@@ -195,6 +200,66 @@ def test_replay_returns_receipt_without_rewriting_metadata(client, session, job,
     session.expire_all()
     assert session.get(DagModel, "published").last_parsed_time == parsed_at
     assert len(session.scalars(select(DagProcessorPublicationReceipt)).all()) == 1
+
+
+@mock.patch(
+    "airflow.api_fastapi.execution_api.routes.dag_parsing.reject_unpublishable_dags",
+    autospec=True,
+    side_effect=reject_unpublishable_dags,
+)
+@pytest.mark.parametrize(
+    ("change", "status_code", "reason"),
+    [(None, 200, None), ("payload", 409, "publication_conflict"), ("closed", 403, "job_closed")],
+)
+def test_resent_attempt_is_answered_before_its_dags_are_validated(
+    reject, client, session, job, body, change, status_code, reason
+):
+    url = f"/execution/jobs/{job.id}/parse-results"
+    first = client.post(url, json=body)
+    assert first.status_code == 200
+    if change == "payload":
+        body["parse_duration"] = 99
+    elif change == "closed":
+        job.end_date = job.start_date
+        session.commit()
+
+    response = client.post(url, json=body)
+
+    assert response.status_code == status_code
+    assert response.json() == (first.json() if reason is None else {"detail": {"reason": reason}})
+    reject.assert_called_once()
+
+
+@mock.patch(
+    "airflow.api_fastapi.execution_api.routes.dag_parsing.update_dag_parsing_results_in_db",
+    autospec=True,
+    side_effect=update_dag_parsing_results_in_db,
+)
+@mock.patch("airflow.api_fastapi.execution_api.routes.dag_parsing.reject_unpublishable_dags", autospec=True)
+def test_publication_committed_during_validation_is_seen_under_the_lock(
+    reject, update, client, session, job, body
+):
+    url = f"/execution/jobs/{job.id}/parse-results"
+    assert client.post(url, json=body).status_code == 200
+    body.update(attempt_id=str(uuid7()), dispatch_sequence=2, parse_duration=2.0)
+    committed_at = timezone.utcnow() + timedelta(seconds=1)
+
+    def commit_the_same_attempt_concurrently(*args, **kwargs):
+        with Session(settings.engine) as other, other.begin():
+            receipt = other.scalar(select(DagProcessorPublicationReceipt))
+            receipt.attempt_id = UUID(body["attempt_id"])
+            receipt.dispatch_sequence = 2
+            receipt.payload_hash = _compute_payload_hash(DagParseResultBody.model_validate(body))
+            receipt.accepted_at = committed_at
+        return reject_unpublishable_dags(*args, **kwargs)
+
+    reject.side_effect = commit_the_same_attempt_concurrently
+
+    response = client.post(url, json=body)
+
+    assert response.status_code == 200, response.json()
+    assert datetime.fromisoformat(response.json()["accepted_at"]) == committed_at
+    update.assert_called_once()
 
 
 @pytest.mark.parametrize("first", ["parse", "inventory"])
@@ -498,7 +563,11 @@ def test_dags_are_checked_before_the_job_is_locked(reject, validate_job, client,
 
     assert client.post(f"/execution/jobs/{job.id}/parse-results", json=body).status_code == 200
 
-    assert [name for name, *_ in calls.mock_calls] == ["reject", "validate_job"]
+    assert [(name, kwargs.get("for_update", True)) for name, _, kwargs in calls.mock_calls] == [
+        ("validate_job", False),
+        ("reject", True),
+        ("validate_job", True),
+    ]
 
 
 @mock.patch("airflow.api_fastapi.execution_api.routes.dag_parsing.MAX_PUBLICATION_BYTES", 10)
@@ -707,8 +776,9 @@ def test_warnings_of_a_dropped_dag_are_not_stored(client, session, job, body):
 
 def _validate_job_then_reassign_the_bundle(job_id, token, *, session, for_update=True):
     _validate_job(job_id, token, session=session, for_update=for_update)
-    session.get(DagBundleModel, "bundle").teams = [Team(name=f"team_{uuid7().hex}")]
-    session.flush()
+    if for_update:
+        session.get(DagBundleModel, "bundle").teams = [Team(name=f"team_{uuid7().hex}")]
+        session.flush()
 
 
 @mock.patch(
