@@ -488,3 +488,20 @@ class TestDockerSwarmOperator:
 
         _, cskwargs = client_mock.create_service.call_args_list[0]
         assert cskwargs["name"].startswith(expected_prefix)
+
+    @mock.patch("airflow.providers.docker.operators.docker_swarm.sleep", autospec=True)
+    def test_stream_logs_with_non_utf8_output(self, sleep_mock, docker_api_client_patcher, caplog):
+        client_mock = mock.Mock(spec=APIClient)
+        client_mock.tasks.side_effect = [
+            [{"Status": {"State": "running"}}],
+            [{"Status": {"State": "complete"}}],
+        ]
+        client_mock.service_logs.return_value = iter([b"2024-07-09T19:07:04.587918327Z \xa1Hola!"])
+        docker_api_client_patcher.return_value = client_mock
+        operator = DockerSwarmOperator(image="", task_id="unittest")
+        operator.service = {"ID": "some_id"}
+
+        with caplog.at_level(logging.INFO, logger=operator.log.name):
+            operator._stream_logs_to_output()
+
+        assert "\ufffdHola!" in caplog.messages
