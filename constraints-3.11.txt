@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-08T09:55:26.591090
+# This constraints file was automatically generated on 2026-12-08T11:16:44.936573
 # via `uv pip install --resolution highest` for the "v3-4-test" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -218,7 +218,7 @@ asyncmy==0.2.18
 asyncpg==0.32.0
 asyncssh==2.24.2
 atlasclient==1.0.0
-atlassian-python-api==5.0.5
+atlassian-python-api==5.0.6
 attrs==26.1.0
 azure-ai-projects==2.4.0
 azure-batch==16.0.0
@@ -314,7 +314,7 @@ elasticsearch==9.5.1
 email-validator==2.4.0
 entrypoints==0.4.2
 et_xmlfile==2.0.0
-eventlet==0.41.3
+eventlet==0.41.4
 exasol-telemetry-client==0.2.1
 executing==2.3.0
 facebook_business==27.0.1
@@ -412,12 +412,12 @@ hdfs==2.7.3
 hf-xet==1.8.0
 hmsclient==0.1.1
 hpack==4.2.0
-httpcore2==2.17.2
+httpcore2==2.18.0
 httpcore==1.0.9
 httplib2==0.32.1
 httpr==0.7.8
 httptools==0.9.0
-httpx2==2.17.2
+httpx2==2.18.0
 httpx==0.28.1
 huggingface_hub==2.5.0
 humanize==4.17.0
