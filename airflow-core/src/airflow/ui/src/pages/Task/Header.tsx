@@ -20,31 +20,59 @@ import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 
 import type { TaskResponse } from "openapi/requests/types.gen";
-import { TaskIcon } from "src/assets/TaskIcon";
+
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
+import type { SkeletonStat } from "src/components/HeaderCardSkeleton";
+import { SmoothOperatorButton } from "src/components/SmoothOperator/SmoothOperator";
 
-export const Header = ({ task }: { readonly task: TaskResponse }) => {
+import { TaskIcon } from "src/assets/TaskIcon";
+
+/** Widths for the loading card, mirroring the two stats below. */
+export const TASK_STAT_SKELETON: ReadonlyArray<SkeletonStat> = [
+  { labelWidth: 64, valueWidth: 96 },
+  { labelWidth: 80, valueWidth: 72 },
+];
+
+/**
+ * The card when the task itself could not be loaded.
+ *
+ * A task removed from the Dag code 404s here while its instances and logs remain, so this sits
+ * above a tab bar that still works rather than replacing it.
+ */
+export const HeaderError = ({ error, taskId }: { readonly error?: unknown; readonly taskId: string }) => (
+  <HeaderCard error={error} icon={<TaskIcon />} stats={[]} title={taskId} type="task" />
+);
+
+export const Header = ({ error, task }: { readonly error?: unknown; readonly task: TaskResponse }) => {
   const { t: translate } = useTranslation();
 
   return (
     <HeaderCard
       actions={
-        task.doc_md === null ? undefined : (
-          <DisplayMarkdownButton
-            header={translate("task.documentation")}
-            icon={<FiBookOpen />}
-            mdContent={task.doc_md}
-            text={translate("docs.documentation")}
-          />
-        )
+        <>
+          {task.doc_md === null ? undefined : (
+            <DisplayMarkdownButton
+              bg="bg"
+              header={translate("task.documentation")}
+              icon={<FiBookOpen />}
+              mdContent={task.doc_md}
+              text={translate("docs.documentation")}
+              variant="outline"
+            />
+          )}
+          <SmoothOperatorButton operatorName={task.operator_name} taskId={task.task_id ?? ""} />
+        </>
       }
+      error={error}
+      errorClosable
       icon={<TaskIcon />}
       stats={[
         { label: translate("task.operator"), value: task.operator_name },
         { label: translate("task.triggerRule"), value: task.trigger_rule },
       ]}
       title={`${task.task_display_name}${task.is_mapped ? " [ ]" : ""}`}
+      type="task"
     />
   );
 };

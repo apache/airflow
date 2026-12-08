@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Collection
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
@@ -26,16 +27,18 @@ from typing import TYPE_CHECKING, Any, cast
 import pendulum
 import sqlalchemy as sa
 import structlog
-from cachetools import TTLCache, cached
+from cachetools import TTLCache
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    and_,
     case,
     func,
     inspect as sa_inspect,
@@ -55,32 +58,34 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.sql import expression
 
-from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
 from airflow.exceptions import AirflowException
-from airflow.models.asset import AssetDagRunQueue
+from airflow.models.asset import AssetDagRunQueue, build_consumed_by_dag_clause
 from airflow.models.base import Base, StringID
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.team import Team
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
+from airflow.serialization.definitions.notset import NOTSET, ArgNotSet, is_arg_set
 from airflow.serialization.encoders import DAT, encode_deadline_alert
 from airflow.serialization.enums import Encoding
 from airflow.timetables.base import DataInterval, PartitionMapperInfo, Timetable
 from airflow.timetables.interval import CronDataIntervalTimetable, DeltaDataIntervalTimetable
-from airflow.timetables.simple import AssetTriggeredTimetable, NullTimetable, OnceTimetable
-from airflow.utils.session import NEW_SESSION, provide_session
+from airflow.timetables.simple import NullTimetable, OnceTimetable
+from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
-from airflow.utils.state import DagRunState
+from airflow.utils.state import DagRunState, DagSchedulingState
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
     from typing import TypeAlias
 
     from dateutil.relativedelta import relativedelta
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm.state import InstanceState
+    from sqlalchemy.sql.elements import ColumnElement
 
     from airflow.sdk import Context
     from airflow.serialization.definitions.assets import (
@@ -90,6 +95,7 @@ if TYPE_CHECKING:
     )
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.utils.sqlalchemy import Select
 
     UKey: TypeAlias = SerializedAssetUniqueKey
     DagStateChangeCallback = Callable[[Context], None]
@@ -117,6 +123,16 @@ def clear_team_name_cache() -> None:
         _team_name_cache.clear()
 
 
+def _get_cached_team_name(dag_id: str) -> str | None | ArgNotSet:
+    with _team_name_cache_lock:
+        return _team_name_cache.get(dag_id, NOTSET)
+
+
+def _cache_team_name(dag_id: str, team_name: str | None) -> str | None:
+    with _team_name_cache_lock:
+        return _team_name_cache.setdefault(dag_id, team_name)
+
+
 def infer_automated_data_interval(timetable: Timetable, logical_date: datetime) -> DataInterval:
     """
     Infer a data interval for a run against this DAG.
@@ -130,8 +146,9 @@ def infer_automated_data_interval(timetable: Timetable, logical_date: datetime) 
 
     :meta private:
     """
-    timetable_type = type(timetable)
-    if issubclass(timetable_type, (NullTimetable, OnceTimetable, AssetTriggeredTimetable)):
+    if timetable.asset_triggered or issubclass(
+        timetable_type := type(timetable), (NullTimetable, OnceTimetable)
+    ):
         return DataInterval.exact(timezone.coerce_datetime(logical_date))
     start = timezone.coerce_datetime(logical_date)
     if issubclass(timetable_type, CronDataIntervalTimetable):
@@ -321,6 +338,7 @@ class DagModel(Base):
     # Set this default value of is_paused based on a configuration value!
     is_paused_at_creation = airflow_conf.getboolean("core", "dags_are_paused_at_creation")
     is_paused: Mapped[bool] = mapped_column(Boolean, default=is_paused_at_creation)
+    is_draining: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Whether that DAG was seen on the last DagBag load
     is_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     exceeds_max_non_backfill: Mapped[bool] = mapped_column(
@@ -360,6 +378,8 @@ class DagModel(Base):
     timetable_partitioned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Whether the timetable is periodic (supports backfilling).
     timetable_periodic: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    # Whether the timetable's scheduled runs are gated on an asset condition.
+    timetable_asset_gated: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Cached partition mapper metadata for partitioned timetables, populated
     # during Dag serialization so the UI can resolve mapper attributes without
     # deserializing the timetable. See ``PartitionMapperInfo`` for the per-asset
@@ -405,7 +425,12 @@ class DagModel(Base):
     # Earliest time at which this ``next_dagrun`` can be created.
     next_dagrun_create_after: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
-    __table_args__ = (Index("idx_next_dagrun_create_after", next_dagrun_create_after, unique=False),)
+    __table_args__ = (
+        Index("idx_next_dagrun_create_after", next_dagrun_create_after, unique=False),
+        Index("idx_dag_is_draining", is_draining, unique=False),
+        Index("idx_dag_bundle_name_is_stale", bundle_name, is_stale),
+        CheckConstraint("NOT (is_paused AND is_draining)", name="dag_pause_state_valid"),
+    )
 
     schedule_asset_references = relationship(
         "DagScheduleAssetReference",
@@ -457,8 +482,8 @@ class DagModel(Base):
             # Serialization paths that fetch a Dag by primary key cannot apply loader options
             # (e.g. Deadline.handle_miss, asset materialization), so fall back to the cached
             # resolver rather than tripping ``lazy="raise"``. Reuse this instance's own session:
-            # ``get_team_name`` is ``@provide_session``, and the session it would otherwise open
-            # is the *same* scoped session the caller holds, so closing it on exit would detach
+            # ``get_team_name`` opens a scoped session when none is passed, and that is the *same*
+            # scoped session the caller holds, so closing it on exit would detach
             # every object still in use.
             if state.session is not None:
                 return DagModel.get_team_name(self.dag_id, session=state.session)
@@ -484,6 +509,36 @@ class DagModel(Base):
 
     def __repr__(self):
         return f"<DAG: {self.dag_id}>"
+
+    @property
+    def scheduling_state(self) -> DagSchedulingState:
+        """Return the Dag's scheduling state."""
+        if self.is_paused:
+            return DagSchedulingState.PAUSED
+        if self.is_draining:
+            return DagSchedulingState.DRAINING
+        return DagSchedulingState.ACTIVE
+
+    def set_scheduling_state(self, state: DagSchedulingState) -> None:
+        """Set the Dag's scheduling state."""
+        self.is_paused = state == DagSchedulingState.PAUSED
+        self.is_draining = state == DagSchedulingState.DRAINING
+
+    @classmethod
+    def start_drain(cls, dag_id: str, *, session: Session) -> None:
+        """
+        Put the Dag into the draining state.
+
+        Lock the Dag row and change its scheduling state in the caller's transaction.
+        Call this in the transaction that creates the explicit runs so the state change
+        commits or rolls back with them.
+        """
+        dag_model = session.scalars(
+            with_row_locks(
+                select(cls).where(cls.dag_id == dag_id), of=cls, session=session
+            ).execution_options(populate_existing=True)
+        ).one()
+        dag_model.set_scheduling_state(DagSchedulingState.DRAINING)
 
     def is_rollup_asset(self, *, name: str, uri: str) -> bool:
         """
@@ -545,7 +600,7 @@ class DagModel(Base):
         elif isinstance(value, list):
             self._deadline = [
                 item
-                if isinstance(item, dict)
+                if isinstance(item, (dict, str))
                 else {Encoding.TYPE: DAT.DEADLINE_ALERT, Encoding.VAR: encode_deadline_alert(item)}
                 for item in value
             ]
@@ -553,10 +608,6 @@ class DagModel(Base):
             self._deadline = value
         else:
             self._deadline = {Encoding.TYPE: DAT.DEADLINE_ALERT, Encoding.VAR: encode_deadline_alert(value)}
-
-    @property
-    def timezone(self):
-        return settings.TIMEZONE
 
     @staticmethod
     @provide_session
@@ -610,15 +661,15 @@ class DagModel(Base):
         return self._dag_display_property_value or self.dag_id
 
     @dag_display_name.expression  # type: ignore[no-redef]
-    def dag_display_name(self) -> str:
+    def dag_display_name(cls: type[DagModel]) -> ColumnElement[Any]:
         """
         Expression part of the ``dag_display`` name hybrid property.
 
         :meta private:
         """
         return case(
-            (self._dag_display_property_value.is_not(None), self._dag_display_property_value),
-            else_=self.dag_id,
+            (cls._dag_display_property_value.is_not(None), cls._dag_display_property_value),
+            else_=cls.dag_id,
         )
 
     @classmethod
@@ -670,9 +721,10 @@ class DagModel(Base):
         you should ensure that any scheduling decisions are made in a single transaction -- as soon as the
         transaction is committed it will be unlocked.
 
-        For asset-triggered scheduling, Dags that have ``AssetDagRunQueue`` rows but no matching
-        ``SerializedDagModel`` row are omitted from ``triggered_date_by_dag`` until serialization exists;
-        ADRQs are **not** deleted here so the scheduler can re-evaluate on a later run.
+        For asset-triggered and asset-gated scheduling, Dags that have ``AssetDagRunQueue`` rows
+        but no matching ``SerializedDagModel`` row are omitted from the asset-aware scheduling
+        buckets until serialization exists; ADRQs are **not** deleted here so the scheduler can
+        re-evaluate on a later run.
 
         :meta private:
         """
@@ -695,8 +747,11 @@ class DagModel(Base):
 
         # this loads all the ADRQ records.... may need to limit num dags
         adrq_by_dag: dict[str, list[AssetDagRunQueue]] = defaultdict(list)
-        for adrq in session.scalars(
-            select(AssetDagRunQueue).options(
+        for adrq, consumed in session.execute(
+            select(
+                AssetDagRunQueue,
+                build_consumed_by_dag_clause(AssetDagRunQueue.target_dag_id, AssetDagRunQueue.asset_event_id),
+            ).options(
                 joinedload(AssetDagRunQueue.dag_model),
                 joinedload(AssetDagRunQueue.asset),
             )
@@ -706,12 +761,14 @@ class DagModel(Base):
                 # could happen if the dag DID depend on an asset at some point,
                 # but no longer does. Delete the stale adrq.
                 session.delete(adrq)
-            else:
+            elif not consumed:
+                # A row whose event the Dag already consumed is cleaned up when
+                # the Dag is next processed. It must not count towards readiness.
                 adrq_by_dag[adrq.target_dag_id].append(adrq)
 
         if adrq_by_dag:
             log.info(
-                "Asset-triggered Dags with queued events: %s",
+                "Asset-aware Dags with queued events: %s",
                 {dag_id: len(adrqs) for dag_id, adrqs in adrq_by_dag.items()},
             )
 
@@ -730,12 +787,19 @@ class DagModel(Base):
             for dag_id in missing_from_serialized:
                 del adrq_by_dag[dag_id]
                 del dag_statuses[dag_id]
+        asset_gated_ready_dag_ids: set[str] = set()
         for ser_dag in ser_dags:
             dag_id = ser_dag.dag_id
             statuses = dag_statuses[dag_id]
-            ready = dag_ready(dag_id, cond=ser_dag.dag.timetable.asset_condition, statuses=statuses)
+            timetable = ser_dag.dag.timetable
+            ready = dag_ready(dag_id, cond=timetable.asset_condition, statuses=statuses)
             if not ready:
                 log.debug("Asset condition not met for dag '%s'", dag_id)
+            if timetable.asset_gated and ready:
+                asset_gated_ready_dag_ids.add(dag_id)
+            if not (timetable.asset_triggered and ready):
+                # Only satisfied asset-triggered Dags stay in the asset-triggered bucket
+                # (adrq_by_dag feeds triggered_date_by_dag below).
                 del adrq_by_dag[dag_id]
                 del dag_statuses[dag_id]
         del dag_statuses
@@ -769,17 +833,20 @@ class DagModel(Base):
                     k: v for k, v in triggered_date_by_dag.items() if k not in exclusion_list
                 }
 
+        time_due = cls.next_dagrun_create_after <= func.now()
         # We limit so that _one_ scheduler doesn't try to do all the creation of dag runs
         query = (
             select(cls)
             .where(
                 cls.is_paused == expression.false(),
+                cls.is_draining == expression.false(),
                 cls.is_stale == expression.false(),
                 cls.has_import_errors == expression.false(),
                 cls.exceeds_max_non_backfill == expression.false(),
                 or_(
-                    cls.next_dagrun_create_after <= func.now(),
                     cls.dag_id.in_(asset_triggered_dag_ids),
+                    and_(cls.dag_id.in_(asset_gated_ready_dag_ids), time_due),
+                    and_(cls.timetable_asset_gated == expression.false(), time_due),
                 ),
             )
             .order_by(cls.next_dagrun_create_after)
@@ -838,17 +905,28 @@ class DagModel(Base):
         )
 
     @staticmethod
-    @cached(_team_name_cache, key=lambda dag_id, **_: dag_id, lock=_team_name_cache_lock)
-    @provide_session
-    def get_team_name(dag_id: str, *, session: Session = NEW_SESSION) -> str | None:
-        """Return the team name associated to a Dag or None if it is not owned by a specific team."""
-        stmt = (
+    def _build_team_name_query(dag_id: str) -> Select[str]:
+        return (
             select(Team.name)
             .join(DagBundleModel.teams)
             .join(DagModel, DagModel.bundle_name == DagBundleModel.name)
             .where(DagModel.dag_id == dag_id)
         )
-        return session.scalar(stmt)
+
+    @staticmethod
+    def get_team_name(dag_id: str, *, session: Session | None = None) -> str | None:
+        """Return the team name associated to a Dag or None if it is not owned by a specific team."""
+        if is_arg_set(team_name := _get_cached_team_name(dag_id)):
+            return team_name
+        with create_session() if session is None else nullcontext(session) as session:
+            return _cache_team_name(dag_id, session.scalar(DagModel._build_team_name_query(dag_id)))
+
+    @staticmethod
+    async def get_team_name_async(dag_id: str, *, session: AsyncSession) -> str | None:
+        """Return the team name of a Dag like :meth:`get_team_name`, sharing its cache."""
+        if is_arg_set(team_name := _get_cached_team_name(dag_id)):
+            return team_name
+        return _cache_team_name(dag_id, await session.scalar(DagModel._build_team_name_query(dag_id)))
 
     @staticmethod
     @provide_session

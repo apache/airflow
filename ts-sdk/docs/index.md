@@ -19,44 +19,56 @@
 
 # Apache Airflow TypeScript SDK
 
-The Apache Airflow TypeScript SDK provides the public TypeScript interfaces for
-writing Apache Airflow task handlers and the coordinator runtime that executes
-registered TypeScript handlers from an Airflow worker.
+Write Apache Airflow Dags in TypeScript, and run them on Node.js.
 
 > **Note**
-> This package is **alpha**: the API will change, it requires **Node 22+**, and
-> it is **ESM-only**. It is not yet published to a public npm registry — until an
-> official Apache Airflow release is available, build and use it from source.
+> Language SDK support is **experimental**: the API may change. The package requires
+> **Node 22+** and is **ESM-only**.
 
-## Getting Started
+## Quick Start
 
-The SDK is currently distributed as source in the `ts-sdk/` directory of the
-Apache Airflow repository. Build it there and add it as a local dependency of
-your task bundle; it is not yet published to a public npm registry.
+Install the package from npm, and `esbuild` to build the bundle:
 
-Register a task handler. Handlers receive a `TaskContext` and a `TaskClient`;
-any non-`undefined` return value is pushed to XCom under the `"return_value"`
-key by the active runtime, matching Python `@task` behavior:
-
-```ts
-import { registerTask, type TaskHandlerArgs } from "@apache-airflow/ts-sdk";
-
-export async function sayHello({ ctx, client }: TaskHandlerArgs) {
-  const greeting = await client.getVariable("greeting");
-  return { message: `Hello from ${ctx.taskId}: ${greeting}` };
-}
-
-registerTask({ dagId: "example_dag", taskId: "say_hello" }, sayHello);
+```bash
+npm install @apache-airflow/ts-sdk@1.0.0
+npm install --save-dev esbuild
 ```
 
-## Coordinators
+Declare a Dag in `src/main.ts`. Calling a task names its inputs, which is how the tasks depend on each other:
 
-Airflow runs TypeScript task bundles through the Python-side `NodeCoordinator`
-(`airflow.sdk.coordinators.node.NodeCoordinator`). A Python Dag declares the
-scheduling shape with stub tasks and owns the task dependencies between them,
-and the TypeScript module registers handlers with matching task IDs. See the
-[Non-Python Task SDKs guide](https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/index.html)
-for the conceptual overview of language SDKs.
+```ts
+import { Bundle, Dag } from "@apache-airflow/ts-sdk";
+
+const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
+
+const extract = dag.task("extract", async (): Promise<number> => 42);
+const report = dag.task("report", async ({ rows }: { rows: number }) => {
+  console.log(`extracted ${rows} rows`);
+});
+
+report({ rows: extract() });
+
+await new Bundle(dag).serve();
+```
+
+Build it into a single file:
+
+```bash
+npx airflow-ts-pack src/main.ts --outdir dist
+```
+
+Put `dist/bundle.min.mjs` in a Dag bundle, such as the default `dags-folder` bundle, and send the `typescript`
+queue to the Node.js coordinator in `airflow.cfg`:
+
+```ini
+[sdk]
+coordinators = {"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
+queue_to_coordinator = {"typescript": "ts"}
+```
+
+See the
+[TypeScript SDK guide](https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/typescript.html)
+for everything a Dag declared in TypeScript can do, and for building and deploying a bundle.
 
 ## API Reference
 

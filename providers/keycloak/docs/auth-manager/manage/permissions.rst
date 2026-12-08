@@ -31,8 +31,8 @@ They can create the permissions and needed resources easily.
 
 There are two options to create the permissions:
 
-* Create all permissions (Scopes, Resources, Permissions) in one go using one CLI command
-* Create all permissions (Scopes, Resources, Permissions) step-by-step using the CLI commands
+* Create all permissions (Scopes, Resources, Roles, Permissions) in one go using one CLI command
+* Create all permissions (Scopes, Resources, Roles, Permissions) step-by-step using the CLI commands
 
 CLI commands take the following parameters:
 
@@ -48,12 +48,18 @@ They also take the following optional parameters:
 
 Please check the `Keycloak auth manager CLI </cli-ref.html>`_ documentation for more information about accepted parameters.
 
+These permissions only work when the decision strategy of the client is ``Affirmative``, which the CLI does not set
+(see :doc:`/auth-manager/setup/env`). They overlap: ``ReadOnly`` covers every role, and ``User``, ``Op`` and
+``Admin`` cover some of the same resources for fewer roles. With ``Affirmative``, a request is allowed as soon as
+one permission grants it. With ``Unanimous``, the Keycloak default, every permission on the resource must grant
+it, so every user is denied, ``Admin`` included.
+
 One-go creation of permissions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 There is a single command do all the magic for you.
 
-This command will create scopes, resources and permissions in one-go.
+This command will create scopes, resources, roles and permissions in one-go.
 
 .. code-block:: bash
 
@@ -82,7 +88,18 @@ This command will create resources for certain types of permissions.
 
   airflow keycloak-auth-manager create-resources --teams team-a,team-b
 
-Finally, with the command below, we create the permissions using the previously created scopes and resources.
+This command will create the ``Viewer``, ``User``, ``Op``, ``Admin`` and ``SuperAdmin`` roles as client
+roles of the Airflow client. A role that already exists, as a realm role or as a client role, is left unchanged.
+
+.. code-block:: bash
+
+  airflow keycloak-auth-manager create-roles
+
+The permissions use the realm role of that name when one exists, and the client role of the
+Airflow client otherwise. When both exist, the policy uses the realm role only, so a user that has
+only the client role does not get the permissions of that role.
+
+Finally, with the command below, we create the permissions using the previously created scopes, resources and roles.
 
 .. code-block:: bash
 
@@ -115,10 +132,121 @@ When using team-scoped permissions, the model is:
 * Team policies require both group membership and role membership
 * A separate ``SuperAdmin`` role can be used for global admin access across all teams
 
-Note: the CLI creates groups, resources, permissions, and policies, but **does not assign roles to users**.
+Note: the CLI creates groups, roles, resources, permissions, and policies, but **does not assign roles to users**.
 You must assign the appropriate Keycloak roles (Admin/Op/User/Viewer or SuperAdmin) to each user separately.
 In multi-team mode, the ``Admin`` role is **team-scoped** (group + role). Only ``SuperAdmin`` grants global
 admin access across all teams.
+Views over records beyond the Dags a caller can read -- audit log entries not tied to a Dag,
+import errors for files with no registered Dag, reparsing such files, and Dag bundles (from Airflow 3.4.1) -- are checked against the
+``AdminView`` resource, which the CLI grants to ``SuperAdmin`` only. The other views are checked against
+the ``View`` resource, which every team role can read.
+
+Granting access to individual resources
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Each request the auth manager sends to Keycloak names a resource and a scope, for example ``Dag#GET``, and
+pushes claims about the request that Keycloak policies can read:
+
+``resource_id``
+  The id of the resource being accessed. It is not sent when Airflow checks access to a list of resources
+  instead of one resource; the scope is then ``LIST`` instead of ``GET``.
+
+``dag_entity``
+  Sent for the ``Dag`` resource only, when the request is about a part of a Dag such as its runs or task logs.
+  Its value is one of the ``DagAccessEntity`` values, for example ``RUN``, ``TASK_INSTANCE`` or ``TASK_LOGS``.
+
+The value of ``resource_id`` depends on the resource:
+
+=================  ====================================================
+Resource           ``resource_id``
+=================  ====================================================
+``Dag``            Dag id
+``Connection``     Connection id
+``Variable``       Variable key
+``Pool``           Pool name
+``Asset``          Asset id
+``AssetAlias``     Asset alias id
+``Configuration``  Configuration section
+``View``           View, for example ``CLUSTER_ACTIVITY`` or ``DOCS``
+``AdminView``      View in multi-team mode, e.g. ``AUDIT_LOGS_ALL``
+``Custom``         Name of the custom view
+=================  ====================================================
+
+Requests on ``Team`` and on menu items do not push any claim.
+
+From Keycloak 24, a regex policy can match these claims. In the Keycloak console, open the Airflow client, then
+**Authorization**, **Policies**, **Create client policy** and choose **Regex**. Set **Target claim** to the name
+of the claim, write the **Regex pattern** and turn on **Target Context Attributes**, which makes the policy read
+the claims pushed by Airflow instead of the claims of the user's token. The pattern must match the whole value:
+``dev_.*`` matches ``dev_etl``, but ``dev_`` does not. When a request does not push the claim, the policy does
+not match.
+
+With the ``Affirmative`` decision strategy (see :doc:`/auth-manager/setup/env`), a policy that reads claims
+can only add access to what the CLI permissions grant. It cannot remove access they already grant: you cannot use
+it to stop the ``User`` role from deleting some Dags, for example.
+
+For example, the following steps let the ``Viewer`` role do these actions on the Dags whose id starts with
+``dev_``:
+
+- trigger a run
+- create a backfill or a backfill dry run
+- materialize an asset that one of these Dags produces
+
+Airflow checks all three actions as ``Dag#POST`` with ``dag_entity`` set to ``RUN``, so the permission below
+grants all of them.
+
+1. Create a regex policy named ``dev-dags``, with **Target claim** ``resource_id``, **Regex pattern**
+   ``dev_.*`` and **Target Context Attributes** turned on.
+2. Create a regex policy named ``dag-runs``, with **Target claim** ``dag_entity``, **Regex pattern** ``RUN``
+   and **Target Context Attributes** turned on.
+3. In **Permissions**, create a scope-based permission named ``viewer-trigger-dev-dags`` on the resource
+   ``Dag`` and the scope ``POST``. Add the policies ``Allow-Viewer``, ``dev-dags`` and ``dag-runs``, and set
+   its **Decision strategy** to ``Unanimous`` so that all three must match.
+
+In multi-team mode, use the resource of the team, for example ``Dag:team-a``, and replace ``Allow-Viewer`` with
+the policy of the team, for example ``Allow-Viewer-team-a``. ``Allow-Viewer`` only checks the role, so it would let
+the Viewers of every team trigger the ``dev_`` Dags of ``team-a``.
+
+You can also create these policies with the Keycloak admin REST API. For the first policy:
+
+.. code-block:: bash
+
+  curl -X POST \
+    "https://<keycloak>/admin/realms/<realm>/clients/<client-uuid>/authz/resource-server/policy/regex" \
+    -H "Authorization: Bearer <admin-token>" \
+    -H "Content-Type: application/json" \
+    -d '{"name": "dev-dags", "targetClaim": "resource_id", "pattern": "dev_.*", "targetContextAttributes": true}'
+
+A policy that reads ``resource_id`` cannot be used together with ``team_level_authorization``, see below.
+
+Listing resources when permissions are granted per team
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Whenever Airflow lists Dags, assets, connections, pools or variables, the auth manager asks Keycloak which
+of them the user may access. By default it sends one request per resource, with the id of the resource as a
+claim, so that a Keycloak policy can grant access to individual resources. With many resources this makes
+pages that list them slow: the Dag list sends one request per Dag and, from Airflow 3.4.0, one per asset.
+
+The permissions created by the CLI are granted by role and group only, and no policy reads the id of the
+resource. Keycloak then gives the same answer for every Dag of a team. When that holds for your realm, enable
+``team_level_authorization`` in the ``[keycloak_auth_manager]`` section:
+
+.. code-block:: ini
+
+  [keycloak_auth_manager]
+  team_level_authorization = True
+
+The auth manager then sends one request per team and resource type and applies the answer to all resources of
+that type in the team. Assets do not belong to a team, so one request decides for all assets. When multi-team
+is disabled, one request decides for each resource type.
+
+.. warning::
+
+  Do not enable this setting when a policy of the realm grants or denies access to individual resources, for
+  example a policy that reads the ``resource_id`` claim (see `Granting access to individual resources`_). Such
+  a policy would then be evaluated for one resource only and its answer applied to all the others.
+
+Checks of a single resource, such as opening or triggering one Dag, are not affected by this setting.
 
 More resources about permissions can be found in the official documentation of Keycloak:
 

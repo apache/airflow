@@ -23,13 +23,22 @@ import ast
 import copy
 import hashlib
 import json as json_utils
+import re
 import time
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, BaseOperatorLink, XCom, conf
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    BaseOperator,
+    BaseOperatorLink,
+    ResumableJobMixin,
+    XCom,
+    conf,
+)
 from airflow.providers.databricks.exceptions import DatabricksApiError, DatabricksOperatorPayloadError
 from airflow.providers.databricks.hooks.databricks import (
     DatabricksHook,
@@ -55,7 +64,7 @@ from airflow.providers.databricks.utils.databricks import (
 )
 from airflow.providers.databricks.utils.mixins import DatabricksSQLStatementsMixin
 from airflow.providers.databricks.utils.query_tags import build_query_tags, dict_to_query_tag_list
-from airflow.providers.databricks.version_compat import AIRFLOW_V_3_0_PLUS
+from airflow.providers.databricks.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_5_PLUS
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -68,30 +77,104 @@ if TYPE_CHECKING:
     from airflow.sdk import TaskGroup
     from airflow.sdk.types import Context, Logger
 
-try:
-    from airflow.sdk import ResumableJobMixin
-except ImportError:
-
-    class ResumableJobMixin:  # type: ignore[no-redef]
-        """Airflow <3.3 stub, task_state_store unavailable, always submits fresh."""
-
-        external_id_key: str = "databricks_run_id"
-
-        def __init__(self, *, durable: bool = True, **kwargs: Any) -> None:
-            super().__init__(**kwargs)
-            self.durable = durable
-
-        def execute_resumable(self, context):
-            external_id = self.submit_job(context)
-            self.poll_until_complete(external_id, context)
-            return self.get_job_result(external_id, context)
-
 
 DEFER_METHOD_NAME = "execute_complete"
 XCOM_RUN_ID_KEY = "run_id"
 XCOM_JOB_ID_KEY = "job_id"
 XCOM_RUN_PAGE_URL_KEY = "run_page_url"
 XCOM_STATEMENT_ID_KEY = "statement_id"
+
+# Databricks splits run state across life_cycle_state and result_state, while the ResumableJobMixin
+# status interface is a single string. The durable operators encode both as "LIFE_CYCLE:RESULT" and
+# decode them with the predicates below, so all three share one view of which runs can be rejoined.
+RUN_NOT_FOUND_STATUS = "NOT_FOUND:"
+TERMINATING_SETTLE_TIMEOUT_SECONDS = 60
+MIN_SETTLE_POLL_SECONDS = 0.1
+ACTIVE_RUN_LIFE_CYCLE_STATES = (
+    "PENDING",
+    "QUEUED",
+    "RUNNING",
+    "TERMINATING",
+    "BLOCKED",
+    "WAITING_FOR_RETRY",
+)
+# Databricks repairs failed or canceled runs. A SKIPPED run, or one that never started for another
+# reason (e.g. MAXIMUM_CONCURRENT_RUNS_REACHED), has nothing to repair, so it gets a fresh run.
+# See: https://docs.databricks.com/aws/en/jobs/repair-job-failures
+# and the run state values in https://docs.databricks.com/api/workspace/jobs/getrun
+REPAIRABLE_RUN_LIFE_CYCLE_STATES = ("TERMINATED", "INTERNAL_ERROR")
+REPAIRABLE_RUN_RESULT_STATES = ("FAILED", "TIMEDOUT", "CANCELED")
+
+
+def fetch_run_status(
+    hook: DatabricksHook,
+    run_id: JsonValue,
+    *,
+    poll_interval: float = 5,
+    settle_timeout: float = TERMINATING_SETTLE_TIMEOUT_SECONDS,
+) -> str:
+    """
+    Return the encoded status of ``run_id``, or a sentinel if its run history is gone.
+
+    ``TERMINATING`` is waited out because it does not say whether the run is finishing on its own or
+    being cancelled, and ``on_kill`` cancels asynchronously without clearing the stored id. On
+    timeout it is reported as-is, which counts as active: rejoining a slow run beats duplicating it.
+    """
+    deadline = time.monotonic() + settle_timeout
+    while True:
+        try:
+            # The stored external id is always a Databricks run id; the mixin types it as JsonValue.
+            run_info = hook.get_run(cast("int", run_id))
+        except DatabricksApiError as e:
+            # The sentinel is neither active nor succeeded, so the mixin resubmits fresh instead of
+            # failing the task.
+            if _is_run_missing_error(e):
+                hook.log.warning(
+                    "Databricks has no record of run %s, so a fresh run will be submitted. "
+                    "If the workspace connection changed, the original run may still be going there. "
+                    "Databricks said: %s",
+                    run_id,
+                    e,
+                )
+                return RUN_NOT_FOUND_STATUS
+            raise
+        state = RunState(**run_info["state"])
+        remaining = deadline - time.monotonic()
+        if state.life_cycle_state != "TERMINATING" or remaining <= 0:
+            return f"{state.life_cycle_state}:{state.result_state}"
+        time.sleep(max(MIN_SETTLE_POLL_SECONDS, min(poll_interval, remaining)))
+
+
+def is_run_active(status: str) -> bool:
+    """Whether an encoded status means the run is still going and can be reconnected to."""
+    return status.split(":", 1)[0] in ACTIVE_RUN_LIFE_CYCLE_STATES
+
+
+def is_run_succeeded(status: str) -> bool:
+    """Whether an encoded status means the run finished successfully."""
+    return status == "TERMINATED:SUCCESS"
+
+
+def is_run_repairable(status: str) -> bool:
+    """Whether an encoded status means the run failed, timed out or was canceled, so it can be repaired."""
+    life_cycle_state, _, result_state = status.partition(":")
+    return (
+        life_cycle_state in REPAIRABLE_RUN_LIFE_CYCLE_STATES and result_state in REPAIRABLE_RUN_RESULT_STATES
+    )
+
+
+# jobs/runs/get answers 400 INVALID_PARAMETER_VALUE for a run it no longer knows about, never 404.
+# These are the two message forms the Databricks SDK overrides to ResourceDoesNotExist; the code
+# alone also covers malformed input, which must stay an error rather than trigger a resubmit.
+_RUN_MISSING_MESSAGE_PATTERN = re.compile(r"Run .* does not exist|Run: .* in job: .* doesn't exist")
+
+
+def _is_run_missing_error(exc: DatabricksApiError) -> bool:
+    """Whether ``exc`` means Databricks has no record of the run (expired, deleted, or foreign)."""
+    if exc.error_code == "RESOURCE_DOES_NOT_EXIST":
+        return True
+    return exc.error_code == "INVALID_PARAMETER_VALUE" and bool(_RUN_MISSING_MESSAGE_PATTERN.search(str(exc)))
+
 
 # Mapping from Airflow TriggerRule to Databricks RunIf condition.
 # Only non-default rules are included; ALL_SUCCESS is the Databricks default
@@ -174,6 +257,7 @@ def _handle_databricks_operator_execution(
                         repair_json["job_parameters"] = operator._merged_json["job_parameters"]
                     hook.repair_run(repair_json)
                     _handle_databricks_operator_execution(operator, hook, log, context)
+                    return
                 raise AirflowException(error_message)
 
             log.info("%s in run state: %s", operator.task_id, run_state)
@@ -314,12 +398,34 @@ _RUN_NOW_PARAM_SLOTS_CONFLICTING_WITH_JOB_PARAMETERS = (
 )
 
 
+def _get_forwardable_dag_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the Dag params that can be forwarded to Databricks."""
+    # A Param that resolves to None has no value to forward, and the Databricks payload has no
+    # slot for null. The dict() round-trip is what resolves each Param: ParamsDict.items() yields
+    # the Param objects themselves, none of which would ever compare equal to None.
+    return {key: value for key, value in dict(params).items() if value is not None}
+
+
 def _inject_airflow_params_into_task(task: dict, params: dict) -> None:
     """Set dict-shaped per-task parameter fields from ``params`` if they are not already set."""
     for task_key, field in _DICT_PARAM_FIELD_BY_TASK.items():
         task_def = task.get(task_key)
         if isinstance(task_def, dict) and not task_def.get(field):
             task_def[field] = dict(params)
+
+
+def _inject_openlineage_context_into_task_parameters(task: dict, context: Context) -> None:
+    """Inject OpenLineage context into each dict-shaped parameter field supported by a task."""
+    from airflow.providers.databricks.utils.openlineage import (
+        inject_openlineage_context_into_databricks_job_parameters,
+    )
+
+    for task_key, field in _DICT_PARAM_FIELD_BY_TASK.items():
+        task_def = task.get(task_key)
+        if isinstance(task_def, dict):
+            task_def[field] = inject_openlineage_context_into_databricks_job_parameters(
+                job_parameters=task_def.get(field) or {}, context=context
+            )
 
 
 def _coerce_json_to_dict(json: Any) -> dict[str, Any]:
@@ -422,11 +528,16 @@ class DatabricksCreateJobsOperator(BaseOperator):
         Array of objects (JobTaskSettings).
     :param job_clusters: A list of job cluster specifications that can be shared and reused by
         tasks of this job. Array of objects (JobCluster).
+    :param environments: A list of task execution environments that the serverless tasks of this
+        job reference through their ``environment_key``. Array of objects (JobEnvironment).
     :param email_notifications: Object (JobEmailNotifications).
     :param webhook_notifications: Object (WebhookNotifications).
     :param notification_settings: Optional notification settings.
     :param timeout_seconds: An optional timeout applied to each run of this job.
     :param schedule: Object (CronSchedule).
+    :param trigger: A configuration to trigger a run when certain conditions are met, such as a
+        file arriving in an external location, a monitored table being updated, or a periodic
+        interval elapsing. Object (TriggerSettings).
     :param max_concurrent_runs: An optional maximum allowed number of concurrent runs of the job.
     :param git_source: An optional specification for a remote repository containing the notebooks
         used by this job's notebook tasks. Object (GitSource).
@@ -437,6 +548,15 @@ class DatabricksCreateJobsOperator(BaseOperator):
         .. seealso::
             This will only be used on create. In order to reset ACL consider using the Databricks
             UI.
+    :param performance_target: Optional performance mode for runs of this job on serverless compute.
+        Either ``PERFORMANCE_OPTIMIZED`` (prioritizes fast startup and execution) or
+        ``STANDARD`` (enables cost-efficient execution of serverless workloads). The API drops any
+        other value instead of rejecting it, so a mistyped ``STANDARD`` raises no error and the run
+        falls back to the more expensive default, ``PERFORMANCE_OPTIMIZED``. This field will be
+        templated.
+
+        .. seealso::
+            https://docs.databricks.com/api/workspace/jobs/create
     :param databricks_conn_id: Reference to the
         :ref:`Databricks connection <howto/connection:databricks>`. (templated)
     :param polling_period_seconds: Controls the rate which we poll for the result of
@@ -453,7 +573,8 @@ class DatabricksCreateJobsOperator(BaseOperator):
         If ``parameters`` is not set in ``json`` and the operator's ``params`` dict is non-empty,
         the operator's ``params`` are automatically converted to job-level ``parameters`` (a list
         of ``{"name": k, "default": v}`` entries) so that Airflow Dag params can be forwarded as
-        Databricks job parameters without hardcoding them in ``json``.
+        Databricks job parameters without hardcoding them in ``json``. Params whose value is
+        ``None`` are skipped.
 
     """
 
@@ -465,14 +586,17 @@ class DatabricksCreateJobsOperator(BaseOperator):
         "tags",
         "tasks",
         "job_clusters",
+        "environments",
         "email_notifications",
         "webhook_notifications",
         "notification_settings",
         "timeout_seconds",
         "schedule",
+        "trigger",
         "max_concurrent_runs",
         "git_source",
         "access_control_list",
+        "performance_target",
         "databricks_conn_id",
     )
     # Databricks brand color (blue) under white text
@@ -488,14 +612,17 @@ class DatabricksCreateJobsOperator(BaseOperator):
         tags: dict[str, str] | None = None,
         tasks: list[dict] | None = None,
         job_clusters: list[dict] | None = None,
+        environments: list[dict] | None = None,
         email_notifications: dict | None = None,
         webhook_notifications: dict | None = None,
         notification_settings: dict | None = None,
         timeout_seconds: int | None = None,
         schedule: dict | None = None,
+        trigger: dict | None = None,
         max_concurrent_runs: int | None = None,
         git_source: dict | None = None,
         access_control_list: list[dict] | None = None,
+        performance_target: str | None = None,
         databricks_conn_id: str = "databricks_default",
         polling_period_seconds: int = 30,
         databricks_retry_limit: int = 3,
@@ -511,14 +638,17 @@ class DatabricksCreateJobsOperator(BaseOperator):
         self.tags = tags
         self.tasks = tasks
         self.job_clusters = job_clusters
+        self.environments = environments
         self.email_notifications = email_notifications
         self.webhook_notifications = webhook_notifications
         self.notification_settings = notification_settings
         self.timeout_seconds = timeout_seconds
         self.schedule = schedule
+        self.trigger = trigger
         self.max_concurrent_runs = max_concurrent_runs
         self.git_source = git_source
         self.access_control_list = access_control_list
+        self.performance_target = performance_target
         self.databricks_conn_id = databricks_conn_id
         self.polling_period_seconds = polling_period_seconds
         self.databricks_retry_limit = databricks_retry_limit
@@ -532,14 +662,17 @@ class DatabricksCreateJobsOperator(BaseOperator):
             "tags": self.tags,
             "tasks": self.tasks,
             "job_clusters": self.job_clusters,
+            "environments": self.environments,
             "email_notifications": self.email_notifications,
             "webhook_notifications": self.webhook_notifications,
             "notification_settings": self.notification_settings,
             "timeout_seconds": self.timeout_seconds,
             "schedule": self.schedule,
+            "trigger": self.trigger,
             "max_concurrent_runs": self.max_concurrent_runs,
             "git_source": self.git_source,
             "access_control_list": self.access_control_list,
+            "performance_target": self.performance_target,
         }
 
     def _get_merged_json(self) -> dict[str, Any]:
@@ -560,8 +693,8 @@ class DatabricksCreateJobsOperator(BaseOperator):
         if "name" not in json:
             raise AirflowException("Missing required parameter: name")
         job_id = self._hook.find_job_id_by_name(json["name"])
-        if not json.get("parameters") and self.params:
-            json["parameters"] = [{"name": k, "default": v} for k, v in dict(self.params).items()]
+        if not json.get("parameters") and (forwardable_params := _get_forwardable_dag_params(self.params)):
+            json["parameters"] = [{"name": k, "default": v} for k, v in forwardable_params.items()]
         if job_id is None:
             return self._hook.create_job(json)
         self._hook.reset_job(str(job_id), json)
@@ -658,6 +791,12 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
 
         .. seealso::
             https://docs.databricks.com/dev-tools/api/2.0/jobs.html#managedlibrarieslibrary
+    :param environments: A list of task execution environments that the serverless tasks of this
+        run reference through their ``environment_key``. Array of objects (JobEnvironment).
+        This field will be templated.
+
+        .. seealso::
+            https://docs.databricks.com/api/workspace/jobs/submit#environments
     :param run_name: The run name used for this task.
         By default this will be set to the Airflow ``task_id``. This ``task_id`` is a
         required parameter of the superclass ``BaseOperator``.
@@ -666,7 +805,7 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         requests. If a run with the provided token already exists, the request does not create a new run but
         returns the ID of the existing run instead.  This token must have at most 64 characters.
     :param access_control_list: optional list of dictionaries representing Access Control List (ACL) for
-        a given job run.  Each dictionary consists of following field - specific subject (``user_name`` for
+        a given job run.  Each dictionary consists of the following fields - specific subject (``user_name`` for
         users, or ``group_name`` for groups), and ``permission_level`` for that subject.  See Jobs API
         documentation for more details.
     :param wait_for_termination: if we should wait for termination of the job run. ``True`` by default.
@@ -689,13 +828,22 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
     :param do_xcom_push: Whether we should push run_id and run_page_url to xcom.
     :param git_source: Optional specification of a remote git repository from which
         supported task types are retrieved.
+    :param performance_target: Optional performance mode for the run on serverless compute.
+        Either ``PERFORMANCE_OPTIMIZED`` (prioritizes fast startup and execution) or
+        ``STANDARD`` (enables cost-efficient execution of serverless workloads). The API drops any
+        other value instead of rejecting it, so a mistyped ``STANDARD`` raises no error and the run
+        falls back to the more expensive default, ``PERFORMANCE_OPTIMIZED``. This field will be
+        templated.
+
+        .. seealso::
+            https://docs.databricks.com/api/workspace/jobs/submit
     :param deferrable: Run operator in the deferrable mode.
 
         .. seealso::
             https://docs.databricks.com/dev-tools/api/latest/jobs.html#operation/JobsRunsSubmit
     :param openlineage_inject_parent_job_info: If True, injects OpenLineage parent job information
-        into the ``new_cluster`` ``spark_conf`` so the Spark job emits a ``parentRunFacet`` linking
-        back to the Airflow task. Defaults to the
+        into dict-shaped task parameters and the ``new_cluster`` ``spark_conf`` so the Databricks
+        job can emit a ``parentRunFacet`` linking back to the Airflow task. Defaults to the
         ``openlineage.spark_inject_parent_job_info`` config value.
     :param openlineage_inject_transport_info: If True, injects OpenLineage transport configuration
         into the ``new_cluster`` ``spark_conf`` so the Spark job sends OL events to the same backend
@@ -712,7 +860,7 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         ``sql_task.parameters``, ``run_job_task.job_parameters``. Tasks whose only parameter
         field is ``List[str]`` (``spark_jar_task``, ``spark_python_task``, ``spark_submit_task``)
         are skipped because there is no canonical mapping from a key/value dict to a positional
-        argument list.
+        argument list. Params whose value is ``None`` are skipped.
     """
 
     external_id_key = "databricks_run_id"
@@ -730,11 +878,13 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         "new_cluster",
         "existing_cluster_id",
         "libraries",
+        "environments",
         "run_name",
         "timeout_seconds",
         "idempotency_token",
         "access_control_list",
         "git_source",
+        "performance_target",
         "databricks_conn_id",
     )
     template_ext: Sequence[str] = (".json-tpl",)
@@ -757,6 +907,7 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         new_cluster: dict[str, object] | None = None,
         existing_cluster_id: str | None = None,
         libraries: list[dict[str, Any]] | None = None,
+        environments: list[dict[str, Any]] | None = None,
         run_name: str | None = None,
         timeout_seconds: int | None = None,
         databricks_conn_id: str = "databricks_default",
@@ -769,6 +920,7 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         access_control_list: list[dict[str, str]] | None = None,
         wait_for_termination: bool = True,
         git_source: dict[str, str] | None = None,
+        performance_target: str | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         openlineage_inject_parent_job_info: bool = conf.getboolean(
             "openlineage", "spark_inject_parent_job_info", fallback=False
@@ -776,9 +928,14 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         openlineage_inject_transport_info: bool = conf.getboolean(
             "openlineage", "spark_inject_transport_info", fallback=False
         ),
+        durable: bool | None = None,
         **kwargs,
     ) -> None:
         """Create a new ``DatabricksSubmitRunOperator``."""
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
         self.json = json
         self.tasks = tasks
@@ -791,11 +948,13 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         self.new_cluster = new_cluster
         self.existing_cluster_id = existing_cluster_id
         self.libraries = libraries
+        self.environments = environments
         self.run_name = run_name
         self.timeout_seconds = timeout_seconds
         self.idempotency_token = idempotency_token
         self.access_control_list = access_control_list
         self.git_source = git_source
+        self.performance_target = performance_target
         self.databricks_conn_id = databricks_conn_id
         self.polling_period_seconds = polling_period_seconds
         self.databricks_retry_limit = databricks_retry_limit
@@ -822,11 +981,13 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
             "new_cluster": self.new_cluster,
             "existing_cluster_id": self.existing_cluster_id,
             "libraries": self.libraries,
+            "environments": self.environments,
             "run_name": self.run_name,
             "timeout_seconds": self.timeout_seconds,
             "idempotency_token": self.idempotency_token,
             "access_control_list": self.access_control_list,
             "git_source": self.git_source,
+            "performance_target": self.performance_target,
         }
 
     def _get_merged_json(self) -> dict[str, Any]:
@@ -890,23 +1051,40 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
             json["pipeline_task"]["pipeline_id"] = self._hook.find_pipeline_id_by_name(pipeline_name)
             del json["pipeline_task"]["pipeline_name"]
 
-        if self.params:
-            params_dump = dict(self.params)
+        if forwardable_params := _get_forwardable_dag_params(self.params):
             tasks = json.get("tasks")
             if isinstance(tasks, list):
                 for task in tasks:
                     if isinstance(task, dict):
-                        _inject_airflow_params_into_task(task, params_dump)
+                        _inject_airflow_params_into_task(task, forwardable_params)
             else:
-                _inject_airflow_params_into_task(json, params_dump)
+                _inject_airflow_params_into_task(json, forwardable_params)
 
         if self.openlineage_inject_parent_job_info or self.openlineage_inject_transport_info:
-            self.log.info("Automatic injection of OpenLineage information into Spark properties is enabled.")
+            self.log.info("Automatic injection of OpenLineage information is enabled.")
             json = self._inject_openlineage_properties_into_databricks_job(json, context)
 
         return cast("dict[str, Any]", normalise_json_content(json))
 
     def _inject_openlineage_properties_into_databricks_job(self, json: dict, context: Context) -> dict:
+        if self.openlineage_inject_parent_job_info:
+            try:
+                context_json = copy.deepcopy(json)
+                tasks = context_json.get("tasks")
+                if isinstance(tasks, list):
+                    for task in tasks:
+                        if isinstance(task, dict):
+                            _inject_openlineage_context_into_task_parameters(task, context)
+                else:
+                    _inject_openlineage_context_into_task_parameters(context_json, context)
+                json = context_json
+            except Exception as e:
+                self.log.warning(
+                    "An error occurred while trying to inject OpenLineage context. "
+                    "Databricks task parameters have not been modified by OpenLineage.",
+                    exc_info=e,
+                )
+
         try:
             from airflow.providers.databricks.utils.openlineage import (
                 inject_openlineage_properties_into_databricks_job,
@@ -935,33 +1113,13 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         return self.run_id
 
     def get_job_status(self, external_id: JsonValue, context: Context) -> str:
-        # Databricks splits run state across life_cycle_state and result_state; the mixin's status
-        # interface is a single string, so encode both as "LIFE_CYCLE:RESULT" and decode them in
-        # is_job_active / is_job_succeeded.
-        try:
-            run_info = self._hook.get_run(external_id)
-        except DatabricksApiError as e:
-            # A stored run whose history expired (or was deleted) returns 404. Report a sentinel that
-            # is neither active nor succeeded so the mixin resubmits fresh instead of failing the task.
-            if e.http_status_code == 404:
-                return "NOT_FOUND:"
-            raise
-        state = RunState(**run_info["state"])
-        return f"{state.life_cycle_state}:{state.result_state}"
+        return fetch_run_status(self._hook, external_id, poll_interval=self.polling_period_seconds)
 
     def is_job_active(self, status: str) -> bool:
-        life_cycle_state = status.split(":", 1)[0]
-        return life_cycle_state in (
-            "PENDING",
-            "QUEUED",
-            "RUNNING",
-            "TERMINATING",
-            "BLOCKED",
-            "WAITING_FOR_RETRY",
-        )
+        return is_run_active(status)
 
     def is_job_succeeded(self, status: str) -> bool:
-        return status == "TERMINATED:SUCCESS"
+        return is_run_succeeded(status)
 
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
         # submit_job and the stored external id are always Databricks run ids (int).
@@ -1056,6 +1214,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         - ``jar_params``
         - ``spark_submit_params``
         - ``idempotency_token``
+        - ``performance_target``
         - ``repair_run``
         - ``databricks_repair_reason_new_settings``
         - ``cancel_previous_runs``
@@ -1155,6 +1314,15 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
     :param idempotency_token: an optional token that can be used to guarantee the idempotency of job run
         requests. If a run with the provided token already exists, the request does not create a new run but
         returns the ID of the existing run instead.  This token must have at most 64 characters.
+    :param performance_target: Optional performance mode for this run on serverless compute, overriding
+        the performance target defined at the job level. Either ``PERFORMANCE_OPTIMIZED`` (prioritizes
+        fast startup and execution) or ``STANDARD`` (enables cost-efficient execution of serverless
+        workloads). The API drops any other value instead of rejecting it, so a mistyped ``STANDARD``
+        raises no error and the run falls back to the more expensive default, ``PERFORMANCE_OPTIMIZED``.
+        This field will be templated.
+
+        .. seealso::
+            https://docs.databricks.com/api/workspace/jobs/runnow
     :param databricks_conn_id: Reference to the :ref:`Databricks connection <howto/connection:databricks>`.
         By default and in the common case this will be ``databricks_default``. To use
         token based authentication, provide the key ``token`` in the extra field for the
@@ -1171,6 +1339,10 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
     :param do_xcom_push: Whether we should push run_id and run_page_url to xcom.
     :param wait_for_termination: if we should wait for termination of the job run. ``True`` by default.
     :param deferrable: Run operator in the deferrable mode.
+    :param openlineage_inject_parent_job_info: If True, injects the standardized OpenLineage parent-run
+        context into the ``OPENLINEAGE_CONTEXT`` job parameter so Databricks tasks can link their
+        OpenLineage events back to the Airflow task. Defaults to the
+        ``openlineage.spark_inject_parent_job_info`` config value.
     :param repair_run: Repair the databricks run in case of failure.
     :param databricks_repair_reason_new_settings: A dict of reason and new_settings JSON object for which
             to repair the run. `None` by default. `None` means to repair at all cases with existing job
@@ -1183,6 +1355,10 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         before polling begins so that a worker crash and retry reconnects to the existing run
         instead of triggering a duplicate run of the same job. Set to ``False`` to always trigger a
         fresh run on retry. Requires Airflow 3.3+; on earlier versions it is silently ignored.
+    :param resume_on_retry: When ``True`` (the default), a retry that finds the stored run failed, timed
+        out or canceled repairs it instead of triggering a new run. Set to ``False`` to trigger a new run
+        instead. Unlike ``repair_run``, this acts between tries, not within one. Requires Airflow 3.5+.
+        Only applies when ``deferrable=False``.
     :param forward_dag_params: Whether to forward Dag-level params as ``job_parameters``
         when no ``job_parameters`` are specified. (default: ``True``)
 
@@ -1190,7 +1366,8 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         If ``job_parameters`` is not set in ``json`` and the operator's ``params`` dict is
         non-empty, the operator's ``params`` are automatically forwarded as ``job_parameters``
         so that Airflow Dag params can be passed dynamically to Databricks runs without
-        hardcoding them in ``json``. Set ``forward_dag_params=False`` to disable this.
+        hardcoding them in ``json``. Params whose value is ``None`` are skipped. Set
+        ``forward_dag_params=False`` to disable this.
         Note that the Databricks API does not permit ``job_parameters`` to be used in combination
         with ``notebook_params``, ``python_params``, ``jar_params``, ``spark_submit_params``,
         ``python_named_params``, or ``dbt_commands``; auto-forwarding is automatically skipped
@@ -1212,6 +1389,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         "jar_params",
         "spark_submit_params",
         "idempotency_token",
+        "performance_target",
         "databricks_conn_id",
     )
     template_ext: Sequence[str] = (".json-tpl",)
@@ -1234,6 +1412,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         spark_submit_params: list[str] | None = None,
         python_named_params: dict[str, str] | None = None,
         idempotency_token: str | None = None,
+        performance_target: str | None = None,
         databricks_conn_id: str = "databricks_default",
         polling_period_seconds: int = 30,
         databricks_retry_limit: int = 3,
@@ -1242,14 +1421,32 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         do_xcom_push: bool = True,
         wait_for_termination: bool = True,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        openlineage_inject_parent_job_info: bool = conf.getboolean(
+            "openlineage", "spark_inject_parent_job_info", fallback=False
+        ),
         repair_run: bool = False,
         databricks_repair_reason_new_settings: dict[str, Any] | None = None,
         cancel_previous_runs: bool = False,
         forward_dag_params: bool = True,
+        durable: bool | None = None,
+        resume_on_retry: bool | None = None,
         **kwargs,
     ) -> None:
         """Create a new ``DatabricksRunNowOperator``."""
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
+        # Set, not forwarded: the mixin only accepts resume_on_retry from Airflow 3.5.
+        if resume_on_retry is not None:
+            if resume_on_retry and not AIRFLOW_V_3_5_PLUS:
+                warnings.warn(
+                    "`resume_on_retry` has no effect on Airflow versions below 3.5.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            self.resume_on_retry = resume_on_retry
         self.json = json
         self.job_id = job_id
         self.job_name = job_name
@@ -1261,6 +1458,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         self.jar_params = jar_params
         self.spark_submit_params = spark_submit_params
         self.idempotency_token = idempotency_token
+        self.performance_target = performance_target
         self.databricks_conn_id = databricks_conn_id
         self.polling_period_seconds = polling_period_seconds
         self.databricks_retry_limit = databricks_retry_limit
@@ -1268,6 +1466,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
         self.deferrable = deferrable
+        self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.repair_run = repair_run
         self.databricks_repair_reason_new_settings = databricks_repair_reason_new_settings or {}
         self.cancel_previous_runs = cancel_previous_runs
@@ -1289,6 +1488,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
             "jar_params": self.jar_params,
             "spark_submit_params": self.spark_submit_params,
             "idempotency_token": self.idempotency_token,
+            "performance_target": self.performance_target,
         }
 
     def _get_merged_json(self) -> dict[str, Any]:
@@ -1314,13 +1514,13 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
 
     def execute(self, context: Context):
         if self.deferrable:
-            json = self._prepare_run_now_json()
+            json = self._prepare_run_now_json(context)
             self.run_id = self._hook.run_now(json)
             _handle_deferrable_databricks_operator_execution(self, self._hook, self.log, context)
         else:
             return self.execute_resumable(context)
 
-    def _build_run_now_payload(self) -> dict[str, Any]:
+    def _build_run_now_payload(self, context: Context) -> dict[str, Any]:
         # Utility to build the run payload: merge, validate, resolve job_name -> job_id, inject params.
         # Kept separate from cancel_previous_runs so the reconnect path can rebuild the payload
         # (for repair_run) without re-cancelling the run it is reconnecting to.
@@ -1339,18 +1539,51 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
             json["job_id"] = job_id
             del json["job_name"]
 
+        return self._inject_run_now_job_parameters(json, context)
+
+    def _inject_run_now_job_parameters(self, json: dict[str, Any], context: Context) -> dict[str, Any]:
         if (
             self.forward_dag_params
             and not json.get("job_parameters")
-            and self.params
             and not any(k in json for k in _RUN_NOW_PARAM_SLOTS_CONFLICTING_WITH_JOB_PARAMETERS)
+            and (forwardable_params := _get_forwardable_dag_params(self.params))
         ):
-            json["job_parameters"] = dict(self.params)
+            json["job_parameters"] = forwardable_params
+
+        if self.openlineage_inject_parent_job_info:
+            if any(k in json for k in _RUN_NOW_PARAM_SLOTS_CONFLICTING_WITH_JOB_PARAMETERS):
+                self.log.info(
+                    "Skipping OpenLineage parent job information injection because the Databricks "
+                    "run uses a legacy parameter slot that cannot be combined with job_parameters."
+                )
+            else:
+                json = self._inject_openlineage_properties_into_databricks_job(json, context)
 
         return json
 
-    def _prepare_run_now_json(self) -> dict[str, Any]:
-        json = self._build_run_now_payload()
+    def _inject_openlineage_properties_into_databricks_job(
+        self, json: dict[str, Any], context: Context
+    ) -> dict[str, Any]:
+        try:
+            from airflow.providers.databricks.utils.openlineage import (
+                inject_openlineage_context_into_databricks_job_parameters,
+            )
+
+            json = dict(json)
+            json["job_parameters"] = inject_openlineage_context_into_databricks_job_parameters(
+                job_parameters=json.get("job_parameters", {}), context=context
+            )
+            return json
+        except Exception as e:
+            self.log.warning(
+                "An error occurred while trying to inject OpenLineage context. "
+                "Databricks job parameters have not been modified by OpenLineage.",
+                exc_info=e,
+            )
+            return json
+
+    def _prepare_run_now_json(self, context: Context) -> dict[str, Any]:
+        json = self._build_run_now_payload(context)
         if self.cancel_previous_runs:
             if (job_id := json.get("job_id")) is None:
                 raise ValueError(
@@ -1362,7 +1595,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         return json
 
     def submit_job(self, context: Context) -> int:
-        json = self._prepare_run_now_json()
+        json = self._prepare_run_now_json(context)
         # Set run_id the instant the run exists so on_kill can cancel it even if the worker dies
         # before polling begins.
         self.run_id = self._hook.run_now(json)
@@ -1370,33 +1603,35 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         return self.run_id
 
     def get_job_status(self, external_id: JsonValue, context: Context) -> str:
-        # Databricks splits run state across life_cycle_state and result_state; the mixin's status
-        # interface is a single string, so encode both as "LIFE_CYCLE:RESULT" and decode them in
-        # is_job_active / is_job_succeeded.
-        try:
-            run_info = self._hook.get_run(external_id)
-        except DatabricksApiError as e:
-            # A stored run whose history expired (or was deleted) returns 404. Report a sentinel that
-            # is neither active nor succeeded so the mixin resubmits fresh instead of failing the task.
-            if e.http_status_code == 404:
-                return "NOT_FOUND:"
-            raise
-        state = RunState(**run_info["state"])
-        return f"{state.life_cycle_state}:{state.result_state}"
+        return fetch_run_status(self._hook, external_id, poll_interval=self.polling_period_seconds)
 
     def is_job_active(self, status: str) -> bool:
-        life_cycle_state = status.split(":", 1)[0]
-        return life_cycle_state in (
-            "PENDING",
-            "QUEUED",
-            "RUNNING",
-            "TERMINATING",
-            "BLOCKED",
-            "WAITING_FOR_RETRY",
-        )
+        return is_run_active(status)
 
     def is_job_succeeded(self, status: str) -> bool:
-        return status == "TERMINATED:SUCCESS"
+        return is_run_succeeded(status)
+
+    def resume_failed_job(self, external_id: JsonValue, status: str, context: Context) -> JsonValue | None:
+        # cancel_previous_runs keeps only the newest run going; reviving this one would break that.
+        if not is_run_repairable(status) or self.cancel_previous_runs:
+            return None
+        run_id = cast("int", external_id)
+        self._merged_json = self._build_run_now_payload(context)
+        if self.databricks_repair_reason_new_settings:
+            run_state = self._hook.get_run_state(run_id)
+            if not is_repair_reason_match_exist(self, run_state):
+                return None
+            update_job_for_repair(self, self._hook, self._merged_json["job_id"], run_state)
+        repair_json: dict[str, Any] = {"run_id": run_id, "rerun_all_failed_tasks": True}
+        latest_repair_id = self._hook.get_latest_repair_id(run_id)
+        if latest_repair_id is not None:
+            repair_json["latest_repair_id"] = latest_repair_id
+        if "job_parameters" in self._merged_json:
+            repair_json["job_parameters"] = self._merged_json["job_parameters"]
+        # set this before repairing so on_kill can cancel the run while a lost reply is re-checked.
+        self.run_id = run_id
+        self._hook.repair_run(repair_json)
+        return run_id
 
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
         # submit_job and the stored external id are always Databricks run ids (int).
@@ -1405,7 +1640,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         # in the poll helper). _build_run_now_payload resolves job_name -> job_id but omits
         # cancel_previous_runs, which would otherwise cancel the run we are reconnecting to.
         if not getattr(self, "_merged_json", None):
-            self._merged_json = self._build_run_now_payload()
+            self._merged_json = self._build_run_now_payload(context)
         # The run already exists here (fresh submit logged in submit_job, or reconnect logged by the
         # mixin), so the poll helper must not announce a submission.
         _handle_databricks_operator_execution(self, self._hook, self.log, context, announce_submission=False)
@@ -1444,7 +1679,7 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
                 # of reading a mutated self.json: on a deferral resume this is a fresh process, so any
                 # value written to self.json in execute() is gone. _get_merged_json() also recovers a
                 # job_parameters supplied via the named ``job_parameters=`` argument, not only inside json=.
-                merged = self._get_merged_json()
+                merged = self._inject_run_now_job_parameters(self._get_merged_json(), context)
                 if "job_parameters" in merged:
                     repair_json["job_parameters"] = merged["job_parameters"]
                 self._hook.repair_run(repair_json)
@@ -1470,11 +1705,12 @@ class DatabricksSQLStatementsOperator(DatabricksSQLStatementsMixin, BaseOperator
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:DatabricksSQLStatementsOperator`
 
-    :param statement: The SQL statement to execute. The statement can optionally be parameterized, see parameters.
+    :param statement: The SQL statement to execute. The statement can optionally be parameterized,
+        see parameters. (templated)
     :param warehouse_id: Warehouse upon which to execute a statement.
     :param catalog: Sets default catalog for statement execution, similar to USE CATALOG in SQL.
     :param schema: Sets default schema for statement execution, similar to USE SCHEMA in SQL.
-    :param parameters: A list of parameters to pass into a SQL statement containing parameter markers.
+    :param parameters: A list of parameters to pass into a SQL statement containing parameter markers. (templated)
 
         .. seealso::
             https://docs.databricks.com/api/workspace/statementexecution/executestatement#parameters
@@ -1503,7 +1739,7 @@ class DatabricksSQLStatementsOperator(DatabricksSQLStatementsMixin, BaseOperator
     """
 
     # Used in airflow.models.BaseOperator
-    template_fields: Sequence[str] = ("databricks_conn_id", "query_tags")
+    template_fields: Sequence[str] = ("databricks_conn_id", "query_tags", "statement", "parameters")
     template_ext: Sequence[str] = (".json-tpl",)
     # Databricks brand color (blue) under white text
     ui_color = "#1CB1C2"
@@ -1650,7 +1886,7 @@ class DatabricksSQLStatementsOperator(DatabricksSQLStatementsMixin, BaseOperator
         )
 
 
-class DatabricksTaskBaseOperator(BaseOperator, ABC):
+class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
     """
     Base class for operators that are run as Databricks job tasks or tasks within a Databricks workflow.
 
@@ -1676,7 +1912,13 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
     :param max_retries: Databricks task retry count. Use ``-1`` for unlimited retries.
     :param min_retry_interval_millis: Minimum interval between Databricks task retries.
     :param retry_on_timeout: Whether Databricks retries timed-out tasks.
+    :param durable: Whether to reconnect to an already-submitted run on retry instead of
+        submitting a new one. Only applies outside a ``DatabricksWorkflowTaskGroup``.
     """
+
+    external_id_key = "databricks_task_run_id"
+
+    template_fields: Sequence[str] = ("databricks_conn_id",)
 
     def __init__(
         self,
@@ -1696,8 +1938,13 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
         max_retries: int | str | None = None,
         min_retry_interval_millis: int | str | None = None,
         retry_on_timeout: bool | str | None = None,
+        durable: bool | None = None,
         **kwargs: Any,
     ):
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         self.caller = caller
         self.databricks_conn_id = databricks_conn_id
         self._databricks_task_key = databricks_task_key
@@ -1716,6 +1963,7 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
         self.retry_on_timeout = retry_on_timeout
 
         self.databricks_run_id: int | None = None
+        self._run_xcoms_pushed = False
 
         super().__init__(**kwargs)
 
@@ -1874,15 +2122,24 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
     def _launch_job(self, context: Context | None = None) -> int | None:
         """Launch the job on Databricks."""
         run_json = self._get_run_json()
+        # Return as soon as the run exists. A page URL lookup or an xcom push here would run
+        # before the mixin can persist the run id, so a failure would strand the run and let the
+        # retry submit a duplicate.
         self.databricks_run_id = self._hook.submit_run(run_json)
+        self.log.info("Run submitted with run_id: %s", self.databricks_run_id)
+        return self.databricks_run_id
+
+    def _record_run_details(self, context: Context) -> None:
+        """Log the run page URL and push the run xcoms, at most once per attempt."""
+        if self._run_xcoms_pushed or self.databricks_run_id is None:
+            return
         url = self._hook.get_run_page_url(self.databricks_run_id)
         self.log.info("Check the job run in Databricks: %s", url)
-
-        if self.do_xcom_push and context is not None:
-            context["ti"].xcom_push(key=XCOM_RUN_ID_KEY, value=self.databricks_run_id)
-            context["ti"].xcom_push(key=XCOM_RUN_PAGE_URL_KEY, value=url)
-
-        return self.databricks_run_id
+        ti = context.get("ti") if context else None
+        if self.do_xcom_push and ti is not None:
+            ti.xcom_push(key=XCOM_RUN_ID_KEY, value=self.databricks_run_id)
+            ti.xcom_push(key=XCOM_RUN_PAGE_URL_KEY, value=url)
+        self._run_xcoms_pushed = True
 
     def _handle_terminal_run_state(self, run_state: RunState, errors: list) -> None:
         """Handle the terminal state of the run."""
@@ -2129,6 +2386,32 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
         errors = extract_failed_task_errors(self._hook, run, run_state)
         self._handle_terminal_run_state(run_state, errors)
 
+    def submit_job(self, context: Context) -> int | None:
+        return self._launch_job(context=context)
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        self.databricks_run_id = cast("int", external_id)
+        return fetch_run_status(self._hook, external_id, poll_interval=self.polling_period_seconds)
+
+    def is_job_active(self, status: str) -> bool:
+        return is_run_active(status)
+
+    def is_job_succeeded(self, status: str) -> bool:
+        return is_run_succeeded(status)
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        self.databricks_run_id = cast("int", external_id)
+        # The mixin's reconnect branch returns from here without reaching get_job_result, so the
+        # xcoms must be pushed before monitoring or a crash-recovered attempt leaves them unset.
+        self._record_run_details(context)
+        if self.wait_for_termination:
+            self.monitor_databricks_job()
+
+    def get_job_result(self, external_id: JsonValue, context: Context) -> None:
+        self.databricks_run_id = cast("int", external_id)
+        self._record_run_details(context)
+        return None
+
     def execute(self, context: Context) -> None:
         """Execute the operator. Launch the job and monitor it if wait_for_termination is set to True."""
         if self._databricks_workflow_task_group:
@@ -2148,10 +2431,13 @@ class DatabricksTaskBaseOperator(BaseOperator, ABC):
                     metadata=workflow_run_metadata,
                     logger=self.log,
                 )
-        else:
-            self._launch_job(context=context)
-        if self.wait_for_termination:
-            self.monitor_databricks_job()
+            # The run id comes from the upstream launch task's xcom, so a retry already reconnects
+            # to the shared run rather than submitting anything.
+            if self.wait_for_termination:
+                self.monitor_databricks_job()
+            return
+
+        self.execute_resumable(context)
 
     def execute_complete(self, context: dict | None, event: dict) -> None:
         run_state = RunState.from_json(event["run_state"])
@@ -2221,6 +2507,8 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
     :param max_retries: Databricks task retry count. Use ``-1`` for unlimited retries.
     :param min_retry_interval_millis: Minimum interval between Databricks task retries.
     :param retry_on_timeout: Whether Databricks retries timed-out tasks.
+    :param durable: Whether to reconnect to an already-submitted run on retry instead of
+        submitting a new one. Only applies outside a ``DatabricksWorkflowTaskGroup``.
     """
 
     template_fields = (
@@ -2229,6 +2517,7 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
         "max_retries",
         "min_retry_interval_millis",
         "retry_on_timeout",
+        "databricks_conn_id",
     )
     CALLER = "DatabricksNotebookOperator"
 
@@ -2252,6 +2541,7 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
         max_retries: int | str | None = None,
         min_retry_interval_millis: int | str | None = None,
         retry_on_timeout: bool | str | None = None,
+        durable: bool | None = None,
         **kwargs: Any,
     ):
         self.notebook_path = notebook_path
@@ -2275,6 +2565,7 @@ class DatabricksNotebookOperator(DatabricksTaskBaseOperator):
             max_retries=max_retries,
             min_retry_interval_millis=min_retry_interval_millis,
             retry_on_timeout=retry_on_timeout,
+            durable=durable,
             **kwargs,
         )
 
@@ -2376,6 +2667,8 @@ class DatabricksTaskOperator(DatabricksTaskBaseOperator):
     :param max_retries: Databricks task retry count, overriding ``task_config`` when set.
     :param min_retry_interval_millis: Minimum retry interval, overriding ``task_config`` when set.
     :param retry_on_timeout: Whether Databricks retries timed-out tasks, overriding ``task_config`` when set.
+    :param durable: Whether to reconnect to an already-submitted run on retry instead of
+        submitting a new one. Only applies outside a ``DatabricksWorkflowTaskGroup``.
     """
 
     CALLER = "DatabricksTaskOperator"
@@ -2405,6 +2698,7 @@ class DatabricksTaskOperator(DatabricksTaskBaseOperator):
         max_retries: int | str | None = None,
         min_retry_interval_millis: int | str | None = None,
         retry_on_timeout: bool | str | None = None,
+        durable: bool | None = None,
         **kwargs,
     ):
         self.task_config = task_config
@@ -2425,6 +2719,7 @@ class DatabricksTaskOperator(DatabricksTaskBaseOperator):
             max_retries=max_retries,
             min_retry_interval_millis=min_retry_interval_millis,
             retry_on_timeout=retry_on_timeout,
+            durable=durable,
             **kwargs,
         )
 

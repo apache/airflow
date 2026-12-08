@@ -23,11 +23,14 @@ import datetime
 import json
 import logging
 from collections.abc import Generator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
-from sqlalchemy import TIMESTAMP, PickleType, String, event, nullsfirst, text
+from sqlalchemy import TIMESTAMP, PickleType, String, Uuid, event, nullsfirst, text
 from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.functions import FunctionElement
@@ -38,18 +41,32 @@ from airflow.configuration import conf
 from airflow.serialization.enums import Encoding
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable
+    from typing import TypeVarTuple
 
+    import sqlalchemy.sql
     from kubernetes.client.models.v1_pod import V1Pod
     from sqlalchemy.dialects.mysql.dml import Insert as MySQLInsert
     from sqlalchemy.dialects.postgresql.dml import Insert as PostgreSQLInsert
     from sqlalchemy.dialects.sqlite.dml import Insert as SQLiteInsert
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session
-    from sqlalchemy.sql import Select
+    from sqlalchemy.sql.elements import TextClause
     from sqlalchemy.types import TypeEngine
 
-    from airflow.typing_compat import Self
+    from airflow.typing_compat import Self, TypeAlias
+
+    _Ts = TypeVarTuple("_Ts")
+
+    # Spell selects the SQLAlchemy 2.1 way, ``Select[X, Y]``, and this expands to ``Select[tuple[X, Y]]``
+    # when mypy reads SQLAlchemy 2.0. The constant is set by the ``airflow_mypy.plugins.sqlalchemy_version``
+    # plugin; without it mypy analyses both branches and the alias silently degrades to ``Select[Any]``.
+    # TODO: Replace with ``sqlalchemy.sql.Select`` once the minimum SQLAlchemy is 2.1.
+    SQLALCHEMY_2_1 = False
+    if SQLALCHEMY_2_1:
+        Select: TypeAlias = sqlalchemy.sql.Select[*_Ts]
+    else:
+        Select: TypeAlias = sqlalchemy.sql.Select[tuple[*_Ts]]
 
 
 log = logging.getLogger(__name__)
@@ -60,6 +77,50 @@ def get_dialect_name(session: Session) -> str | None:
     if (bind := session.get_bind()) is None:
         raise ValueError("No bind/engine is associated with the provided Session")
     return getattr(bind.dialect, "name", None)
+
+
+@dataclass(frozen=True)
+class _RegexTimeoutDialect:
+    """Everything the regexp timeout needs to know about one database."""
+
+    read_stmt: TextClause
+    set_stmt: Callable[[int], TextClause]
+    restore_stmt: Callable[[Any], TextClause]
+    # ``SET SESSION`` survives a rollback, so a failed restore has to drop the pooled connection.
+    invalidate_on_failed_restore: bool
+
+
+def _postgresql_timeout_stmt(value: str) -> TextClause:
+    # Transaction-local, so a rollback already puts the previous value back.
+    return text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=value)
+
+
+_REGEX_TIMEOUT_DIALECTS: dict[str | None, _RegexTimeoutDialect] = {
+    "postgresql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT current_setting('statement_timeout')"),
+        set_stmt=lambda timeout_ms: _postgresql_timeout_stmt(str(timeout_ms)),
+        restore_stmt=lambda previous: _postgresql_timeout_stmt(
+            str(previous) if previous is not None else "0"
+        ),
+        invalidate_on_failed_restore=False,
+    ),
+    "mysql": _RegexTimeoutDialect(
+        read_stmt=text("SELECT @@SESSION.max_execution_time"),
+        set_stmt=lambda timeout_ms: text(f"SET SESSION max_execution_time = {timeout_ms}"),
+        restore_stmt=lambda previous: text(f"SET SESSION max_execution_time = {int(previous or 0)}"),
+        invalidate_on_failed_restore=True,
+    ),
+}
+
+
+def _regex_timeout_ms() -> int | None:
+    """Return the configured regexp timeout in milliseconds, or ``None`` when it is switched off."""
+    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
+    if timeout_seconds <= 0:
+        return None
+    # Derived from the (operator-controlled) config, not from user input. At least 1 ms, because 0
+    # would switch the timeout off.
+    return max(1, int(timeout_seconds * 1000))
 
 
 @contextlib.contextmanager
@@ -79,39 +140,42 @@ def apply_regex_query_timeout(session: Session) -> Generator[None, None, None]:
     malicious pattern is aborted instead of pinning a database backend. No-op on other backends
     (e.g. SQLite) and when the configured timeout is ``0`` (which also means regexp filtering is
     disabled).
+
+    If the block raised, that error is the one the caller sees, even when putting the previous value
+    back fails too (PostgreSQL aborts the transaction on a failed query). A restore that fails on
+    MySQL invalidates the connection: ``SET SESSION`` survives a rollback, so the pooled connection
+    would otherwise hand the leftover timeout to its next user.
     """
-    timeout_seconds = conf.getfloat("api", "regexp_query_timeout")
-    if timeout_seconds <= 0:
+    timeout_ms = _regex_timeout_ms()
+    if timeout_ms is None:
         yield
         return
-    # ``timeout_ms`` is derived from the (operator-controlled) config, not from user input.
-    timeout_ms = int(timeout_seconds * 1000)
-    dialect_name = get_dialect_name(session)
-    if dialect_name == "postgresql":
-        previous = session.execute(text("SELECT current_setting('statement_timeout')")).scalar()
-        session.execute(
-            text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(timeout=str(timeout_ms))
-        )
-        try:
-            yield
-        finally:
-            # Restore the previous value (e.g. a global statement_timeout) instead of clearing it, so
-            # the bound only applies to the regexp query and not later statements in the transaction.
-            session.execute(
-                text("SELECT set_config('statement_timeout', :timeout, true)").bindparams(
-                    timeout=str(previous) if previous is not None else "0"
-                )
-            )
-    elif dialect_name == "mysql":
-        previous = session.execute(text("SELECT @@SESSION.max_execution_time")).scalar()
-        session.execute(text(f"SET SESSION max_execution_time = {timeout_ms}"))
-        try:
-            yield
-        finally:
-            # Restore the previous value so a global max_execution_time is preserved.
-            session.execute(text(f"SET SESSION max_execution_time = {int(previous or 0)}"))
-    else:
+    dialect = _REGEX_TIMEOUT_DIALECTS.get(get_dialect_name(session))
+    if dialect is None:
         yield
+        return
+    previous = session.execute(dialect.read_stmt).scalar()
+    restore_stmt = dialect.restore_stmt(previous)
+    session.execute(dialect.set_stmt(timeout_ms))
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _restore_regex_timeout(dialect, restore_stmt, session=session)
+        raise
+    _restore_regex_timeout(dialect, restore_stmt, session=session)
+
+
+def _restore_regex_timeout(
+    dialect: _RegexTimeoutDialect, restore_stmt: TextClause, *, session: Session
+) -> None:
+    try:
+        session.execute(restore_stmt)
+    except Exception:
+        if dialect.invalidate_on_failed_restore:
+            with contextlib.suppress(Exception):
+                session.connection().invalidate()
+        raise
 
 
 def build_upsert_stmt(
@@ -291,6 +355,60 @@ class UtcDateTime(TypeDecorator):
         return super().load_dialect_impl(dialect)
 
 
+_MYSQL_DIALECT_NAMES = ("mysql", "mariadb")
+
+
+class CompactUUID(TypeDecorator):
+    """
+    A UUID that MySQL stores as ``BINARY(16)``; other dialects use SQLAlchemy's :class:`~sqlalchemy.types.Uuid`.
+
+    The default MySQL form, ``CHAR(32)``, takes 128 bytes in an index key under a utf8mb4 collation.
+    Keys that already approach InnoDB's 3072-byte limit, such as those holding several ``StringID`` columns,
+    overflow with it.
+    """
+
+    impl = Uuid
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name in _MYSQL_DIALECT_NAMES:
+            return dialect.type_descriptor(mysql.BINARY(16))
+        return dialect.type_descriptor(Uuid())
+
+    def process_bind_param(self, value, dialect):
+        if value is None or dialect.name not in _MYSQL_DIALECT_NAMES:
+            return value
+        return (UUID(value) if isinstance(value, str) else value).bytes
+
+    def process_result_value(self, value, dialect):
+        if value is None or dialect.name not in _MYSQL_DIALECT_NAMES:
+            return value
+        return UUID(bytes=bytes(value))
+
+
+class compact_uuid_default(ColumnElement):
+    """Server default for a :class:`CompactUUID` column, rendered in the form each dialect stores."""
+
+    inherit_cache = True
+    type = NullType()
+
+    def __init__(self, value: UUID):
+        self.value = value
+
+
+@compiles(compact_uuid_default)
+def _compact_uuid_default(element, compiler, **kw):
+    return compiler.render_literal_value(element.value.hex, String())
+
+
+@compiles(compact_uuid_default, "mysql")
+@compiles(compact_uuid_default, "mariadb")
+def _compact_uuid_default_mysql(element, compiler, **kw):
+    # SQLAlchemy only parenthesizes expression defaults when it knows the server version, which offline SQL
+    # generation (--show-sql-only) does not; MySQL rejects an unparenthesized expression default.
+    return f"(UNHEX({compiler.render_literal_value(element.value.hex, String())}))"
+
+
 class ExtendedJSON(TypeDecorator):
     """
     A version of the JSON column that uses the Airflow extended JSON serialization.
@@ -394,7 +512,7 @@ def deserialize_pod_dict(pod_dict: dict) -> V1Pod:
     from kubernetes.client.api_client import ApiClient
     from kubernetes.client.models.v1_pod import V1Pod
 
-    return ApiClient(configuration=Configuration())._ApiClient__deserialize_model(pod_dict, V1Pod)
+    return ApiClient(configuration=Configuration())._ApiClient__deserialize_model(pod_dict, V1Pod)  # type: ignore[attr-defined]
 
 
 def ensure_pod_is_valid_after_unpickling(pod: V1Pod) -> V1Pod | None:
@@ -627,6 +745,9 @@ def with_db_lock_timeout(session: Session, lock_timeout: int = 30) -> Generator[
             session.execute(text(f"SET SESSION innodb_lock_wait_timeout = {old_mysql_timeout}"))
 
 
+PROHIBIT_COMMIT_ERROR_MESSAGE = "UNEXPECTED COMMIT - THIS WILL BREAK HA LOCKS!"
+
+
 class CommitProhibitorGuard:
     """Context manager class that powers prohibit_commit."""
 
@@ -635,11 +756,18 @@ class CommitProhibitorGuard:
     def __init__(self, session: Session):
         self.session = session
 
-    def _validate_commit(self, _):
+    def _validate_commit(self, session):
+        # before_commit fires for a SAVEPOINT release too, not just session.commit(). A
+        # savepoint release ends neither the outer transaction nor its row locks, so it can't
+        # break the HA locks this guard protects -- skip the check while one is open. This
+        # covers session.commit() and savepoint exits; nothing under this guard commits a
+        # transaction handle directly today, which would bypass this check.
+        if session.in_nested_transaction():
+            return
         if self.expected_commit:
             self.expected_commit = False
             return
-        raise RuntimeError("UNEXPECTED COMMIT - THIS WILL BREAK HA LOCKS!")
+        raise RuntimeError(PROHIBIT_COMMIT_ERROR_MESSAGE)
 
     def __enter__(self) -> Self:
         event.listen(self.session, "before_commit", self._validate_commit)
@@ -680,30 +808,41 @@ def prohibit_commit(session):
     return CommitProhibitorGuard(session)
 
 
+def _get_db_error_codes(orig: BaseException) -> tuple[Any, ...]:
+    """
+    Return the candidate error-code values of a DB-API exception, without importing the drivers.
+
+    psycopg2 sets ``pgcode``, psycopg 3 sets ``sqlstate``, and the MySQL drivers pass the numeric
+    error code as the first argument. mysql-connector-python sets both ``sqlstate`` (``40001`` for
+    a deadlock) and the first argument, so all of them are returned, not the first one present.
+    """
+    return (getattr(orig, "pgcode", None), getattr(orig, "sqlstate", None), *orig.args[:1])
+
+
 def is_lock_not_available_error(error: OperationalError):
     """Check if the Error is about not being able to acquire lock."""
+    if error.orig is None:
+        return False
     # DB specific error codes:
     # Postgres: 55P03
     # MySQL: 3572, 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT
     #               is set.'
     # MySQL: 1205, 'Lock wait timeout exceeded; try restarting transaction
     #              (when NOWAIT isn't available)
-    db_err_code = getattr(error.orig, "pgcode", None) or (
-        error.orig.args[0] if error.orig and error.orig.args else None
-    )
-
-    # We could test if error.orig is an instance of
-    # psycopg2.errors.LockNotAvailable/_mysql_exceptions.OperationalError, but that involves
-    # importing it. This doesn't
-    if db_err_code in ("55P03", 1205, 3572):
+    if any(code in ("55P03", 1205, 3572) for code in _get_db_error_codes(error.orig)):
         return True
     # SQLite: `database is locked` (SQLITE_BUSY) — check the error text since
     # sqlite3.OperationalError.args[0] is a human-readable string, not a numeric code
-    if error.orig and "database is locked" in str(error.orig).lower():
+    if "database is locked" in str(error.orig).lower():
         return True
     return False
 
 
-def make_dialect_kwarg(dialect: str) -> dict[str, str | Iterable[str]]:
-    """Create an SQLAlchemy-version-aware dialect keyword argument."""
-    return {"dialect_names": (dialect,)}
+def is_deadlock_error(error: Exception) -> bool:
+    """Check if the Error is a database deadlock."""
+    if not isinstance(error, DBAPIError) or error.orig is None:
+        return False
+    # DB specific error codes:
+    # Postgres: 40P01 (deadlock_detected)
+    # MySQL: 1213, 'Deadlock found when trying to get lock; try restarting transaction'
+    return any(code in ("40P01", 1213) for code in _get_db_error_codes(error.orig))

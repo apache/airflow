@@ -186,4 +186,29 @@ describe("Test SearchBar", () => {
 
     expect(screen.getByTestId("advanced-search-toggle").getAttribute("aria-pressed")).toBe("true");
   });
+
+  it("appends the hotkey hint to the placeholder by default", () => {
+    render(<SearchBar defaultValue="" onChange={vi.fn()} placeholder="Search Dags" />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByTestId("search-dags").getAttribute("placeholder")).toContain("Search Dags (");
+  });
+
+  // Interpolating the suffix conditionally used to stringify `undefined` into the placeholder
+  it("shows only the placeholder when the hotkey is disabled", () => {
+    render(<SearchBar defaultValue="" hotkeyDisabled onChange={vi.fn()} placeholder="Search Dags" />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByTestId("search-dags").getAttribute("placeholder")).toBe("Search Dags");
+  });
+
+  it("gives the search input an accessible name", () => {
+    render(<SearchBar defaultValue="" onChange={vi.fn()} placeholder="Search Dags" />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByRole("textbox", { name: "Search Dags" })).toBe(screen.getByTestId("search-dags"));
+  });
 });

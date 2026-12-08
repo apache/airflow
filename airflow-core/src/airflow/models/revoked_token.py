@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 
 import structlog
@@ -44,7 +44,7 @@ class RevokedToken(Base):
     # Track last cleanup time to avoid running cleanup on every request
     _last_cleanup_time: ClassVar[float] = 0.0
 
-    jti: Mapped[str] = mapped_column(String(32), primary_key=True)
+    jti: Mapped[str] = mapped_column(String(255), primary_key=True)
     exp: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, index=True)
 
     @classmethod
@@ -74,6 +74,9 @@ class RevokedToken(Base):
         if now - cls._last_cleanup_time >= cleanup_interval:
             cls._last_cleanup_time = now
             try:
-                session.execute(delete(cls).where(cls.exp < datetime.now(tz=timezone.utc)))
+                # A token is still accepted up to ``jwt_leeway`` past its expiry, so its revocation
+                # must outlive that window too.
+                leeway = timedelta(seconds=conf.getint("api_auth", "jwt_leeway"))
+                session.execute(delete(cls).where(cls.exp < datetime.now(tz=UTC) - leeway))
             except Exception:
                 log.exception("Failed to clean up expired revoked tokens")

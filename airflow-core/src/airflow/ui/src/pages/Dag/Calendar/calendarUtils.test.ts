@@ -35,6 +35,7 @@ const DEFAULT_FAILED_COLOR = { _dark: "red.700", _light: "red.400" };
 const DEFAULT_RUNNING_COLOR = { _dark: "cyan.700", _light: "cyan.400" };
 
 const EMPTY_COUNTS: RunCounts = {
+  backfill: 0,
   failed: 0,
   planned: 0,
   queued: 0,
@@ -50,8 +51,14 @@ const run = (
 ): CalendarTimeRangeResponse => ({
   count,
   date,
+  is_backfill: false,
   state,
 });
+
+const backfillRun = (
+  state: CalendarTimeRangeResponse["state"],
+  count: number,
+): CalendarTimeRangeResponse => ({ ...run(state, count), is_backfill: true });
 
 describe("calculateRunCounts", () => {
   it("counts each calendar state and includes all states in total", () => {
@@ -64,12 +71,27 @@ describe("calculateRunCounts", () => {
         run("planned", 5),
       ]),
     ).toEqual({
+      backfill: 0,
       failed: 1,
       planned: 5,
       queued: 4,
       running: 3,
       success: 2,
       total: 15,
+    });
+  });
+
+  it("counts backfill runs separately from their state", () => {
+    expect(
+      calculateRunCounts([backfillRun("success", 1), backfillRun("failed", 2), run("success", 3)]),
+    ).toEqual({
+      backfill: 3,
+      failed: 2,
+      planned: 0,
+      queued: 0,
+      running: 0,
+      success: 4,
+      total: 6,
     });
   });
 });
@@ -344,6 +366,112 @@ describe("createCalendarScale", () => {
 
     expect(scale.getColor({ ...EMPTY_COUNTS, failed: 1, total: 1 })).toEqual(lowIntensityFailedColor);
     expect(scale.getColor({ ...EMPTY_COUNTS, failed: 10, total: 10 })).toEqual(highIntensityFailedColor);
+  });
+
+  it("assigns distinct intensity colors and accurate legend labels for counts 1 and 2", () => {
+    const scale = createCalendarScale(
+      [run("success", 1, "2026-12-01T10:00:00Z"), run("success", 2, "2026-12-02T10:00:00Z")],
+      { granularity: "hourly", timezone: "UTC", viewMode: "total" },
+    );
+
+    const oneRunColor = scale.getColor({
+      ...EMPTY_COUNTS,
+      success: 1,
+      total: 1,
+    });
+
+    const twoRunColor = scale.getColor({
+      ...EMPTY_COUNTS,
+      success: 2,
+      total: 2,
+    });
+
+    expect(oneRunColor).toEqual({ _dark: "green.900", _light: "green.200" });
+    expect(twoRunColor).toEqual(DEFAULT_TOTAL_COLOR);
+    expect(oneRunColor).not.toEqual(twoRunColor);
+    expect(scale.legendItems.map(({ label }) => label)).toEqual(["0", "1", "2"]);
+  });
+
+  it.each([
+    {
+      checks: [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+        [3, 3],
+      ],
+      counts: [1, 3],
+      expectedLabels: ["0", "1", "2", "3"],
+    },
+    {
+      checks: [
+        [0, 0],
+        [2, 1],
+        [3, 2],
+        [4, 3],
+        [5, 4],
+      ],
+      counts: [2, 5],
+      expectedLabels: ["0", "2", "3", "4", "5"],
+    },
+    {
+      checks: [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+        [3, 3],
+        [4, 4],
+        [5, 4],
+      ],
+      counts: [1, 2, 3, 4, 5],
+      expectedLabels: ["0", "1", "2", "3", "4+"],
+    },
+    {
+      checks: [
+        [0, 0],
+        [1, 1],
+        [25, 1],
+        [26, 2],
+        [50, 2],
+        [51, 3],
+        [75, 3],
+        [76, 4],
+        [100, 4],
+      ],
+      counts: [1, 100],
+      expectedLabels: ["0", "1-25", "26-50", "51-75", "76+"],
+    },
+  ])("matches cell colors to dynamic legend ranges for $counts", ({ checks, counts, expectedLabels }) => {
+    const runs = counts.map((count, index) =>
+      run("success", count, `2026-12-${String(index + 1).padStart(2, "0")}T10:00:00Z`),
+    );
+    const scale = createCalendarScale(runs, {
+      granularity: "hourly",
+      timezone: "UTC",
+      viewMode: "total",
+    });
+
+    expect(scale.legendItems.map(({ label }) => label)).toEqual(expectedLabels);
+
+    for (const [count = 0, legendIndex = 0] of checks) {
+      expect(scale.getColor({ ...EMPTY_COUNTS, success: count, total: count })).toEqual(
+        scale.legendItems[legendIndex]?.color,
+      );
+    }
+  });
+
+  it("assigns distinct intensity colors and accurate legend labels for failed counts 1 and 2", () => {
+    const scale = createCalendarScale(
+      [run("failed", 1, "2026-12-01T10:00:00Z"), run("failed", 2, "2026-12-02T10:00:00Z")],
+      { granularity: "hourly", timezone: "UTC", viewMode: "failed" },
+    );
+
+    expect(scale.getColor({ ...EMPTY_COUNTS, failed: 1, total: 1 })).toEqual({
+      _dark: "red.900",
+      _light: "red.200",
+    });
+    expect(scale.getColor({ ...EMPTY_COUNTS, failed: 2, total: 2 })).toEqual(DEFAULT_FAILED_COLOR);
+    expect(scale.legendItems.map(({ label }) => label)).toEqual(["0", "1", "2"]);
   });
 });
 

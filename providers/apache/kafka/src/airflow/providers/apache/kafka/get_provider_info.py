@@ -83,6 +83,7 @@ def get_provider_info():
                 "python-modules": [
                     "airflow.providers.apache.kafka.triggers.await_message",
                     "airflow.providers.apache.kafka.triggers.msg_queue",
+                    "airflow.providers.apache.kafka.triggers.shared_stream",
                 ],
             }
         ],
@@ -108,6 +109,18 @@ def get_provider_info():
             }
         ],
         "config": {
+            "apache_kafka": {
+                "description": "Common settings for the Apache Kafka Provider.\n",
+                "options": {
+                    "callback_allowlist": {
+                        "description": "Comma-separated list of callbacks that may be resolved from a Kafka\nconnection extra into confluent-kafka callback options (``error_cb``,\n``throttle_cb``, ``stats_cb``, ``log_cb``, ``oauth_cb``, ``on_commit``).\nEach entry is the full importable path of the callback itself — module\nplus attribute, e.g. ``my_company.kafka.auth.oauth_cb`` — matched exactly\nagainst the dotted-path string on the connection extra (a bare module such\nas ``my_company.kafka.auth`` won't lead to authorization of the callables\ninside it). This is enforced for security reasons, to prevent malicious\ncallbacks from being executed: only paths listed here are resolved, and any\nother string-valued callback is refused. Empty (default) disables\nstring-valued callbacks entirely. Managed authentication (Amazon MSK IAM,\nGoogle Managed Kafka) does not rely on this and is unaffected.\n",
+                        "version_added": "2.0.0",
+                        "type": "string",
+                        "example": "my_company.kafka.auth.oauth_cb",
+                        "default": "",
+                    }
+                },
+            },
             "kafka_event_producer": {
                 "description": "Settings for the Kafka event producer plugin that publishes Airflow\nDagRun and TaskInstance state-change events to a Kafka topic.\n",
                 "options": {
@@ -135,6 +148,22 @@ def get_provider_info():
                     "topic": {
                         "description": "Topic the plugin publishes events to. The topic must already\nexist on the broker; the plugin will not auto-create it.\n",
                         "version_added": "1.14.1",
+                        "type": "string",
+                        "example": None,
+                        "default": "",
+                        "version_deprecated": "3.1.0",
+                        "deprecation_reason": "Topics for DagRun and TaskInstance were separated into different config settings.\n",
+                    },
+                    "dagrun_topic": {
+                        "description": "Topic the plugin publishes DagRun events to. The topic must already\nexist on the broker; the plugin will not auto-create it.\n",
+                        "version_added": "3.1.0",
+                        "type": "string",
+                        "example": None,
+                        "default": "airflow.events",
+                    },
+                    "task_instance_topic": {
+                        "description": "Topic the plugin publishes TaskInstance events to. The topic must already\nexist on the broker; the plugin will not auto-create it.\n",
+                        "version_added": "3.1.0",
                         "type": "string",
                         "example": None,
                         "default": "airflow.events",
@@ -203,6 +232,6 @@ def get_provider_info():
                         "default": "60",
                     },
                 },
-            }
+            },
         },
     }

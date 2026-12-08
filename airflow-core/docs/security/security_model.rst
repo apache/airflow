@@ -73,13 +73,19 @@ In Airflow 3, the level of database isolation depends on the component:
 * **Workers**: Task code on workers communicates with the API server exclusively through the
   Execution API. Workers do not receive database credentials and genuinely cannot access the
   metadata database directly.
-* **Dag File Processor and Triggerer**: Airflow implements software guards that prevent
-  accidental direct database access from Dag author code. However, because Dag parsing and
-  trigger execution processes run as the same Unix user as their parent processes (which do
-  have database credentials), a deliberately malicious Dag author can potentially retrieve
-  credentials from the parent process and gain direct database access. See
-  :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
-  deployment hardening measures.
+* **Dag File Processor**: With ``[dag_processor] use_execution_api`` enabled, the processor and the
+  processes that parse Dag files reach the API server with a session token limited to the processor's
+  Dag bundles, and do not receive database credentials. Dag code runs as the same Unix user as the
+  processor, so it can read that token and any other credential available to the processor, and act
+  with the processor's bundle permissions. Without that option, the processor uses the metadata
+  database directly and has the same limitation as the Triggerer.
+* **Triggerer**: Airflow implements software guards that prevent accidental direct database access
+  from trigger code. However, because trigger execution processes run as the same Unix user as
+  their parent process (which does have database credentials), a deliberately malicious Dag author
+  can potentially retrieve credentials from the parent process and gain direct database access.
+
+See :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
+deployment hardening measures.
 
 Authenticated UI users
 .......................
@@ -116,7 +122,7 @@ to abuse these privileges. They have access to sensitive credentials
 and can modify them. By default, they don't have access to
 system-level configuration. They should be trusted not to misuse
 sensitive information accessible through connection configuration.
-They also have the ability to create a API Server Denial of Service
+They also have the ability to create an API Server Denial of Service
 situation and should be trusted not to misuse this capability.
 
 Only admin users have access to audit logs by default.
@@ -138,7 +144,7 @@ required to prevent misuse of these privileges. They have full write-only access
 to sensitive credentials stored in connections and can modify them, but cannot view them.
 Access to write sensitive information through connection configuration
 should be trusted not to be abused. They also have the ability to configure connections wrongly
-that might create a API Server Denial of Service situations and specify insecure connection options
+that might create an API Server Denial of Service situation and specify insecure connection options
 which might create situations where executing Dags will lead to arbitrary Remote Code Execution
 for some providers - either community released or custom ones.
 
@@ -156,12 +162,15 @@ Those users should be highly trusted not to misuse this capability.
 About Sensitive information
 ...........................
 
-Sensitive information consists of connection details, variables, and configuration. In versions later than Airflow 3.0
-sensitive information will not be exposed to users via API, UI, and ``airflowctl``.
-However, ``task-sdk`` still provides access to sensitive information (e.g., Use SDK API Client to get
-Variables with task-specific ``JWT`` token). Local CLI will only return keys except when using ``--show_values``.
-Sensitive information has been masked in logs, UI, and API outputs. In case of Dag author expose sensitive
-information in other way (e.g., via environment variables), those values will not be masked.
+Sensitive information consists of connection details, variables, and configuration. In Airflow 3 and later,
+Airflow masks sensitive information in task logs, the UI, API responses, and ``airflowctl`` output by default.
+Some execution-time channels are still able to retrieve sensitive values when the caller is already
+authorized to do so, for example ``task-sdk`` can access variables through the Task Execution API using a
+task-specific ``JWT`` token. The local CLI returns keys by default and only shows values when
+``--show-values`` is used.
+
+If Dag author code exposes sensitive information in another way (for example via environment variables),
+those values will not be masked automatically.
 
 Audit log users
 ...............
@@ -258,10 +267,26 @@ the redacted placeholder when a later-added co-located Dag is not in the
 caller's readable set, even though the requested historical source predates
 that addition.
 
+Dag warnings computed for a whole source file rather than for a single Dag (the
+``runtime varying value`` warning, which quotes the flagged calls, and warnings
+reported by Dag importers) are stored on every Dag the file defines. The Dag
+warnings endpoint (``GET /api/v2/dagWarnings``) applies the same rule to them:
+if the file also defines Dags the caller is not authorized to read, it returns
+the redacted placeholder as the warning message.
+
 Deployments that rely on per-Dag read scoping for source isolation should
 either keep one Dag per source file, or restrict ``DagAccessEntity.CODE`` to
 roles that are trusted to read every Dag that has ever co-existed in any
 source file.
+
+``DagAccessEntity.CODE`` also governs how much the version-comparison endpoint
+(``GET /api/v2/dags/{dag_id}/dagVersions/{base_version_number}/diff/{target_version_number}``)
+discloses. ``DagAccessEntity.VERSION`` read alone returns which parts of the
+stored Dag differ, with identifying path components masked; the values behind
+those differences, and the paths naming them, are returned only to a caller who
+may also read the Dag's code. Those values come from the stored serialized Dag
+rather than the source file, so the co-located-Dag caveats above do not apply —
+a comparison never discloses anything about a Dag other than the one requested.
 
 
 Security contexts for Dag author submitted code
@@ -487,6 +512,20 @@ potentially still executes with direct database access in the Dag File Processor
    the database directly, including the JWT signing key configuration if it is available in the
    process environment. If a Dag author obtains the JWT signing key, they could forge arbitrary tokens.
 
+   Since Airflow 3.5 the Dag File Processor can instead run without metadata database access, by
+   enabling ``[dag_processor] use_execution_api``. It then uses short-lived Execution API
+   credentials limited to its granted bundles, and each parsing attempt gets a bundle-scoped token
+   carrying its file and attempt identity. The API does not currently use those identities for
+   access checks. This does not provide per-file isolation: Dag code runs as the processor's Unix
+   user and can read its session token file and other credentials available to that user.
+   This mode removes the processor's need for database credentials, the Fernet key and signing keys,
+   but does not remove them: Deployment Managers must take them out of the processor's environment
+   and block its database network path. The Triggerer still needs database access.
+   The API server cannot revoke a session token. A token read by Dag code stays valid until it
+   expires, and it can register a new Job with the processor's bundle grants, so keep
+   ``airflow dag-processor-token --valid-for`` short and run the provisioner with ``--rotate``.
+   See :doc:`/security/jwt_token_authentication`.
+
 **Dag File Processor and Triggerer are shared across teams**
    In the default deployment, a **single Dag File Processor instance** parses all Dag files and a
    **single Triggerer instance** handles all triggers — regardless of team assignment. There is no
@@ -505,10 +544,11 @@ potentially still executes with direct database access in the Dag File Processor
 
 **No cross-workload isolation in the Execution API**
    All worker workloads authenticate to the same Execution API with tokens signed by the same key and
-   sharing the same audience. While the ``ti:self`` scope enforcement prevents a worker from accessing
-   another task's specific endpoints (heartbeat, state transitions), shared resources such as connections,
-   variables, and XComs are accessible to all tasks. There is no isolation between tasks belonging to
-   different teams or Dag authors at the Execution API level.
+   sharing the same audience. The ``ti:self`` scope enforcement prevents a worker from accessing
+   another task's specific endpoints (heartbeat, state transitions) with its own token, but it is not a
+   boundary between tasks: task code that obtains another task's token can act as that task. Shared
+   resources such as connections, variables, and XComs are accessible to all tasks. There is no
+   isolation between tasks belonging to different teams or Dag authors at the Execution API level.
 
    What the Execution API **does** enforce, beyond ``ti:self``:
 
@@ -523,10 +563,11 @@ potentially still executes with direct database access in the Dag File Processor
    * **Tightened deserialization allowlist.** The serializer's class-name allowlist regex is
      anchored to require a full-string match, so attacker-controlled values cannot smuggle
      untrusted class names by appending an allowed suffix to a non-allowed name.
-   * **Typed JWT claims schema.** Even after cryptographic validation, claims are run through a
-     typed Pydantic schema (``TIClaims``) that enforces the ``scope`` literal, and then through
-     ``TIToken`` which parses ``sub`` as a UUID. A token whose ``scope`` is unknown or whose
-     ``sub`` is not a valid UUID is rejected before any route handler runs.
+   * **Typed JWT claims schemas.** Even after cryptographic validation, ``ExecutionToken`` validates
+     ``sub`` as a UUID and selects a claims schema by ``scope``: ``TIClaims`` for task, workload,
+     and callback credentials, or ``DagProcessorSessionClaims``, ``DagProcessorClaims``, or
+     ``DagParseClaims`` for processor credentials. Unknown scopes, invalid subjects, and missing
+     required scope-specific claims are rejected before any route handler runs.
 
 **Token signing key might be a shared secret**
    In symmetric key mode (``[api_auth] jwt_secret``), the same secret key is used to both generate and
@@ -567,6 +608,19 @@ model — Airflow does not enforce these natively.
      be available to components that need to generate tokens (Scheduler/Executor, API Server) and
      components that need to validate tokens (API Server). Workers should not have access to the signing
      key — they only need the tokens provided to them.
+
+     **Exception — remote edge workers.** The ``edge3`` provider's worker signs its own API requests, so
+     every host running an edge worker must be provisioned with ``[api_auth] jwt_secret``. There is no
+     asymmetric alternative on that path, and no arrangement in which the worker is issued a token by
+     the API server instead: the worker has to authenticate to the Edge API before it can be given
+     any workload, so it must already hold a credential at that point. Provisioning the signing key on
+     the host is what satisfies that bootstrap. In symmetric mode this is the same secret used to sign user
+     JWTs and Execution API task tokens, so a deployment running edge workers cannot satisfy the
+     guidance above, and the assurance in *Token signing key might be a shared secret* below — which is
+     conditioned on the secret being available only to the API server and scheduler — does not hold for
+     it. Deployment Managers should treat edge-worker hosts as part of the control-plane trust boundary,
+     or accept that compromise of any edge-worker host is equivalent to compromise of the deployment's
+     token-signing capability.
    * Connection credentials for external systems (via Secrets Managers) should only be available to the API Server
      (which serves them to workers via the Execution API), not to the Scheduler, Dag File Processor,
      or Triggerer processes directly. This however limits some of the features of Airflow - such as Deadline
@@ -578,8 +632,11 @@ model — Airflow does not enforce these natively.
    For higher security, pass sensitive configuration values via environment variables rather than
    configuration files. Environment variables are inherently safer than configuration files in
    Airflow's worker processes because of a built-in protection: on Linux, the supervisor process
-   calls ``prctl(PR_SET_DUMPABLE, 0)`` before forking the task process, and this flag is inherited
-   by the forked child. This marks both processes as non-dumpable, which prevents same-UID sibling
+   calls ``prctl(PR_SET_DUMPABLE, 0)`` before forking the task process; a bare-forked child inherits
+   the flag, and a child started through ``exec`` restores it in its bootstrap, before importing
+   Airflow, because ``execve`` resets it (``kernel.yama.ptrace_scope >= 1`` covers ``/proc/<pid>/mem``
+   and ``ptrace`` attach for the remaining interpreter-start window). This marks both processes as
+   non-dumpable, which prevents same-UID sibling
    processes from reading ``/proc/<pid>/environ``, ``/proc/<pid>/mem``, or attaching via
    ``ptrace``. In contrast, configuration files on disk are readable by any process running as
    the same Unix user. Environment variables can also be scoped to individual processes or
@@ -715,7 +772,7 @@ model — Airflow does not enforce these natively.
         - Asset manager credentials
         - Dag File Processor
       * - ``AIRFLOW__CORE__FERNET_KEY``
-        - Fernet encryption key for connections/variables at rest
+        - Fernet encryption key for connections, variables and trigger kwargs at rest
         - API Server, Scheduler, Workers, Dag File Processor, Triggerer
       * - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``
         - Metadata database connection string
@@ -745,6 +802,15 @@ model — Airflow does not enforce these natively.
    signing) is not marked as ``sensitive`` in config.yml because it is a file path, not a secret
    value itself. However, access to the file it points to should be restricted to the Scheduler
    (which generates tokens) and the API Server (which validates them).
+
+   A Dag File Processor running with ``[dag_processor] use_execution_api = True`` needs none of the
+   metadata database variables, the Fernet key or JWT signing keys; it authenticates with the token
+   file instead. It also no longer needs asset manager credentials for publishing parsing results.
+   In this mode, configure ``[core] asset_manager_class`` and ``[core] asset_manager_kwargs`` on the
+   API Server, which creates assets when it persists those results.
+   Remove both custom settings from the processor's configuration so it uses the default asset manager.
+   The processor still initializes the asset manager at startup; leaving a custom class configured
+   while removing only its credentials can prevent the processor from starting.
 
    .. START AUTOGENERATED PROVIDER SENSITIVE VARS
 
@@ -819,7 +885,8 @@ model — Airflow does not enforce these natively.
      the metadata database exclusively through the API server (similar to how workers use the
      Execution API today). This would eliminate the need for these components to have database
      credentials at all, providing security by design rather than relying on deployment-level
-     measures.
+     measures. Airflow 3.5 offers this for the Dag File Processor as an opt-in mode
+     (``[dag_processor] use_execution_api``); the Triggerer still uses the database.
    * **Tactical (shorter-term)**: Native support for Unix user impersonation in the Dag File
      Processor and Triggerer child processes, so that Dag author code runs as a different, low-
      privilege user that cannot access the parent's credentials or the database.
@@ -882,7 +949,7 @@ up to the Deployment Manager - Airflow does not provide any tooling or mechanism
 expects that the Deployment Manager will provide the tooling to protect access to Dag bundles and
 make sure that only trusted code is submitted there.
 
-Airflow does not implement any of those feature natively, and delegates it to the deployment managers
+Airflow does not implement any of those features natively, and delegates it to the deployment managers
 to deploy all the necessary infrastructure to protect the deployment - as external infrastructure components.
 
 Limiting access for authenticated UI users
@@ -975,17 +1042,52 @@ Workers accessing shared Execution API resources
 .................................................
 
 Worker tasks can access connections, variables, and XComs via the Execution API using their JWT token.
-While the ``ti:self`` scope prevents cross-task state manipulation, shared resources are accessible to
-all tasks. This is the current design — not a vulnerability. Reports that "a task can read another
-team's connection" are describing a known limitation of the current isolation model, documented in
+While the ``ti:self`` scope prevents a task from manipulating another task's state with its own token,
+shared resources are accessible to all tasks. This is the current design — not a vulnerability.
+Reports that "a task can read another team's connection" are describing a known limitation of the
+current isolation model, documented in
 :ref:`jwt-authentication-and-workload-isolation`.
 
 Execution API tokens not being revocable
 ........................................
 
-Execution API tokens issued to workers are short-lived (default 10 minutes) with automatic refresh
-and are intentionally not subject to revocation. This is a design choice documented in
-:doc:`/security/jwt_token_authentication`, not a missing security control.
+Execution API tokens issued to workers have a short nominal lifetime (default 10 minutes) with
+automatic refresh, and are intentionally not subject to revocation. This is a design choice documented
+in :doc:`/security/jwt_token_authentication`, not a missing security control.
+
+Deployment Managers should read the two properties together rather than separately. Refresh re-issues
+a token from its own claims, so a holder who keeps presenting a token keeps extending it: the nominal
+lifetime bounds only a holder who *stops* using it. Combined with the absence of revocation, this means a token
+that leaks — through a log, a process listing, or a compromised worker — remains usable for as long as
+its holder continues to present it, and cannot be withdrawn. The ten-minute figure is not a bound on
+exposure after a leak.
+
+Refresh is also not tied to the task's lifecycle: the reissue path validates the token's signature and
+expiry but does not consult the database, so a token naming a task instance that has finished, or whose
+row has been archived, still refreshes. Reports of this specific behaviour are treated as hardening
+opportunities rather than vulnerabilities, and contributions binding reissue to task state are welcome
+through the normal process. Deployments requiring a hard bound on credential lifetime should rely on
+network isolation of workers rather than on token expiry.
+
+Core API session authorization is resolved at token issue
+..........................................................
+
+A Core API JWT carries the caller's identity, and authorization is resolved when the token is issued.
+The refresh path re-resolves the *principal* from the presented token and validates it again, but it does
+not re-resolve that principal's current permissions: ``BaseAuthManager.refresh_user()`` does nothing by
+default, and auth managers are not required to override it. Refresh runs on every request and is
+deliberately kept lightweight.
+
+The practical consequence is that a change to a user's roles or permissions does not take effect on a
+session that is already running. It takes effect when that session's token expires - by default 86400
+seconds for the Core API JWT, and configurable. A Deployment Manager who narrows a user's access and
+expects it to apply immediately should not rely on the role change alone.
+
+Revocation is the mechanism that does take effect immediately. Every request, including a refresh,
+resolves the user through ``get_user_from_token()``, which rejects a token whose ``jti`` has been
+revoked. Logging the user out, or otherwise revoking the token, withdraws the session at once; editing
+the role does not. Reports that a narrowed role remains effective until token expiry are treated as
+this documented behaviour rather than as vulnerabilities.
 
 Connection configuration capabilities
 ......................................
@@ -997,6 +1099,18 @@ design — connection configuration users are highly privileged and must be trus
 capabilities. The ``test connection`` feature is disabled by default since Airflow 2.7.0, and enabling
 it is an explicit Deployment Manager decision that acknowledges these risks. See
 :ref:`connection-configuration-users` for details.
+
+The boundary of this grant is **worker-context execution and the connection values the role may
+write**. A connection configuration user causing code to run on a worker, or influencing a client
+library's behaviour through connection parameters, is exercising a documented capability and is not a
+vulnerability — even where the mechanism looks like injection.
+
+What this grant does **not** include is obtaining credential material the role is not entitled to
+read, or reaching a component the role has no execution rights over. The role has write-only access to
+stored credentials, so a defect that lets a connection configuration user *recover* a secret, or that
+causes code to execute in the Scheduler or API server rather than on a worker, crosses the boundary and
+**is** a vulnerability. The distinguishing question is not the role, which is privileged either way,
+but whether the defect yields something the role could not already obtain.
 
 Denial of Service by authenticated users
 ........................................
@@ -1049,13 +1163,104 @@ code" or "database credentials accessible in configuration") are expected behavi
 include a proof-of-concept that demonstrates how the finding violates the security model described
 in this document, including identifying the specific user role involved and the attack scenario.
 
+Client libraries and caller-supplied values
+...........................................
+
+The Apache Airflow Python Client, and other client libraries the project publishes, are **libraries**.
+They act on values their calling application supplies and have no basis on which to decide that one
+caller-supplied string is trusted and another is not.
+
+Reports that an embedding application can cause a client library to misbehave by passing it untrusted
+or malformed input — an attacker-influenced path parameter, a configuration value of the wrong type, a
+plaintext scheme chosen for a remote host, or configuration mutated after the client was constructed —
+describe a decision the calling application made. The trust boundary sits in that application, not in
+the library. This mirrors the position taken for Dag authors passing unsanitized input to operators
+and hooks.
+
+A defect in a client library **is** in scope when it misbehaves on input the calling application
+supplied correctly — for example if a value the library itself documents as safe is mishandled, or if
+the library silently ignores a security-relevant setting the caller did set.
+
+Experimental and alpha features
+................................
+
+Features the project documents as experimental, alpha, or preview do not yet carry security
+guarantees, and defects confined to them are not treated as production security vulnerabilities.
+This includes, at the time of writing, multi-team mode and executors marked alpha in their provider
+documentation.
+
+Such defects are still worth fixing and are welcome as public contributions; they are simply not
+handled through the security process, and no advisory is issued. When a feature graduates out of
+experimental status, previously deferred issues affecting it should be reassessed on their merits at
+that point.
+
+Request size limits and other reverse-proxy responsibilities
+.............................................................
+
+Airflow's API server is an ASGI application. Like any such application, it reads a request body into
+memory before dispatching to a handler, and it does not impose a limit on request size. Bounding
+request size, connection rates, and total concurrent connections is the responsibility of the
+terminating reverse proxy or ingress — ``client_max_body_size`` in nginx, ``max_request_bytes`` in
+Envoy, or the equivalent in the deployment's chosen load balancer.
+
+Reports that an unauthenticated client can cause the API server to allocate memory by sending a large
+request body, including to endpoints that must be reachable without credentials such as the login
+route, describe this property. They are not treated as vulnerabilities in Airflow. Note that this
+holds regardless of whether the request is authenticated: it is a distinct point from the
+*Denial of Service by authenticated users* carve-out above, and applies to unauthenticated requests
+as well.
+
+Deployment Managers should ensure a request-size limit is configured at the proxy layer. Airflow is
+not intended to be exposed directly to untrusted networks.
+
+Issues only reachable on end-of-life Airflow versions
+......................................................
+
+Security advisories are issued for release lines that still receive releases. A defect reachable only
+on a line that has reached end of life is not handled through the security process, because there is
+no release in which to ship a fix.
+
+This holds even when a provider package that still installs on that line contains the affected code:
+a provider continuing to support an end-of-life core does not extend security support to that core.
+Users on an end-of-life line should upgrade.
+
+Params and schema validation
+.............................
+
+Airflow's params schema validation is a correctness and usability feature. It is not a security
+control, and it is not relied upon to enforce any trust boundary.
+
+In particular, an operator that declares no params has opted out of validation for that field; it has
+not asserted that the field will be empty. Reports that unchecked data can be supplied where no
+schema was declared describe the absence of a control that was never claimed.
+
+Impersonation and Dag file parsing
+..................................
+
+``run_as_user`` confines task **execution** to a different Unix user. It does not confine Dag file
+**import**.
+
+The effective ``run_as_user`` value is itself Dag-author-controlled — it can be set on the Dag or on
+the task, overriding the deployment default. Airflow therefore cannot know which user to impersonate
+until it has parsed the Dag file, and parsing a Dag file executes its module-level code. That code
+runs as the worker's own Unix user, before any impersonation takes place.
+
+This ordering follows from where the setting lives, not from an oversight, and it cannot be reversed
+without moving the setting somewhere the worker can read before parsing. Reports that module-level
+Dag code executes as the worker user prior to impersonation describe expected behaviour.
+
+Deployment Managers using ``run_as_user`` to confine Dag authors should read it as constraining what
+a task does once it runs, not as a sandbox around the Dag file. A deployment that also needs
+module-level Dag code confined must isolate the worker itself rather than rely on impersonation
+within it. See :ref:`workload-isolation` and the impersonation section of :doc:`/security/workload`.
+
 Supported deployment platforms
 ..............................
 
 Apache Airflow officially supports Linux-based deployment environments only. The reference
 deployment, the CI matrix, and the official Docker image are all Linux-targeted (Debian Bookworm).
 macOS is supported for local development but is not a deployment platform. Windows is not supported
-for deployment - except WSL2 for develop (buy only with POSIX filesystem which is the same as Linux).
+for deployment - except WSL2 for development (but only with POSIX filesystem which is the same as Linux).
 
 Vulnerability reports that only manifest on a non-Linux platform — behavior that depends on Windows
 path separators, macOS-specific filesystem semantics, etc. — are **out of scope** for the security
@@ -1067,3 +1272,104 @@ judged on the Linux behavior; the non-Linux aspect is informational.
 
 Reporters who identify a non-Linux-only bug should still report it through the regular contribution
 process — fixes are welcome as defense-in-depth hardening, with no CVE or advisory.
+
+Hardening opportunities with no demonstrated exploitation path
+...............................................................
+
+Many reports describe code that could be written more defensively — a shell command assembled by
+string formatting, a path that is not confined, a check that fails open on a branch the reporter
+has not shown to be reachable. Where no path exists by which an actor reaches an outcome they were
+not already entitled to, the finding is hardening rather than a vulnerability.
+
+Hardening is handled in public: open a normal pull request or issue and it is reviewed like any
+other change. No CVE is allocated and no advisory is issued. This is the disposition the security
+team applies most often, and it is not a dismissal — such findings are frequently fixed soon after
+they reach the public process, which is the faster route precisely because it does not wait on a
+coordinated release.
+
+A report that states a weakness and then observes that it is not reachable has answered its own
+question. If you believe the weakness *is* reachable, show the path; that is the part that decides
+which process handles it.
+
+Findings whose premise is a misconfiguration
+.............................................
+
+Airflow gives Deployment Managers settings that widen what the software will do: deserialization
+allow-lists, module and plugin paths loaded by name, and the ``test connection`` feature among
+others. Reports of the form "if this allow-list were misconfigured, arbitrary classes could be
+instantiated", or "a misconfigured module path could load unintended code", describe the
+consequence of choosing an unsafe value. They do not describe a defect in the code that reads it.
+
+Choosing that value is a Deployment Manager decision of the same kind as granting a user the Admin
+role, and Deployment Managers are trusted. For a report in this shape to be actionable it has to
+establish one of two things: that the **default** configuration is exploitable, or that some actor
+who is not a Deployment Manager can cause the setting to take the unsafe value.
+
+The same applies to a call site presented without a route to it. Pointing at ``import_string()``, a
+deserialization helper, or a subprocess invocation does not establish that attacker-controlled
+input reaches it. Name the entry point, the role of the actor who controls the input, and each hop
+in between — that trace is the finding, not the call site.
+
+Restating a documented design property
+.......................................
+
+Sections of this document record decisions the project has made and the consequences that follow:
+that a symmetric JWT signing secret is held by every component that must verify tokens, that Dag
+authors execute arbitrary code, that the Execution API does not isolate workloads from one another.
+A report whose evidence is a link to one of those sections restates the project's position rather
+than contradicting it, and submitting the same restatement more than once does not change the
+assessment.
+
+Such a report becomes useful at the point where it shows behaviour that differs from what this
+document describes, or a consequence of a documented decision that the document does not
+acknowledge and that a Deployment Manager could not reasonably have anticipated. Disagreement with
+a documented decision is welcome and often productive, but it is a design discussion for the
+developer mailing list rather than a security report.
+
+Components the project does not release
+........................................
+
+The security process covers what the Apache Airflow project releases: ``apache-airflow``, the
+provider distributions, the Task SDK, the Helm chart, and the reference Docker image. Third-party
+plugins, operators distributed outside the project, forks, vendor builds, and images built by
+others are not ASF releases and fall outside it — including when they are widely deployed
+alongside Airflow, and when their name contains "airflow".
+
+Report those to whoever publishes them. Where a third-party component is only exploitable because
+of something Airflow itself does, that part is in scope and worth reporting here; say which part is
+which.
+
+Findings whose precondition already grants the capability
+..........................................................
+
+A report has to gain an attacker something they could not already do. Where the stated precondition
+is write access to the metadata database, the ability to place a file in a Dag bundle, or a
+permission whose documented purpose is the action being demonstrated, the conclusion follows from
+the premise and no boundary has been crossed.
+
+Two shapes recur. The first assumes a principal that is already inside a trust boundary — a
+metadata-database writer can approve a gated task, but that principal can already set task and Dag
+run states directly. The second reads an administrative permission as an escalation: a role holding
+the FAB user-administration permission can grant roles, Admin included, because granting roles is
+what that permission is for.
+
+State what the attacker holds at the start and what they hold at the end. Where those are the same,
+there is no escalation to report.
+
+Values outside the secret-masking contract
+...........................................
+
+Secret masking covers values Airflow has been told are secret: a connection's password and its
+``extra``, and values whose field name matches the sensitive-field list that
+``[core] sensitive_var_conn_names`` extends. It reduces accidental disclosure in logs and the UI.
+It is not a boundary that contains a Dag author, who can always read and print the values their
+tasks are given.
+
+Two consequences of that scope are by design. Identity fields are not secrets — a connection's
+``login`` is deliberately absent from the sensitive-field list, as are ``user`` and ``username`` —
+so a report that ``login`` appears in logs describes intended behaviour. And values placed
+somewhere Airflow has not been told is sensitive, most often a Dag run configuration, are not
+masked; the project has never documented them as being.
+
+A value that *is* within the contract and appears in clear text is a real bug and worth raising, in most
+cases through the public issue tracker rather than the security process.

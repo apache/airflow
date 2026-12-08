@@ -48,6 +48,19 @@ def _make_bq_table(schema_names: list[str]):
 
 
 class TestBigQueryToMySqlOperator:
+    def test_dataset_id_and_table_id_are_rendered_once(self):
+        operator = BigQueryToMySqlOperator(
+            task_id=TASK_ID,
+            dataset_id="{{ params.dataset }}",
+            table_id="{{ params.table }}",
+            target_table_name="destination",
+        )
+
+        operator.render_template_fields({"params": {"dataset": "{{ 1 + 1 }}", "table": "{{ 2 + 2 }}"}})
+
+        assert operator.dataset_id == "{{ 1 + 1 }}"
+        assert operator.table_id == "{{ 2 + 2 }}"
+
     @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_sql.BigQueryHook")
     def test_execute_good_request_to_bq(self, mock_hook):
         destination_table = "table"
@@ -106,6 +119,9 @@ class TestBigQueryToMySqlOperator:
         output_ds = result.outputs[0]
         assert output_ds.namespace == "mysql://localhost:3306"
         assert output_ds.name == "mydb.destination"
+        output_schema_fields = output_ds.facets["schema"].fields
+        assert {field.name for field in output_schema_fields} == {"id", "name", "value"}
+        assert all(field.type is None for field in output_schema_fields)
         assert "columnLineage" in output_ds.facets
         col_lineage = output_ds.facets["columnLineage"]
         assert set(col_lineage.fields.keys()) == {"id", "name", "value"}
@@ -144,11 +160,14 @@ class TestBigQueryToMySqlOperator:
         assert input_ds.name == f"{TEST_PROJECT}.{TEST_DATASET}.{TEST_TABLE_ID}"
         assert "schema" in input_ds.facets
         schema_fields = [f.name for f in input_ds.facets["schema"].fields]
-        assert set(schema_fields) == {"id", "name"}
+        assert set(schema_fields) == {"id", "name", "value"}
 
         output_ds = result.outputs[0]
         assert output_ds.namespace == "mysql://localhost:3306"
         assert output_ds.name == "mydb.destination"
+        output_schema_fields = output_ds.facets["schema"].fields
+        assert {field.name for field in output_schema_fields} == {"id", "name"}
+        assert all(field.type is None for field in output_schema_fields)
         assert "columnLineage" in output_ds.facets
         col_lineage = output_ds.facets["columnLineage"]
         assert set(col_lineage.fields.keys()) == {"id", "name"}

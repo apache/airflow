@@ -29,10 +29,17 @@
 // process except in response to a request").
 
 import type { Socket } from "node:net";
-import { encodeRequest, encodeResponse, FrameReader, type Frame } from "./frames.js";
+import {
+  describeFrameType,
+  encodeRequest,
+  encodeResponse,
+  FrameReader,
+  type Frame,
+} from "./frames.js";
 import { connectTcp } from "./tcp-connect.js";
 import { Deferred } from "./deferred.js";
 import type { LogChannel } from "./log-channel.js";
+import { errorMessage } from "../sdk/error-message.js";
 
 /** What `CommChannel.connect` resolves to: the live channel plus the
  *  supervisor's first frame (StartupDetails / DagFileParseRequest),
@@ -76,7 +83,7 @@ export class CommChannel {
     // tick as construction, before the event loop can deliver a
     // read, and as the only reader — loses nothing, double-reads
     // nothing.
-    sock.on("data", (chunk) => this.handleData(chunk));
+    sock.on("data", (chunk: Buffer) => this.handleData(chunk));
     sock.on("close", () => this.handleClose(null));
     sock.on("error", (err) => this.handleClose(err));
   }
@@ -189,7 +196,7 @@ export class CommChannel {
       // Frame decode failure — protocol violation or socket
       // corruption. Surface it so it's not a silent dropped chunk.
       this.logs?.error("Frame decode failed", {
-        error: (err as Error).message ?? String(err),
+        error: errorMessage(err),
         pending_bytes: this.reader.pending,
       });
       this.handleClose(err as Error);
@@ -255,12 +262,4 @@ export class CommChannel {
     }
     this.pendingReplies.clear();
   }
-}
-
-function describeFrameType(body: unknown): string {
-  if (body && typeof body === "object" && "type" in body) {
-    const t = (body as { type?: unknown }).type;
-    if (typeof t === "string") return t;
-  }
-  return "unknown";
 }

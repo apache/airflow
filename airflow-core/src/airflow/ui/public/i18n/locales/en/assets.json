@@ -16,6 +16,8 @@
     "deleteWarning": "The asset will lose this persisted state store entry.",
     "edit": "Edit Asset State Store",
     "emptyState": "Asset state store stores values scoped to an asset identity, shared across all Dag runs. Workers can write asset state store via the Task SDK.",
+    "entry_one": "Entry",
+    "entry_other": "Entries",
     "lastUpdatedBy": "Last Updated By",
     "lastUpdatedByApi": "API",
     "lastUpdatedByWatcher": "Watcher",
@@ -47,11 +49,21 @@
   "events": "Events",
   "filters": {
     "groupPlaceholder": "Search group",
+    "hasEvents": "Has Events",
     "lastEventDateRange": "Last Event Date"
   },
   "group": "Group",
   "lastAssetEvent": "Last Asset Event",
   "name": "Name",
+  "partitions": {
+    "consumerRuns": "Consumer Runs",
+    "consumerRunsHelp": "Dag runs that consumed the last asset event of the partition",
+    "lastProducerRun": "Last Producer Run",
+    "status": {
+      "in_progress": "In Progress",
+      "materialized": "Materialized"
+    }
+  },
   "producingTasks": "Producing Tasks",
   "scheduledDags": "Scheduled Dags",
   "scheduling": "Scheduling",
@@ -59,5 +71,9 @@
   "taskDependencies": "Task Dependencies",
   "watcher_one": "Watcher",
   "watcher_other": "Watchers",
+  "watcherFailing_one": "Watcher Failing",
+  "watcherFailing_other": "Watchers Failing",
+  "watcherOrphaned_one": "Watcher Orphaned",
+  "watcherOrphaned_other": "Watchers Orphaned",
   "watchers": "Watchers"
 }

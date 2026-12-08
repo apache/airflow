@@ -21,6 +21,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import and_, select
+from sqlalchemy.orm import joinedload, selectinload
 
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.parameters import (
@@ -29,6 +30,7 @@ from airflow.api_fastapi.common.parameters import (
     QueryAssetEventPartitionKeyRegex,
 )
 from airflow.api_fastapi.common.types import UtcDateTime
+from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
 from airflow.api_fastapi.execution_api.datamodels.asset_event import (
     AssetEventResponse,
@@ -55,7 +57,13 @@ def _get_asset_events_through_sql_clauses(
     filters: list[BaseParam] | None = None,
 ) -> AssetEventsResponse:
     order_by_clause = AssetEvent.timestamp.asc() if ascending else AssetEvent.timestamp.desc()
-    asset_events_query = select(AssetEvent).join(join_clause).where(where_clause).order_by(order_by_clause)
+    asset_events_query = (
+        select(AssetEvent)
+        .join(join_clause)
+        .where(where_clause)
+        .options(joinedload(AssetEvent.asset), selectinload(AssetEvent.created_dagruns))
+        .order_by(order_by_clause)
+    )
     for filter_ in filters or []:
         asset_events_query = filter_.to_orm(asset_events_query)
     if limit:
@@ -106,7 +114,12 @@ def _parse_extra_params(extra: list[str] | None) -> dict[str, str]:
     return result
 
 
-@router.get("/by-asset")
+@router.get(
+    "/by-asset",
+    responses=create_openapi_http_exception_doc(
+        [(status.HTTP_400_BAD_REQUEST, "Neither name nor uri was supplied")]
+    ),
+)
 def get_asset_event_by_asset_name_uri(
     name: Annotated[str | None, Query(description="The name of the Asset")],
     uri: Annotated[str | None, Query(description="The URI of the Asset")],

@@ -297,8 +297,8 @@ Important BaseExecutor Methods
 These methods don't require overriding to implement your own executor, but are useful to be aware of:
 
 * ``heartbeat``: The Airflow scheduler Job loop will periodically call heartbeat on the executor. This is one of the main points of interaction between the Airflow scheduler and the executor. This method updates some metrics, triggers newly queued tasks to execute and updates state of running/completed tasks.
-* ``queue_workload``: The Airflow Executor will call this method of the BaseExecutor to provide tasks to be run by the executor. The BaseExecutor simply adds the *workloads* (check section above to understand) to an internal list of queued workloads to run within the executor. All executors present in the repository use this method.
-* ``get_event_buffer``: The Airflow scheduler calls this method to retrieve the current state of the TaskInstances the executor is executing.
+* ``queue_workload``: The Airflow Executor will call this method of the BaseExecutor to provide tasks to be run by the executor. The BaseExecutor simply adds the *workloads* (check section above to understand) to an internal list of queued workloads to run within the executor. All executors present in the repository use this method. An override must only buffer the workload: do not send it and do not commit the session; writes to the session (the ``EdgeExecutor`` writes its ``edge_job`` rows there) are committed or rolled back by the scheduler with the batch. If building the rest of a batch fails, the scheduler rolls the session back, resets the task instances to scheduled and removes their workloads from ``executor_queues``. Other in-memory state kept for the workload, such as a key added to ``running``, must stay correct when that happens, for example by being reconciled with the database on the next ``sync``.
+* ``get_event_buffer``: The Airflow scheduler calls this method to retrieve the current state of the TaskInstances the executor is executing. It also forgets the executor's record of the tasks that left ``running``, the queued workloads and ``event_buffer``, so change those only on the thread that calls this method, and call ``super().get_event_buffer()`` if you override it.
 * ``has_task``: The scheduler uses this BaseExecutor method to determine if an executor already has a specific task instance queued or running.
 * ``send_callback``: Sends any callbacks to the sink configured on the executor.
 
@@ -321,7 +321,7 @@ The following methods aren't required to override to have a functional Airflow e
 * ``start``: The Airflow scheduler job will call this method after it initializes the executor object. Any additional setup required by the executor can be completed here.
 * ``end``: The Airflow scheduler job will call this method as it is tearing down. Any synchronous cleanup required to finish running jobs should be done here.
 * ``terminate``: More forcefully stop the executor, even killing/stopping in-flight tasks instead of synchronously waiting for completion.
-* ``try_adopt_task_instances``: Tasks that have been abandoned (e.g. from a scheduler job that died) are provided to the executor to adopt or otherwise handle them via this method. Any tasks that cannot be adopted (by default the BaseExecutor assumes all cannot be adopted) should be returned.
+* ``try_adopt_task_instances``: Tasks that have been abandoned (e.g. from a scheduler job that died) are provided to the executor to adopt or otherwise handle them via this method. Any tasks that cannot be adopted (by default the BaseExecutor assumes all cannot be adopted) should be returned. Successfully adopted unfinished tasks occupy executor parallelism slots until completion is reported.
 * ``get_cli_commands``: Executors may vend CLI commands to users by implementing this method, see the `CLI`_ section below for more details.
 * ``get_task_log``: Executors may vend log messages to Airflow task logs by implementing this method, see the `Logging`_ section below for more details.
 
@@ -336,6 +336,27 @@ The ``BaseExecutor`` class interface contains a set of attributes that Airflow c
 * ``is_single_threaded``: Whether or not the executor is single threaded. This is particularly relevant to what database backends are supported. Single threaded executors can run with any backend, including SQLite.
 * ``is_production``: Whether or not the executor should be used for production purposes. A UI message is displayed to users when they are using a non-production ready executor.
 * ``serve_logs``: Whether or not the executor supports serving logs, see :doc:`/administration-and-deployment/logging-monitoring/logging-tasks`.
+* ``supports_task_instance_uuid``: Whether task submission, adoption, result decoding and cleanup all use task-instance UUIDs. Defaults to ``False`` to support existing provider releases. ``LocalExecutor`` enables this capability.
+
+.. versionadded:: 3.4.0
+
+   The ``supports_task_instance_uuid`` capability, ``TaskInstanceUuid``, and the ``get_workload_key`` and
+   ``get_task_key`` helpers.
+
+UUID-capable executors use ``get_workload_key(workload)`` and ``get_task_key(ti)`` for executor bookkeeping.
+These helpers return ``TaskInstanceUuid`` for task workloads. ``TaskInstanceUuid`` wraps the task instance UUID
+and is available from ``airflow.executors.workloads.types``. Executor queues and results use this distinct key;
+the task instance model and workload DTO retain their UUID-valued ``id`` fields.
+``ExecuteTask.key`` retains its coordinate-based value for existing providers. Providers supporting older
+Airflow releases must guard use of these helpers with ``AIRFLOW_V_3_4_PLUS`` or feature detection and retain
+their paths for older Airflow versions.
+
+The scheduler translates legacy coordinate events using UUIDs captured during submission or adoption;
+it never resolves them against the current database row. Unknown or ambiguous identities are discarded.
+Legacy executors cannot distinguish a delayed event from a new attempt that reuses the entire coordinate
+key, including the try number. Features requiring isolation across such reuse must require
+``supports_task_instance_uuid``. Updating dispatch keys alone does not satisfy this capability: remote
+results and adopted tasks must retain the UUID of the submitted attempt.
 
 CLI
 ^^^

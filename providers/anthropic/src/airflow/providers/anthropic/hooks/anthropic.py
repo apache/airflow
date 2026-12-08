@@ -20,10 +20,11 @@ import logging
 import time
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar, cast
 
 from anthropic import (
     Anthropic,
@@ -31,6 +32,13 @@ from anthropic import (
     AnthropicBedrock,
     AnthropicFoundry,
     AnthropicVertex,
+    APIStatusError,
+    AsyncAnthropic,
+    AsyncAnthropicAWS,
+    AsyncAnthropicBedrock,
+    AsyncAnthropicFoundry,
+    AsyncAnthropicVertex,
+    BadRequestError,
     IdentityTokenFile,
     WorkloadIdentityCredentials,
 )
@@ -44,12 +52,13 @@ from airflow.providers.anthropic.exceptions import (
     AnthropicSessionBudgetExceeded,
     AnthropicTriggerEventError,
 )
+from airflow.providers.common.compat.connection import get_async_connection
 from airflow.providers.common.compat.sdk import AirflowSkipException, BaseHook
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from anthropic.types import Message
     from anthropic.types.beta import (
@@ -57,11 +66,13 @@ if TYPE_CHECKING:
         BetaManagedAgentsAgent,
         BetaManagedAgentsBudgetLimitParam,
         BetaManagedAgentsSession,
+        agent_create_params,
         environment_create_params,
     )
     from anthropic.types.beta.sessions import BetaManagedAgentsEventParams
     from anthropic.types.messages import MessageBatch, MessageBatchIndividualResponse
     from anthropic.types.messages.batch_create_params import Request
+
 
 #: Default model used when an operator or hook caller does not specify one.
 #: Prefer configuring the model on the connection so it can be updated without
@@ -69,17 +80,59 @@ if TYPE_CHECKING:
 DEFAULT_MODEL = "claude-opus-4-8"
 
 #: Platforms that serve the first-party-only endpoints (Message Batches, token
-#: counting, the Models API). Amazon Bedrock, Google Vertex AI and Microsoft
-#: Foundry do not serve these, so the hook fails fast rather than surfacing a
-#: raw ``404`` from the SDK.
+#: counting, the Models API and Managed Agents): ``anthropic`` for the
+#: first-party Anthropic API, and ``aws`` for Claude Platform on AWS, which is
+#: distinct from Amazon Bedrock. Google Vertex AI and Microsoft Foundry do not
+#: serve these either, so the hook fails fast rather than surfacing a raw
+#: ``404`` from the SDK.
 FIRST_PARTY_PLATFORMS = frozenset({"anthropic", "aws"})
 
 AnthropicClient = Anthropic | AnthropicBedrock | AnthropicVertex | AnthropicAWS | AnthropicFoundry
+AsyncAnthropicClient = (
+    AsyncAnthropic | AsyncAnthropicBedrock | AsyncAnthropicVertex | AsyncAnthropicAWS | AsyncAnthropicFoundry
+)
+
+_ClientT = TypeVar("_ClientT")
+
+
+@dataclass(frozen=True)
+class _ClientFactories(Generic[_ClientT]):
+    """
+    The client class to build for each platform.
+
+    :meth:`AnthropicHook.get_conn` and :meth:`AnthropicHook.get_async_conn` pass the sync and
+    async SDK classes through the same builder, so the two clients read the connection the
+    same way and cannot drift.
+    """
+
+    anthropic: Callable[..., _ClientT]
+    bedrock: Callable[..., _ClientT]
+    vertex: Callable[..., _ClientT]
+    aws: Callable[..., _ClientT]
+    foundry: Callable[..., _ClientT]
+
 
 #: Consecutive failed polls tolerated in the synchronous wait helpers before giving up
 #: (transient errors). Mirrors the deferrable triggers' tolerance so a single blip does
 #: not fail (and cancel/archive) a still-healthy batch or session.
 MAX_CONSECUTIVE_POLL_FAILURES = 5
+
+
+def _is_permanent_poll_error(error: BaseException) -> bool:
+    """
+    Return whether a failed poll is an API error that retrying will not fix.
+
+    Follows the SDK's own retry rule: an ``x-should-retry`` response header decides when
+    present, otherwise 408, 409, 429 and 5xx are retryable and any other status is not.
+    Errors without an HTTP status (network failures, timeouts) count as transient.
+    """
+    if not isinstance(error, APIStatusError):
+        return False
+    should_retry = error.response.headers.get("x-should-retry")
+    if should_retry in ("true", "false"):
+        return should_retry == "false"
+    status = error.status_code
+    return status not in (408, 409, 429) and status < 500
 
 
 class BatchStatus(str, Enum):
@@ -293,7 +346,8 @@ class AnthropicHook(BaseHook):
     - ``platform``: one of ``anthropic`` (default), ``bedrock``, ``vertex``, ``aws``, ``foundry``.
     - ``model``: default model id used when an operator/hook call omits ``model`` (lets you
       change the model without editing Dags); falls back to :data:`DEFAULT_MODEL`.
-    - ``aws_region``: region for the ``bedrock`` and ``aws`` platforms.
+    - ``aws_region``: region for the ``bedrock`` and ``aws`` platforms. Required unless the
+      worker resolves one from ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` or its AWS profile.
     - ``project_id`` / ``region``: project and region for the ``vertex`` platform.
     - ``resource``: Azure resource name for the ``foundry`` platform.
     - ``anthropic_client_kwargs``: extra keyword arguments forwarded to the client
@@ -301,11 +355,14 @@ class AnthropicHook(BaseHook):
     - ``workload_identity``: configure `Workload Identity Federation
       <https://platform.claude.com/docs/en/manage-claude/workload-identity-federation>`__
       (keyless OIDC auth) with ``identity_token_file``, ``federation_rule_id``,
-      ``organization_id``, ``service_account_id`` and optional ``workspace_id`` / ``scope``.
+      ``organization_id`` and optional ``service_account_id``, ``workspace_id`` / ``scope``.
 
     When the ``anthropic`` platform has no API Key and no ``workload_identity`` block, the
     client is built with no static credential so the SDK resolves them from the environment
     — supporting env-driven Workload Identity Federation and ``ant`` profiles.
+
+    :meth:`get_conn` returns the synchronous client. Async callers, such as an agent loop or a
+    trigger, ``await`` :meth:`get_async_conn` for its async twin, built from the same connection.
 
     .. seealso:: https://docs.claude.com/en/api/client-sdks
 
@@ -340,24 +397,43 @@ class AnthropicHook(BaseHook):
         """Return the Anthropic client for the configured platform."""
         return self.get_conn()
 
-    def get_conn(self) -> AnthropicClient:
-        """Build and return the Anthropic client for the configured platform."""
+    def _build_aws_client(
+        self,
+        factory: Callable[..., _ClientT],
+        aws_region: str | None,
+        client_kwargs: dict[str, Any],
+    ) -> _ClientT:
+        try:
+            return factory(aws_region=aws_region, **client_kwargs)
+        except ValueError as exc:
+            # anthropic 1.x dropped the implicit us-east-1 fallback, so an unset region now
+            # fails at client construction. Point at the connection rather than the SDK.
+            if aws_region:
+                raise
+            raise AnthropicError(
+                f"No AWS region configured for the {self.platform!r} platform. Set 'aws_region' in the "
+                f"extra of connection {self.conn_id!r}, or set AWS_REGION / AWS_DEFAULT_REGION (or a "
+                "region on the AWS profile) on the worker or triggerer."
+            ) from exc
+
+    def _build_client(self, factories: _ClientFactories[_ClientT]) -> _ClientT:
+        """Build the client for the connection's platform from the given sync or async classes."""
         conn = self._connection
         extras = conn.extra_dejson
         client_kwargs = dict(extras.get("anthropic_client_kwargs", {}))
         platform = self.platform
         self.log.debug("Building Anthropic client for platform %r (conn_id=%s)", platform, self.conn_id)
         if platform == "bedrock":
-            return AnthropicBedrock(aws_region=extras.get("aws_region"), **client_kwargs)
+            return self._build_aws_client(factories.bedrock, extras.get("aws_region"), client_kwargs)
         if platform == "vertex":
-            return AnthropicVertex(
+            return factories.vertex(
                 project_id=extras.get("project_id"), region=extras.get("region"), **client_kwargs
             )
         if platform == "aws":
-            return AnthropicAWS(aws_region=extras.get("aws_region"), **client_kwargs)
+            return self._build_aws_client(factories.aws, extras.get("aws_region"), client_kwargs)
         if platform == "foundry":
             api_key = client_kwargs.pop("api_key", None) or conn.password
-            return AnthropicFoundry(api_key=api_key, resource=extras.get("resource"), **client_kwargs)
+            return factories.foundry(api_key=api_key, resource=extras.get("resource"), **client_kwargs)
         if platform != "anthropic":
             raise AnthropicError(
                 f"Unknown Anthropic platform {platform!r}. "
@@ -366,16 +442,55 @@ class AnthropicHook(BaseHook):
         base_url = client_kwargs.pop("base_url", None) or conn.host or None
         wif = extras.get("workload_identity")
         if wif:
-            return Anthropic(
+            # The async client takes the same credential: the SDK runs a synchronous
+            # provider's token exchange in a worker thread, off the event loop.
+            return factories.anthropic(
                 credentials=self._workload_identity_credentials(wif), base_url=base_url, **client_kwargs
             )
         api_key = client_kwargs.pop("api_key", None) or conn.password
         if api_key:
-            return Anthropic(api_key=api_key, base_url=base_url, **client_kwargs)
+            return factories.anthropic(api_key=api_key, base_url=base_url, **client_kwargs)
         # No static key and no explicit federation config: let the SDK resolve credentials
         # from the environment, which supports env-driven Workload Identity Federation
         # (ANTHROPIC_FEDERATION_RULE_ID etc.) and ``ant`` profiles.
-        return Anthropic(base_url=base_url, **client_kwargs)
+        return factories.anthropic(base_url=base_url, **client_kwargs)
+
+    def get_conn(self) -> AnthropicClient:
+        """Build and return the Anthropic client for the configured platform."""
+        factories: _ClientFactories[AnthropicClient] = _ClientFactories(
+            anthropic=Anthropic,
+            bedrock=AnthropicBedrock,
+            vertex=AnthropicVertex,
+            aws=AnthropicAWS,
+            foundry=AnthropicFoundry,
+        )
+        return self._build_client(factories)
+
+    async def get_async_conn(self) -> AsyncAnthropicClient:
+        """
+        Build and return the async Anthropic client for the configured platform.
+
+        Reads the same connection fields as :meth:`get_conn` through the same builder, and
+        returns the async twin of the client it would build: ``AsyncAnthropic``,
+        ``AsyncAnthropicBedrock``, ``AsyncAnthropicVertex``, ``AsyncAnthropicAWS`` or
+        ``AsyncAnthropicFoundry``. The connection is looked up without blocking the event
+        loop, so a trigger can call this directly.
+
+        Each call builds a new client. Close it when done, with ``async with`` or
+        ``await client.close()``, to release its HTTP connections.
+        """
+        if "_connection" not in self.__dict__:
+            # Fills the cached property, so later reads of ``platform`` and ``default_model``
+            # use this connection instead of a second, blocking lookup.
+            self._connection = await get_async_connection(self.conn_id, hook=self)
+        factories: _ClientFactories[AsyncAnthropicClient] = _ClientFactories(
+            anthropic=AsyncAnthropic,
+            bedrock=AsyncAnthropicBedrock,
+            vertex=AsyncAnthropicVertex,
+            aws=AsyncAnthropicAWS,
+            foundry=AsyncAnthropicFoundry,
+        )
+        return self._build_client(factories)
 
     @staticmethod
     def _workload_identity_credentials(wif: dict[str, Any]) -> WorkloadIdentityCredentials:
@@ -386,12 +501,24 @@ class AnthropicHook(BaseHook):
         Anthropic access token. See
         https://platform.claude.com/docs/en/manage-claude/workload-identity-federation.
         """
+        required_fields = (
+            "identity_token_file",
+            "federation_rule_id",
+            "organization_id",
+        )
+        missing_fields = [field for field in required_fields if not wif.get(field)]
+        if missing_fields:
+            raise AnthropicError(
+                "The workload_identity configuration is missing or has empty required fields: "
+                f"{', '.join(missing_fields)}."
+            )
         kwargs: dict[str, Any] = {
             "identity_token_provider": IdentityTokenFile(wif["identity_token_file"]),
             "federation_rule_id": wif["federation_rule_id"],
             "organization_id": wif["organization_id"],
-            "service_account_id": wif["service_account_id"],
         }
+        if wif.get("service_account_id"):
+            kwargs["service_account_id"] = wif["service_account_id"]
         if wif.get("workspace_id"):
             kwargs["workspace_id"] = wif["workspace_id"]
         if wif.get("scope"):
@@ -567,7 +694,8 @@ class AnthropicHook(BaseHook):
                 # results remain recoverable for 29 days.
                 consecutive_failures += 1
                 if (
-                    consecutive_failures >= MAX_CONSECUTIVE_POLL_FAILURES
+                    _is_permanent_poll_error(e)
+                    or consecutive_failures >= MAX_CONSECUTIVE_POLL_FAILURES
                     or time.monotonic() - start > timeout
                 ):
                     raise
@@ -589,16 +717,21 @@ class AnthropicHook(BaseHook):
     # (these helpers, the ``ant`` CLI, or a setup script) and store the IDs. The
     # operator references those IDs; it never creates an agent per run.
 
-    def create_agent(self, name: str, model: str | None = None, **kwargs: Any) -> BetaManagedAgentsAgent:
+    def create_agent(
+        self, name: str, model: str | dict[str, Any] | None = None, **kwargs: Any
+    ) -> BetaManagedAgentsAgent:
         """
         Create a (reusable, versioned) Managed Agents agent. One-time setup.
 
         ``model`` defaults to :attr:`default_model` (the connection's ``extra['model']``
-        or :data:`DEFAULT_MODEL`).
+        or :data:`DEFAULT_MODEL`). Pass a mapping instead of a bare id to set the model
+        config, e.g. ``{"id": "claude-opus-5", "inference_geo": "us"}``.
         """
         self._require_first_party("Managed Agents")
         agent = self._first_party_conn.beta.agents.create(
-            name=name, model=model or self.default_model, **kwargs
+            name=name,
+            model=cast("agent_create_params.Model", model or self.default_model),
+            **kwargs,
         )
         self.log.debug("Created agent %s (name=%r, model=%s)", agent.id, name, model or self.default_model)
         return agent
@@ -660,6 +793,40 @@ class AnthropicHook(BaseHook):
         self._require_first_party("Managed Agents")
         return self._first_party_conn.beta.sessions.retrieve(session_id)
 
+    def get_session_usage(self, session_id: str) -> dict[str, Any]:
+        """
+        Return a JSON-serializable token/cost summary for a session.
+
+        Plain scalars and a nested ``list_cost`` mapping rather than SDK models, so the
+        result survives XCom serialization and can be queried across runs. ``amount`` is
+        kept as the API's **minor-unit string** (``"44"`` is $0.44) rather than converted to
+        a float, so no rounding is applied to a cost figure.
+
+        Every field is optional server-side -- ``list_cost`` is absent when usage includes a
+        model with no list price -- so missing values come back as ``None``. That absence is
+        why every billable dimension is reported and not just the token totals: it is
+        exactly when a caller has to reconstruct cost from usage that the breakdown must be
+        complete. Cache *writes* (``cache_creation``) are billed above base input, and
+        server tool calls are billed per request.
+        """
+        return self.summarize_usage(self.get_session(session_id))
+
+    @staticmethod
+    def summarize_usage(session: BetaManagedAgentsSession) -> dict[str, Any]:
+        """
+        Flatten an already-retrieved session's usage; see :meth:`get_session_usage`.
+
+        Split out because ``sessions.archive`` also returns the session, so a caller that
+        is tearing a session down can report its usage without a second request.
+
+        Dumps the model rather than copying a fixed list of fields. The usage model sets
+        ``extra="allow"``, so a billable dimension added by the API is kept on the object --
+        an allowlist here would drop it silently, which is worst precisely when ``list_cost``
+        is ``None`` and a caller has to price the run from the breakdown. ``mode="json"``
+        keeps the result XCom-safe and leaves ``amount`` a minor-unit string.
+        """
+        return session.usage.model_dump(mode="json")
+
     def send_event(self, session_id: str, event: dict[str, Any]) -> Any:
         """Send a single event (e.g. a ``user.message`` or ``user.define_outcome``)."""
         self._require_first_party("Managed Agents")
@@ -668,10 +835,58 @@ class AnthropicHook(BaseHook):
             session_id, events=cast("list[BetaManagedAgentsEventParams]", [event])
         )
 
-    def archive_session(self, session_id: str) -> Any:
-        """Archive a session (frees the server-side container). Best-effort teardown."""
+    def interrupt_session(self, session_id: str) -> Any:
+        """
+        Send ``user.interrupt`` to pause a running session.
+
+        The API refuses to archive or delete a session while it is ``running``, so this is
+        the only way to release one that is not going to stop on its own -- see
+        :meth:`archive_session`.
+        """
         self._require_first_party("Managed Agents")
-        return self._first_party_conn.beta.sessions.archive(session_id)
+        return self.send_event(session_id, {"type": "user.interrupt"})
+
+    def archive_session(
+        self, session_id: str, *, attempts: int = 6, wait_seconds: float = 5
+    ) -> BetaManagedAgentsSession:
+        """
+        Archive a session (frees the server-side container). Best-effort teardown.
+
+        Returns the archived session, which carries its final ``usage`` -- so a caller
+        tearing a session down does not need a separate retrieve to report what it spent.
+
+        A ``running`` session cannot be archived (nor deleted): the API rejects both with a
+        400. Only then does this interrupt the session and retry, because a session that
+        will not stop on its own otherwise accrues billable runtime with no way to release
+        it. Any other failure is re-raised untouched, so a transient 5xx does not send
+        ``user.interrupt`` to a session that was working fine.
+
+        Retrying costs up to ``attempts`` further calls with ``wait_seconds`` between them
+        (about 25s at the defaults), which is longer than some callers have: a killed task's
+        ``on_kill`` is SIGKILLed a few seconds in, so it passes a much tighter budget.
+        """
+        self._require_first_party("Managed Agents")
+        try:
+            return self._first_party_conn.beta.sessions.archive(session_id)
+        except BadRequestError as e:
+            # Catching the SDK's published error type, not matching on message text: a 400
+            # here is the documented "cannot archive while running" rejection.
+            self.log.info("Archiving session %s failed (%s); interrupting and retrying.", session_id, e)
+            self.interrupt_session(session_id)
+            return self._wait_for_archive(session_id, attempts=attempts, wait_seconds=wait_seconds)
+
+    def _wait_for_archive(
+        self, session_id: str, attempts: int = 6, wait_seconds: float = 5
+    ) -> BetaManagedAgentsSession:
+        """Retry archiving while the interrupt takes effect; the status change is not instant."""
+        for attempt in range(attempts):
+            try:
+                return self._first_party_conn.beta.sessions.archive(session_id)
+            except Exception:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(wait_seconds)
+        raise AnthropicError(f"Could not archive session {session_id}.")  # pragma: no cover
 
     def _latest_idle_reason(self, session_id: str, kickoff_event_id: str | None) -> str | None:
         """

@@ -16,15 +16,28 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { AppWrapper } from "src/utils/AppWrapper";
+// Resolve the route modules during test collection, outside the per-test timeout. The detail
+// layout is the Dag route's own lazy chunk rather than part of the task instance page, so it has
+// to be named here too or the first test loads the whole Grid inside its wait for the logs.
+import "src/layouts/Details/DagDetailsRoute";
+
+import "src/pages/TaskInstance";
+
+import i18n from "src/i18n/config";
+import { AppWrapper, createAppRouter } from "src/utils/AppWrapper";
+
+import dagLocale from "../../../../public/i18n/locales/en/dag.json";
 
 const ITEM_HEIGHT = 20;
 
 beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    value: ITEM_HEIGHT,
+  });
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     value: ITEM_HEIGHT,
   });
@@ -82,6 +95,80 @@ describe("Task log source", () => {
     expect(loc).toHaveProperty("innerText", "loc=dagbag.py:593");
   });
 });
+
+const expectRenderedLineNumber = async (pattern: RegExp, expectedLineNumber: number) => {
+  const row = (await screen.findByText(pattern)).closest('[data-testid^="virtualized-item-"]');
+
+  expect(row).not.toBeNull();
+
+  const anchor = row?.querySelector<HTMLAnchorElement>("a[id]");
+
+  expect(anchor).not.toBeNull();
+
+  expect(Number(anchor?.id)).toBe(expectedLineNumber);
+};
+
+const timestampPattern = /\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/u;
+const levelPattern = /INFO - /u;
+
+const selectSetting = async (testId: string) => {
+  fireEvent.click(screen.getByTestId("log-settings-button"));
+  fireEvent.click(await screen.findByTestId(testId));
+};
+
+const logSourcePath = "/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/log_source";
+
+const getMatchCount = () => screen.getByRole("button", { name: /previousMatch/u }).previousElementSibling;
+
+const renderLogSourceTask = async (search = "") => {
+  render(<AppWrapper initialEntries={[`${logSourcePath}${search}`]} />);
+  await waitForLogs();
+
+  return screen.getByTestId("virtualized-list");
+};
+
+describe("Task log settings", () => {
+  // Settings persist in localStorage, so reset them for the other tests.
+  afterEach(() => localStorage.clear());
+
+  it("renders log levels and formatted timestamps", async () => {
+    const logList = await renderLogSourceTask();
+
+    expect(logList).toHaveTextContent(timestampPattern);
+    expect(logList).toHaveTextContent(levelPattern);
+  });
+
+  it("hides timestamps and log levels and shows the source from the settings menu", async () => {
+    const logList = await renderLogSourceTask();
+
+    await selectSetting("log-settings-timestamp");
+    await waitFor(() => expect(logList).not.toHaveTextContent(timestampPattern));
+    expect(logList).toHaveTextContent(levelPattern);
+
+    await selectSetting("log-settings-log-level");
+    await waitFor(() => expect(logList).not.toHaveTextContent(levelPattern));
+
+    expect(logList.querySelector('[data-key="logger"]')).toBeNull();
+    await selectSetting("log-settings-source");
+    await waitFor(() => expect(logList.querySelector('[data-key="logger"]')).not.toBeNull());
+  });
+
+  it("toggles the wrap and expand menu item labels", async () => {
+    await renderLogSourceTask();
+
+    fireEvent.click(screen.getByTestId("log-settings-button"));
+    expect(await screen.findByTestId("log-settings-wrap")).toHaveTextContent("wrap.wrap");
+    expect(screen.getByTestId("log-settings-expand")).toHaveTextContent("expand.expand");
+
+    fireEvent.click(screen.getByTestId("log-settings-wrap"));
+    await selectSetting("log-settings-expand");
+
+    fireEvent.click(screen.getByTestId("log-settings-button"));
+    await waitFor(() => expect(screen.getByTestId("log-settings-wrap")).toHaveTextContent("wrap.unwrap"));
+    expect(screen.getByTestId("log-settings-expand")).toHaveTextContent("expand.collapse");
+  });
+});
+
 describe("Task log grouping", () => {
   it("Display task log content on click", async () => {
     render(
@@ -245,6 +332,83 @@ describe("Task log search", () => {
     expect(screen.getByTestId("log-search-input")).toBeInTheDocument();
   });
 
+  it("seeds the search query from the url, so it outlives the unmount a tab change causes", async () => {
+    await renderLogSourceTask("?log_search=running");
+
+    expect(screen.getByTestId("log-search-input")).toHaveValue("running");
+  });
+
+  it("writes the search query to the url and removes it when cleared", async () => {
+    const router = createAppRouter([logSourcePath]);
+
+    render(<AppWrapper router={router} />);
+    await waitForLogs();
+
+    fireEvent.change(screen.getByTestId("log-search-input"), { target: { value: "running state" } });
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get("log_search")).toBe("running state"),
+    );
+
+    fireEvent.change(screen.getByTestId("log-search-input"), { target: { value: "" } });
+    await waitFor(() => expect(router.state.location.search).not.toContain("log_search"));
+  });
+
+  it("puts a search typed just before leaving on the tab links", async () => {
+    render(<AppWrapper initialEntries={[logSourcePath]} />);
+    await waitForLogs();
+
+    const searchInput = screen.getByTestId("log-search-input");
+
+    fireEvent.change(searchInput, { target: { value: "running" } });
+    // A real click blurs the focused input on mousedown, before the link navigates. The short timeout
+    // keeps the 200ms debounce from writing the url on its own.
+    fireEvent.blur(searchInput);
+    await waitFor(
+      () =>
+        expect(document.querySelector(`a[href^="${logSourcePath}/xcom"]`)?.getAttribute("href")).toContain(
+          "log_search=running",
+        ),
+      { timeout: 100 },
+    );
+  });
+
+  it("keeps the selected match when the debounced url write lands", async () => {
+    // Only the counter's string, so the other tests keep matching buttons by their keys.
+    i18n.addResource("en", "dag", "logs.search.matchCount", dagLocale.logs.search.matchCount);
+    const router = createAppRouter([logSourcePath]);
+
+    render(<AppWrapper router={router} />);
+    await waitForLogs();
+
+    const searchInput = screen.getByTestId("log-search-input");
+
+    fireEvent.change(searchInput, { target: { value: "state" } });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    const afterEnter = getMatchCount()?.textContent;
+
+    await waitFor(() => expect(router.state.location.search).toContain("log_search=state"));
+    // Let the page re-render from the new url before reading the counter again.
+    await act(() => Promise.resolve());
+
+    expect(afterEnter).toMatch(/^2 of /u);
+    expect(getMatchCount()?.textContent).toBe(afterEnter);
+  });
+
+  it("follows the url search query on back navigation", async () => {
+    const router = createAppRouter(
+      [`${logSourcePath}?log_search=running`, `${logSourcePath}?log_search=state`],
+      1,
+    );
+
+    render(<AppWrapper router={router} />);
+    await waitForLogs();
+    expect(screen.getByTestId("log-search-input")).toHaveValue("state");
+
+    await act(() => router.navigate(-1));
+
+    expect(screen.getByTestId("log-search-input")).toHaveValue("running");
+  });
+
   it("typing in the search input enables navigation buttons for a known term", async () => {
     render(
       <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/log_source"]} />,
@@ -259,8 +423,8 @@ describe("Task log search", () => {
 
     // Navigation buttons should become enabled once matches are found
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /next match/iu })).not.toBeDisabled();
-      expect(screen.getByRole("button", { name: /previous match/iu })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /nextMatch/u })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /previousMatch/u })).not.toBeDisabled();
     });
   });
 
@@ -277,7 +441,7 @@ describe("Task log search", () => {
 
     await waitFor(() => {
       // Navigation buttons should be disabled with zero matches
-      const nextBtn = screen.getByRole("button", { name: /next match/iu });
+      const nextBtn = screen.getByRole("button", { name: /nextMatch/u });
 
       expect(nextBtn).toBeDisabled();
     });
@@ -294,7 +458,7 @@ describe("Task log search", () => {
 
     fireEvent.change(searchInput, { target: { value: "running" } });
 
-    await waitFor(() => expect(screen.queryByRole("button", { name: /next match/iu })).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /nextMatch/u })).toBeInTheDocument());
 
     fireEvent.keyDown(searchInput, { key: "Escape" });
 
@@ -316,13 +480,13 @@ describe("Task log search", () => {
     fireEvent.change(searchInput, { target: { value: "state" } });
 
     // Wait for matches to be found (navigation buttons become enabled)
-    await waitFor(() => expect(screen.getByRole("button", { name: /next match/iu })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /nextMatch/u })).not.toBeDisabled());
 
     // Navigate forward — buttons remain enabled
     fireEvent.keyDown(searchInput, { key: "Enter" });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /next match/iu })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /nextMatch/u })).not.toBeDisabled();
     });
   });
 
@@ -338,13 +502,13 @@ describe("Task log search", () => {
     fireEvent.change(searchInput, { target: { value: "state" } });
 
     // Wait for matches to be found
-    await waitFor(() => expect(screen.getByRole("button", { name: /previous match/iu })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /previousMatch/u })).not.toBeDisabled());
 
     // Navigate backward — buttons remain enabled
     fireEvent.keyDown(searchInput, { key: "Enter", shiftKey: true });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /previous match/iu })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /previousMatch/u })).not.toBeDisabled();
     });
   });
 
@@ -362,13 +526,13 @@ describe("Task log search", () => {
     fireEvent.change(searchInput, { target: { value: "INFO" } });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /next match/iu })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /nextMatch/u })).not.toBeDisabled();
     });
 
     // Verify per-line search by navigating through matches.
     // With the old code (1 match per group), there were only 3 matches for "INFO".
     // Now each line is a separate match, so we can navigate through many more.
-    const nextBtn = screen.getByRole("button", { name: /next match/iu });
+    const nextBtn = screen.getByRole("button", { name: /nextMatch/u });
 
     // Navigate forward 4 times — if only 3 matches existed, the 4th click would wrap to #1
     // We just verify it stays enabled (which it always does with >0 matches).
@@ -396,7 +560,7 @@ describe("Task log search", () => {
     fireEvent.change(searchInput, { target: { value: "starting attempt" } });
 
     await waitFor(() => {
-      const nextBtn = screen.getByRole("button", { name: /next match/iu });
+      const nextBtn = screen.getByRole("button", { name: /nextMatch/u });
 
       expect(nextBtn).not.toBeDisabled();
     });
@@ -413,18 +577,6 @@ describe("Task log search", () => {
 
     await waitForLogs();
 
-    const expectRenderedLineNumber = async (pattern: RegExp, expectedLineNumber: number) => {
-      const row = (await screen.findByText(pattern)).closest('[data-testid^="virtualized-item-"]');
-
-      expect(row).not.toBeNull();
-
-      const anchor = row?.querySelector<HTMLAnchorElement>("a[id]");
-
-      expect(anchor).not.toBeNull();
-
-      expect(Number(anchor?.id)).toBe(expectedLineNumber);
-    };
-
     const summaryPre = screen.getByTestId("summary-Pre task execution logs");
 
     fireEvent.click(summaryPre);
@@ -437,315 +589,4 @@ describe("Task log search", () => {
     await expectRenderedLineNumber(/dep_context=requeueable/iu, 2);
     await expectRenderedLineNumber(/starting attempt 1 of 3/iu, 3);
   }, 10_000);
-});
-
-const makeClipboardData = () => {
-  const store = new Map<string, string>();
-
-  return {
-    getData: (type: string) => store.get(type) ?? "",
-    setData: (type: string, value: string) => store.set(type, value),
-  };
-};
-
-const dispatchCopy = (clipboardData: ReturnType<typeof makeClipboardData>) => {
-  const copyEvent = new Event("copy", { bubbles: true, cancelable: true });
-
-  Object.defineProperty(copyEvent, "clipboardData", { value: clipboardData });
-  document.dispatchEvent(copyEvent);
-
-  return copyEvent;
-};
-
-const findRow = (text: string) => {
-  const container = screen.getByTestId("virtual-scroll-container");
-
-  return [...container.querySelectorAll("[data-index]")].find((row) =>
-    row.textContent.includes(text),
-  ) as HTMLElement;
-};
-
-const withFakeSelection = <T,>(selection: Selection, callback: () => T): T => {
-  const getSelectionSpy = vi.spyOn(document, "getSelection").mockReturnValue(selection);
-  const result = callback();
-
-  getSelectionSpy.mockRestore();
-
-  return result;
-};
-
-describe("Copy across virtualized rows", () => {
-  it("rebuilds a removed grouped row from log data and strips line numbers", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/ti_context"]} />,
-    );
-    await waitForLogs();
-
-    fireEvent.click(screen.getByTestId("summary-Pre Execute"));
-    await waitFor(() => expect(screen.getByText(/DAG bundles loaded/iu)).toBeInTheDocument());
-
-    const firstRow = findRow("Task started");
-    const middleRow = findRow("DAG bundles loaded");
-    const lastRow = findRow("Done. Returned value was: None");
-
-    expect(firstRow).toBeDefined();
-    expect(middleRow).toBeDefined();
-    expect(lastRow).toBeDefined();
-
-    middleRow.remove();
-
-    const range = document.createRange();
-
-    range.setStart(firstRow, 0);
-    range.setEnd(lastRow, lastRow.childNodes.length);
-
-    const selection = { getRangeAt: () => range, isCollapsed: false, rangeCount: 1 } as unknown as Selection;
-    const clipboardData = makeClipboardData();
-    const copyEvent = withFakeSelection(selection, () => dispatchCopy(clipboardData));
-
-    expect(copyEvent.defaultPrevented).toBe(true);
-
-    const lines = clipboardData.getData("text/plain").split("\n");
-
-    expect(lines[0]).not.toMatch(/^\d/u);
-    expect(lines[0]).toContain("Task started");
-    expect(lines).toContainEqual(
-      expect.stringMatching(/^\[.+\] INFO - DAG bundles loaded: dags-folder, example_dags$/u),
-    );
-  });
-
-  it("rebuilds a removed ungrouped row from log data", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/ti_context"]} />,
-    );
-    await waitForLogs();
-
-    const firstRow = findRow("Log message source details");
-    const middleRow = findRow("Task started");
-    const lastRow = findRow("Done. Returned value was: None");
-
-    expect(firstRow).toBeDefined();
-    expect(middleRow).toBeDefined();
-    expect(lastRow).toBeDefined();
-
-    middleRow.remove();
-
-    const range = document.createRange();
-
-    range.setStart(firstRow, 0);
-    range.setEnd(lastRow, lastRow.childNodes.length);
-
-    const selection = { getRangeAt: () => range, isCollapsed: false, rangeCount: 1 } as unknown as Selection;
-    const clipboardData = makeClipboardData();
-    const copyEvent = withFakeSelection(selection, () => dispatchCopy(clipboardData));
-
-    expect(copyEvent.defaultPrevented).toBe(true);
-    expect(clipboardData.getData("text/plain").split("\n")).toContainEqual(
-      expect.stringMatching(/^\[.+\] INFO - Task started$/u),
-    );
-  });
-
-  it("leaves single-row selections to native copy", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/ti_context"]} />,
-    );
-    await waitForLogs();
-
-    const row = findRow("Task started");
-
-    expect(row).toBeDefined();
-
-    const range = document.createRange();
-
-    range.setStart(row, 0);
-    range.setEnd(row, row.childNodes.length);
-
-    const selection = { getRangeAt: () => range, isCollapsed: false, rangeCount: 1 } as unknown as Selection;
-    const clipboardData = makeClipboardData();
-    const copyEvent = withFakeSelection(selection, () => dispatchCopy(clipboardData));
-
-    expect(copyEvent.defaultPrevented).toBe(false);
-    expect(clipboardData.getData("text/plain")).toBe("");
-  });
-});
-
-describe("Selection pinning across scrolling", () => {
-  it("keeps the selection-anchor row mounted after scrolling it out of the render window", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/generate"]} />,
-    );
-    await waitForLogs();
-
-    fireEvent.click(screen.getByTestId("summary-Pre task execution logs"));
-    await waitFor(() => expect(screen.getByText(/starting attempt 1 of 3/iu)).toBeInTheDocument());
-
-    const anchorRow = findRow("Starting attempt 1 of 3");
-    const anchorIndex = Number(anchorRow.getAttribute("data-index"));
-    const neighborIndex = anchorIndex + 1;
-    const textNode = anchorRow.querySelector("span")?.firstChild as Node;
-    const range = document.createRange();
-
-    range.setStart(textNode, 0);
-    range.setEnd(textNode, 0);
-
-    const selection = { getRangeAt: () => range, isCollapsed: true, rangeCount: 1 } as unknown as Selection;
-
-    withFakeSelection(selection, () => {
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-
-    const container = screen.getByTestId("virtual-scroll-container");
-
-    fireEvent.scroll(container, { target: { scrollTop: ITEM_HEIGHT * (anchorIndex + 15) } });
-
-    await waitFor(() => {
-      expect(container.querySelector(`[data-index="${neighborIndex}"]`)).toBeNull();
-    });
-    expect(container.querySelector(`[data-index="${anchorIndex}"]`)).not.toBeNull();
-  });
-
-  it("unpins once the selection is cleared", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/generate"]} />,
-    );
-    await waitForLogs();
-
-    fireEvent.click(screen.getByTestId("summary-Pre task execution logs"));
-    await waitFor(() => expect(screen.getByText(/starting attempt 1 of 3/iu)).toBeInTheDocument());
-
-    const anchorRow = findRow("Starting attempt 1 of 3");
-    const anchorIndex = Number(anchorRow.getAttribute("data-index"));
-    const textNode = anchorRow.querySelector("span")?.firstChild as Node;
-    const range = document.createRange();
-
-    range.setStart(textNode, 0);
-    range.setEnd(textNode, 0);
-
-    const selection = { getRangeAt: () => range, isCollapsed: true, rangeCount: 1 } as unknown as Selection;
-
-    withFakeSelection(selection, () => {
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-
-    const noSelection = null as unknown as Selection;
-
-    withFakeSelection(noSelection, () => {
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-
-    const container = screen.getByTestId("virtual-scroll-container");
-
-    fireEvent.scroll(container, { target: { scrollTop: ITEM_HEIGHT * (anchorIndex + 15) } });
-
-    await waitFor(() => {
-      expect(container.querySelector(`[data-index="${anchorIndex}"]`)).toBeNull();
-    });
-  });
-});
-
-describe("Downward drag selection", () => {
-  it("coalesces events and extends the selection to the mounted bottom row", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/ti_context"]} />,
-    );
-    await waitForLogs();
-
-    const container = screen.getByTestId("virtual-scroll-container");
-    const rows = container.querySelectorAll<HTMLElement>("[data-index]");
-    const anchorRow = rows[0] as HTMLElement;
-    const lastRow = rows[rows.length - 1] as HTMLElement;
-    const extend = vi.fn();
-    const range = document.createRange();
-
-    range.selectNodeContents(anchorRow);
-
-    const selection = {
-      anchorNode: anchorRow,
-      extend,
-      focusNode: anchorRow,
-      focusOffset: 0,
-      getRangeAt: () => range,
-      rangeCount: 1,
-    } as unknown as Selection;
-    const animationFrames = new Array<FrameRequestCallback>();
-    const getSelectionSpy = vi.spyOn(document, "getSelection").mockReturnValue(selection);
-    const requestAnimationFrameSpy = vi
-      .spyOn(globalThis, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        animationFrames.push(callback);
-
-        return animationFrames.length;
-      });
-    const cancelAnimationFrameSpy = vi
-      .spyOn(globalThis, "cancelAnimationFrame")
-      .mockImplementation(() => undefined);
-
-    container.getBoundingClientRect = () => ({ bottom: 500 }) as DOMRect;
-    lastRow.getBoundingClientRect = () => ({ bottom: 480 }) as DOMRect;
-
-    fireEvent.pointerDown(anchorRow, { button: 0, clientY: 200, pointerType: "mouse" });
-    fireEvent.pointerMove(document, { clientY: 490, pointerType: "mouse" });
-    document.dispatchEvent(new Event("selectionchange"));
-    fireEvent.scroll(container);
-
-    expect(animationFrames).toHaveLength(1);
-    animationFrames.shift()?.(0);
-    expect(extend).toHaveBeenCalledWith(lastRow, lastRow.childNodes.length);
-
-    fireEvent.scroll(container);
-    expect(animationFrames).toHaveLength(1);
-    animationFrames.shift()?.(1);
-    expect(extend).toHaveBeenCalledTimes(2);
-
-    fireEvent.scroll(container);
-    const pendingAnimationFrame = animationFrames.shift();
-
-    fireEvent.pointerUp(document, { pointerType: "mouse" });
-    expect(cancelAnimationFrameSpy).toHaveBeenCalledWith(1);
-
-    pendingAnimationFrame?.(2);
-    expect(extend).toHaveBeenCalledTimes(2);
-
-    getSelectionSpy.mockRestore();
-    requestAnimationFrameSpy.mockRestore();
-    cancelAnimationFrameSpy.mockRestore();
-  });
-
-  it("only activates for downward primary-mouse drags starting in a log row", async () => {
-    render(
-      <AppWrapper initialEntries={["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/ti_context"]} />,
-    );
-    await waitForLogs();
-
-    const container = screen.getByTestId("virtual-scroll-container");
-    const anchorRow = container.querySelector<HTMLElement>("[data-index]") as HTMLElement;
-    const rows = container.querySelectorAll<HTMLElement>("[data-index]");
-    const lastRow = rows[rows.length - 1] as HTMLElement;
-    const requestAnimationFrameSpy = vi
-      .spyOn(globalThis, "requestAnimationFrame")
-      .mockImplementation(() => 1);
-
-    container.getBoundingClientRect = () => ({ bottom: 500 }) as DOMRect;
-    lastRow.getBoundingClientRect = () => ({ bottom: 700 }) as DOMRect;
-
-    fireEvent.pointerDown(container, { button: 0, clientY: 200, pointerType: "mouse" });
-    fireEvent.pointerMove(document, { clientY: 600, pointerType: "mouse" });
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
-
-    fireEvent.pointerDown(anchorRow, { button: 2, clientY: 200, pointerType: "mouse" });
-    fireEvent.pointerMove(document, { clientY: 600, pointerType: "mouse" });
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
-
-    fireEvent.pointerDown(anchorRow, { button: 0, clientY: 200, pointerType: "touch" });
-    fireEvent.pointerMove(document, { clientY: 600, pointerType: "touch" });
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
-
-    fireEvent.pointerDown(anchorRow, { button: 0, clientY: 200, pointerType: "mouse" });
-    fireEvent.pointerMove(document, { clientY: 50, pointerType: "mouse" });
-    fireEvent.scroll(container);
-    expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
-
-    fireEvent.pointerUp(document, { pointerType: "mouse" });
-    requestAnimationFrameSpy.mockRestore();
-  });
 });

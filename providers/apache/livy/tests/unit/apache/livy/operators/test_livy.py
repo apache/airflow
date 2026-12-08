@@ -25,7 +25,9 @@ import pytest
 from airflow.models import Connection
 from airflow.models.dag import DAG
 from airflow.providers.apache.livy.hooks.livy import BatchState, LivyHook
-from airflow.providers.apache.livy.operators.livy import LivyOperator
+from airflow.providers.apache.livy.operators.livy import (
+    LivyOperator,
+)
 from airflow.providers.common.compat.sdk import AirflowException, timezone
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -407,7 +409,7 @@ class TestLivyOperator:
             "spark.openlineage.transport.timeoutInMillis": "5050000",
             "spark.openlineage.transport.compression": "gzip",
             "spark.openlineage.transport.auth.type": "api_key",
-            "spark.openlineage.transport.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.auth.apiKey": "12345",
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
@@ -483,7 +485,7 @@ class TestLivyOperator:
             "spark.openlineage.transport.transports.test1.endpoint": "api/v2/lineage",
             "spark.openlineage.transport.transports.test1.timeoutInMillis": "5050000",
             "spark.openlineage.transport.transports.test1.auth.type": "api_key",
-            "spark.openlineage.transport.transports.test1.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.transports.test1.auth.apiKey": "12345",
             "spark.openlineage.transport.transports.test1.compression": "gzip",
             "spark.openlineage.transport.transports.test1.headers.X-OpenLineage-Custom-Header": "airflow",
             "spark.openlineage.transport.transports.test2.type": "http",
@@ -713,6 +715,12 @@ class TestLivyOperatorResumable:
         assert operator.is_job_active("success") is False
         assert operator.is_job_succeeded("success") is True
         assert operator.is_job_succeeded("dead") is False
+
+    def test_default_args_durable_reaches_operator(self):
+        operator = LivyOperator(
+            task_id="livy_default_args", file="sparkapp.jar", default_args={"durable": False}
+        )
+        assert operator.durable is False
 
     def test_get_job_status_reads_batch_state_value(self):
         operator = self._make_operator()

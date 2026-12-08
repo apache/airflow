@@ -32,7 +32,6 @@ from airflow_breeze.global_constants import (
     ALLOWED_AUTH_MANAGERS,
     ALLOWED_BACKENDS,
     ALLOWED_CONSTRAINTS_MODES_CI,
-    ALLOWED_DOCKER_COMPOSE_PROJECTS,
     ALLOWED_INSTALLATION_DISTRIBUTION_FORMATS,
     ALLOWED_MYSQL_VERSIONS,
     ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS,
@@ -48,6 +47,8 @@ from airflow_breeze.global_constants import (
     CELERY_BROKER_URLS_MAP,
     CELERY_EXECUTOR,
     DEFAULT_CELERY_BROKER,
+    DEFAULT_ELASTICSEARCH_VERSION,
+    DEFAULT_OPENSEARCH_VERSION,
     DEFAULT_POSTGRES_VERSION,
     DOCKER_DEFAULT_PLATFORM,
     DRILL_HOST_PORT,
@@ -55,6 +56,11 @@ from airflow_breeze.global_constants import (
     FAB_AUTH_MANAGER,
     FLOWER_HOST_PORT,
     GREMLIN_HOST_PORT,
+    KEYCLOAK_AIRFLOW_CLIENT_ID,
+    KEYCLOAK_AIRFLOW_CLIENT_SECRET,
+    KEYCLOAK_AIRFLOW_REALM,
+    KEYCLOAK_AUTH_MANAGER,
+    KEYCLOAK_HOST_PORT,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
     MOUNT_PROVIDERS_AND_TESTS,
@@ -65,6 +71,7 @@ from airflow_breeze.global_constants import (
     MYSQL_HOST_PORT,
     POSTGRES_BACKEND,
     POSTGRES_HOST_PORT,
+    PYCACHE_PREFIX_IN_CONTAINER,
     RABBITMQ_HOST_PORT,
     REDIS_HOST_PORT,
     SIMPLE_AUTH_MANAGER,
@@ -87,6 +94,7 @@ from airflow_breeze.utils.path_utils import (
     GENERATED_DOCKER_COMPOSE_ENV_PATH,
     GENERATED_DOCKER_ENV_PATH,
     GENERATED_DOCKER_LOCK_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_CI_TESTS_PATH,
@@ -97,14 +105,21 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_CELERY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UI_DIST_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MYPY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_PROVIDERS_AND_TESTS_SOURCES_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_REMOVE_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_TESTS_SOURCES_PATH,
+    get_default_project_name,
+    get_host_id,
+    get_isolated_worktree_path,
     get_main_git_dir_for_worktree,
 )
 from airflow_breeze.utils.run_utils import commit_sha, run_command
@@ -185,10 +200,12 @@ class ShellParams:
     downgrade_sqlalchemy: bool = False
     downgrade_pendulum: bool = False
     dry_run: bool = False
+    elasticsearch_version: str = DEFAULT_ELASTICSEARCH_VERSION
     enable_coverage: bool = False
     excluded_providers: str = ""
     executor: str = START_AIRFLOW_DEFAULT_ALLOWED_EXECUTOR
     extra_args: tuple = ()
+    fail_on_pending_provider_candidates: bool = False
     force_build: bool = False
     force_sa_warnings: bool = True
     force_lowest_dependencies: bool = False
@@ -197,8 +214,8 @@ class ShellParams:
     github_actions: str = os.environ.get("GITHUB_ACTIONS", "false")
     github_repository: str = APACHE_AIRFLOW_GITHUB_REPOSITORY
     github_token: str = os.environ.get("GITHUB_TOKEN", "")
-    worker_type: tuple[str, ...] = ()
     include_mypy_volume: bool = False
+    include_pycache_volume: bool = False
     install_airflow_version: str = ""
     install_airflow_python_client: bool = False
     install_airflow_with_constraints: bool = False
@@ -210,16 +227,18 @@ class ShellParams:
     load_example_dags: bool = False
     mount_sources: str = MOUNT_SELECTED
     mount_ui_dist: bool = False
+    mount_uv_lock: bool = True
     mysql_version: str = ALLOWED_MYSQL_VERSIONS[0]
     no_db_cleanup: bool = False
     num_runs: str = ""
     only_min_version_update: bool = False
+    opensearch_version: str = DEFAULT_OPENSEARCH_VERSION
     distribution_format: str = ALLOWED_INSTALLATION_DISTRIBUTION_FORMATS[0]
     parallel_test_types_list: list[str] = field(default_factory=list)
     parallelism: int = 0
     platform: str = DOCKER_DEFAULT_PLATFORM
     postgres_version: str = DEFAULT_POSTGRES_VERSION
-    project_name: str = ALLOWED_DOCKER_COMPOSE_PROJECTS[0]
+    project_name: str = field(default_factory=get_default_project_name)
     providers_constraints_location: str = ""
     providers_constraints_mode: str = ALLOWED_CONSTRAINTS_MODES_CI[0]
     providers_constraints_reference: str = ""
@@ -236,6 +255,7 @@ class ShellParams:
     skip_image_upgrade_check: bool = False
     skip_provider_dependencies_check: bool = False
     skip_ssh_setup: bool = os.environ.get("SKIP_SSH_SETUP", "false") == "true"
+    sphinx_airflow_theme_path: str = ""
     standalone_dag_processor: bool = False
     start_airflow: bool = False
     test_type: str | None = None
@@ -245,6 +265,7 @@ class ShellParams:
     upgrade_boto: bool = False
     upgrade_sqlalchemy: bool = False
     use_airflow_version: str | None = None
+    use_pinned_os_deps_images: bool = True
     use_distributions_from_dist: bool = False
     terminal_multiplexer: str = ALLOWED_TERMINAL_MULTIPLEXERS[0]
     use_uv: bool = False
@@ -257,6 +278,8 @@ class ShellParams:
     def clone_with_test(self, test_type: str) -> ShellParams:
         new_params = deepcopy(self)
         new_params.test_type = test_type
+        # The clone runs this one test type: kept, the list would make it select every test type's folders.
+        new_params.parallel_test_types_list = []
         return new_params
 
     @cached_property
@@ -307,6 +330,9 @@ class ShellParams:
         auth_manager_paths = {
             SIMPLE_AUTH_MANAGER: "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager",
             FAB_AUTH_MANAGER: "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager",
+            KEYCLOAK_AUTH_MANAGER: (
+                "airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakAuthManager"
+            ),
         }
         return auth_manager_paths[self.auth_manager]
 
@@ -343,7 +369,7 @@ class ShellParams:
             console_print(f"[info]Airflow used at runtime: {self.use_airflow_version}[/]")
 
     def get_backend_compose_files(self, backend: str) -> list[Path]:
-        if backend == "sqlite" and self.project_name != "breeze":
+        if backend == "sqlite" and self.project_name not in ("breeze", get_default_project_name()):
             # When running scripts, we do not want to mount the volume to make sure that the
             # sqlite database is not persisted between runs of the script and that the
             # breeze database is not cleaned accidentally
@@ -378,16 +404,21 @@ class ShellParams:
                     self.airflow_extras = (
                         ",".join(current_extras.split(",") + ["celery"]) if current_extras else "celery"
                     )
-        if self.auth_manager == FAB_AUTH_MANAGER:
-            if self.use_airflow_version:
-                current_extras = self.airflow_extras
-                if "fab" not in current_extras.split(","):
-                    console_print(
-                        "[warning]Adding `fab` extras as it is implicitly needed by FAB auth manager"
-                    )
-                    self.airflow_extras = (
-                        ",".join(current_extras.split(",") + ["fab"]) if current_extras else "fab"
-                    )
+        auth_manager_extra = {FAB_AUTH_MANAGER: "fab", KEYCLOAK_AUTH_MANAGER: "keycloak"}.get(
+            self.auth_manager
+        )
+        if auth_manager_extra and self.use_airflow_version:
+            current_extras = self.airflow_extras
+            if auth_manager_extra not in current_extras.split(","):
+                console_print(
+                    f"[warning]Adding `{auth_manager_extra}` extras as it is implicitly needed by "
+                    f"{self.auth_manager}"
+                )
+                self.airflow_extras = (
+                    ",".join(current_extras.split(",") + [auth_manager_extra])
+                    if current_extras
+                    else auth_manager_extra
+                )
 
         compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH)
         self.add_docker_in_docker(compose_file_list)
@@ -417,8 +448,18 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DEBUG_PORTS_PATH)
         if self.mount_sources == MOUNT_SELECTED:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH)
+            if self.mount_uv_lock and not self.force_lowest_dependencies:
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH)
         elif self.mount_sources == MOUNT_ALL:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH)
+            if self.force_lowest_dependencies:
+                # The whole worktree is bound here, so uv.lock cannot be left out of the mount.
+                console_print(
+                    "\n[warning]--force-lowest-dependencies with --mount-sources all will rewrite "
+                    "your uv.lock: the lowest-direct `uv sync` writes its re-resolved lock through "
+                    "the mounted worktree. Use the default --mount-sources selected to keep it "
+                    "untouched, or restore it afterwards with `git checkout -- uv.lock`.[/]\n"
+                )
         elif self.mount_sources == MOUNT_TESTS:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_TESTS_SOURCES_PATH)
         elif self.mount_sources == MOUNT_PROVIDERS_AND_TESTS:
@@ -427,35 +468,28 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_REMOVE_SOURCES_PATH)
         if self.mount_ui_dist:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UI_DIST_PATH)
+        if self.sphinx_airflow_theme_path:
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH)
         if self.forward_credentials:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH)
         if self.include_mypy_volume:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MYPY_PATH)
+        if self.include_pycache_volume:
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH)
         if self.tty == "enabled":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH)
-        if "all-testable" in self.integration:
-            if self.test_group == GroupOfTests.INTEGRATION_CORE:
-                integrations = TESTABLE_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.INTEGRATION_PROVIDERS:
-                integrations = TESTABLE_PROVIDERS_INTEGRATIONS
-            else:
+        integrations = self._get_selected_integrations()
+        if integrations is None:
+            if "all-testable" in self.integration:
                 console_print(
                     "[error]You can only use `integration-core` or `integration-providers` test "
                     "group with `all-testable` integration."
                 )
-                sys.exit(1)
-        elif "all" in self.integration:
-            if self.test_group == GroupOfTests.CORE:
-                integrations = ALL_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.PROVIDERS:
-                integrations = ALL_PROVIDERS_INTEGRATIONS
             else:
                 console_print(
                     "[error]You can only use `core` or `providers` test group with `all` integration."
                 )
-                sys.exit(1)
-        else:
-            integrations = self.integration
+            sys.exit(1)
         for integration in integrations:
             console_print(f"[info]Adding integration compose file for {integration}[/]")
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{integration}.yml")
@@ -464,6 +498,13 @@ class ShellParams:
                 "[warning]Adding `kerberos` integration as it is implicitly needed by trino",
             )
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH)
+        if self.auth_manager == KEYCLOAK_AUTH_MANAGER:
+            if KEYCLOAK_INTEGRATION not in integrations:
+                console_print(
+                    "[warning]Adding `keycloak` integration as it is implicitly needed by KeycloakAuthManager",
+                )
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH)
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH)
         return os.pathsep.join([os.fspath(f) for f in compose_file_list])
 
     @cached_property
@@ -581,6 +622,13 @@ services:
         return "psycopg"
 
     @property
+    def postgres_data_volume_path(self) -> str:
+        """The ``VOLUME`` the postgres image declares; it moved from ``data/`` to its parent in 18."""
+        if self.backend == "postgres" and int(self.postgres_version) >= 18:
+            return "/var/lib/postgresql"
+        return "/var/lib/postgresql/data"
+
+    @property
     def env_variables_for_docker_commands(self) -> dict[str, str]:
         """
         Constructs environment variables needed by the docker-compose command, based on Shell parameters
@@ -589,12 +637,17 @@ services:
         separately with different test types.
 
         This is the only place where you need to add environment variables if you want to pass them to
-        docker or docker-compose.
+        docker or docker-compose. Variables that only some of the invocations set are the exception -
+        they are listed in the ``environment`` section of ``scripts/ci/docker-compose/base.yml``
+        instead, see _generate_env_for_docker_compose_file_if_needed for why.
 
         :return: dictionary of env variables to use for docker-compose and docker command
         """
 
         _env: dict[str, str] = {}
+        worktree = get_isolated_worktree_path()
+        _env["BREEZE_WORKTREE_PATH"] = str(worktree) if worktree else ""
+        _env["BREEZE_HOST_ID"] = get_host_id()
         _set_var(_env, "AIRFLOW_CI_IMAGE", self.airflow_image_name)
         _set_var(_env, "AIRFLOW_CONSTRAINTS_LOCATION", self.airflow_constraints_location)
         _set_var(_env, "AIRFLOW_CONSTRAINTS_MODE", self.airflow_constraints_mode)
@@ -671,16 +724,16 @@ services:
         _set_var(_env, "DOWNGRADE_SQLALCHEMY", self.downgrade_sqlalchemy)
         _set_var(_env, "DOWNGRADE_PENDULUM", self.downgrade_pendulum)
         _set_var(_env, "DRILL_HOST_PORT", None, DRILL_HOST_PORT)
+        _set_var(_env, "ELASTICSEARCH_VERSION", self.elasticsearch_version)
         _set_var(_env, "ENABLE_COVERAGE", self.enable_coverage)
         _set_var(_env, "FLOWER_HOST_PORT", None, FLOWER_HOST_PORT)
         _set_var(_env, "GREMLIN_HOST_PORT", None, GREMLIN_HOST_PORT)
         _set_var(_env, "EXCLUDED_PROVIDERS", self.excluded_providers)
+        _set_var(_env, "FAIL_ON_PENDING_PROVIDER_CANDIDATES", self.fail_on_pending_provider_candidates)
         _set_var(_env, "FORCE_LOWEST_DEPENDENCIES", self.force_lowest_dependencies)
         _set_var(_env, "SQLALCHEMY_WARN_20", self.force_sa_warnings)
         _set_var(_env, "GITHUB_ACTIONS", self.github_actions)
         _set_var(_env, "GITHUB_TOKEN", self.github_token)
-        if "go" in self.worker_type:
-            _set_var(_env, "GO_WORKER", True)
         _set_var(_env, "HOST_GROUP_ID", self.host_group_id)
         _set_var(_env, "HOST_OS", self.host_os)
         _set_var(_env, "HOST_USER_ID", self.host_user_id)
@@ -690,6 +743,10 @@ services:
         _set_var(_env, "INSTALL_AIRFLOW_VERSION", self.install_airflow_version)
         _set_var(_env, "INSTALL_SELECTED_PROVIDERS", self.install_selected_providers)
         _set_var(_env, "ISSUE_ID", self.issue_id)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_ID", None, KEYCLOAK_AIRFLOW_CLIENT_ID)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_SECRET", None, KEYCLOAK_AIRFLOW_CLIENT_SECRET)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_REALM", None, KEYCLOAK_AIRFLOW_REALM)
+        _set_var(_env, "KEYCLOAK_HOST_PORT", None, KEYCLOAK_HOST_PORT)
         _set_var(_env, "LOAD_DEFAULT_CONNECTIONS", self.load_default_connections)
         _set_var(_env, "LOAD_EXAMPLES", self.load_example_dags)
         _set_var(_env, "MSSQL_HOST_PORT", None, MSSQL_HOST_PORT)
@@ -699,7 +756,9 @@ services:
         _set_var(_env, "MOUNT_UI_DIST", self.mount_ui_dist)
         _set_var(_env, "NUM_RUNS", self.num_runs)
         _set_var(_env, "ONLY_MIN_VERSION_UPDATE", self.only_min_version_update)
+        _set_var(_env, "OPENSEARCH_VERSION", self.opensearch_version)
         _set_var(_env, "DISTRIBUTION_FORMAT", self.distribution_format)
+        _set_var(_env, "POSTGRES_DATA_VOLUME_PATH", self.postgres_data_volume_path)
         _set_var(_env, "POSTGRES_DRIVER", self.postgres_driver)
         _set_var(_env, "POSTGRES_HOST_PORT", None, POSTGRES_HOST_PORT)
         _set_var(_env, "POSTGRES_VERSION", self.postgres_version)
@@ -707,8 +766,15 @@ services:
         _set_var(_env, "PROVIDERS_CONSTRAINTS_MODE", self.providers_constraints_mode)
         _set_var(_env, "PROVIDERS_CONSTRAINTS_REFERENCE", self.providers_constraints_reference)
         _set_var(_env, "PROVIDERS_SKIP_CONSTRAINTS", self.providers_skip_constraints)
-        _set_var(_env, "PYTHONDONTWRITEBYTECODE", "true")
-        _set_var(_env, "PYTHONWARNINGS", None, None)
+        # Both keys are always emitted (empty string == unset for Python) so the generated
+        # compose env file keeps a stable key set across invocations. The bytecode cache is only
+        # enabled together with the volume that persists it; other containers stay pyc-free.
+        if self.include_pycache_volume:
+            _set_var(_env, "PYTHONDONTWRITEBYTECODE", "")
+            _set_var(_env, "PYTHONPYCACHEPREFIX", PYCACHE_PREFIX_IN_CONTAINER)
+        else:
+            _set_var(_env, "PYTHONDONTWRITEBYTECODE", "true")
+            _set_var(_env, "PYTHONPYCACHEPREFIX", "")
         _set_var(_env, "PYTHON_MAJOR_MINOR_VERSION", self.python)
         _set_var(_env, "QUIET", self.quiet)
         _set_var(_env, "REDIS_HOST_PORT", None, REDIS_HOST_PORT)
@@ -720,6 +786,7 @@ services:
         _set_var(_env, "SQLITE_URL", self.sqlite_url)
         _set_var(_env, "SSH_PORT", None, SSH_PORT)
         _set_var(_env, "SKIP_ASSETS_COMPILATION", self.skip_assets_compilation)
+        _set_var(_env, "SPHINX_AIRFLOW_THEME_PATH", self.sphinx_airflow_theme_path)
         _set_var(_env, "STANDALONE_DAG_PROCESSOR", self.standalone_dag_processor)
         _set_var(_env, "START_AIRFLOW", self.start_airflow)
         _set_var(_env, "TERMINAL_MULTIPLEXER", self.terminal_multiplexer)
@@ -797,6 +864,10 @@ services:
         one place (above env_variables_for_docker_commands method). So we need to regenerate the env
         files automatically when new variable is added to the list or removed.
 
+        The keys must not depend on the ambient environment though. All concurrent breeze invocations
+        share these files, so a key that only some of them contribute is taken away again from the
+        containers of the others as soon as another invocation regenerates the files.
+
         Docker-Compose based tests can start in parallel, so we want to make sure we generate it once
         per invocation of breeze command otherwise there could be nasty race condition that
         the file would be empty while another compose tries to use it when starting.
@@ -851,19 +922,37 @@ services:
                 "\n".join([f"{k}=${{{k}}}" for k in sorted(env.keys())])
             )
 
+    def _get_selected_integrations(self) -> list[str] | None:
+        """
+        Expand ``all`` and ``all-testable`` into the integrations of the test group.
+
+        Returns ``None`` when the test group has no integrations for them.
+        """
+        if "all-testable" in self.integration:
+            return {
+                GroupOfTests.INTEGRATION_CORE: TESTABLE_CORE_INTEGRATIONS,
+                GroupOfTests.INTEGRATION_PROVIDERS: TESTABLE_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        if "all" in self.integration:
+            return {
+                GroupOfTests.CORE: ALL_CORE_INTEGRATIONS,
+                GroupOfTests.PROVIDERS: ALL_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        return list(self.integration)
+
     def __post_init__(self):
         if self.airflow_constraints_reference == "default":
             self.airflow_constraints_reference = self.default_constraints_branch
         if self.providers_constraints_reference == "default":
             self.providers_constraints_reference = self.default_constraints_branch
 
-        if (
-            self.backend
-            and self.integration
-            and KEYCLOAK_INTEGRATION in self.integration
-            and not self.backend == POSTGRES_BACKEND
-        ):
-            console_print("[error]When using the Keycloak integration the backend must be Postgres![/]\n")
+        uses_keycloak = self.auth_manager == KEYCLOAK_AUTH_MANAGER or KEYCLOAK_INTEGRATION in (
+            self._get_selected_integrations() or []
+        )
+        if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
+            console_print(
+                "[error]When using the Keycloak integration or KeycloakAuthManager the backend must be Postgres![/]\n"
+            )
             sys.exit(2)
 
     def __eq__(self, other) -> bool:

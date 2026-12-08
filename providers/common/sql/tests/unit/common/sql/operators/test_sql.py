@@ -28,7 +28,7 @@ import pytest
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, timezone
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.operators.sql import (
@@ -47,7 +47,6 @@ from airflow.providers.common.sql.operators.sql import (
 )
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.utils import timezone  # type: ignore[attr-defined]
 from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
@@ -3034,6 +3033,32 @@ class TestSQLInsertRowsOperator:
             (4, "Lundgren", "Dolph", 66),
             (5, "Norris", "Chuck", 84),
         ]
+
+    @mock.patch.object(SQLInsertRowsOperator, "get_db_hook")
+    def test_insert_rows_operator_reads_columns_after_preoperator(self, mock_get_db_hook):
+        mock_hook = MagicMock(spec=DbApiHook)
+        mock_hook.dialect.get_column_names.return_value = ["index", "name"]
+        mock_get_db_hook.return_value = mock_hook
+
+        operator = SQLInsertRowsOperator(
+            task_id="test_task",
+            conn_id="default_conn",
+            schema="hollywood",
+            table_name="actors",
+            preoperator="CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))",
+            rows=[(1, "Stallone"), (2, "Statham")],
+        )
+
+        operator.execute({})
+
+        mock_hook.assert_has_calls(
+            [
+                mock.call.run("CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))"),
+                mock.call.dialect.get_column_names("hollywood.actors"),
+            ]
+        )
+        _, kwargs = mock_hook.insert_rows.call_args
+        assert kwargs["target_fields"] == ["index", "name"]
 
 
 class TestSQLBulkLoadOperator:
