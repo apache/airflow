@@ -375,6 +375,37 @@ stability. It can be achieved by using ``jwtSecretName`` field in the ``values.y
    For increase security of production setup, consider creating custom JWT Secret rollover procedure which will
    not cause failures in dag runs due to mismatch in tokens.
 
+Stable generated secrets
+------------------------
+
+By default the chart renders the JWT, API secret key, and Fernet key Secrets with new random
+values on every template render. That is safe for a plain ``helm install``, but a new JWT or API
+secret key on an upgrade restarts components with tokens signed by the old key, and Argo CD runs
+the Fernet ``pre-install`` hook on every sync.
+
+Set ``stableSecrets.enabled: true`` to create all three Secrets through one ``pre-install`` and
+``pre-upgrade`` hook Job. The Job checks each Secret and creates it only when it is missing; it
+never updates or deletes an existing Secret. This keeps the keys stable across ``helm upgrade``
+and GitOps syncs, and an existing installation keeps the values the chart generated before the
+switch.
+
+The Job creates ``<RELEASE_NAME>-stable-jwt-secret``, ``<RELEASE_NAME>-stable-api-secret-key``,
+and ``<RELEASE_NAME>-stable-fernet-key``. When those Secrets do not exist yet, the Job copies the
+current chart-generated values from ``<RELEASE_NAME>-jwt-secret``,
+``<RELEASE_NAME>-api-secret-key``, and ``<RELEASE_NAME>-fernet-key`` before the old resources are
+removed.
+
+The Job uses a dedicated ServiceAccount with a Role that can only ``get`` and ``create`` Secrets
+in the release namespace. Explicit ``jwtSecret``, ``apiSecretKey``, and ``fernetKey`` values and
+the ``jwtSecretName``, ``apiSecretKeySecretName``, and ``fernetKeySecretName`` settings still
+take priority: when one is set, the Job leaves that Secret alone.
+
+.. code-block:: yaml
+   :caption: values.yaml
+
+   stableSecrets:
+     enabled: true
+
 Eviction configuration
 ----------------------
 When running Airflow along with the `Kubernetes Cluster Autoscaler <https://github.com/kubernetes/autoscaler>`_, it is important to configure whether pods can be safely evicted.
@@ -866,7 +897,10 @@ file) specify:
    enableBuiltInSecretEnvVars:
      AIRFLOW_CONN_AIRFLOW_DB: false
 
-Here is the full list of secrets that can be disabled and replaced by ``_CMD`` and ``_SECRET`` variants:
+Here is the full list of secrets that can be disabled and replaced by ``_CMD`` and ``_SECRET`` variants.
+With ``stableSecrets.enabled``, the JWT, API secret key, and Fernet key rows use
+``<RELEASE_NAME>-stable-jwt-secret``, ``<RELEASE_NAME>-stable-api-secret-key``, and
+``<RELEASE_NAME>-stable-fernet-key`` instead.
 
 +-------------------------------------------------------+------------------------------------------+--------------------------------------------------+
 | Default secret name if secret name not specified      | Use a different Kubernetes Secret        | Airflow Environment Variable                     |

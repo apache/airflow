@@ -1602,6 +1602,21 @@
                 "type": "string"
             }
         },
+        "stableSecrets": {
+            "description": "Stable generated secrets configuration.",
+            "type": "object",
+            "x-docsSection": "Airflow",
+            "default": {},
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "description": "Whether to create the JWT, API secret key, and Fernet key Secrets through a hook Job that only creates them when they are missing.",
+                    "type": "boolean",
+                    "x-docsSection": "Airflow",
+                    "default": false
+                }
+            }
+        },
         "kerberos": {
             "description": "Kerberos configurations for airflow",
             "type": "object",
