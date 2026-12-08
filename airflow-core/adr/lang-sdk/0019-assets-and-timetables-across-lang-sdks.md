@@ -47,12 +47,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    control), `AssetRef` by name or by URI, `AssetAlias`, `AssetWatcher`, `all`/`any` conditions,
    and task `inlets` and `outlets`.
 3. **A Lang SDK runtime sends `task_outlets` as a Python task does**, built from its own task
-   definitions, aliases included, beside `outlet_events`, with normalized URIs (decision 5). The
-   Execution API does not change in the first version. Before the handler runs, the runtime sends
-   the existing `ValidateInletsAndOutlets` and fails on an inactive asset, as Python does. A task in
-   a Lang SDK Dag uses the inlets and outlets of its own definition. Only a stub TaskHandler, whose
-   inlets and outlets are declared on the Python `@task.stub`, gets them from the Python sidecar
-   (decision 5).
+   definitions, aliases included, beside `outlet_events`, with normalized URIs (decision 5). Before
+   the handler runs, the runtime sends the existing `ValidateInletsAndOutlets` and fails on an
+   inactive asset, as Python does. A task in a Lang SDK Dag uses the inlets and outlets of its own
+   definition. Only a stub TaskHandler, whose inlets and outlets are declared on the Python
+   `@task.stub`, gets them from the run context (decision 5).
 4. **The Dag processor validates and builds the stored form; each SDK validates on a best-effort
    basis at build time.** [Post-parse steps](#post-parse-steps) lists the steps and the sidecar
    exchange.
@@ -80,7 +79,9 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
      side effect.
    - It keys events, `task_outlets` and inlet event queries on a concrete asset's name and
      normalized URI, as Python keys them on `AssetUniqueKey`.
-   - A stub TaskHandler gets its assets from the Python Dag file instead, with `GetStubTaskAssets`.
+   - A stub TaskHandler gets its declared and schedule assets from `TIRunContext.stub_task_assets`
+     instead. The Dag processor normalized them when it parsed the Python Dag file, so the sidecar
+     does not import that file for them.
    - An error, a sidecar crash or a timeout fails the task, and retries apply, as in Python.
 6. **Python references keep the existing envelopes for now.** Each SDK has a `python` module with
    `timetableRef(path, kwargs)`, `partitionMapperRef(path, kwargs)` and `triggerRef(path, kwargs)`.
@@ -305,7 +306,7 @@ sequenceDiagram
 A runtime holds the raw URI and cannot run `_sanitize_uri`. It sends a supervisor message, and the
 supervisor passes it to the per-task Python sidecar, the process that runs the XCom backend today
 (`coordinators/_xcom_backend.py`). Provider URI handlers run in neither the supervisor nor the API
-server.
+server. A stub TaskHandler's declared assets come in the run context instead.
 
 ```python
 class NormalizeAssetUris(BaseModel):  # runtime to supervisor
@@ -318,15 +319,15 @@ class NormalizedAssetUris(BaseModel):  # the reply, or ErrorResponse
     type: Literal["NormalizedAssetUris"] = "NormalizedAssetUris"
 
 
-class GetStubTaskAssets(BaseModel):  # runtime to supervisor, for a stub TaskHandler
-    type: Literal["GetStubTaskAssets"] = "GetStubTaskAssets"
-
-
-class StubTaskAssets(BaseModel):  # the reply, or ErrorResponse
+class StubTaskAssets(BaseModel):
     inlets: list[AssetProfile]
     outlets: list[AssetProfile]
     schedule_assets: list[AssetProfile]  # concrete assets in the schedule condition
-    type: Literal["StubTaskAssets"] = "StubTaskAssets"
+
+
+class TIRunContext(BaseModel):  # existing Execution API model, one new field
+    ...
+    stub_task_assets: StubTaskAssets | None = None  # set for every stub task, None otherwise
 ```
 
 - **Calls.** The supervisor answers asynchronously, as it does for the XCom backend, so its request
@@ -343,14 +344,23 @@ class StubTaskAssets(BaseModel):  # the reply, or ErrorResponse
   missing ref is recorded, and an outlet event for it throws when the handler asks for it, as Python
   raises on the accessor lookup. An `AssetUriRef` is sent raw, as Python sends it.
 - **Errors.** An error throws in user code, so the task fails and retries apply.
-- **Stub TaskHandlers.** A stub TaskHandler cannot tell whether its task declares assets, so it
-  always sends `GetStubTaskAssets`. The sidecar imports the Python Dag file once per task instance,
-  as [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) does for a mapped stub task, and returns the
-  task's inlets and outlets and the schedule assets with normalized URIs, which the runtime uses as
-  its batch. When the file does not import or the task is missing, the supervisor reports
-  `RescheduleTask` while the task's reschedule count is below `[workers] missing_dag_retries`, as
-  Python's task startup does, and otherwise the task fails. When an older supervisor answers with an
-  unknown-message error, the runtime uses no assets, as stub tasks do today.
+- **Stub TaskHandlers.** `ti_run` sets `stub_task_assets` for every stub task, mapped or not,
+  inside its existing `is_stub` gate. It copies the task's inlets and outlets and the Dag's schedule
+  assets from the serialized Dag. Their URIs are already normalized, because `Asset` runs
+  `_sanitize_uri` when the Dag processor parses the Python Dag file, so `ti_run` runs no URI handler
+  and no user code. A mapped task reads its inlets and outlets from `partial_kwargs`, so they are
+  the same for every map index. Refs and aliases map to `AssetProfile` with their `type`, and a
+  stub task with no assets gets empty lists. The runtime uses the field as its batch and resolves
+  outlet refs as above. A URI it builds at run time still goes through `NormalizeAssetUris`. When
+  the field is `None`, the API server is older than the worker, and the runtime uses no assets, as
+  stub tasks do today.
+- **Version skew.** The field comes in a new Execution API version, and Cadwyn drops it for an
+  older client. A stub task that declares inlets or outlets cannot run on such a client, so `ti_run`
+  fails the task instance through its normal failure handling, honoring its retries, and answers
+  422 with the reason `stub_task_assets_need_newer_client`, as
+  [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) does for stored bindings. A retry can then run
+  on an upgraded worker. A stub task with no inlets or outlets still runs on an older client and
+  records no asset events, as today.
 
 ## Flows
 
@@ -388,13 +398,11 @@ sequenceDiagram
     alt a task in a Lang SDK Dag
         RT->>SV: NormalizeAssetUris with declared and schedule assets
         SV->>HP: raw URIs
+        HP-->>SV: normalized URIs or an error
+        SV-->>RT: NormalizedAssetUris or ErrorResponse
     else a stub TaskHandler
-        RT->>SV: GetStubTaskAssets
-        SV->>HP: the task instance
-        HP->>HP: import the Python Dag file, read the task's and schedule assets
+        RT->>RT: read stub_task_assets from the start-up details
     end
-    HP-->>SV: normalized URIs or an error
-    SV-->>RT: NormalizedAssetUris, StubTaskAssets or ErrorResponse
     RT->>RT: cache, or throw in user code on an error
     RT->>SV: ValidateInletsAndOutlets
     RT->>RT: the handler
@@ -410,7 +418,7 @@ sequenceDiagram
     participant RT as Lang SDK runtime
     SCH->>SCH: create a Dag run from queued asset events
     SV->>API: start the task instance
-    API-->>SV: run context with consumed_asset_events
+    API-->>SV: run context with consumed_asset_events, and stub_task_assets for a stub task
     SV-->>RT: start-up details
     RT->>RT: triggeringAssetEvents filters them by asset key, ref or alias
 ```
@@ -458,51 +466,24 @@ parsing flow writes.
 
 ## Alternatives considered
 
-- **Deliver the normalized declared assets from the stored Dag.** The Dag processor already stores
-  normalized inlets and outlets for every task, stub tasks included, so the run context could carry
-  them. It needs an Execution API change, and a runtime still needs the sidecar for a URI it builds
-  at run time, so the first version keeps the Execution API unchanged and the follow-up below adds
-  it to skip the Dag file import.
-
-## Follow-up: stub TaskHandler assets from the run context
-
-This is not in the first version. It removes the Python Dag file import for a stub TaskHandler that
-is not mapped.
-
-```mermaid
-sequenceDiagram
-    participant API as API server (ti_run)
-    participant RT as Lang SDK runtime
-    participant SV as Supervisor
-    API->>API: read the serialized stub task
-    API-->>RT: TIRunContext.stub_task_assets {inlets, outlets, schedule_assets}
-    alt stub_task_assets set
-        RT->>RT: use it as the batch, no Dag file import
-    else unset (older API server)
-        RT->>SV: GetStubTaskAssets
-    end
-```
-
-- `ti_run` fills `stub_task_assets` for every stub task that is not mapped, from the serialized
-  Dag, where the Dag processor already stored its inlets, outlets and schedule assets with
-  normalized URIs. A stub task with no assets gets empty lists, so for a stub task that is not
-  mapped, unset means only an older API server. Other tasks leave it unset. Refs and aliases map
-  to `AssetProfile` with their `type`, as `GetStubTaskAssets` returns them.
-- The field comes in a new Execution API version, and Cadwyn drops it for an older client.
-- A runtime that gets the field uses it as its batch and skips `GetStubTaskAssets`. Without it, the
-  runtime sends `GetStubTaskAssets` as in decision 5.
-- A mapped stub task still sends `GetStubTaskAssets`, which reuses the Dag file import ADR-0016
-  already does, and a URI built at run time still goes through `NormalizeAssetUris`.
+- **Have the sidecar import the Python Dag file for a stub TaskHandler's assets.** The runtime
+  would send `GetStubTaskAssets`, and the sidecar would import the file, read the task's assets and
+  normalize them. Every stub task would start a sidecar and import the file, even one with no
+  assets, and its worker would need the Python Dag's dependencies. A `TIRunContext` flag saying
+  whether the task has assets would skip this for a task with none. A task with assets would still
+  run user code on the worker to rebuild what the Dag processor already stored, normalized, so
+  `ti_run` sends the stored assets instead.
 
 ## Consequences
 
-- No scheduler, triggerer or Execution API change in the first version. The core changes are:
-  - the supervisor: the `NormalizeAssetUris` and `GetStubTaskAssets` handlers and the asset state
-    store backend path, all through the Python sidecar process, which must land first;
+- No scheduler or triggerer change. The core changes are:
+  - the supervisor: the `NormalizeAssetUris` handler and the asset state store backend path, both
+    through the Python sidecar process, which must land first;
+  - the Execution API: `TIRunContext.stub_task_assets` in a new version, and the
+    `stub_task_assets_need_newer_client` 422 for an older client;
   - the Lang SDK Dag processor: the registered post-parse steps, one sidecar batch per parse, a
     string or null `timetable` turned into a timetable, and the existing detectors accepting a
     deserialized Dag;
-  - `schedule_assets` in `StubTaskAssets`;
   - `decode_run_immediately` accepting an integer.
 - Each SDK adds `partitionKey` and `partitionDate` to the `dagRun` of ADR-0018 (decision 12).
 - The XCom backend process becomes a Python sidecar process. It runs every partial Python step of
@@ -516,17 +497,15 @@ sequenceDiagram
   fails CI until it has one. A change to a built-in's `serialize()` needs no SDK change.
 - A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor
   turns it into one.
-- Every stub TaskHandler pays for a Python Dag file import in the sidecar, as a Python task does,
-  so the docs remind users to keep that file light to import. This replaces ADR-0016's rule that
-  only a stub task consuming `map()` imports the Dag file, until the follow-up above removes the
-  import for a stub task that is not mapped. The worker that runs the stub task needs the Dag
-  file's Python dependencies for the sidecar, as [ADR-0016](0016-mapped-tasks-across-lang-sdks.md)
-  notes for a mapped stub task. A missing one fails the import, which reschedules and then fails
-  the task as decision 5 says.
-- Every stub TaskHandler, and every task that declares assets, whose schedule has a concrete asset,
-  or that normalizes a URI built at run time, starts the per-task sidecar, which today starts only
+- A stub TaskHandler imports no Python Dag file for its assets. Only a mapped stub task with
+  `_arg_bindings` imports it, for [ADR-0016](0016-mapped-tasks-across-lang-sdks.md)'s argument
+  resolution.
+- A task in a Lang SDK Dag that declares assets or whose schedule has a concrete asset, and any
+  task that normalizes a URI built at run time, starts the per-task sidecar, which today starts only
   for a custom XCom backend.
 - A runtime that gets an unknown-message error for `NormalizeAssetUris` fails the task with a
-  message naming the minimum Airflow version. For `GetStubTaskAssets` it uses no assets instead.
+  message naming the minimum Airflow version.
+- Until a worker is upgraded, a stub task that declares inlets or outlets fails on it with
+  `stub_task_assets_need_newer_client` and retries.
 - A worker needs the same providers as the Dag processor to normalize a URI the same way, as a
   Python task already does.
