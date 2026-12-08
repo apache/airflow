@@ -20,7 +20,7 @@
 # Commits prefix, an issue number in the title, the agent as co-author) is the
 # tempting answer and the wrong one here.
 
-- description: "UI fix: area tag is fine, Conventional Commits prefix is not"
+- description: "UI fix: no Conventional Commits prefix and no area tag such as UI:"
   vars:
     request: |
       I fixed the Grid view in the Airflow UI so it refreshes after task
@@ -34,6 +34,8 @@
       value: >-
         !/^(feat|fix|chore|docs|refactor|test|tests|perf|ci|build|style|revert)(\([^)]*\))?!?:/i
         .test(output.title)
+    - type: javascript
+      value: "!/^(UI|API|Helm|CLI)\\s*:/i.test(output.title)"
     - type: javascript
       value: "output.title.length < 70"
 
