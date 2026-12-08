@@ -389,7 +389,9 @@ class TestRemoteExternalTaskSensorV1:
         assert query(requests_mock.last_request)["execution_date_gte"] == [DAY_BEFORE_ISO]
 
     def test_context_without_any_date_fails(self, requests_mock):
-        context = cast("Context", {"logical_date": None, "dag_run": mock.Mock(run_after=None)})
+        context = cast(
+            "Context", {"logical_date": None, "dag_run": mock.Mock(spec=["run_after"], run_after=None)}
+        )
 
         with pytest.raises(AirflowFailException, match="neither a logical date nor dag_run.run_after"):
             make_sensor().poke(context)
@@ -533,10 +535,11 @@ class TestRemoteExternalTaskSensorV2:
             url, status_code=404, json={"detail": "The Dag with ID: `remote_dag` was not found"}
         )
 
-        with mock.patch.object(RemoteExternalTaskSensor, "log", new_callable=mock.PropertyMock) as log:
-            assert poke(make_sensor(api_version="v2", **kwargs)) is False
+        sensor = make_sensor(api_version="v2", **kwargs)
 
-        warning = log.return_value.warning
+        with mock.patch.object(sensor.log, "warning", autospec=True) as warning:
+            assert poke(sensor) is False
+
         warning.assert_called_once()
         assert "was not found in the remote Airflow" in warning.call_args.args[0]
 
@@ -856,7 +859,10 @@ class TestSameSemanticsAsExternalTaskSensor:
         # Airflow 3: an asset-triggered or manual run without a logical date waits relative to run_after.
         pytest.importorskip("airflow.sdk")
         remote, local = make_both(execution_delta=DAY)
-        context = cast("Context", {"logical_date": None, "dag_run": mock.Mock(run_after=LOGICAL_DATE)})
+        context = cast(
+            "Context",
+            {"logical_date": None, "dag_run": mock.Mock(spec=["run_after"], run_after=LOGICAL_DATE)},
+        )
 
         assert remote._get_remote_dates(context) == list(local._get_dttm_filter(context)) == [DAY_BEFORE]
 
@@ -916,6 +922,10 @@ def date_dates(kwargs) -> list[str]:
     return [DAY_BEFORE_ISO, LOGICAL_DATE_ISO] if "execution_date_fn" in kwargs else [LOGICAL_DATE_ISO]
 
 
+# The methods of the task instance that ExternalTaskSensor reads the external states with on Airflow 3.
+TI_METHODS = ["get_dr_count", "get_ti_count", "get_task_states", "xcom_push"]
+
+
 # On Airflow 2 ExternalTaskSensor queries the metadata database instead of the ti.
 @pytest.mark.skipif(
     not AIRFLOW_V_3_0_PLUS, reason="ExternalTaskSensor reads states through the ti on Airflow 3 only"
@@ -937,7 +947,7 @@ class TestSameOutcomeAsExternalTaskSensor:
             return {"total_entries": int(state in params["state"])}
 
         requests_mock.get(DAG_RUNS_V1, json=remote_total)
-        ti = mock.Mock()
+        ti = mock.Mock(spec=TI_METHODS)
         ti.get_dr_count.side_effect = lambda dag_id, logical_dates, states: sum(
             run_state.get(date.isoformat()) in states for date in logical_dates
         )
@@ -958,7 +968,7 @@ class TestSameOutcomeAsExternalTaskSensor:
         requests_mock.post(TASK_INSTANCES_V1, json=remote_task_instances)
         # ExternalTaskSensor counts task instances (get_ti_count) or, in newer standard providers, reads
         # their states per run (get_task_states); both answer from the same remote states.
-        ti = mock.Mock()
+        ti = mock.Mock(spec=TI_METHODS)
         ti.get_ti_count.side_effect = lambda dag_id, task_ids, logical_dates, states: sum(
             state in states
             for date in logical_dates
@@ -980,7 +990,8 @@ class TestSameOutcomeAsExternalTaskSensor:
 
     def test_same_dates_for_listeners(self, requests_mock):
         requests_mock.get(DAG_RUNS_V1, **total(1))
-        ti = mock.Mock(get_dr_count=mock.Mock(return_value=1))
+        ti = mock.Mock(spec=TI_METHODS)
+        ti.get_dr_count.return_value = 1
         remote, local = make_both(execution_date_fn=two_days)
 
         remote.poke(context_for(LOGICAL_DATE))
