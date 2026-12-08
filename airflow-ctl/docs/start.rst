@@ -67,12 +67,6 @@ airflowctl waits up to ``--timeout`` seconds (300 by default) for you to approve
 if the code expires first.
 Only approve a code that you started yourself.
 
-To print the token instead of storing it, for example to set ``AIRFLOW_CLI_TOKEN``:
-
-.. code-block:: bash
-
-  airflowctl auth token --device-code --api-url <api_url>
-
 On a machine without a keyring, also pass ``--skip-keyring``: the token is printed instead of
 stored, and you can set ``AIRFLOW_CLI_TOKEN`` to it.
 
@@ -82,3 +76,10 @@ You can then use the following command to start the airflowctl environment:
 .. code-block:: bash
 
   airflowctl --help
+
+To print a token without creating an environment, for example to set ``AIRFLOW_CLI_TOKEN``, use
+``auth token``. It takes ``--sso`` and ``--device-code`` too:
+
+.. code-block:: bash
+
+  airflowctl auth token --device-code --api-url <api_url>

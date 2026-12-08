@@ -33,8 +33,6 @@ if TYPE_CHECKING:
 
 _SLOW_DOWN_INCREMENT = 5
 _MAX_BACKOFF_INTERVAL = 60
-# ``time.sleep`` can return after the deadline, and httpx fails at once on a timeout that is not positive.
-_MIN_REQUEST_TIMEOUT = 1.0
 # A proxy, the API server or its identity provider answers these while it restarts or is overloaded.
 _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
@@ -62,6 +60,19 @@ def _compute_backoff_interval(interval: int) -> int:
     return max(interval, min(interval * 2, _MAX_BACKOFF_INTERVAL))
 
 
+def _describe_failure(error: httpx.HTTPError) -> str:
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"{error.response.status_code} {error.response.reason_phrase}".strip()
+    return str(error) or type(error).__name__
+
+
+def _build_timeout_message(wait: float, last_failure: str | None) -> str:
+    message = f"No login completed within {wait:g} seconds."
+    if last_failure:
+        message += f" The last poll failed: {last_failure}."
+    return message
+
+
 def _show_device_code(authorization: DeviceAuthorization) -> None:
     """Tell the user where to approve the login, on stderr because ``auth token`` prints the token on stdout."""
     console = Console(stderr=True, soft_wrap=True)
@@ -87,7 +98,9 @@ def wait_for_device_token(
     """
     wait = min(timeout, authorization.expires_in)
     deadline = time.monotonic() + wait
-    interval = authorization.interval
+    # The server's interval, raised by ``slow_down`` and rate limiting. Failed polls back off from it
+    # until a poll reaches the token endpoint again.
+    base_interval = interval = authorization.interval
     if interval >= wait:
         raise AirflowCtlDeviceCodeLoginException(
             f"The server asks to poll every {interval} seconds, "
@@ -95,36 +108,36 @@ def wait_for_device_token(
         )
     _show_device_code(authorization)
     poll_failed = False
+    last_failure: str | None = None
     while True:
         if time.monotonic() + interval >= deadline:
-            raise AirflowCtlDeviceCodeLoginException(f"No login completed within {wait:g} seconds.")
+            raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
         time.sleep(interval)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
+        failure: httpx.HTTPError
         try:
-            return request_token(max(deadline - time.monotonic(), _MIN_REQUEST_TIMEOUT))
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            return request_token(remaining)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
             # The request was never sent, so it cannot have used the code.
-            interval = _compute_backoff_interval(interval)
-            continue
-        except httpx.TransportError:
+            failure = e
+        except httpx.TransportError as e:
             poll_failed = True
-            interval = _compute_backoff_interval(interval)
-            continue
+            failure = e
         except httpx.HTTPStatusError as e:
-            if e.response.status_code in _TRANSIENT_STATUS_CODES:
-                poll_failed = True
-                interval = _compute_backoff_interval(interval)
-                continue
             error = _find_oauth_error(e)
-            if error == "authorization_pending":
+            if error in ("authorization_pending", "slow_down"):
                 poll_failed = False
-                continue
-            if error == "slow_down":
-                poll_failed = False
-                interval += _SLOW_DOWN_INCREMENT
+                last_failure = None
+                if error == "slow_down":
+                    base_interval += _SLOW_DOWN_INCREMENT
+                interval = base_interval
                 continue
             # A gateway rate limiting the polls answers 429 before the request reaches the token endpoint.
             if e.response.status_code == 429:
-                interval += _SLOW_DOWN_INCREMENT
+                base_interval += _SLOW_DOWN_INCREMENT
+                interval = max(interval, base_interval)
                 continue
             if error == "access_denied":
                 raise AirflowCtlDeviceCodeLoginException("Login refused.") from e
@@ -138,4 +151,14 @@ def wait_for_device_token(
                     "The code can no longer be used, probably because an earlier poll failed. "
                     "Run the login again."
                 ) from e
-            raise
+            if e.response.status_code not in _TRANSIENT_STATUS_CODES:
+                raise
+            poll_failed = True
+            failure = e
+        description = _describe_failure(failure)
+        if last_failure is None:
+            Console(stderr=True, soft_wrap=True).print(
+                f"[yellow]Polling failed ({escape(description)}), still waiting...[/yellow]"
+            )
+        last_failure = description
+        interval = _compute_backoff_interval(interval)

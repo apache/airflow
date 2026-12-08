@@ -31,10 +31,29 @@ AUTHORIZATION = {
 }
 
 
-@pytest.mark.parametrize("field", ["user_code", "verification_uri", "verification_uri_complete"])
-def test_device_authorization_rejects_control_characters(field):
-    with pytest.raises(ValidationError):
-        DeviceAuthorization.model_validate({**AUTHORIZATION, field: "WDJB\x1b[2K-MJHT"})
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("user_code", "WDJB\x1b[2K-MJHT"),
+        ("verification_uri", "https://idp.example.com/\x1b[2Kdevice"),
+        ("verification_uri_complete", "https://idp.example.com/device?user_code=\u202eTHJM-BJDW"),
+    ],
+)
+def test_device_authorization_rejects_control_characters(field, value):
+    with pytest.raises(ValidationError, match="must not contain control characters"):
+        DeviceAuthorization.model_validate({**AUTHORIZATION, field: value})
+
+
+def test_device_authorization_defaults_interval():
+    authorization = {key: value for key, value in AUTHORIZATION.items() if key != "interval"}
+
+    assert DeviceAuthorization.model_validate(authorization).interval == 5
+
+
+@pytest.mark.parametrize("field", ["expires_in", "interval"])
+def test_device_authorization_rejects_non_positive_durations(field):
+    with pytest.raises(ValidationError, match="greater than 0"):
+        DeviceAuthorization.model_validate({**AUTHORIZATION, field: 0})
 
 
 @pytest.mark.parametrize("field", ["verification_uri", "verification_uri_complete"])

@@ -44,8 +44,9 @@ from airflowctl.api.client import (
 from airflowctl.api.datamodels.auth_generated import LoginBody
 from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE
 from airflowctl.ctl.console_formatting import AirflowConsole
-from airflowctl.ctl.utils.browser_login import get_authorization_code, resolve_endpoint
+from airflowctl.ctl.utils.browser_login import get_authorization_code
 from airflowctl.ctl.utils.device_login import wait_for_device_token
+from airflowctl.ctl.utils.login import resolve_endpoint
 from airflowctl.exceptions import (
     AirflowCtlBrowserLoginException,
     AirflowCtlCredentialInvalidException,

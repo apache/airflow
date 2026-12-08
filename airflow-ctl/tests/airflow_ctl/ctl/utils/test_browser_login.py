@@ -30,8 +30,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from airflowctl.ctl.utils.browser_login import build_pkce_pair, get_authorization_code, resolve_endpoint
-from airflowctl.exceptions import AirflowCtlBrowserLoginException, AirflowCtlLoginException
+from airflowctl.ctl.utils.browser_login import build_pkce_pair, get_authorization_code
+from airflowctl.exceptions import AirflowCtlBrowserLoginException
 
 
 def _fake_browser(build_callback_query, pages):
@@ -55,28 +55,6 @@ def _fake_browser(build_callback_query, pages):
         return True
 
     return open_login_page
-
-
-def test_resolve_endpoint():
-    assert (
-        resolve_endpoint("https://airflow.example.com/prefix", "/prefix/auth/token/cli")
-        == "https://airflow.example.com/prefix/auth/token/cli"
-    )
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [
-        pytest.param("https://evil.example.com/auth/token/cli", id="other-host"),
-        pytest.param("http://airflow.example.com/auth/token/cli", id="other-scheme"),
-    ],
-)
-def test_resolve_endpoint_rejects_other_origin(endpoint):
-    # Shared by the browser and device code logins, so it raises neither flow's exception.
-    with pytest.raises(AirflowCtlLoginException, match="is not an endpoint of") as exc_info:
-        resolve_endpoint("https://airflow.example.com", endpoint)
-
-    assert type(exc_info.value) is AirflowCtlLoginException
 
 
 def test_build_pkce_pair():

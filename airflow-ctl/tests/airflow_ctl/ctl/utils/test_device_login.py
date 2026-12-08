@@ -165,7 +165,7 @@ def test_wait_for_device_token_polls_less_often_after_transient_error(clock, err
     token = wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
 
     assert token == "TOKEN"
-    assert clock.sleeps == [5, 10, 20, 20]
+    assert clock.sleeps == [5, 10, 20, 5]
 
 
 @pytest.mark.parametrize(
@@ -302,7 +302,7 @@ def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_re
     assert clock.now <= min(timeout, expires_in)
 
 
-def test_wait_for_device_token_request_timeout_is_positive_after_late_sleep(clock):
+def test_wait_for_device_token_does_not_poll_after_late_sleep(clock):
     clock.oversleep = 0.4
     request_token = mock.create_autospec(
         _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
@@ -311,7 +311,30 @@ def test_wait_for_device_token_request_timeout_is_positive_after_late_sleep(cloc
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match="No login completed"):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=10.5)
 
-    assert request_token.call_args_list == [mock.call(pytest.approx(5.1)), mock.call(1.0)]
+    assert request_token.call_args_list == [mock.call(pytest.approx(5.1))]
+
+
+def test_wait_for_device_token_reports_failed_polls(clock, capsys):
+    request_token = _make_request_token(
+        httpx.ConnectError("connection refused"),
+        httpx.ConnectError("connection refused"),
+        _status_error(400, json={"detail": "authorization_pending"}),
+        _status_error(503, json={"detail": "Keycloak is unavailable"}),
+        _status_error(503, json={"detail": "Keycloak is unavailable"}),
+    )
+
+    with pytest.raises(AirflowCtlDeviceCodeLoginException) as exc_info:
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=60)
+
+    assert str(exc_info.value) == (
+        "No login completed within 60 seconds. The last poll failed: 503 Service Unavailable."
+    )
+    assert clock.sleeps == [5, 10, 20, 5, 10]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("Polling failed")]
+    assert warnings == [
+        "Polling failed (connection refused), still waiting...",
+        "Polling failed (503 Service Unavailable), still waiting...",
+    ]
 
 
 @pytest.mark.parametrize(
