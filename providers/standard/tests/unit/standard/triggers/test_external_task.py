@@ -262,10 +262,8 @@ class TestWorkflowTrigger:
             ),
         ],
     )
-    @mock.patch(
-        "airflow.providers.standard.triggers.external_task.asyncio.sleep", new_callable=mock.AsyncMock
-    )
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_with_mapped_tasks_and_partial_outcomes(
         self, mock_get_task_states, mock_sleep, task_ids, polls, expected_status
@@ -289,8 +287,8 @@ class TestWorkflowTrigger:
         assert mock_sleep.await_count == len(polls) - 1
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     async def test_task_workflow_trigger_with_task_ids_whose_state_keys_could_be_confused(
         self, mock_get_task_states, mock_sleep
     ):
