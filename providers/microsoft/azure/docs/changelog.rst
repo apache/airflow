@@ -28,9 +28,9 @@ Changelog
 ---------
 
 .. note::
-  The Azure Service Bus connection now keeps its connection string in the password field, labelled
+  The Azure Service Bus connection now keeps its connection string in the password field, labeled
   "Connection String" in the connection form, where it is masked like any other password. The schema
-  field, which held it before and is returned unmasked, is now labelled "Legacy Connection String"
+  field, which held it before and is returned unmasked, is now labeled "Legacy Connection String"
   and is still used when Connection String is empty. Move the connection string of existing
   connections to Connection String and clear Legacy Connection String.
 
