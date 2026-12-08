@@ -80,15 +80,21 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
                 search: stripExecutionParams(searchParams).toString(),
               }}
             >
+              {/* Leading with the index keeps rows apart when a long rendered label is truncated. */}
+              <Text flexShrink={0} fontWeight={isSelected ? "bold" : "normal"}>
+                [{instance.map_index}]
+              </Text>
               <Text
+                color={isSelected ? undefined : "fg.muted"}
                 flex={1}
                 fontWeight={isSelected ? "bold" : "normal"}
                 minWidth={0}
                 overflow="hidden"
                 textOverflow="ellipsis"
+                title={instance.rendered_map_index ?? undefined}
                 whiteSpace="nowrap"
               >
-                {instance.rendered_map_index ?? `[${instance.map_index}]`}
+                {instance.rendered_map_index}
               </Text>
               <StateBadge flexShrink={0} fontSize="2xs" py={0.5} state={instance.state}>
                 {instance.state}

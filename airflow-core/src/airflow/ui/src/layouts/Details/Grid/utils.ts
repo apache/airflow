@@ -18,7 +18,7 @@
  */
 import type { GridNodeResponse, NodeResponse } from "openapi/requests/types.gen";
 
-import { MAPPED_PAGE_SIZE, TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
+import { MAPPED_PAGE_SIZE, TASK_NAME_COLUMN_MAX_WIDTH_PX, TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
 
 export type GridTask = {
   depth: number;
@@ -77,7 +77,7 @@ export const estimateTaskNameColumnWidthPx = (nodes: Array<GridTask>): number =>
     max = Math.max(max, Math.ceil(indentPx + textPx + groupChevronPx + mappedPagerPx + paddingPx));
   }
 
-  return max;
+  return Math.min(max, TASK_NAME_COLUMN_MAX_WIDTH_PX);
 };
 
 export const flattenNodes = (

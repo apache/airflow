@@ -44,6 +44,12 @@ describe("estimateTaskNameColumnWidthPx", () => {
     expect(estimateTaskNameColumnWidthPx(nodes)).toBe(200);
   });
 
+  it("caps the width so a long label cannot push the Gantt out of view", () => {
+    const nodes: Array<GridTask> = [{ ...baseNode, depth: 1, label: "s3://bucket/".repeat(20) }];
+
+    expect(estimateTaskNameColumnWidthPx(nodes)).toBe(360);
+  });
+
   it("increases width for longer labels, depth, group chevron, and mapped hint", () => {
     const plain: Array<GridTask> = [{ ...baseNode, depth: 0, id: "a", label: "x".repeat(40) }];
     const deep: Array<GridTask> = [{ ...baseNode, depth: 4, id: "b", label: "x".repeat(40) }];

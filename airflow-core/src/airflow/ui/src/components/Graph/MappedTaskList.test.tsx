@@ -68,6 +68,8 @@ describe("MappedTaskList", () => {
       "/dags/dag/runs/run/tasks/load/mapped/4?view=graph",
     ]);
     expect(screen.getByText("[3]")).toBeInTheDocument();
+    // The index leads a rendered label so truncated labels stay apart.
+    expect(screen.getByText("[4]")).toBeInTheDocument();
     expect(screen.getByText("us-east")).toBeInTheDocument();
   });
 

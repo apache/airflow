@@ -22,7 +22,7 @@ from unittest.mock import ANY
 
 import pendulum
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -425,7 +425,7 @@ class TestGetGanttDataEndpoint:
         ],
     )
     def test_should_response_404(self, test_client, dag_id, run_id):
-        with assert_queries_count(3):
+        with assert_queries_count(4):
             response = test_client.get(f"/gantt/{dag_id}/{run_id}")
         assert response.status_code == 404
 
@@ -580,6 +580,21 @@ class TestGetGanttDataEndpoint:
         assert response.status_code == 200, response.text
         rows = [row for row in response.json()["task_instances"] if row["task_id"] == MAPPED_TASK_ID]
         assert [(row["map_index"], row["try_number"]) for row in rows] == [(0, 1), (1, 1), (1, 2), (2, 1)]
+
+    def test_run_with_only_mapped_task_instances_is_found(self, test_client, session):
+        session.execute(
+            delete(TaskInstance).where(
+                TaskInstance.dag_id == DAG_ID_2,
+                TaskInstance.run_id == "run_2",
+                TaskInstance.task_id != MAPPED_TASK_ID,
+            )
+        )
+        session.commit()
+
+        response = test_client.get(f"/gantt/{DAG_ID_2}/run_2")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["task_instances"] == []
 
     def test_negative_map_index_is_rejected(self, test_client):
         response = test_client.get(f"/gantt/{DAG_ID_2}/run_2", params={"map_index_gte": -1})

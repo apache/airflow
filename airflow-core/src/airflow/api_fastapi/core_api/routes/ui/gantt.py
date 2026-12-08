@@ -132,7 +132,9 @@ def get_gantt_data(
         if not is_filtered_existing_run(
             dag_id,
             run_id,
-            has_filter=start_date_range.is_active() or end_date_range.is_active(),
+            # Mapped instances are left out unless asked for, so an existing run whose tasks are
+            # all mapped has no rows to show without being missing.
+            has_filter=True,
             session=session,
         ):
             raise HTTPException(

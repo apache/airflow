@@ -83,12 +83,12 @@ describe("buildMappedRows", () => {
     expect(rows[1]).toMatchObject({ mapPage: 2, mapPageCount: 3 });
   });
 
-  it("labels a row with its rendered map index when a run has one", () => {
+  it("labels a row with its map index, then its rendered one when a run has it", () => {
     const rows = build({ renderedLabels: new Map([["load|1", "us-east"]]), total: 2 });
 
     expect(rows.filter((row) => row.mapParent !== undefined).map((row) => row.label)).toEqual([
       "[0]",
-      "us-east",
+      "[1] us-east",
     ]);
   });
 

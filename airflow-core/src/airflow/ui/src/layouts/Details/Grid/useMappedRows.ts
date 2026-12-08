@@ -68,7 +68,8 @@ export const buildMappedRows = ({
         depth: node.depth + 1,
         id: `${node.id}::${mapIndex}`,
         is_mapped: false,
-        label: renderedLabels.get(`${node.id}|${mapIndex}`) ?? `[${mapIndex}]`,
+        // Leading with the index keeps rows apart when a long rendered label is truncated.
+        label: [`[${mapIndex}]`, renderedLabels.get(`${node.id}|${mapIndex}`)].filter(Boolean).join(" "),
         mapIndex,
         mapParent: node.id,
       })),
