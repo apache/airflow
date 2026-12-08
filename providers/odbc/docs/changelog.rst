@@ -27,6 +27,10 @@
 Changelog
 ---------
 
+.. note::
+
+    The upcoming release supports Python 3.15 with ``pyodbc>=5.4.0``.
+
 4.13.2
 ......
 

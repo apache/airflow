@@ -84,12 +84,12 @@ Dependent package                                                               
 Optional dependencies
 ----------------------
 
-==============  ===================================
+==============  =============================================================
 Extra           Dependencies
-==============  ===================================
-``google``      ``apache-airflow-providers-google``
+==============  =============================================================
+``google``      ``apache-airflow-providers-google; python_version != "3.15"``
 ``sqlalchemy``  ``sqlalchemy>=1.4.54,!=2.1.0``
-==============  ===================================
+==============  =============================================================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-presto/6.0.1/changelog.html>`_.

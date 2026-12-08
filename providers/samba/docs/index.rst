@@ -135,12 +135,12 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-samba[google]
 
 
-============  ==================================================
+============  =============================================================
 Extra         Dependencies
-============  ==================================================
-``google``    ``apache-airflow-providers-google``
+============  =============================================================
+``google``    ``apache-airflow-providers-google; python_version != "3.15"``
 ``kerberos``  ``krb5>=0.8.0``, ``smbprotocol[kerberos]>=1.17.0``
-============  ==================================================
+============  =============================================================
 
 Downloading official packages
 -----------------------------

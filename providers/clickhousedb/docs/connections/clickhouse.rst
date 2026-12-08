@@ -67,7 +67,8 @@ Extra (optional)
     * ``connect_timeout`` *(int, default: ``10``)*: HTTP connection timeout in seconds.
     * ``send_receive_timeout`` *(int, default: ``300``)*: Query read/write timeout in seconds.
       Increase this for long-running analytical queries.
-    * ``compress`` *(bool, default: ``true``)*: Enable LZ4 query result compression.
+    * ``compress`` *(bool, default: ``true``)*: Enable compression using the codecs
+      available to the ClickHouse Connect driver.
     * ``client_name`` *(str)*: Optional label appended to the Airflow version identifier in the
       ClickHouse ``User-Agent`` and ``system.query_log`` ``client_name`` field.  The hook always
       prepends ``apache-airflow/<version> apache-airflow-providers-clickhousedb/<version>``; this
