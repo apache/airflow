@@ -142,7 +142,8 @@ class TestLogin:
 
         response = client.get(f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login", follow_redirects=False)
 
-        assert response.status_code == 502
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Identity provider unavailable"}
 
 
 class TestLoginCallback:
@@ -300,13 +301,13 @@ class TestLoginCallback:
                 403,
                 "Authentication failed",
             ),
-            ("exchange_code", requests.ConnectionError("unreachable"), 502, "Identity provider unavailable"),
+            ("exchange_code", requests.ConnectionError("unreachable"), 503, "Identity provider unavailable"),
             ("get_claims", jwt.InvalidAudienceError("aud"), 403, "Authentication failed"),
             ("get_claims", OidcAuthenticationError("no key"), 403, "Authentication failed"),
             (
                 "get_claims",
                 jwt.PyJWKClientConnectionError("keys"),
-                502,
+                503,
                 "Identity provider unavailable",
             ),
         ],

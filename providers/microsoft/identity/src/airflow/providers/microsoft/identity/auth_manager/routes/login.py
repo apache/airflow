@@ -139,7 +139,7 @@ def login(request: Request, next: str | None = None) -> RedirectResponse:
         )
     except (requests.RequestException, OidcAuthenticationError):
         log.exception("Could not read the discovery document of the identity provider")
-        raise HTTPException(status_code=502, detail="Identity provider unavailable")
+        raise HTTPException(status_code=503, detail="Identity provider unavailable")
 
     response = RedirectResponse(authorization_url, status_code=307)
     response.set_cookie(
@@ -195,7 +195,7 @@ def login_callback(
         user = auth_manager.get_user_from_claims(claims)
     except (requests.RequestException, jwt.PyJWKClientConnectionError):
         log.exception("Could not reach the identity provider to complete the login")
-        raise HTTPException(status_code=502, detail="Identity provider unavailable")
+        raise HTTPException(status_code=503, detail="Identity provider unavailable")
     except (jwt.PyJWTError, OidcAuthenticationError) as e:
         log.warning("Login rejected: %s", e)
         raise HTTPException(status_code=403, detail="Authentication failed")
