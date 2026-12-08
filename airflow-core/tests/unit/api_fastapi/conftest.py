@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import asyncio
 import datetime
 import inspect
 import os
@@ -41,6 +40,7 @@ from airflow.models import Connection
 from airflow.providers.git.bundles.git import GitDagBundle
 from airflow.providers.standard.operators.empty import EmptyOperator
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_connections, parse_and_sync_to_db
 
@@ -251,15 +251,6 @@ def _get_coroutine_site() -> str:
     return "?"
 
 
-def _is_on_event_loop() -> bool:
-    """Only the event loop thread has a running loop; threadpool workers have none."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
-
-
 @pytest.fixture
 def event_loop_queries():
     """
@@ -274,10 +265,7 @@ def event_loop_queries():
     def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
         if conn.dialect.is_async:
             return
-        # Only the event loop thread has a running loop; threadpool workers raise here.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
+        if not is_on_event_loop():
             return
         queries.append(EventLoopQuery(statement, _get_coroutine_site()))
 
@@ -303,7 +291,7 @@ def event_loop_auth_calls(test_client, monkeypatch):
     def record(name, check):
         def wrapper(*args, **kwargs):
             calls.total += 1
-            if _is_on_event_loop():
+            if is_on_event_loop():
                 calls.on_event_loop.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
             return check(*args, **kwargs)
 

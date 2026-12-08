@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from json import JSONDecodeError
 from unittest.mock import AsyncMock, Mock, patch
@@ -74,6 +73,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.trigger import Trigger
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags
@@ -1807,7 +1807,7 @@ class TestFastApiSecurity:
 
     @pytest.mark.db_test
     @patch.object(DagModel, "get_team_name_async", autospec=True)
-    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
     async def test_requires_access_backfill_from_path_calls_the_auth_manager_off_the_event_loop(
         self, mock_get_auth_manager, mock_get_team_name, backfill_lookup_session
     ):
@@ -1815,12 +1815,7 @@ class TestFastApiSecurity:
         ran_on_event_loop = []
 
         def record_event_loop(**kwargs):
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                ran_on_event_loop.append(False)
-            else:
-                ran_on_event_loop.append(True)
+            ran_on_event_loop.append(is_on_event_loop())
             return True
 
         auth_manager = Mock(spec=BaseAuthManager)
@@ -1828,7 +1823,7 @@ class TestFastApiSecurity:
         mock_get_auth_manager.return_value = auth_manager
         mock_get_team_name.return_value = None
         backfill_lookup_session.scalar.return_value = "backfill_dag_id"
-        request = Mock()
+        request = Mock(spec=Request)
         request.path_params = {"backfill_id": "42"}
 
         await requires_access_backfill("GET")(request, Mock(spec=BaseUser))
