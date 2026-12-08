@@ -66,7 +66,7 @@ from airflow.models.trigger import Trigger
 from airflow.utils.log.file_task_handler import StructuredLogMessage
 from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
 from airflow.utils.log.trigger_log import get_callback_log_relative_path
-from airflow.utils.log.trigger_log_reader import read_trigger_logs
+from airflow.utils.log.trigger_log_reader import read_trigger_logs_with_cursor
 
 CALLBACK_LOG_TAIL_LINES = 200
 deadlines_router = AirflowRouter(prefix="/dags/{dag_id}", tags=["Deadlines"])
@@ -273,14 +273,14 @@ def get_callback_logs(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid characters in {param_name}")
 
-        callback = session.scalar(
-            select(Callback)
-            .join(Deadline, Deadline.callback_id == Callback.id)
-            .join(Deadline.dagrun)
-            .where(Deadline.callback_id == callback_id, DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id)
-            .options(joinedload(Callback.trigger).joinedload(Trigger.triggerer_job))
-            .limit(1)
-        )
+    callback = session.scalar(
+        select(Callback)
+        .join(Deadline, Deadline.callback_id == Callback.id)
+        .join(Deadline.dagrun)
+        .where(Deadline.callback_id == callback_id, DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id)
+        .options(joinedload(Callback.trigger).joinedload(Trigger.triggerer_job))
+        .limit(1)
+    )
     if callback is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -293,7 +293,9 @@ def get_callback_logs(
     log_stream: Iterable[StructuredLogMessage]
     if callback.type == CallbackType.TRIGGERER and callback.trigger is not None:
         # Still running: also read it live from its triggerer, as GET /triggers/{trigger_id}/logs does.
-        log_stream = read_trigger_logs(callback.trigger, tail_lines=CALLBACK_LOG_TAIL_LINES, session=session)
+        log_stream = read_trigger_logs_with_cursor(
+            callback.trigger, tail_lines=CALLBACK_LOG_TAIL_LINES, session=session
+        )[0]
     elif callback.type == CallbackType.TRIGGERER:
         log_stream = read_logs_at_path(get_callback_log_relative_path(dag_id, dag_run_id, callback_id))
     else:

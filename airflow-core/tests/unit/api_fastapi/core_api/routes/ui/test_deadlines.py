@@ -906,11 +906,13 @@ class TestGetCallbackLogs:
         remote_io.stream.assert_called_once_with(expected_path, None)
         assert f"remote log at {expected_path}" in [entry["event"] for entry in response.json()["content"]]
 
-    @mock.patch("airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs", autospec=True)
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs_with_cursor", autospec=True
+    )
     def test_running_triggerer_callback_reads_from_its_trigger(
         self, mock_read_trigger_logs, test_client, session, missed_callback_id
     ):
-        mock_read_trigger_logs.return_value = [StructuredLogMessage(event="live line")]
+        mock_read_trigger_logs.return_value = ([StructuredLogMessage(event="live line")], None)
         deadline = session.scalar(select(Deadline).join(Deadline.dagrun).where(DagRun.run_id == RUN_MISSED))
         deadline.callback.queue(session=session)
         session.commit()
@@ -922,7 +924,9 @@ class TestGetCallbackLogs:
         mock_read_trigger_logs.assert_called_once()
         assert "live line" in [entry["event"] for entry in response.json()["content"]]
 
-    @mock.patch("airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs", autospec=True)
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs_with_cursor", autospec=True
+    )
     def test_finished_triggerer_callback_does_not_read_from_trigger(
         self, mock_read_trigger_logs, test_client, missed_callback_id, set_callback_type
     ):
