@@ -1753,6 +1753,7 @@ class TestSchedulerJob:
             pytest.param(State.SUCCESS, State.SUCCESS, SENTINEL_REGION_ID, True, id="finished"),
             pytest.param(State.FAILED, State.UP_FOR_RETRY, SENTINEL_REGION_ID, True, id="retry"),
             pytest.param(State.SUCCESS, State.DEFERRED, SENTINEL_REGION_ID, True, id="deferred"),
+            pytest.param(State.SUCCESS, State.UP_FOR_RESCHEDULE, SENTINEL_REGION_ID, True, id="rescheduled"),
             pytest.param(State.QUEUED, State.SUCCESS, SENTINEL_REGION_ID, False, id="queued-event"),
             pytest.param(State.RUNNING, State.SUCCESS, SENTINEL_REGION_ID, False, id="running-event"),
             pytest.param(State.SUCCESS, State.SCHEDULED, SENTINEL_REGION_ID, False, id="scheduled-ti"),
@@ -1769,14 +1770,19 @@ class TestSchedulerJob:
 
     @pytest.mark.backend("postgres", "mysql")
     @pytest.mark.parametrize(
-        ("committed_state", "concurrent_state"),
+        ("committed_state", "concurrent_state", "consumed_while_locked"),
         [
-            pytest.param(State.SUCCESS, State.SUCCESS, id="finished"),
-            pytest.param(State.QUEUED, State.SUCCESS, id="finishing"),
+            pytest.param(State.SUCCESS, State.SUCCESS, True, id="finished"),
+            pytest.param(State.QUEUED, State.SUCCESS, False, id="finishing"),
+            # The trigger fired: the event is the success of the worker exiting after defer().
+            pytest.param(State.DEFERRED, State.SCHEDULED, True, id="deferred-to-scheduled"),
+            pytest.param(State.DEFERRED, State.QUEUED, True, id="deferred-to-queued"),
+            # The event is the success of the earlier sensor run, which must not fail the next poke.
+            pytest.param(State.UP_FOR_RESCHEDULE, State.SCHEDULED, True, id="rescheduled-to-scheduled"),
         ],
     )
     def test_process_executor_events_with_task_instance_locked_elsewhere(
-        self, dag_maker, session, committed_state, concurrent_state
+        self, dag_maker, session, committed_state, concurrent_state, consumed_while_locked
     ):
         with dag_maker(dag_id="executor_event_locked_elsewhere", serialized=True):
             EmptyOperator(task_id="t")
@@ -1803,12 +1809,11 @@ class TestSchedulerJob:
                 session.execute(text("SET LOCAL lock_timeout = '1s'"))
             try:
                 job_runner._process_executor_events(executor=executor, session=session)
-                session.commit()
             finally:
                 if mysql:
                     session.execute(text("SET SESSION innodb_lock_wait_timeout = DEFAULT"))
                 session.rollback()
-            if committed_state == State.SUCCESS:
+            if consumed_while_locked:
                 # The committed state already makes the event a log line, so it is consumed without the lock.
                 assert executor.event_buffer == {}
             else:
