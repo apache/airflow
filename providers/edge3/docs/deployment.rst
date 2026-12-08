@@ -18,6 +18,45 @@
 Edge Worker Deployment
 ======================
 
+Communication outages
+---------------------
+
+An Edge worker pauses new job acquisition when a heartbeat, job fetch, or required
+job-state report fails temporarily. It continues monitoring processes already
+launched. Their concurrency slots remain occupied until process exit, and completion
+reports are retained in memory until the Edge API acknowledges them. Acquisition
+resumes after communication and required state reporting recover.
+
+``[edge] api_request_timeout`` limits each HTTP request, while
+``[edge] api_operation_timeout`` limits a worker operation including retry waits.
+These settings control communication responsiveness; they do not extend a task's
+lifetime during an outage. ``[edge] api_outage_timeout`` can make an outage longer
+than the configured number of seconds trigger drain. Its default of zero disables
+automatic drain. Once triggered, drain remains active after recovery and follows
+``drain_timeout_sec`` and ``drain_kill_grace_sec``.
+
+The Task SDK independently terminates tasks after too many failed task heartbeats,
+and the scheduler can fail tasks whose heartbeats expire. Configure
+``[workers] min_heartbeat_interval``, ``[workers] max_failed_heartbeats``,
+``[workers] execution_api_timeout``, and
+``[scheduler] task_instance_heartbeat_timeout`` together for the intended outage
+window. Allow time for request deadlines and recovery. Authoritative API responses
+that a task attempt has stopped still terminate that attempt.
+
+Local worker status includes communication failure, outage duration, the last
+successful communication, acquisition pause, and pending report count and age.
+A normally draining worker waits for required reports; external
+SIGTERM permits exit after local processes stop even if reports remain unsent.
+Pending reports are lost if the worker process exits or is forcibly terminated.
+Log upload remains best effort. Lost responses to a committed job fetch and
+durable recovery across worker restarts require additional protocol support.
+If acquisition is paused while a job fetch is in flight, a returned claim is
+reported failed rather than launched. Releasing or replaying an ambiguous claim
+requires a separate claim protocol.
+
+Deployment requirements
+-----------------------
+
 Edge Workers can be deployed outside of the central Airflow infrastructure. They
 are connected to the Airflow API server via HTTP(s). The Edge Worker is a
 lightweight component that can be deployed on any machine that has outbound
