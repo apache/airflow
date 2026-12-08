@@ -450,6 +450,108 @@ def test_json_exc(structlog_config, get_logger, monkeypatch):
     }
 
 
+@pytest.mark.parametrize("log_format", ["", "%(message)s"], ids=["default", "percent"])
+def test_serialized_exception_console_output(structlog_config, log_format):
+    """Test that serialized exceptions are rendered as readable tracebacks."""
+    error_detail = [
+        {
+            "exc_notes": [],
+            "exc_type": "ValueError",
+            "exc_value": "Invalid input",
+            "exceptions": [],
+            "frames": [
+                {
+                    "filename": "/tmp/example.py",
+                    "lineno": 42,
+                    "name": "execute",
+                    "line": 'raise ValueError("Invalid input")',
+                },
+            ],
+            "is_cause": False,
+            "is_group": False,
+            "syntax_error": None,
+        },
+    ]
+
+    with structlog_config(colors=False, log_format=log_format) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    assert "Traceback (most recent call last):" in written
+    assert 'File "/tmp/example.py", line 42, in execute' in written
+    assert 'raise ValueError("Invalid input")' in written
+    assert "ValueError: Invalid input" in written
+    assert "error_detail=" not in written
+
+
+def test_serialized_exception_json_output(structlog_config):
+    """Test that serialized exceptions remain structured in JSON logs."""
+    error_detail = [
+        {
+            "exc_type": "ValueError",
+            "exc_value": "Invalid input",
+            "frames": [],
+        },
+    ]
+
+    with structlog_config(json_output=True) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = json.loads(sio.getvalue())
+    assert written["error_detail"] == error_detail
+    assert "exception" not in written
+
+
+@pytest.mark.parametrize("explicit_cause", [True, False])
+def test_serialized_chained_exception_console_output(structlog_config, explicit_cause):
+    """Test that chained exceptions are rendered in the correct order."""
+    try:
+        try:
+            raise ValueError("Original error")
+        except ValueError as exc:
+            if explicit_cause:
+                raise RuntimeError("Secondary error") from exc
+            raise RuntimeError("Secondary error")
+    except RuntimeError:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(
+            show_locals=False,
+            use_rich=False,
+        )
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    if explicit_cause:
+        separator = "The above exception was the direct cause of the following exception:"
+    else:
+        separator = "During handling of the above exception, another exception occurred:"
+
+    assert (
+        written.index("ValueError: Original error")
+        < written.index(separator)
+        < written.index("RuntimeError: Secondary error")
+    )
+    assert "error_detail=" not in written
+
+
+def test_malformed_serialized_exception(structlog_config):
+    """Test that malformed serialized exceptions do not prevent logging."""
+    error_detail = [{"unexpected": "value"}]
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    assert "Error" in written
+    assert "error_detail=" in written
+    assert "unexpected" in written
+
+
 @pytest.mark.parametrize(
     "levels",
     (
