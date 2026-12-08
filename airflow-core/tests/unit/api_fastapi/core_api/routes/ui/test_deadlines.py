@@ -39,6 +39,7 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineReference, VariableInterval
+from airflow.utils.log.file_task_handler import StructuredLogMessage
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -904,6 +905,33 @@ class TestGetCallbackLogs:
         expected_path = log_file.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
         remote_io.stream.assert_called_once_with(expected_path, None)
         assert f"remote log at {expected_path}" in [entry["event"] for entry in response.json()["content"]]
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs", autospec=True)
+    def test_running_triggerer_callback_reads_from_its_trigger(
+        self, mock_read_trigger_logs, test_client, session, missed_callback_id
+    ):
+        mock_read_trigger_logs.return_value = [StructuredLogMessage(event="live line")]
+        deadline = session.scalar(select(Deadline).join(Deadline.dagrun).where(DagRun.run_id == RUN_MISSED))
+        deadline.callback.queue(session=session)
+        session.commit()
+        assert deadline.callback.trigger_id is not None
+
+        response = test_client.get(f"/dags/{DAG_ID}/dagRuns/{RUN_MISSED}/callbacks/{missed_callback_id}/logs")
+
+        assert response.status_code == 200
+        mock_read_trigger_logs.assert_called_once()
+        assert "live line" in [entry["event"] for entry in response.json()["content"]]
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.ui.deadlines.read_trigger_logs", autospec=True)
+    def test_finished_triggerer_callback_does_not_read_from_trigger(
+        self, mock_read_trigger_logs, test_client, missed_callback_id, set_callback_type
+    ):
+        set_callback_type(CallbackType.TRIGGERER)
+
+        response = test_client.get(f"/dags/{DAG_ID}/dagRuns/{RUN_MISSED}/callbacks/{missed_callback_id}/logs")
+
+        assert response.status_code == 200
+        mock_read_trigger_logs.assert_not_called()
 
     @pytest.mark.parametrize(
         ("run_id", "known_callback"),
