@@ -6332,3 +6332,30 @@ def test_project_ci_rerun_rejects_missing_label_history(client):
     client.rest_get.side_effect = [[]]
 
     assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+
+
+@pytest.mark.parametrize(
+    ("actor", "expected"),
+    [
+        ("label-actor", True),
+        ("LABEL-ACTOR", True),
+        ("different-actor", False),
+    ],
+)
+def test_project_ci_rerun_requires_matching_timeline_actor(client, actor, expected):
+    from airflow_breeze.utils.fork_ci_reconcile import is_project_ci_rerun_authorized
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": "label-actor"},
+            }
+        ],
+        {"permission": "write"},
+    ]
+
+    assert is_project_ci_rerun_authorized(client, "apache/airflow", 77101, expected_actor=actor) is expected

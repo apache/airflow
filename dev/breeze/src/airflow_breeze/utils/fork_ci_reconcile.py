@@ -342,6 +342,7 @@ class PullRequestSnapshot:
     head_ref: str = ""
     last_draft_actor: str | None = None
     last_project_ci_unlabel_at: datetime | None = None
+    last_project_ci_label_actor: str | None = None
     last_reopened_at: datetime | None = None
     last_reopened_by_anyone_at: datetime | None = None
     last_base_change_at: datetime | None = None
@@ -1113,11 +1114,12 @@ fragment PassTwoFields on PullRequest {
       labels(first: 50) { nodes { name } }
       timelineItems(
         last: 100,
-        itemTypes: [CONVERT_TO_DRAFT_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
+        itemTypes: [CONVERT_TO_DRAFT_EVENT, LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
       ) {
         nodes {
           __typename
           ... on ConvertToDraftEvent { createdAt actor { login } }
+          ... on LabeledEvent { createdAt label { name } actor { login } }
           ... on UnlabeledEvent { createdAt label { name } }
           ... on ReopenedEvent { createdAt actor { login } }
           ... on BaseRefChangedEvent { createdAt previousRefName currentRefName }
@@ -1211,6 +1213,7 @@ def find_marker_comment(
 def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     last_draft_actor = None
     last_unlabel = None
+    last_project_ci_label_actor = None
     last_reopened = None
     last_reopened_by_anyone = None
     last_base_change = None
@@ -1231,10 +1234,14 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             # and reopening their own pull request must not hide a tampered run from it.
             if _login(item.get("actor")).casefold() != _login(node.get("author")).casefold():
                 last_reopened = last_reopened_by_anyone
+        elif item["__typename"] == "LabeledEvent":
+            if (item.get("label") or {}).get("name") == LABEL_USE_PROJECT_CI:
+                last_project_ci_label_actor = _login(item.get("actor")) or None
         elif item["__typename"] == "UnlabeledEvent":
             label = (item.get("label") or {}).get("name")
             if label == LABEL_USE_PROJECT_CI:
                 last_unlabel = parse_github_datetime(item["createdAt"])
+                last_project_ci_label_actor = None
 
     for c in (node.get("latestComments") or {}).get("nodes") or []:
         if not _is_bot(_login(c.get("author"))) and c.get("createdAt"):
@@ -1303,6 +1310,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         head_ref=node["headRefName"],
         last_draft_actor=last_draft_actor,
         last_project_ci_unlabel_at=last_unlabel,
+        last_project_ci_label_actor=last_project_ci_label_actor,
         last_reopened_at=last_reopened,
         last_reopened_by_anyone_at=last_reopened_by_anyone,
         last_base_change_at=last_base_change,
@@ -1569,7 +1577,13 @@ def is_unchanged_without_project_ci(client: GitHubClient, repo: str, pr: PullReq
     )
 
 
-def is_project_ci_rerun_authorized(client: GitHubClient, repo: str, pr_number: int) -> bool:
+def is_project_ci_rerun_authorized(
+    client: GitHubClient,
+    repo: str,
+    pr_number: int,
+    *,
+    expected_actor: str | None = None,
+) -> bool:
     """Require write or higher permission for the latest project CI label actor."""
     events = client.rest_get(
         f"repos/{repo}/issues/{pr_number}/events?per_page=100",
@@ -1593,6 +1607,8 @@ def is_project_ci_rerun_authorized(client: GitHubClient, repo: str, pr_number: i
 
     actor = (latest.get("actor") or {}).get("login")
     if not actor:
+        return False
+    if expected_actor is not None and actor.casefold() != expected_actor.casefold():
         return False
 
     permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
@@ -3423,13 +3439,17 @@ def run_reconcile(
             # A newly authorized PR gets project CI from the original gated run. The lookup
             # checks the latest run's attempt, so the next reconciliation does not request it again.
             release_run = (
-                bypass_finder.find_latest_gated_run(
-                    pr,
-                    defer_active=is_project_ci_rerun_authorized(client, repo, pr.number),
-                )
+                bypass_finder.find_latest_gated_run(pr, defer_active=True)
                 if plan.state == ForkState.RELEASED
                 and LABEL_USE_PROJECT_CI in pr.labels
                 and LABEL_FORK_CI_REQUIRED in pr.labels
+                and pr.last_project_ci_label_actor
+                and is_project_ci_rerun_authorized(
+                    client,
+                    repo,
+                    pr.number,
+                    expected_actor=pr.last_project_ci_label_actor,
+                )
                 else None
             )
             if release_run is not None:
@@ -3440,7 +3460,12 @@ def run_reconcile(
                     raise PullRequestChangedError("base changed before the project CI rerun")
                 if LABEL_USE_PROJECT_CI not in {label["name"] for label in live["labels"]}:
                     raise PullRequestChangedError("use project ci was removed before the rerun")
-            if release_run is not None and not is_project_ci_rerun_authorized(client, repo, pr.number):
+            if release_run is not None and not is_project_ci_rerun_authorized(
+                client,
+                repo,
+                pr.number,
+                expected_actor=pr.last_project_ci_label_actor,
+            ):
                 plan.attention.append("Project CI rerun requires a label actor with write permission")
                 release_run = None
 
