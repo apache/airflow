@@ -822,6 +822,30 @@ S3](https://docs.aws.amazon.com/AmazonS3/latest/dev/WebsiteHosting.html)
 Website endpoint:
 <http://apache-airflow-docs.s3-website.eu-central-1.amazonaws.com/>
 
+### Publishing released documentation and the provider registry
+
+Released documentation and the provider registry are published to the
+`live-docs-airflow-apache-org` and `staging-docs-airflow-apache-org`
+buckets in two steps:
+
+1. `publish-docs-to-s3.yml`, `registry-build.yml` and
+   `registry-backfill.yml` build what is published. They are dispatched
+   on the ref being published, usually a release tag, and run that ref's
+   code, so they hold no AWS credentials. Each hands its output over as
+   artifacts together with a `publish-manifest-*` artifact that says
+   where it goes.
+2. `publish-artifacts-to-s3.yml` runs on `workflow_run` when one of
+   them completes successfully, so always with the code of `main`. It
+   validates the manifests and the artifacts with
+   `scripts/ci/docs/validate_publish_manifest.py`, derives the bucket
+   from the destination, and uploads. It assumes the
+   `airflow-docs-publish` IAM role through GitHub OIDC; the role trusts
+   only the `docs-publish` environment, which deploys only from `main`.
+
+`breeze workflow-run publish-docs` waits for both runs before it
+refreshes the site. A run of a release tag cut before this split
+uploads its docs itself and leaves the second run nothing to do.
+
 -----
 
 Read next about [Debugging CI builds](06_debugging.md)

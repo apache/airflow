@@ -2221,6 +2221,11 @@ This should normally not be needed unless there is some problem with the workflo
 > extracts metadata from `provider.yaml` files and PyPI, so it picks up new/updated providers without
 > manual intervention. If you need to rebuild the registry independently, trigger the `registry-build.yml`
 > workflow manually. See [`registry/README.md`](../registry/README.md) for details.
+>
+> These workflows only build: the upload to S3 runs afterwards, in a `Publish artifacts of run <id>` run
+> of [`publish-artifacts-to-s3.yml`](../.github/workflows/publish-artifacts-to-s3.yml) that starts when
+> the build succeeds. `breeze workflow-run publish-docs` waits for it; when you dispatch a workflow by
+> hand, check that run too.
 
 ## Update providers metadata
 
