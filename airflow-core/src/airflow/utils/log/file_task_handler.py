@@ -976,7 +976,10 @@ class FileTaskHandler(logging.Handler):
 
         sources: LogSourceInfo = []
         log_streams: list[RawLogStream] = []
+        failed_hosts: set[str] = set()
         for job_id, hostname in dead_on_live_host.items():
+            if hostname in failed_hosts:
+                continue
             prev_rel_path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
             prev_url = get_log_server_url(hostname, prev_rel_path, LogType.TRIGGER)
             if not prev_url:
@@ -994,6 +997,7 @@ class FileTaskHandler(logging.Handler):
             except Exception as e:
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
+                failed_hosts.add(hostname)
         return sources, log_streams
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:

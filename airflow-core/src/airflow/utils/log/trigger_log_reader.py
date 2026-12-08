@@ -329,7 +329,10 @@ def _read_task_trigger_tail(
     dead_on_live_host = _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
     found = sum(1 for _ in _merge_lines(lines)) if dead_on_live_host else 0
     ends: dict[int, datetime.datetime] | None = None
+    failed_hosts: set[str] = set()
     for job_id, hostname in dead_on_live_host.items():
+        if hostname in failed_hosts:
+            continue
         if size >= READ_MAX_BYTES:
             sources.append(_NOT_READ_PAST_CAP)
             break
@@ -349,6 +352,7 @@ def _read_task_trigger_tail(
             size += sum(len(line) + 1 for line in older_lines)
         elif older_source and _is_unread(older_source):
             sources.append(older_source)
+            failed_hosts.add(hostname)
     if size > READ_MAX_BYTES and _NOT_READ_PAST_CAP not in sources:
         sources.append(_NOT_READ_PAST_CAP)
     return _build_tail(sources, lines, tail_lines=tail_lines)
@@ -553,17 +557,17 @@ def _query_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> l
     if not job_ids:
         return []
     alive = Job.is_alive_clause(["TriggererJob"])
-    return list(
-        session.execute(
-            select(Job.id, Job.hostname)
-            .where(
-                Job.id.in_(job_ids),
-                not_(alive),
-                Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
-            )
-            .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
-        ).tuples()
-    )
+    rows = session.execute(
+        select(Job.id, Job.hostname)
+        .where(
+            Job.id.in_(job_ids),
+            not_(alive),
+            Job.hostname.is_not(None),
+            Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
+        )
+        .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
+    ).tuples()
+    return [(job_id, hostname) for job_id, hostname in rows if hostname is not None]
 
 
 def _get_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:

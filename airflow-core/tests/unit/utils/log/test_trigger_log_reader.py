@@ -543,6 +543,34 @@ def test_a_task_trigger_reports_unreadable_killed_triggerers_file(
     assert _events(messages)[1].startswith(f"Could not read {_url(f'{TRY_LOG}.trigger.3.log')}:")
 
 
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_skips_host_after_first_failed_dead_job_fetch(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [5, 4, 3, 2]
+    all_dead_jobs_on_live_hosts.return_value = {4: "trig-b", 3: "trig-b", 2: "trig-a"}
+
+    def answer(url, relative_path, **_):
+        if url.startswith("http://trig-b:"):
+            raise requests.ConnectionError("timed out")
+        if url == _url(f"{TRY_LOG}.trigger.2.log"):
+            return _live(_line(1, "job 2"))
+        return _live(_line(2, "job 5"))
+
+    fetch.side_effect = answer
+
+    messages = _read(trigger=task_trigger((5, "trig-a")))
+
+    assert _events(messages)[:2] == ["job 2", "job 5"]
+    unread_notices = [e for e in _events(messages) if e.startswith("Could not read ")]
+    assert len(unread_notices) == 1
+    assert "http://trig-b:" in unread_notices[0]
+    trig_b_calls = [
+        call.args[0] for call in fetch.call_args_list if call.args[0].startswith("http://trig-b:")
+    ]
+    assert len(trig_b_calls) == 1
+
+
 def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
     data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
     callback = mock.Mock(spec=Callback, id="0199", data=data)
