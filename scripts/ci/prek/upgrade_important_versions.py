@@ -414,6 +414,20 @@ HARDENED_PYTHON_CATALOG_URL = (
 HARDENED_PYTHON_DEBIAN_RELEASES = ["13", "12"]
 
 
+def get_hardened_python_debian_releases(python_major_minor: str) -> list[str]:
+    """Return the default Debian release and any additional variants Airflow pins for this Python."""
+    pinned_tags = json.loads(PYTHON_IMAGE_DIGESTS_PATH.read_text())
+    return [
+        debian
+        for debian in HARDENED_PYTHON_DEBIAN_RELEASES
+        if debian == HARDENED_PYTHON_DEBIAN_RELEASES[0]
+        or any(
+            tag.startswith(f"{python_major_minor}.") and tag.endswith(f"-debian{debian}-dev")
+            for tag in pinned_tags
+        )
+    ]
+
+
 def get_latest_python_version(python_major_minor: str) -> str:
     """
     Return the newest Python patchlevel published as a Docker Hardened Image for a major.minor.
@@ -423,7 +437,7 @@ def get_latest_python_version(python_major_minor: str) -> str:
     in the public catalog list the patchlevel tag each image is currently built from.
     """
     latest_per_release = []
-    for debian in HARDENED_PYTHON_DEBIAN_RELEASES:
+    for debian in get_hardened_python_debian_releases(python_major_minor):
         url = HARDENED_PYTHON_CATALOG_URL.format(debian=debian, python_major_minor=python_major_minor)
         if VERBOSE:
             console.print(
@@ -500,8 +514,8 @@ def fetch_python_image_digests(latest_python_versions: dict[str, str]) -> dict[s
     """Fetch the digest to pin for every hardened base image tag the images are built on."""
     return {
         tag: get_mirrored_python_image_digest(tag)
-        for python_version in latest_python_versions.values()
-        for debian in HARDENED_PYTHON_DEBIAN_RELEASES
+        for python_major_minor, python_version in latest_python_versions.items()
+        for debian in get_hardened_python_debian_releases(python_major_minor)
         for tag in [f"{python_version}-debian{debian}-dev"]
     }
 

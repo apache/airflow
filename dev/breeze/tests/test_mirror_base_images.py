@@ -258,6 +258,27 @@ def test_mirror_outputs_the_os_deps_base_digests_of_a_newer_patchlevel_too(mock_
     }
 
 
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.ALLOWED_DEBIAN_VERSIONS", ["trixie", "bookworm"]
+)
+@mock.patch(
+    "airflow_breeze.commands.release_management_commands.get_latest_hardened_python_patchlevel",
+    autospec=True,
+    return_value=None,
+)
+def test_supported_python_mirrors_only_its_pinned_debian_variants(mock_latest):
+    tag = f"{ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION['3.15']}-debian13-dev"
+    registry = FakeRegistry({tag: HARDENED_PYTHON_IMAGE_DIGESTS[tag]})
+    with mock.patch(
+        "airflow_breeze.commands.release_management_commands.run_command", autospec=True, side_effect=registry
+    ):
+        result = CliRunner().invoke(mirror_base_images, ["--python", "3.15"], catch_exceptions=False)
+
+    assert result.exit_code == 0
+    assert registry.sources == [f"dhi.io/python:{tag}"]
+    mock_latest.assert_called_once_with("3.15", "trixie")
+
+
 def _latest_for_preview_only(python, debian_version=None):
     return "3.15.1" if python == "3.15" else None
 
