@@ -1144,3 +1144,14 @@ config:
         type: string
         example: ~
         default: "airflow-logs"
+      remote_wasb_log_write_mode:
+        description: |
+          How task logs are written to Azure Blob Storage. ``block_blob`` rewrites the whole
+          object on every upload. ``append_blob`` appends only the new segment to an append
+          blob, which avoids uploading and downloading the existing log on each write. An
+          existing block blob keeps using the block blob path. Segments larger than the
+          append block limit (4 MiB) are rejected in append mode; use ``block_blob`` for those.
+        version_added: 15.6.0
+        type: string
+        example: "append_blob"
+        default: "block_blob"

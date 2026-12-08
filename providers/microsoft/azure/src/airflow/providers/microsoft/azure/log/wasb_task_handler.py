@@ -27,11 +27,16 @@ from urllib.parse import urlsplit, urlunsplit
 
 import attrs
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+from azure.storage.blob import BlobType
 
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_0_PLUS
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
+
+APPEND_BLOB_WRITE_MODE = "append_blob"
+BLOCK_BLOB_WRITE_MODE = "block_blob"
+APPEND_BLOB_MAX_BLOCK_BYTES = 4 * 1024 * 1024
 
 if TYPE_CHECKING:
     import logging
@@ -49,7 +54,16 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
 
     wasb_container: str
 
+    log_write_mode: str = BLOCK_BLOB_WRITE_MODE
+
     processors = ()
+
+    def __attrs_post_init__(self):
+        if self.log_write_mode not in {BLOCK_BLOB_WRITE_MODE, APPEND_BLOB_WRITE_MODE}:
+            raise ValueError(
+                f"log_write_mode must be '{BLOCK_BLOB_WRITE_MODE}' or '{APPEND_BLOB_WRITE_MODE}', "
+                f"got {self.log_write_mode!r}"
+            )
 
     @classmethod
     def from_config(cls) -> WasbRemoteLogIO:
@@ -74,6 +88,9 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
                 "delete_local_copy": conf.getboolean("logging", "delete_local_logs"),
                 "wasb_container": conf.get_mandatory_value(
                     "azure_remote_logging", "remote_wasb_log_container", fallback="airflow-logs"
+                ),
+                "log_write_mode": conf.get(
+                    "azure_remote_logging", "remote_wasb_log_write_mode", fallback=BLOCK_BLOB_WRITE_MODE
                 ),
             }
             | io_kwargs,
@@ -228,6 +245,104 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
                 return msg
             return ""
 
+    def _write_append_blob(self, log: str, remote_log_location: str) -> bool | None:
+        """
+        Append one segment to an append blob without reading the existing log back.
+
+        Returns ``None`` when the existing object is not an append blob, so the caller can use the
+        block blob path. Returns ``False`` when the segment cannot be appended and the local log
+        should be kept for a later retry.
+        """
+        data = log.encode()
+        try:
+            blob_client = self.hook.blob_service_client.get_blob_client(
+                container=self.wasb_container, blob=remote_log_location
+            )
+            try:
+                properties = blob_client.get_blob_properties()
+            except ResourceNotFoundError:
+                properties = None
+        except Exception:
+            self.log.exception("Could not prepare append blob %s", remote_log_location)
+            return False
+
+        if properties is not None:
+            blob_type = getattr(properties, "blob_type", None)
+            if blob_type not in (BlobType.APPENDBLOB, "AppendBlob"):
+                return None
+
+        if len(data) > APPEND_BLOB_MAX_BLOCK_BYTES:
+            if properties is None:
+                return None
+            self.log.warning(
+                "Refusing to append %s bytes to append blob %s: the append block limit is %s bytes. "
+                "Switch [azure_remote_logging] remote_wasb_log_write_mode to block_blob to write "
+                "larger segments.",
+                len(data),
+                remote_log_location,
+                APPEND_BLOB_MAX_BLOCK_BYTES,
+            )
+            return False
+
+        if properties is None:
+            try:
+                blob_client.create_append_blob()
+            except Exception:
+                self.log.exception("Could not create append blob %s", remote_log_location)
+                return False
+            position = 0
+        else:
+            position = properties.size
+
+        if not data:
+            return True
+
+        if position:
+            try:
+                last_byte = blob_client.download_blob(offset=position - 1, length=1).readall()
+            except Exception:
+                self.log.exception("Could not read the tail of append blob %s", remote_log_location)
+                return False
+            if last_byte != b"\n":
+                data = b"\n" + data
+                if len(data) > APPEND_BLOB_MAX_BLOCK_BYTES:
+                    self.log.warning(
+                        "Refusing to append %s bytes to append blob %s after adding a newline: the "
+                        "append block limit is %s bytes. Switch [azure_remote_logging] "
+                        "remote_wasb_log_write_mode to block_blob to write larger segments.",
+                        len(data),
+                        remote_log_location,
+                        APPEND_BLOB_MAX_BLOCK_BYTES,
+                    )
+                    return False
+
+        # A retry after a lost response would otherwise append the same segment twice. If the
+        # segment is already the tail of the blob, the earlier append succeeded.
+        if position >= len(data):
+            try:
+                tail = blob_client.download_blob(offset=position - len(data), length=len(data)).readall()
+            except Exception:
+                self.log.exception("Could not read the tail of append blob %s", remote_log_location)
+                return False
+            if tail == data:
+                return True
+
+        try:
+            blob_client.append_block(data, appendpos_condition=position)
+        except HttpResponseError as e:
+            if e.status_code == 412:
+                self.log.warning(
+                    "Append position for %s changed while uploading; keeping the local log for retry.",
+                    remote_log_location,
+                )
+            else:
+                self.log.exception("Could not append to remote log %s", remote_log_location)
+            return False
+        except Exception:
+            self.log.exception("Could not append to remote log %s", remote_log_location)
+            return False
+        return True
+
     def write(self, log: str, remote_log_location: str, append: bool = True) -> bool:
         """
         Write the log to the remote_log_location. Fails silently if no hook was created.
@@ -238,6 +353,11 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
             the new log is appended to any existing logs; if the existing log cannot be
             read, nothing is written and ``False`` is returned.
         """
+        if append and self.log_write_mode == APPEND_BLOB_WRITE_MODE:
+            append_result = self._write_append_blob(log, remote_log_location)
+            if append_result is not None:
+                return append_result
+
         if append:
             try:
                 old_log = self.hook.read_file(self.wasb_container, remote_log_location)
@@ -298,6 +418,12 @@ class WasbTaskHandler(FileTaskHandler, LoggingMixin):
             wasb_container=wasb_container,
             delete_local_copy=kwargs.get(
                 "delete_local_copy", conf.getboolean("logging", "delete_local_logs")
+            ),
+            log_write_mode=kwargs.get(
+                "log_write_mode",
+                conf.get(
+                    "azure_remote_logging", "remote_wasb_log_write_mode", fallback=BLOCK_BLOB_WRITE_MODE
+                ),
             ),
         )
 
