@@ -176,7 +176,7 @@ class _ScriptCommand(NamedTuple):
 _ENV_ASSIGNMENT = re.compile(r"[^=]+=")
 
 
-def _unsupported_env_shebang(script: Path, reason: str) -> ModelRetry:
+def _build_env_shebang_error(script: Path, reason: str) -> ModelRetry:
     return ModelRetry(
         f"{script.name!r} starts with an env shebang that this tool cannot run the way env would: {reason}. "
         "Only -S, --split-string and NAME=value are supported before the interpreter. "
@@ -207,34 +207,34 @@ def _parse_env_shebang(script: Path, rest: str) -> _ScriptCommand:
     # The macOS kernel cuts the line at any "#" and passes quotes through untouched, while Linux
     # hands env the whole tail as one argument, so reading any of these disagrees with one of them.
     if any(char in text for char in "'\"\\"):
-        raise _unsupported_env_shebang(script, "quotes or a backslash in an env shebang")
+        raise _build_env_shebang_error(script, "quotes or a backslash in an env shebang")
     if "#" in text:
-        raise _unsupported_env_shebang(script, '"#" outside a -S comment')
+        raise _build_env_shebang_error(script, '"#" outside a -S comment')
     if has_split_string and "$" in text:
-        raise _unsupported_env_shebang(script, "$ in the -S string")
+        raise _build_env_shebang_error(script, "$ in the -S string")
     assignments: dict[str, str] = {}
     index = 0
     while index < len(tokens):
         token = tokens[index]
         if _is_split_string_option(token):
             if assignments:
-                raise _unsupported_env_shebang(script, f"option {token!r} after NAME=value")
+                raise _build_env_shebang_error(script, f"option {token!r} after NAME=value")
             split_string = token[2:] if token.startswith("-S") else token.partition("=")[2]
             tokens[index : index + 1] = [split_string] if split_string else []
         elif token.startswith("-"):
-            raise _unsupported_env_shebang(script, f"option {token!r}")
+            raise _build_env_shebang_error(script, f"option {token!r}")
         elif _ENV_ASSIGNMENT.match(token):
             name, _, value = token.partition("=")
             if name == "PATH" and any(
                 not Path(directory).is_absolute() for directory in value.split(os.pathsep)
             ):
-                raise _unsupported_env_shebang(script, "a relative or empty directory in PATH")
+                raise _build_env_shebang_error(script, "a relative or empty directory in PATH")
             assignments[name] = value
             index += 1
         else:
             break
     if index >= len(tokens):
-        raise _unsupported_env_shebang(script, "no interpreter after env")
+        raise _build_env_shebang_error(script, "no interpreter after env")
     resolved = _locate_interpreter(script, tokens[index], assignments.get("PATH"))
     return _ScriptCommand([resolved, *tokens[index + 1 :]], assignments)
 
