@@ -779,14 +779,19 @@ def requires_access_pool(method: ResourceMethod) -> Callable[[Request, BaseUser]
         user: GetUserDep,
     ) -> None:
         pool_name = request.path_params.get("pool_name")
-        for team_name in await _collect_teams_to_check(method, request, "pool_name"):
+        teams = await _collect_teams_to_check(method, request, "pool_name")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_pool(
-                    method=method, details=PoolDetails(name=pool_name, team_name=tn), user=user
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            await _requires_access_async(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_pool(
+                        method=method, details=PoolDetails(name=pool_name, team_name=tn), user=user
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
@@ -885,16 +890,21 @@ def requires_access_connection(
         user: GetUserDep,
     ) -> None:
         connection_id = request.path_params.get("connection_id")
-        for team_name in await _collect_teams_to_check(method, request, "connection_id"):
+        teams = await _collect_teams_to_check(method, request, "connection_id")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_connection(
-                    method=method,
-                    details=ConnectionDetails(conn_id=connection_id, team_name=tn),
-                    user=user,
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            await _requires_access_async(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_connection(
+                        method=method,
+                        details=ConnectionDetails(conn_id=connection_id, team_name=tn),
+                        user=user,
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
@@ -1038,14 +1048,19 @@ def requires_access_variable(
         user: GetUserDep,
     ) -> None:
         variable_key: str | None = request.path_params.get("variable_key")
-        for team_name in await _collect_teams_to_check(method, request, "variable_key"):
+        teams = await _collect_teams_to_check(method, request, "variable_key")
 
-            def _callback(tn: str | None = team_name) -> bool:
-                return get_auth_manager().is_authorized_variable(
-                    method=method, details=VariableDetails(key=variable_key, team_name=tn), user=user
-                )
+        def _check_teams() -> None:
+            for team_name in teams:
 
-            await _requires_access_async(is_authorized_callback=_callback)
+                def _callback(tn: str | None = team_name) -> bool:
+                    return get_auth_manager().is_authorized_variable(
+                        method=method, details=VariableDetails(key=variable_key, team_name=tn), user=user
+                    )
+
+                _requires_access(is_authorized_callback=_callback)
+
+        await _run_auth_check(_check_teams)
 
     return inner
 
