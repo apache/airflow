@@ -24,7 +24,6 @@ import { useParams } from "react-router-dom";
 
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 
-import { MappedPager } from "src/components/MappedPager";
 import { StateBadge } from "src/components/StateBadge";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
@@ -209,7 +208,15 @@ export const TaskNode = ({
               </HStack>
             )}
             {isMappedOpen && mappedInstances !== undefined && runId !== undefined ? (
-              <MappedTaskList dagId={routeDagId} instances={mappedInstances} runId={runId} taskId={id} />
+              <MappedTaskList
+                dagId={routeDagId}
+                instances={mappedInstances}
+                onPageChange={(page) => setPage(id, page)}
+                page={getPage(id)}
+                pageCount={mappedPageCount}
+                runId={runId}
+                taskId={id}
+              />
             ) : undefined}
             {isGroup ? (
               <Button
@@ -226,27 +233,21 @@ export const TaskNode = ({
               </Button>
             ) : undefined}
             {isMappedTask ? (
-              <HStack gap={0} position="absolute" right={0} top={0} zIndex={2}>
-                {isMappedOpen ? (
-                  <MappedPager
-                    color={readableFgColor}
-                    onPageChange={(page) => setPage(id, page)}
-                    page={getPage(id)}
-                    pageCount={mappedPageCount}
-                  />
-                ) : undefined}
-                <Button
-                  className="nodrag"
-                  color={readableFgColor}
-                  height={8}
-                  onClick={() => toggleMappedTask(id)}
-                  px={1}
-                  variant="plain"
-                >
-                  {isMappedOpen ? "- " : "+ "}
-                  {translate("graph.mappedCount", { count: thisChildCount })}
-                </Button>
-              </HStack>
+              <Button
+                className="nodrag"
+                color={readableFgColor}
+                height={8}
+                onClick={() => toggleMappedTask(id)}
+                position="absolute"
+                px={1}
+                right={0}
+                top={0}
+                variant="plain"
+                zIndex={2}
+              >
+                {isMappedOpen ? "- " : "+ "}
+                {translate("graph.mappedCount", { count: thisChildCount })}
+              </Button>
             ) : undefined}
             {Boolean(isMapped) || Boolean(isGroup && !isOpen) ? (
               <SegmentedStateBar

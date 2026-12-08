@@ -19,7 +19,7 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
@@ -32,23 +32,30 @@ const instances = [
   { map_index: 4, rendered_map_index: "us-east", state: "failed" },
 ] as unknown as Array<TaskInstanceResponse>;
 
-const renderAt = (url: string) =>
-  render(
+const renderAt = (url: string, pageCount = 1) => {
+  const list = (
+    <MappedTaskList
+      dagId="dag"
+      instances={instances}
+      onPageChange={vi.fn()}
+      page={0}
+      pageCount={pageCount}
+      runId="run"
+      taskId="load"
+    />
+  );
+
+  return render(
     <BaseWrapper>
       <MemoryRouter initialEntries={[url]}>
         <Routes>
-          <Route
-            element={<MappedTaskList dagId="dag" instances={instances} runId="run" taskId="load" />}
-            path="/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex"
-          />
-          <Route
-            element={<MappedTaskList dagId="dag" instances={instances} runId="run" taskId="load" />}
-            path="*"
-          />
+          <Route element={list} path="/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex" />
+          <Route element={list} path="*" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
   );
+};
 
 describe("MappedTaskList", () => {
   it("links each map index to its instance and drops the pinned try", () => {
@@ -62,5 +69,17 @@ describe("MappedTaskList", () => {
     ]);
     expect(screen.getByText("[3]")).toBeInTheDocument();
     expect(screen.getByText("us-east")).toBeInTheDocument();
+  });
+
+  it("ends with the pager when the map indexes span more than one page", () => {
+    renderAt("/dags/dag/runs/run", 3);
+
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+  });
+
+  it("has no pager for a single page", () => {
+    renderAt("/dags/dag/runs/run");
+
+    expect(screen.queryByText("1/1")).not.toBeInTheDocument();
   });
 });

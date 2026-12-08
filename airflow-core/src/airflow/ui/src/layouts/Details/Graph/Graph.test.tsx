@@ -168,7 +168,7 @@ describe("Graph", () => {
     );
   });
 
-  it("sizes an expanded mapped task's node for the map indexes of its page", () => {
+  it("sizes an expanded mapped task's node for the map indexes of its page and the pager", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
     vi.mocked(useGroups).mockReturnValue({
       allGroupIds: [],
@@ -193,7 +193,8 @@ describe("Graph", () => {
       requests: [{ page: 1, runId: "run_1", taskId: "load" }],
     });
     expect(vi.mocked(useGraphLayout)).toHaveBeenCalledWith(
-      expect.objectContaining({ mappedRowCounts: { load: 2 } }),
+      // Two map indexes on this page, plus a row for the pager since 12 entries span two pages.
+      expect.objectContaining({ mappedRowCounts: { load: 3 } }),
     );
     vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
     vi.mocked(useMappedTaskInstances).mockReturnValue([]);

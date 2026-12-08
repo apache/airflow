@@ -41,6 +41,7 @@ import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
@@ -124,8 +125,13 @@ export const Graph = () => {
     dagId,
     requests: runId ? expandedTaskIds.map((id) => ({ page: getPage(id), runId, taskId: id })) : [],
   });
+  // One more row for the pager when the map indexes span more than one page.
   const mappedRowCounts = Object.fromEntries(
-    mappedResults.map((result) => [result.taskId, result.data?.task_instances.length ?? 0]),
+    mappedResults.map((result) => [
+      result.taskId,
+      (result.data?.task_instances.length ?? 0) +
+        ((result.data?.total_entries ?? 0) > MAPPED_PAGE_SIZE ? 1 : 0),
+    ]),
   );
 
   const { data, isPending } = useGraphLayout({

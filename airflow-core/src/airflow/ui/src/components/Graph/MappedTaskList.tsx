@@ -21,6 +21,7 @@ import { Link as RouterLink, useParams, useSearchParams } from "react-router-dom
 
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
+import { MappedPager } from "src/components/MappedPager";
 import { StateBadge } from "src/components/StateBadge";
 
 import { stripExecutionParams } from "src/utils/executionParams";
@@ -30,12 +31,16 @@ import { MAPPED_ROW_HEIGHT_PX } from "./mappedNodeLayout";
 type Props = {
   readonly dagId: string;
   readonly instances: Array<TaskInstanceResponse>;
+  readonly onPageChange: (page: number) => void;
+  /** Zero-based. */
+  readonly page: number;
+  readonly pageCount: number;
   readonly runId: string;
   readonly taskId: string;
 };
 
 /** The map indexes of one page, listed inside the expanded mapped task's node (each one's latest try). */
-export const MappedTaskList = ({ dagId, instances, runId, taskId }: Props) => {
+export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount, runId, taskId }: Props) => {
   const { mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
 
@@ -92,6 +97,11 @@ export const MappedTaskList = ({ dagId, instances, runId, taskId }: Props) => {
           </Flex>
         );
       })}
+      {pageCount > 1 ? (
+        <Flex height={`${MAPPED_ROW_HEIGHT_PX}px`} justifyContent="flex-end">
+          <MappedPager onPageChange={onPageChange} page={page} pageCount={pageCount} />
+        </Flex>
+      ) : undefined}
     </Box>
   );
 };
