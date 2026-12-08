@@ -126,9 +126,9 @@ def _get_token_with_device_code(
     authorization = api_client.login.start_device_authorization(device_authorization_url)
     return wait_for_device_token(
         authorization=authorization,
-        request_token=lambda timeout: (
+        request_token=lambda request_timeout: (
             api_client.login.login_with_device_code(
-                token_url, authorization.device_code, timeout=timeout
+                token_url, authorization.device_code, timeout=request_timeout
             ).access_token
         ),
         timeout=timeout,

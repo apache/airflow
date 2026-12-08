@@ -331,6 +331,22 @@ def test_wait_for_device_token_polls_once_more_before_deadline_after_backoff(clo
     assert polls[-5:] == [(180, 120), (190, 110), (210, 90), (250, 50), (295, 5)]
 
 
+def test_wait_for_device_token_reports_rate_limiting(clock, capsys):
+    request_token = mock.create_autospec(
+        _request_token, side_effect=_status_error(429, text="Too Many Requests")
+    )
+
+    with pytest.raises(AirflowCtlDeviceCodeLoginException) as exc_info:
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=30)
+
+    assert str(exc_info.value) == (
+        "No login completed within 30 seconds. The last poll failed: 429 Too Many Requests."
+    )
+    assert clock.sleeps == [5, 10]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("Polling failed")]
+    assert warnings == ["Polling failed (429 Too Many Requests), still waiting..."]
+
+
 def test_wait_for_device_token_reports_failed_polls(clock, capsys):
     request_token = _make_request_token(
         httpx.ConnectError("connection refused"),

@@ -75,6 +75,16 @@ def _build_timeout_message(wait: float, last_failure: str | None) -> str:
     return message
 
 
+def _report_failed_poll(failure: httpx.HTTPError, last_failure: str | None) -> str:
+    """Warn on stderr when polls start failing and return the description of ``failure``."""
+    description = _describe_failure(failure)
+    if last_failure is None:
+        Console(stderr=True, soft_wrap=True).print(
+            f"[yellow]Polling failed ({escape(description)}), still waiting...[/yellow]"
+        )
+    return description
+
+
 def _show_device_code(authorization: DeviceAuthorization) -> None:
     """Tell the user where to approve the login, on stderr because ``auth token`` prints the token on stdout."""
     console = Console(stderr=True, soft_wrap=True)
@@ -146,6 +156,7 @@ def wait_for_device_token(
             if e.response.status_code == 429:
                 base_interval += _SLOW_DOWN_INCREMENT
                 interval = max(interval, base_interval)
+                last_failure = _report_failed_poll(e, last_failure)
                 continue
             if error == "access_denied":
                 raise AirflowCtlDeviceCodeLoginException("Login refused.") from e
@@ -163,10 +174,5 @@ def wait_for_device_token(
                 raise
             poll_failed = True
             failure = e
-        description = _describe_failure(failure)
-        if last_failure is None:
-            Console(stderr=True, soft_wrap=True).print(
-                f"[yellow]Polling failed ({escape(description)}), still waiting...[/yellow]"
-            )
-        last_failure = description
+        last_failure = _report_failed_poll(failure, last_failure)
         interval = _compute_backoff_interval(interval)
