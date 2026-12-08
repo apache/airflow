@@ -51,8 +51,10 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    `ErrorMessage()`, so the context does not satisfy `error`.
 3. **`DagSpec.Deadline` takes `[]airflow.DeadlineAlert`.** Built-in references come from the
    `deadline` package, and a custom reference is `python.DeadlineReferenceRef`. `Interval` is a
-   `time.Duration`. An alert whose callback is a `CallbackFunc` must have a `Name` unique in the
-   Dag.
+   `time.Duration`. An alert's `CallbackFunc` must be a named function, since the runtime finds it
+   by its `runtime.FuncForPC` name, such as `example.com/reports.Escalate` (core ADR-0020
+   decision 10). The SDK rejects a closure or a method value, whose names end in `.funcN` or `-fm`,
+   at registration. `Name` is optional.
 4. **`airflow.Callback` and `airflow.DeadlineCallback` are separate interfaces.** A sync callback
    implements both; `python.AsyncCallbackRef` implements only `DeadlineCallback`, so the compiler
    rejects it outside a deadline alert. Each interface has one exported method, since a type in
@@ -92,7 +94,7 @@ type TaskSpec struct {
 }
 type DeadlineReference interface{ DeadlineReferenceJSON() map[string]any }
 type DeadlineAlert struct {
-    Name      string                // required, and unique in the Dag, for a CallbackFunc
+    Name      string                // optional
     Reference DeadlineReference
     Interval  time.Duration
     Callback  DeadlineCallback
