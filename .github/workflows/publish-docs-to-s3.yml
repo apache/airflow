@@ -843,7 +843,7 @@ jobs:
     # Runs alongside the docs build rather than after it: the registry reads nothing the docs
     # build produces, so ordering the two only added its whole duration to the wait. The publish
     # does wait for it, so a run reports success once both halves are actually out.
-    needs: [build-info]
+    needs: [runner-info, build-info]
     if: needs.build-info.outputs.registry-providers != '' || needs.build-info.outputs.registry-full-build == 'true'
     name: "Update Provider Registry"
     permissions:
@@ -859,6 +859,7 @@ jobs:
       # Without this the registry would read main rather than the ref being published.
       checkout-ref: ${{ inputs.ref }}
       image-stash-ref: ${{ needs.build-info.outputs.image-stash-ref }}
+      runner-type: ${{ needs.runner-info.outputs.runner-type }}
     secrets:
       DOCS_AWS_ACCESS_KEY_ID: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
       DOCS_AWS_SECRET_ACCESS_KEY: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}
