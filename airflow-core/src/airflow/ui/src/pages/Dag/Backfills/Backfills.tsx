@@ -136,11 +136,14 @@ const getColumns = ({
     accessorKey: "completed_at",
     cell: ({ row }) =>
       row.original.completed_at === null ? (
-        <Badge colorPalette="info" variant="subtle">
-          {row.original.is_paused
-            ? translate("dags:filters.paused.paused")
-            : translate("components:banner.backfillInProgress")}
-        </Badge>
+        <HStack gap={3}>
+          <Badge colorPalette="info" variant="subtle">
+            {row.original.is_paused
+              ? translate("dags:filters.paused.paused")
+              : translate("components:banner.backfillInProgress")}
+          </Badge>
+          <BackfillProgressBar backfillId={row.original.id} />
+        </HStack>
       ) : (
         <Text>
           <Time datetime={row.original.completed_at} />
@@ -148,13 +151,6 @@ const getColumns = ({
       ),
     enableSorting: false,
     header: translate("table.completedAt"),
-  },
-  {
-    accessorKey: "progress",
-    cell: ({ row }) =>
-      row.original.completed_at === null ? <BackfillProgressBar backfillId={row.original.id} /> : undefined,
-    enableSorting: false,
-    header: translate("components:backfill.progress"),
   },
   {
     accessorKey: "duration",
