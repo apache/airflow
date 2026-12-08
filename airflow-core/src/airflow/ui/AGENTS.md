@@ -15,7 +15,8 @@ For e2e tests (Playwright), see [`tests/e2e/README.md`](tests/e2e/README.md).
 ## Coding Standards
 
 - **TypeScript:** Strict mode is enabled (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess`). Do not use `any`; fix type errors rather than suppressing them.
-- **Path aliases:** Use the configured aliases (`src/*`, `openapi/*`, `tests/*`) rather than relative `../../` imports.
+- **Path aliases:** Use the configured aliases (`flo`, `src/*`, `openapi/*`, `tests/*`) rather than relative `../../` imports.
+- **Flo:** `libs/flo` is the UI's component layer over Chakra. Read [`libs/flo/README.md`](libs/flo/README.md) before adding a component or a style value.
 - **Icons:** Use `react-icons` exclusively. Do not add other icon packages. Prefer the three icon sets already dominant in the codebase — `react-icons/fi` (Feather, 82 uses), `react-icons/md` (Material Design, 28 uses), and `react-icons/lu` (Lucide, 26 uses) — before reaching for a less-used set.
 - **Shared components:** Place reusable components in `src/components/`. The top-level `src/system-components/` directory is reserved for customized Chakra components only — do not put generic app components there.
 - **API calls:** Use the auto-generated clients in `openapi-gen/` (generated from the OpenAPI spec via `pnpm codegen`). Do not write raw `axios` calls against API endpoints by hand.
