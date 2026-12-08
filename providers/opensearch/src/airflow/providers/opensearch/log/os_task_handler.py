@@ -18,15 +18,17 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 import warnings
-from collections import defaultdict
-from collections.abc import Callable
-from datetime import datetime
+from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -293,6 +295,57 @@ def _build_log_query(log_id: str, ti: TaskInstance | RuntimeTI) -> list[dict[str
             }
         }
     ]
+
+
+# An asset watcher's own log, as Airflow core lays it out (``airflow.utils.log.trigger_log``): a directory per
+# triggerer that ran the watcher, holding its files, with the older lines moved to ``rotated/``. Matched here
+# rather than imported, so that the provider still loads on cores without asset watcher logs.
+_TRIGGER_LOG_FILE_RE = re.compile(
+    r"triggers/trigger_id=(\d+)/triggerer_job_id=([^/]+)/(?:rotated/)?[^/]+\.log"
+)
+_TRIGGER_LOG_DIR_RE = re.compile(r"triggers/trigger_id=(\d+)/(?:triggerer_job_id=([^/]+)/)?")
+# A triggerer without a job names its directory after its supervisor's id, a UUID. It goes in a field of its own,
+# so that an index which mapped ``triggerer_job_id`` as a number still takes those lines.
+_TRIGGERER_JOB_ID_FIELD = "triggerer_job_id"
+_TRIGGERER_SUPERVISOR_ID_FIELD = "triggerer_supervisor_id"
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _parse_trigger_log_file(relative_path: str) -> tuple[int, str] | None:
+    """Return the trigger id and triggerer id of an asset watcher's log file, or None for any other log."""
+    if match := _TRIGGER_LOG_FILE_RE.fullmatch(relative_path):
+        return int(match[1]), match[2]
+    return None
+
+
+def _parse_trigger_log_dir(relative_path: str) -> tuple[int, str | None] | None:
+    """
+    Return the trigger id, and the triggerer id if there is one, of an asset watcher's log directory.
+
+    Core reads a watcher's log by directory: one triggerer's, or the whole trigger's when it knows no triggerer.
+    """
+    if match := _TRIGGER_LOG_DIR_RE.fullmatch(relative_path):
+        return int(match[1]), match[2]
+    return None
+
+
+def _get_triggerer_fields(triggerer_id: str) -> dict[str, Any]:
+    if triggerer_id.isdigit():
+        return {_TRIGGERER_JOB_ID_FIELD: int(triggerer_id)}
+    return {_TRIGGERER_SUPERVISOR_ID_FIELD: triggerer_id}
+
+
+def _get_timestamp_ns(value: Any) -> int | None:
+    """Return an ISO 8601 ``timestamp`` in nanoseconds since the epoch, or None if it is not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return (parsed - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def _resolve_nested(hit: dict[Any, Any], parent_class=None) -> type[Hit]:
@@ -908,6 +961,16 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     processors = ()
 
+    @property
+    def stores_watcher_logs(self) -> bool:
+        """
+        Whether an asset watcher's files are stored, by their trigger id, though this handler keys logs by task.
+
+        Airflow core can then send a watcher's files as it does to a handler that stores files, also when the
+        watcher leaves a triggerer that keeps running, and empty or remove each file once it is stored.
+        """
+        return self.write_to_opensearch or self.write_stdout
+
     @classmethod
     def from_config(cls) -> OpensearchRemoteLogIO:
         """
@@ -963,13 +1026,28 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         self._doc_type_map: dict[Any, Any] = {}
         self._doc_type: list[Any] = []
 
+    def __copy__(self) -> OpensearchRemoteLogIO:
+        """
+        Copy the fields, and also the client and the settings read from config, which are not fields.
+
+        Airflow core can upload an asset watcher's files through a copy with another ``base_log_folder`` and
+        ``delete_local_copy``; a copy of the fields alone would have no client.
+        """
+        copied = object.__new__(type(self))
+        copied.__dict__.update(self.__dict__)
+        for field in attrs.fields(type(self)):
+            object.__setattr__(copied, field.name, getattr(self, field.name))
+        return copied
+
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Emit structured task logs to stdout and/or write them directly to OpenSearch."""
-        if ti is None:
-            return
-
         path = Path(path)
         local_loc = path if path.is_absolute() else self.base_log_folder.joinpath(path)
+        if ti is None:
+            # Of the logs without a task instance, only an asset watcher's own log is stored, by its trigger id.
+            if (trigger_log := self._get_trigger_log_ids(local_loc)) is not None:
+                self._upload_trigger_log(local_loc, *trigger_log)
+            return
         if not local_loc.is_file():
             return
 
@@ -985,18 +1063,84 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             if self.write_to_opensearch:
                 success = self._write_to_opensearch(log_lines)
                 if success and self.delete_local_copy:
-                    local_loc.unlink(missing_ok=True)
-                    base_dir = self.base_log_folder
-                    parent = local_loc.parent
-                    while parent != base_dir and parent.is_dir():
-                        if any(parent.iterdir()):
-                            break
-                        with contextlib.suppress(OSError):
-                            parent.rmdir()
-                        parent = parent.parent
+                    self._delete_local_copy(local_loc)
+
+    def _delete_local_copy(self, local_loc: Path) -> None:
+        """Remove an uploaded file, and the directories above it up to ``base_log_folder`` that it leaves empty."""
+        local_loc.unlink(missing_ok=True)
+        base_dir = self.base_log_folder
+        parent = local_loc.parent
+        while parent != base_dir and parent.is_dir():
+            if any(parent.iterdir()):
+                break
+            with contextlib.suppress(OSError):
+                parent.rmdir()
+            parent = parent.parent
+
+    def _get_trigger_log_ids(self, local_loc: Path) -> tuple[int, str] | None:
+        try:
+            relative_path = local_loc.relative_to(self.base_log_folder).as_posix()
+        except ValueError:
+            return None
+        return _parse_trigger_log_file(relative_path)
+
+    def _upload_trigger_log(self, local_loc: Path, trigger_id: int, triggerer_id: str) -> None:
+        """
+        Write an asset watcher's log file, keyed by its trigger and triggerer instead of a task instance.
+
+        Core can send the same lines again: it leaves a file in place after the upload when it takes the handler
+        for one that keeps no copy, and the next triggerer to start on the same disk sends the files a stopped
+        one left. So each line is stored under an id made from its content, and a line sent again replaces its
+        earlier copy instead of being stored twice.
+        """
+        if not local_loc.is_file() or not (self.write_stdout or self.write_to_opensearch):
+            return
+        log_lines = self._parse_raw_log(
+            local_loc.read_text(),
+            f"triggers/trigger_id={trigger_id}/triggerer_job_id={triggerer_id}",
+            {"trigger_id": trigger_id, **_get_triggerer_fields(triggerer_id)},
+        )
+        # Ordered by time rather than line number: a watcher's lines are spread over several files, each numbered
+        # from 1, and are read back together.
+        offset = 0
+        for line in log_lines:
+            offset = max(_get_timestamp_ns(line.get("timestamp")) or 0, offset + 1)
+            line[self.offset_field] = offset
+
+        if self.write_stdout:
+            for line in log_lines:
+                sys.stdout.write(json.dumps(line) + "\n")
+            sys.stdout.flush()
+
+        # Written to stdout, the lines are the log shipper's to forward, so the file counts as stored.
+        stored = True
+        if self.write_to_opensearch:
+            stored = self._write_to_opensearch(log_lines, self._get_trigger_log_line_ids(log_lines))
+        # Core tells a stored file by its removal, so the file is removed only once it is stored.
+        if stored and self.delete_local_copy:
+            self._delete_local_copy(local_loc)
+
+    def _get_trigger_log_line_ids(self, log_lines: list[dict[str, Any]]) -> list[str]:
+        """
+        Return an id for each line made from its content, so that the same line sent again gets the same id.
+
+        Lines alike in content are alike in time too, except lines without one (output that is not JSON), which
+        are counted, so that a repeated one is kept as many times as it was written.
+        """
+        seen: Counter[str] = Counter()
+        ids = []
+        for line in log_lines:
+            content = json.dumps(
+                {key: value for key, value in line.items() if key != self.offset_field},
+                sort_keys=True,
+                default=str,
+            )
+            seen[content] += 1
+            ids.append(hashlib.sha256(f"{content}\n{seen[content]}".encode()).hexdigest())
+        return ids
 
     def _parse_raw_log(
-        self, log: str, log_id: str, extra_fields: dict[str, str] | None = None
+        self, log: str, log_id: str, extra_fields: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         parsed_logs = []
         offset = 1
@@ -1013,13 +1157,21 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             parsed_logs.append(log_dict)
         return parsed_logs
 
-    def _write_to_opensearch(self, log_lines: list[dict[str, Any]]) -> bool:
+    def _write_to_opensearch(
+        self, log_lines: list[dict[str, Any]], doc_ids: Sequence[str] | None = None
+    ) -> bool:
         """
         Write logs to OpenSearch; return `True` on success and `False` on failure.
 
         :param log_lines: The parsed log lines to write to OpenSearch.
+        :param doc_ids: An id for each line, replacing a document already stored with that id.
         """
-        bulk_actions = [{"_index": self.target_index, "_source": log} for log in log_lines]
+        bulk_actions: list[dict[str, Any]] = [
+            {"_index": self.target_index, "_source": log} for log in log_lines
+        ]
+        if doc_ids is not None:
+            for action, doc_id in zip(bulk_actions, doc_ids, strict=True):
+                action["_id"] = doc_id
         try:
             _ = helpers.bulk(self.client, bulk_actions)
             return True
@@ -1032,10 +1184,21 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.exception("Unable to insert logs into OpenSearch. Reason: %s", str(e))
             return False
 
-    def read(self, _relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
+    def read(
+        self, relative_path: str, ti: RuntimeTI | None, tail_lines: int | None = None
+    ) -> tuple[LogSourceInfo, LogMessages]:
+        """
+        Read a task instance's log, or an asset watcher's newest lines.
+
+        :param tail_lines: How many of a watcher's newest lines to read; ``MAX_LINE_PER_PAGE`` if not given.
+        """
         if ti is None:
-            # Logs are keyed by task instance, and ``upload`` skips logs without one.
-            return [], []
+            # Of the logs without a task instance, ``upload`` stores only an asset watcher's own log.
+            if (trigger_log := _parse_trigger_log_dir(relative_path)) is None:
+                return [], []
+            return self._read_trigger_log(
+                *trigger_log, size=self.MAX_LINE_PER_PAGE if tail_lines is None else tail_lines
+            )
         log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
         self.log.info("Reading log %s from Opensearch", log_id)
         responses = []
@@ -1076,6 +1239,62 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             for hit in hits:
                 message.append(json.dumps(_build_log_fields(hit.to_dict())))
         return header, message
+
+    def _read_trigger_log(
+        self, trigger_id: int, triggerer_id: str | None, *, size: int
+    ) -> tuple[LogSourceInfo, LogMessages]:
+        """
+        Read an asset watcher's newest ``size`` lines, from one triggerer or, without one, from all of them.
+
+        Returned as one log, oldest line first, which core reads as one file in time order. Each line is returned
+        as it was written, so that core sees it as the same line when it also reads it from a triggerer's disk.
+        """
+        filters: list[dict[str, Any]] = [{"term": {"trigger_id": trigger_id}}]
+        if triggerer_id is None:
+            # A deferred task's trigger logs its trigger_id too, but into the task's log, without a triggerer.
+            filters.append(
+                {
+                    "bool": {
+                        "should": [
+                            {"exists": {"field": _TRIGGERER_JOB_ID_FIELD}},
+                            {"exists": {"field": _TRIGGERER_SUPERVISOR_ID_FIELD}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                }
+            )
+        else:
+            [(field, value)] = _get_triggerer_fields(triggerer_id).items()
+            # A supervisor id is text, which an index can map as analysed text rather than as a keyword.
+            filters.append({"term" if field == _TRIGGERER_JOB_ID_FIELD else "match_phrase": {field: value}})
+        body = {
+            "query": {"bool": {"filter": filters}},
+            # Indexes the pattern matches that hold no line with an offset must not fail the search.
+            "sort": [{self.offset_field: {"order": "desc", "unmapped_type": "long"}}],
+        }
+        try:
+            # Core asks for at most 10,000 lines, which is also an index's default max_result_window.
+            res = self.client.search(index=self._get_index_patterns(None), body=body, size=size)
+        except NotFoundError:
+            # No index matches the pattern yet, so no line was stored.
+            return [], []
+        hits = res.get("hits", {}).get("hits", [])
+        if not hits:
+            return [], []
+        lines = [json.dumps(self._get_trigger_log_line(hit["_source"], trigger_id)) for hit in reversed(hits)]
+        return [_strip_userinfo(self.host)], ["\n".join(lines)]
+
+    def _get_trigger_log_line(self, source: dict[str, Any], trigger_id: int) -> dict[str, Any]:
+        """Return a watcher's line as it was written: without the fields ``upload`` adds, but its trigger_id."""
+        if "event" not in source:
+            # Not stored by ``upload``: read as a task log's line is.
+            line = _build_log_fields(source)
+        else:
+            added = {"log_id", self.offset_field, _TRIGGERER_JOB_ID_FIELD, _TRIGGERER_SUPERVISOR_ID_FIELD}
+            line = {key: value for key, value in source.items() if key not in added}
+        # Core keeps only the lines that carry the watcher's trigger_id.
+        line["trigger_id"] = trigger_id
+        return line
 
     def _os_read(self, log_id: str, offset: int | str, ti: RuntimeTI) -> OpensearchResponse | None:
         """Return the logs matching ``log_id`` in OpenSearch."""

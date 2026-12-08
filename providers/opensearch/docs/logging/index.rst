@@ -190,6 +190,38 @@ section in ``airflow.cfg`` is sufficient.
     3.0.0 – 3.2.0, prefer shipping logs with fluentd / logstash rather than enabling
     ``write_to_os``.
 
+.. _opensearch-asset-watcher-logs:
+
+Asset watcher logs
+''''''''''''''''''
+
+On Airflow 3.5.0 or above, each asset watcher logs to its own file on the triggerer, and the file is sent to
+remote logging when the watcher leaves the triggerer, when the triggerer stops, and as each older part is moved
+aside by ``[triggerer] watcher_log_max_bytes``. An asset watcher has no task instance, so with ``write_to_os``
+its lines are stored by trigger instead, in the same ``target_index``, with these extra fields:
+
+``trigger_id``
+    The id of the watcher's trigger. Every watcher line carries it.
+
+``triggerer_job_id``
+    The id of the triggerer job that ran the watcher. A watcher that moves to another triggerer has lines
+    under each.
+
+``triggerer_supervisor_id``
+    Instead of ``triggerer_job_id``, for a triggerer that runs without a job: the id (a UUID) of its
+    supervisor. A separate field, so that ``triggerer_job_id`` only ever holds numbers.
+
+``log_id`` is ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer id>``, and ``offset`` is the
+line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
+under an id made from its content, so a file sent again replaces its earlier copy instead of being stored
+twice. With ``[logging] delete_local_logs``, a file is removed from the triggerer once it is stored.
+
+``GET /api/v2/triggers/{trigger_id}/logs`` reads a watcher's lines from ``index_patterns``, for each triggerer
+that ran it, as they were written: the newest 1000 of them, or the newest ``tail_lines`` on an Airflow that
+passes ``tail_lines`` to the handler. An ``index_patterns_callable`` is called with ``None`` for them, as
+there is no task instance. With ``write_stdout``, the same fields are written to stdout for a log shipper to
+forward, and the file counts as stored once written there.
+
 .. _write-logs-elasticsearch-tls:
 
 Writing logs to Opensearch over TLS
