@@ -38,7 +38,7 @@
     "@visx/group": "^4.0.0",
     "@visx/shape": "^4.0.0",
     "@xyflow/react": "^12.12.1",
-    "anser": "^2.3.5",
+    "anser": "^2.3.6",
     "axios": "^1.21.1",
     "chakra-react-select": "^6.1.3",
     "chart.js": "^4.6.1",
