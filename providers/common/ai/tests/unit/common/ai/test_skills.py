@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib.metadata
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
+from packaging.version import Version
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import (
@@ -853,8 +855,10 @@ class TestAirflowSkillsXCom:
         alpha = write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
-        # A stand-in with the shape of harness 0.75+'s ``load_skill(name: str) -> str``, not the harness's
-        # own tool: the harness installed here (0.66.0) has no ``load_skill``.
+        # A stand-in with the shape of harness 0.75+'s ``load_skill(name: str) -> str``. It lets a job that
+        # resolves harness < 0.75 (the lowest-direct job gets 0.66.0, which has no ``load_skill``) still cover
+        # our ``load_skill`` call counting. The harness's own tool is covered by
+        # ``test_counts_a_real_load_skill_for_a_lowered_skill_and_lets_its_script_run``.
         stand_in = FunctionToolset[Any]()
 
         @stand_in.tool_plain
@@ -875,6 +879,59 @@ class TestAirflowSkillsXCom:
         result = await agent.run("go", run_id="run")
 
         assert get_tool_returns(result)["run_skill_script"] == "hello"
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
+            )
+        ]
+
+    @pytest.mark.skipif(
+        Version(importlib.metadata.version("pydantic-ai-harness")) < Version("0.75.0"),
+        reason=(
+            "pydantic-ai-harness < 0.75 has no list_skills/load_skill tools for skills below operator "
+            "authority; the lowest-direct job resolves 0.66.0"
+        ),
+    )
+    @pytest.mark.asyncio
+    @mock.patch(GET_CONTEXT, autospec=True)
+    async def test_counts_a_real_load_skill_for_a_lowered_skill_and_lets_its_script_run(
+        self, mock_get_context, tmp_path, monkeypatch
+    ):
+        alpha = write_skill(tmp_path / "library", "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        skill_file = alpha / "SKILL.md"
+        text = skill_file.read_text()
+        skill_file.unlink()
+        target = tmp_path / "elsewhere" / "alpha.md"
+        target.parent.mkdir()
+        target.write_text(text)
+        skill_file.symlink_to(target)
+        workdir = tmp_path / "workdir"
+        workdir.mkdir()
+        monkeypatch.chdir(workdir)
+        assert skill_file.is_symlink()
+        assert alpha not in target.parents
+        assert Path.cwd() not in target.parents
+        ti = FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        seen: list[AgentInfo] = []
+        agent = Agent(
+            build_calling_model(
+                ("load_skill", {"name": "alpha"}),
+                ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
+                seen=seen,
+            ),
+            capabilities=[AirflowSkills([tmp_path / "library"])],
+        )
+
+        result = await agent.run("go", run_id="run")
+
+        # A skill whose SKILL.md resolves outside its directory and the cwd is below operator authority, so the
+        # harness offers it through its own ``list_skills`` and ``load_skill`` tools.
+        assert seen
+        assert {"list_skills", "load_skill"} <= {tool.name for tool in seen[0].function_tools}
+        returns = get_tool_returns(result)
+        assert "Instructions for alpha" in returns["load_skill"]
+        assert returns["run_skill_script"] == "hello"
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
             build_expected_entry(
                 "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
