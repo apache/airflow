@@ -2459,7 +2459,9 @@ class BypassFinder:
             and self._commit_changes_workflows(run, pr.base_ref) is False
         ]
 
-    def find_latest_gated_run(self, pr: PullRequestSnapshot) -> WorkflowRun | None:
+    def find_latest_gated_run(
+        self, pr: PullRequestSnapshot, *, defer_active: bool = False
+    ) -> WorkflowRun | None:
         """Find the current commit's original gated run, even after the tampering window."""
         if not pr.head_repo or not pr.head_ref:
             return None
@@ -2493,6 +2495,14 @@ class BypassFinder:
             and (pr.last_base_change_at is None or run.created_at >= pr.last_base_change_at)
         ]
         latest = max(runs, key=lambda run: (run.created_at, run.id), default=None)
+        if (
+            defer_active
+            and latest is not None
+            and latest.run_attempt == 1
+            and latest.status in ("queued", "waiting", "in_progress", "requested", "pending")
+            and self._commit_changes_workflows(latest, pr.base_ref) is False
+        ):
+            raise PullRequestChangedError("matching project CI workflow is still active; deferring release")
         if (
             latest is None
             or latest.status != "completed"
@@ -3413,7 +3423,10 @@ def run_reconcile(
             # A newly authorized PR gets project CI from the original gated run. The lookup
             # checks the latest run's attempt, so the next reconciliation does not request it again.
             release_run = (
-                bypass_finder.find_latest_gated_run(pr)
+                bypass_finder.find_latest_gated_run(
+                    pr,
+                    defer_active=is_project_ci_rerun_authorized(client, repo, pr.number),
+                )
                 if plan.state == ForkState.RELEASED
                 and LABEL_USE_PROJECT_CI in pr.labels
                 and LABEL_FORK_CI_REQUIRED in pr.labels

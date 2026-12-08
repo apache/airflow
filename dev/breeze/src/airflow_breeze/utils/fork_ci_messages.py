@@ -374,7 +374,7 @@ TURNS = {
         author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
         f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
         maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
-        "reopen it: the label alone starts nothing.",
+        "reopen it: the original run may not be eligible for an automatic rerun.",
     ),
     TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
@@ -389,9 +389,9 @@ TURNS = {
         Owner.NOBODY,
         "moved to project CI",
         author="A maintainer moved this pull request to project CI with the `use project ci` label, so its "
-        "CI runs in apache/airflow. Your next push starts it.",
+        "CI runs in apache/airflow. An authorized rerun may start it without another push.",
         maintainers="If project CI has not started for `{sha}`, close and reopen this pull request: the "
-        "label alone starts nothing.",
+        "original run may not be eligible for an automatic rerun.",
         runs_in_fork=False,
     ),
     TurnCase("ungated"): Turn(

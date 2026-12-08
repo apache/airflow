@@ -1402,7 +1402,7 @@ def test_release_with_use_project_ci():
         "https://github.com/apache/airflow/pull/42/checks",
         "No action needed: moved to project CI",
     )
-    assert "the label alone starts nothing" in plan.marker_comment
+    assert "original run may not be eligible for an automatic rerun" in plan.marker_comment
     assert WHY_FORK_CI not in plan.marker_comment
     assert plan.attention == []
     find_bypass.assert_not_called()
@@ -3195,7 +3195,10 @@ def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state
         _search_result(),
     ]
     client.rest_get_pages.side_effect = lambda path: [
-        {"total_count": 1, "workflow_runs": [_run(7, minutes=1, sha=head_sha)] if "event=pull_request&" in path else []}
+        {
+            "total_count": 1,
+            "workflow_runs": [_run(7, minutes=1, sha=head_sha)] if "event=pull_request&" in path else [],
+        }
     ]
 
     def rest_get(path, paginate=False, items_key=None):
@@ -6045,9 +6048,6 @@ def test_monitor_interval_is_the_monitor_workflow_cadence():
     assert crons == [f"*/{MONITOR_INTERVAL // timedelta(minutes=1)} * * * *"]
 
 
-
-
-
 @pytest.mark.parametrize(
     ("error", "release"),
     [
@@ -6169,10 +6169,6 @@ def test_describe_error(error, expected):
     assert describe_error(error) == expected
 
 
-
-
-
-
 @pytest.mark.parametrize("closed_at", [None, "2099-01-01T00:00:00Z"])
 def test_find_latest_gated_run_rejects_ambiguous_pull_request(client, closed_at):
     pr = _pr()
@@ -6221,6 +6217,14 @@ def test_find_latest_gated_run_does_not_rerun_unapproved_or_active_run(client, s
     client.rest_get.side_effect = rest_get
 
     assert finder.find_latest_gated_run(_pr()) is None
+
+    if status in ("waiting", "queued", "in_progress"):
+        from airflow_breeze.utils.fork_ci_reconcile import PullRequestChangedError
+
+        with pytest.raises(PullRequestChangedError, match="deferring release"):
+            finder.find_latest_gated_run(_pr(), defer_active=True)
+    else:
+        assert finder.find_latest_gated_run(_pr(), defer_active=True) is None
 
 
 def test_permanent_rerun_refusal_revokes_fork_ci_success(client):

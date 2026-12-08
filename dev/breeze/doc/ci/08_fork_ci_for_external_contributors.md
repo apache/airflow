@@ -256,10 +256,16 @@ Consequences for the other components:
 - A pull request carrying both `fork ci required` and `use project ci` is *released*: the
   reconciler removes `fork ci required`, undrafts it if the bot drafted it, edits the state
   comment to say project CI is in use, and posts a `success` status with the description
-  "No action needed: moved to project CI". Project CI then runs on the next push, or when a
-  maintainer closes and reopens the pull request. From that run on, and until project CI has passed
-  on the head commit, the pull request cannot merge: its `CI passed` status is `pending` (see "The
-  `CI passed` check").
+  "No action needed: moved to project CI". When an eligible gated workflow run exists,
+  the reconciler can rerun project CI for the current head without requiring another push.
+  Automatic reruns require the latest `use project ci` label actor to have repository
+  write permission or higher. A label applied by a user with triage or read permission
+  does not authorize an automatic rerun.
+  If no eligible run is available, project CI requires a new run.
+  Reruns use the original workflow event payload, so labels controlling selective checks
+  may require a new workflow run to take effect.
+  Until project CI has passed on the head commit, the pull request cannot merge:
+  its `CI passed` status is `pending` (see "The `CI passed` check").
 - Both override labels on one pull request resolve to project CI and are reported to Slack as
   a conflict.
 
@@ -1272,6 +1278,12 @@ requests are caught up a batch at a time. A release branch has no monitor of its
 requests to every base branch.
 
 ### Gated project CI runs are deleted
+
+The newest eligible gate-only run for the current head is retained
+while the pull request remains gated, allowing the reconciler to
+request an authorized project CI rerun. Older eligible runs are
+removed. A run selected for a project CI rerun is preserved during
+the release reconciliation.
 
 A gated run of `ci-amd.yml` lists every project CI job on the pull request as a skipped check,
 next to the fork's result in `Fork CI / Tests (AMD)`. GitHub cannot delete or update single check
