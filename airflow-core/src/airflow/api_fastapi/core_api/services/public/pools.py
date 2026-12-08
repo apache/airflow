@@ -75,6 +75,8 @@ def update_orm_from_pydantic(
             )
     else:
         fields_to_update = patch_body.model_fields_set
+        if update_mask:
+            fields_to_update = fields_to_update.intersection(update_mask)
         try:
             # Dump with both input + output aliases handled
             body_dict = patch_body.model_dump(
@@ -85,6 +87,14 @@ def update_orm_from_pydantic(
             # Normalize keys for BasePool (expects "pool")
             if "name" in body_dict and "pool" not in body_dict:
                 body_dict["pool"] = body_dict.pop("name")
+
+            if update_mask:
+                # Unmasked fields keep their stored values, which BasePool would otherwise report as missing
+                body_dict = {
+                    "pool": pool.pool,
+                    "slots": pool.slots,
+                    "include_deferred": pool.include_deferred,
+                } | body_dict
 
             BasePool.model_validate(body_dict)
 
@@ -197,6 +207,11 @@ class BulkPoolService(BulkService[PoolBody]):
         )
 
         try:
+            if Pool.DEFAULT_POOL_NAME in to_delete_pool_names:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Default Pool can't be deleted",
+                )
             if action.action_on_non_existence == BulkActionNotOnExistence.FAIL and not_found_pool_names:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,

@@ -22,7 +22,6 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import (
-    AirflowException,
     AirflowSensorTimeout,
     BaseSensorOperator,
     timezone,
@@ -30,7 +29,11 @@ from airflow.providers.common.compat.sdk import (
 from airflow.providers.common.compat.standard.triggers import TimeDeltaTrigger
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.operators.msgraph import build_start_trigger_args, execute_callable
-from airflow.providers.microsoft.azure.triggers.msgraph import MSGraphTrigger, ResponseSerializer
+from airflow.providers.microsoft.azure.triggers.msgraph import (
+    MSGraphTrigger,
+    ResponseSerializer,
+    failure_from_event,
+)
 
 if TYPE_CHECKING:
     from io import BytesIO
@@ -193,7 +196,7 @@ class MSGraphSensor(BaseSensorOperator):
             self.log.debug("%s completed with %s: %s", self.task_id, event.get("status"), event)
 
             if event.get("status") == "failure":
-                raise AirflowException(event.get("message"))
+                raise failure_from_event(event)
 
             response = event.get("response")
 

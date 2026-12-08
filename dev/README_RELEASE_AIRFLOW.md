@@ -379,13 +379,15 @@ and mark those as well. You can accomplish this by running the following command
 ./dev/airflow-github needs-categorization 2.3.2 HEAD
 ```
 
-You are likely want to cherry-pick some of the latest doc changes in order to bring clarification and
-explanations added to the documentation. Usually you can see the list of such changes via:
+To find documentation changes to consider for backporting, run these commands from
+the repository root. Replace `vX-Y-test` in both commands with your target release
+test branch.
 
 ```shell
 git fetch upstream
-git log --oneline upstream/v3-2-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
-git log --oneline --decorate upstream/v2-2-stable..upstream/main -- docs/apache-airflow docs/docker-stack/ | grep -vf /tmp/merged
+git log --oneline upstream/vX-Y-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
+git log --oneline --decorate upstream/vX-Y-test..upstream/main -- \
+  airflow-core/docs/ docker-stack-docs/ task-sdk/docs/ | grep -vf /tmp/merged
 ```
 
 Those changes that are "doc-only" changes should be marked with `type:doc-only` label so that they
@@ -1654,8 +1656,12 @@ disagree with the version:
 The providers are pinned rather than resolved: every `apache-airflow-providers-*` is named with
 `==` at the newest version PyPI can install, so the constraints record what is actually published
 instead of whatever the resolver settles on. A candidate takes the wave's `rcN` versions along with
-it - a pre-release only wins by sorting above every final release, so a provider without a
-candidate in the wave keeps its release. A final never pins a candidate, which is what makes it
+it - a pre-release only wins by sorting above every final release, by being uploaded after the
+provider's last final release, and by being the provider's most recently uploaded candidate that
+has no final release of its own. So a provider without a candidate in the wave keeps its release,
+and an abandoned candidate (say `2.0.0rc1`, left behind while `1.22.0` or `1.23.0rc1` was
+uploaded after it) is passed over even though its version sorts higher - and it does not count as
+pending for a final either. A final never pins a candidate, which is what makes it
 impossible for a released constraints file to carry an `rc` pin - and it fails instead of passing
 one over: a provider whose newest version on PyPI is a candidate must be released or yanked first
 (see [Release or yank the outstanding provider candidates](#release-or-yank-the-outstanding-provider-candidates)).

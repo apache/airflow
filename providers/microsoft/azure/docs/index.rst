@@ -86,7 +86,7 @@ apache-airflow-providers-microsoft-azure package
 `Microsoft Azure <https://azure.microsoft.com/>`__
 
 
-Release: 15.4.0
+Release: 15.5.0
 
 Provider package
 ----------------
@@ -115,7 +115,7 @@ PIP package                                 Version required
 ``aiohttp``                                 ``>=3.14.0``
 ``azure-batch``                             ``>=15.1.0``
 ``azure-ai-projects``                       ``>=2.2.0``
-``azure-cosmos``                            ``>=4.15.0``
+``azure-cosmos``                            ``>=4.16.1``
 ``azure-mgmt-cosmosdb``                     ``>=9.9.0``
 ``azure-datalake-store``                    ``>=1.0.1``
 ``azure-identity``                          ``>=1.25.3``
@@ -123,18 +123,18 @@ PIP package                                 Version required
 ``azure-mgmt-datalake-store``               ``>=0.5.0``
 ``azure-mgmt-resource``                     ``>=25.0.0``
 ``azure-search-documents``                  ``>=11.6.0,!=12.0.0``
-``azure-storage-blob``                      ``>=12.28.0``
-``azure-mgmt-storage``                      ``>=24.0.1``
-``azure-storage-file-share``                ``>=12.24.0``
+``azure-storage-blob``                      ``>=12.30.0``
+``azure-mgmt-storage``                      ``>=25.0.0``
+``azure-storage-file-share``                ``>=12.26.0``
 ``azure-servicebus``                        ``>=7.14.3``
 ``azure-synapse-spark``                     ``>=0.7.0``
 ``azure-synapse-artifacts``                 ``>=0.22.0``
-``azure-storage-file-datalake``             ``>=12.23.0``
+``azure-storage-file-datalake``             ``>=12.25.0``
 ``azure-kusto-data``                        ``>=4.1.0,!=5.0.0``
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
 ``azure-mgmt-compute``                      ``>=38.0.0``
-``azure-mgmt-containerinstance``            ``>=10.1.0``
+``azure-mgmt-containerinstance``            ``>=11.0.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``
 ``microsoft-kiota-http``                    ``<1.13.0,>=1.9.4``
@@ -199,5 +199,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-microsoft-azure 15.4.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-microsoft-azure 15.4.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.4.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-microsoft-azure 15.5.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-microsoft-azure 15.5.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_microsoft_azure-15.5.0-py3-none-any.whl.sha512>`__)

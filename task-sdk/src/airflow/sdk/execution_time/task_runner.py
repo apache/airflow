@@ -2709,6 +2709,13 @@ def finalize(
             log.exception("error calling listener")
         if error and task.email_on_failure and task.email:
             _send_error_email_notification(task, ti, context, error, log)
+    elif state == TaskInstanceState.AWAITING_INPUT:
+        try:
+            get_listener_manager().hook.on_task_instance_awaiting_input(
+                previous_state=TaskInstanceState.RUNNING, task_instance=ti
+            )
+        except Exception:
+            log.exception("error calling listener")
 
     try:
         get_listener_manager().hook.before_stopping(component=TaskRunnerMarker())
