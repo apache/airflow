@@ -53,7 +53,7 @@ def _find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
     return code if isinstance(code, str) else None
 
 
-def show_device_code(authorization: DeviceAuthorization) -> None:
+def _show_device_code(authorization: DeviceAuthorization) -> None:
     """Tell the user where to approve the login, on stderr because ``auth token`` prints the token on stdout."""
     console = Console(stderr=True, soft_wrap=True)
     console.print(
@@ -69,7 +69,7 @@ def wait_for_device_token(
     *, authorization: DeviceAuthorization, request_token: Callable[[], str], timeout: float
 ) -> str:
     """
-    Poll the token endpoint until the user approves the login and return the CLI token.
+    Show the code to the user, poll the token endpoint until they approve the login and return the CLI token.
 
     :param authorization: response of the ``device_authorization_endpoint``
     :param request_token: send the ``device_code`` grant to the token endpoint and return the access token
@@ -82,6 +82,7 @@ def wait_for_device_token(
         raise AirflowCtlDeviceCodeLoginException(
             f"The server asks to poll every {interval} seconds, longer than the {wait:g} second timeout."
         )
+    _show_device_code(authorization)
     poll_failed = False
     while True:
         if time.monotonic() + interval > deadline:
@@ -102,7 +103,8 @@ def wait_for_device_token(
             error = _find_oauth_error(e)
             if error == "authorization_pending":
                 continue
-            if error == "slow_down":
+            # A gateway rate limiting the polls answers 429 before the request reaches the token endpoint.
+            if error == "slow_down" or e.response.status_code == 429:
                 interval += _SLOW_DOWN_INCREMENT
                 continue
             if error == "access_denied":

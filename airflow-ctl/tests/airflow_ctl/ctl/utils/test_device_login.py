@@ -24,7 +24,7 @@ import pytest
 from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 from airflowctl.ctl.utils.device_login import (
     _find_oauth_error,
-    show_device_code,
+    _show_device_code,
     wait_for_device_token,
 )
 from airflowctl.exceptions import AirflowCtlDeviceCodeLoginException
@@ -103,7 +103,7 @@ def test_find_oauth_error(error, expected):
 
 
 def test_show_device_code(capsys):
-    show_device_code(AUTHORIZATION.model_copy(update={"user_code": "[bold]X"}))
+    _show_device_code(AUTHORIZATION.model_copy(update={"user_code": "[bold]X"}))
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -111,10 +111,17 @@ def test_show_device_code(capsys):
     assert "https://idp.example.com/device?user_code=WDJB-MJHT" in captured.err
 
 
-def test_wait_for_device_token(clock):
+@pytest.mark.parametrize(
+    "slow_down",
+    [
+        pytest.param(_status_error(400, json={"detail": "slow_down"}), id="slow-down"),
+        pytest.param(_status_error(429, text="Too Many Requests"), id="rate-limited"),
+    ],
+)
+def test_wait_for_device_token(clock, slow_down, capsys):
     request_token = _make_request_token(
         _status_error(400, json={"detail": "authorization_pending"}),
-        _status_error(400, json={"detail": "slow_down"}),
+        slow_down,
         _status_error(400, json={"detail": "authorization_pending"}),
         "TOKEN",
     )
@@ -123,6 +130,7 @@ def test_wait_for_device_token(clock):
 
     assert token == "TOKEN"
     assert clock.sleeps == [5, 5, 10, 10]
+    assert "enter the code: WDJB-MJHT" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -228,7 +236,7 @@ def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_po
         ),
     ],
 )
-def test_wait_for_device_token_interval_longer_than_timeout(clock, timeout, interval, message):
+def test_wait_for_device_token_interval_longer_than_timeout(clock, timeout, interval, message, capsys):
     request_token = mock.create_autospec(_request_token)
 
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match=message):
@@ -240,3 +248,4 @@ def test_wait_for_device_token_interval_longer_than_timeout(clock, timeout, inte
 
     request_token.assert_not_called()
     assert clock.sleeps == []
+    assert capsys.readouterr().err == ""

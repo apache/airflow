@@ -45,7 +45,7 @@ from airflowctl.api.datamodels.auth_generated import LoginBody
 from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE
 from airflowctl.ctl.console_formatting import AirflowConsole
 from airflowctl.ctl.utils.browser_login import get_authorization_code, resolve_endpoint
-from airflowctl.ctl.utils.device_login import show_device_code, wait_for_device_token
+from airflowctl.ctl.utils.device_login import wait_for_device_token
 from airflowctl.exceptions import (
     AirflowCtlBrowserLoginException,
     AirflowCtlCredentialInvalidException,
@@ -99,7 +99,6 @@ def _get_token_with_device_code(
     device_authorization_url = resolve_endpoint(api_url, metadata.device_authorization_endpoint)
     token_url = resolve_endpoint(api_url, metadata.token_endpoint)
     authorization = api_client.login.start_device_authorization(device_authorization_url)
-    show_device_code(authorization)
     return wait_for_device_token(
         authorization=authorization,
         request_token=lambda: (
