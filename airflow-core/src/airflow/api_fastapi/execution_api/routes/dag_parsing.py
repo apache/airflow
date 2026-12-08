@@ -23,6 +23,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 from uuid import UUID
 
+import structlog
 from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Request, Security, status
 from sqlalchemy import delete, or_, select
@@ -126,12 +127,13 @@ class DagParsingRoute(ExecutionAPIRoute):
         return handle_bounded_request
 
 
+log = structlog.get_logger(__name__)
 router = VersionedAPIRouter(route_class=DagParsingRoute)
 
 
-def _compute_payload_hash(body: BaseModel) -> str:
+def _compute_payload_hash(body: BaseModel, *, exclude: set[str] | None = None) -> str:
     """Hash a request body independently of key order; a non-JSON float raises ValueError."""
-    payload = json.dumps(body.model_dump(mode="json"), sort_keys=True, allow_nan=False)
+    payload = json.dumps(body.model_dump(mode="json", exclude=exclude), sort_keys=True, allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -530,7 +532,7 @@ def _claim_work(
 ) -> list[ProcessorWorkItem]:
     model = source.model
     receipt = session.get(DagProcessorWorkClaim, (job_id, source.kind))
-    payload_hash = _compute_payload_hash(body)
+    payload_hash = _compute_payload_hash(body, exclude={"replay_only"})
     replaying = receipt is not None and body.claim_sequence <= receipt.claim_sequence
     query = source.build_query(replaying=replaying)
     if receipt is not None and replaying:
@@ -546,6 +548,9 @@ def _claim_work(
         receipt.claim_id = body.claim_id
         receipt.claim_sequence = body.claim_sequence
         receipt.payload_hash = payload_hash
+        if body.replay_only:
+            # Fence the original request if it arrives after this replay finds no receipt.
+            return []
         ready = select(DagBundleModel.name).where(DagBundleModel.active.is_(True))
         query = query.where(
             model.bundle_name.in_(body.bundle_names),
@@ -563,16 +568,27 @@ def _claim_work(
     for work in replay:
         if work.bundle_name is None or work.bundle_name not in granted_bundles:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
-        path, callback = source.get_payload(work)
-        result.append(
-            ProcessorWorkItem(
+        try:
+            path, callback = source.get_payload(work)
+            item = ProcessorWorkItem(
                 id=str(work.id),
                 claim_id=body.claim_id,
                 bundle_name=work.bundle_name,
                 relative_fileloc=path,
                 callback=callback,
             )
-        )
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            if source.kind != "callbacks":
+                raise
+            # Keep the unreadable row claimed until this Job ends so later polls can reach other callbacks.
+            log.warning(
+                "Withholding unreadable stored callback until the Dag processor Job ends",
+                job_id=job_id,
+                callback_id=str(work.id),
+                error_type=type(error).__name__,
+            )
+            continue
+        result.append(item)
     return result
 
 

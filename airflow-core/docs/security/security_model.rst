@@ -73,13 +73,19 @@ In Airflow 3, the level of database isolation depends on the component:
 * **Workers**: Task code on workers communicates with the API server exclusively through the
   Execution API. Workers do not receive database credentials and genuinely cannot access the
   metadata database directly.
-* **Dag File Processor and Triggerer**: Airflow implements software guards that prevent
-  accidental direct database access from Dag author code. However, because Dag parsing and
-  trigger execution processes run as the same Unix user as their parent processes (which do
-  have database credentials), a deliberately malicious Dag author can potentially retrieve
-  credentials from the parent process and gain direct database access. See
-  :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
-  deployment hardening measures.
+* **Dag File Processor**: With ``[dag_processor] use_execution_api`` enabled, the processor and the
+  processes that parse Dag files reach the API server with a session token limited to the processor's
+  Dag bundles, and do not receive database credentials. Dag code runs as the same Unix user as the
+  processor, so it can read that token and any other credential available to the processor, and act
+  with the processor's bundle permissions. Without that option, the processor uses the metadata
+  database directly and has the same limitation as the Triggerer.
+* **Triggerer**: Airflow implements software guards that prevent accidental direct database access
+  from trigger code. However, because trigger execution processes run as the same Unix user as
+  their parent process (which does have database credentials), a deliberately malicious Dag author
+  can potentially retrieve credentials from the parent process and gain direct database access.
+
+See :ref:`jwt-authentication-and-workload-isolation` for details on the specific mechanisms and
+deployment hardening measures.
 
 Authenticated UI users
 .......................
@@ -260,6 +266,13 @@ access to that removed Dag. Conversely, requesting an older version may return
 the redacted placeholder when a later-added co-located Dag is not in the
 caller's readable set, even though the requested historical source predates
 that addition.
+
+Dag warnings computed for a whole source file rather than for a single Dag (the
+``runtime varying value`` warning, which quotes the flagged calls, and warnings
+reported by Dag importers) are stored on every Dag the file defines. The Dag
+warnings endpoint (``GET /api/v2/dagWarnings``) applies the same rule to them:
+if the file also defines Dags the caller is not authorized to read, it returns
+the redacted placeholder as the warning message.
 
 Deployments that rely on per-Dag read scoping for source isolation should
 either keep one Dag per source file, or restrict ``DagAccessEntity.CODE`` to
@@ -499,6 +512,20 @@ potentially still executes with direct database access in the Dag File Processor
    the database directly, including the JWT signing key configuration if it is available in the
    process environment. If a Dag author obtains the JWT signing key, they could forge arbitrary tokens.
 
+   Since Airflow 3.5 the Dag File Processor can instead run without metadata database access, by
+   enabling ``[dag_processor] use_execution_api``. It then uses short-lived Execution API
+   credentials limited to its granted bundles, and each parsing attempt gets a bundle-scoped token
+   carrying its file and attempt identity. The API does not currently use those identities for
+   access checks. This does not provide per-file isolation: Dag code runs as the processor's Unix
+   user and can read its session token file and other credentials available to that user.
+   This mode removes the processor's need for database credentials, the Fernet key and signing keys,
+   but does not remove them: Deployment Managers must take them out of the processor's environment
+   and block its database network path. The Triggerer still needs database access.
+   The API server cannot revoke a session token. A token read by Dag code stays valid until it
+   expires, and it can register a new Job with the processor's bundle grants, so keep
+   ``airflow dag-processor-token --valid-for`` short and run the provisioner with ``--rotate``.
+   See :doc:`/security/jwt_token_authentication`.
+
 **Dag File Processor and Triggerer are shared across teams**
    In the default deployment, a **single Dag File Processor instance** parses all Dag files and a
    **single Triggerer instance** handles all triggers — regardless of team assignment. There is no
@@ -517,10 +544,11 @@ potentially still executes with direct database access in the Dag File Processor
 
 **No cross-workload isolation in the Execution API**
    All worker workloads authenticate to the same Execution API with tokens signed by the same key and
-   sharing the same audience. While the ``ti:self`` scope enforcement prevents a worker from accessing
-   another task's specific endpoints (heartbeat, state transitions), shared resources such as connections,
-   variables, and XComs are accessible to all tasks. There is no isolation between tasks belonging to
-   different teams or Dag authors at the Execution API level.
+   sharing the same audience. The ``ti:self`` scope enforcement prevents a worker from accessing
+   another task's specific endpoints (heartbeat, state transitions) with its own token, but it is not a
+   boundary between tasks: task code that obtains another task's token can act as that task. Shared
+   resources such as connections, variables, and XComs are accessible to all tasks. There is no
+   isolation between tasks belonging to different teams or Dag authors at the Execution API level.
 
    What the Execution API **does** enforce, beyond ``ti:self``:
 
@@ -744,7 +772,7 @@ model — Airflow does not enforce these natively.
         - Asset manager credentials
         - Dag File Processor
       * - ``AIRFLOW__CORE__FERNET_KEY``
-        - Fernet encryption key for connections/variables at rest
+        - Fernet encryption key for connections, variables and trigger kwargs at rest
         - API Server, Scheduler, Workers, Dag File Processor, Triggerer
       * - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``
         - Metadata database connection string
@@ -774,6 +802,15 @@ model — Airflow does not enforce these natively.
    signing) is not marked as ``sensitive`` in config.yml because it is a file path, not a secret
    value itself. However, access to the file it points to should be restricted to the Scheduler
    (which generates tokens) and the API Server (which validates them).
+
+   A Dag File Processor running with ``[dag_processor] use_execution_api = True`` needs none of the
+   metadata database variables, the Fernet key or JWT signing keys; it authenticates with the token
+   file instead. It also no longer needs asset manager credentials for publishing parsing results.
+   In this mode, configure ``[core] asset_manager_class`` and ``[core] asset_manager_kwargs`` on the
+   API Server, which creates assets when it persists those results.
+   Remove both custom settings from the processor's configuration so it uses the default asset manager.
+   The processor still initializes the asset manager at startup; leaving a custom class configured
+   while removing only its credentials can prevent the processor from starting.
 
    .. START AUTOGENERATED PROVIDER SENSITIVE VARS
 
@@ -848,7 +885,8 @@ model — Airflow does not enforce these natively.
      the metadata database exclusively through the API server (similar to how workers use the
      Execution API today). This would eliminate the need for these components to have database
      credentials at all, providing security by design rather than relying on deployment-level
-     measures.
+     measures. Airflow 3.5 offers this for the Dag File Processor as an opt-in mode
+     (``[dag_processor] use_execution_api``); the Triggerer still uses the database.
    * **Tactical (shorter-term)**: Native support for Unix user impersonation in the Dag File
      Processor and Triggerer child processes, so that Dag author code runs as a different, low-
      privilege user that cannot access the parent's credentials or the database.
@@ -1004,9 +1042,10 @@ Workers accessing shared Execution API resources
 .................................................
 
 Worker tasks can access connections, variables, and XComs via the Execution API using their JWT token.
-While the ``ti:self`` scope prevents cross-task state manipulation, shared resources are accessible to
-all tasks. This is the current design — not a vulnerability. Reports that "a task can read another
-team's connection" are describing a known limitation of the current isolation model, documented in
+While the ``ti:self`` scope prevents a task from manipulating another task's state with its own token,
+shared resources are accessible to all tasks. This is the current design — not a vulnerability.
+Reports that "a task can read another team's connection" are describing a known limitation of the
+current isolation model, documented in
 :ref:`jwt-authentication-and-workload-isolation`.
 
 Execution API tokens not being revocable
