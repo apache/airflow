@@ -731,7 +731,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
 
-    # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
+    # Watcher triggers' watched assets by trigger ID, until the first line after each start carries them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
 
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
@@ -1600,7 +1600,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger_id := event.pop("trigger_id", None):
                 log = get_logger(trigger_id)
-                if watched_assets := self.watched_assets.get(trigger_id):
+                # Once per start: a trigger shared by many assets would repeat the whole map on every line,
+                # filling its capped log file. trigger_id on every line links the rest to this one.
+                if watched_assets := self.watched_assets.pop(trigger_id, None):
                     event["watched_assets"] = watched_assets
                 if log is fallback_log:
                     # No log file for this trigger, so the id has to go to the triggerer's output.

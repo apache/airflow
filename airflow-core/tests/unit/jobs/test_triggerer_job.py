@@ -1312,6 +1312,45 @@ def test_process_log_messages_leaves_trigger_id_to_the_trigger_log_factory(joble
     assert kwargs["watched_assets"] == {"my_asset": "s3://bucket/key"}
 
 
+def test_process_log_messages_adds_watched_assets_once_per_start(jobless_supervisor, mocker):
+    """Only a watcher's first line after each start carries its assets, not every line."""
+    asset = mocker.Mock(spec=Asset)
+    asset.name = "my_asset"
+    asset.uri = "s3://bucket/key"
+
+    trigger = mocker.Mock(spec=BaseEventTrigger)
+    trigger.id = 42
+    trigger.classpath = "some.path.Trigger"
+    trigger.encrypted_kwargs = "encrypted"
+    trigger.task_instance = None
+    trigger.assets = [asset]
+    trigger.consecutive_failures = None  # nothing recorded on the row
+
+    trigger_log = mocker.Mock(spec=TriggerLoggingFactory)
+    jobless_supervisor.logger_cache[42] = mocker.Mock(spec=TriggerLoggingFactory, return_value=trigger_log)
+    mocker.patch("airflow.sdk.log.configure_logging", autospec=True)
+    mocker.patch("airflow.sdk.log.logging_processors", autospec=True, return_value=[])
+
+    gen = jobless_supervisor._process_log_messages_from_subprocess()
+    next(gen)  # prime the generator
+    for _ in range(2):  # the watcher starts, then starts again
+        jobless_supervisor._create_workload(
+            trigger=trigger,
+            dag_bag=mocker.Mock(spec=DBDagBag),
+            render_log_fname=lambda *, ti: "trigger.log",
+            session=mocker.Mock(spec=Session),
+        )
+        for line in ("trigger my_watcher starting", "watcher poll"):
+            gen.send(json.dumps({"trigger_id": 42, "level": "info", "event": line}).encode())
+
+    assert [call.kwargs.get("watched_assets") for call in trigger_log.log.call_args_list] == [
+        {"my_asset": "s3://bucket/key"},
+        None,
+        {"my_asset": "s3://bucket/key"},
+        None,
+    ]
+
+
 def test_run_trigger_workload_includes_watched_assets_field():
     """RunTrigger workload should accept and store watched_assets."""
     workload = RunTrigger(
