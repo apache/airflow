@@ -466,7 +466,29 @@ class TestBuildPinnedProviderRequirements:
         assert m.build_pinned_provider_requirements("3.11", True) == [
             "apache-airflow-providers-amazon==9.0.0rc1",
             "apache-airflow-providers-cncf-kubernetes==10.20.0",
+            "apache-airflow-providers-brand-new",
         ]
+
+    @pytest.mark.parametrize(
+        ("python_version", "provider_version", "expected"),
+        [
+            ("3.14", "6.20.0", ["apache-airflow-providers-snowflake==6.20.0"]),
+            ("3.15", "6.20.0", []),
+            ("3.15", "6.21.0rc1", []),
+            ("3.15", "6.21.0", []),
+            ("3.15", "6.22.0rc1", ["apache-airflow-providers-snowflake==6.22.0rc1"]),
+            ("3.15", None, ["apache-airflow-providers-snowflake"]),
+        ],
+    )
+    def test_snowflake_requires_a_release_with_python_315_support(
+        self, monkeypatch, python_version, provider_version, expected
+    ):
+        monkeypatch.setattr(
+            m, "get_all_active_provider_distributions", lambda _: ["apache-airflow-providers-snowflake"]
+        )
+        monkeypatch.setattr(m, "find_newest_version_in_pypi", lambda *args: provider_version)
+
+        assert m.build_pinned_provider_requirements(python_version, True) == expected
 
     def test_the_python_version_and_the_pre_release_choice_reach_the_lookup(self, monkeypatch):
         """Providers excluded on a Python version must not be named, nor pinned to a version it cannot install."""
