@@ -55,7 +55,7 @@ import { DagImportErrors } from "../Dashboard/Stats/DagImportErrors";
 import BulkPauseDrainDagsButton from "./BulkPauseDrainDagsButton";
 import BulkUnpauseDagsButton from "./BulkUnpauseDagsButton";
 import { DagCard } from "./DagCard";
-import { DagFolderTree, type FolderSelection } from "./DagFolderTree";
+import { buildFolderTreeNodes, DagFolderTree, type FolderSelection } from "./DagFolderTree";
 import { DagsFilters } from "./DagsFilters";
 import { createColumns, getRowKey } from "./DagsListColumns";
 import { DagsListCountsProvider, useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
@@ -188,7 +188,10 @@ export const DagsList = () => {
   // Keep the panel out of the way for flat deployments (all Dags at the bundle root). Still offer it
   // while loading, or when a folder/bundle is selected so the user can always navigate back to "All Dags".
   const hasFolderTree =
-    foldersLoading || folders.length > 0 || Boolean(selectedFolder) || Boolean(selectedBundle);
+    foldersLoading ||
+    buildFolderTreeNodes(folders).length > 0 ||
+    Boolean(selectedFolder) ||
+    Boolean(selectedBundle);
   const showFolderTree = hasFolderTree && showFolders;
 
   const { setTableURLState, tableURLState } = useTableURLState();

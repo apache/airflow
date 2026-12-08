@@ -231,8 +231,8 @@ class TestKafkaBaseHook:
             ),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_managed_kafka_oauth_only_for_managed_kafka_hosts(
         self, mock_get_connection, managed_kafka_hook, hook, bootstrap_servers, expect_google_token
     ):
