@@ -743,7 +743,12 @@ class TestCliAuthCommands:
                 "https://evil.example.com/device is not an endpoint of http://localhost:8080.",
                 id="foreign-device-endpoint",
             ),
-            pytest.param(SSO_METADATA, NOT_OFFERED, id="browser-only"),
+            pytest.param(
+                {**SSO_METADATA, "code_challenge_methods_supported": []}, NOT_OFFERED, id="no-browser-login"
+            ),
+            pytest.param(
+                SSO_METADATA, f"{NOT_OFFERED} Use --sso to log in with a browser instead.", id="browser-only"
+            ),
         ],
     )
     def test_device_code_not_offered(self, metadata, message, capsys):
@@ -759,21 +764,35 @@ class TestCliAuthCommands:
 
         assert token_requests == []
         err = capsys.readouterr().err
-        assert "WDJB-MJHT" not in err
         # rich wraps long lines.
-        assert message in " ".join(err.split())
+        assert " ".join(err.split()) == f"Login failed: {message}"
 
+    @pytest.mark.parametrize(
+        ("metadata", "hint"),
+        [
+            pytest.param(
+                DEVICE_CODE_METADATA, " Use --device-code to log in with a code instead.", id="device-code"
+            ),
+            pytest.param(
+                {**DEVICE_CODE_METADATA, "device_authorization_endpoint": None},
+                "",
+                id="no-device-code-endpoint",
+            ),
+        ],
+    )
     @patch("airflowctl.ctl.commands.auth_command.get_authorization_code", autospec=True)
-    def test_browser_login_not_offered_suggests_device_code(self, mock_get_authorization_code, capsys):
+    def test_browser_login_not_offered_hint(self, mock_get_authorization_code, metadata, hint, capsys):
         with pytest.raises(SystemExit):
             auth_command.login(
                 self.parser.parse_args(["auth", "login", "--api-url", "http://localhost:8080", "--sso"]),
-                api_client=_make_device_code_api_client(DEVICE_CODE_METADATA, []),
+                api_client=_make_device_code_api_client(metadata, []),
             )
 
         mock_get_authorization_code.assert_not_called()
         # rich wraps long lines.
-        assert "Use --device-code" in " ".join(capsys.readouterr().err.split())
+        assert " ".join(capsys.readouterr().err.split()) == (
+            f"Login failed: http://localhost:8080 does not offer browser login (--sso).{hint}"
+        )
 
     @pytest.mark.parametrize(
         ("command", "subcommand"),

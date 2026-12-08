@@ -84,20 +84,44 @@ def _get_idp_token(args, api_client: Client, api_url: str) -> str:
     return _get_token_with_browser(args, metadata, api_client, api_url, timeout)
 
 
-def _get_token_with_device_code(
-    metadata: CliLoginMetadataResponse, api_client: Client, api_url: str, timeout: float
-) -> str:
+def _find_device_code_endpoints(metadata: CliLoginMetadataResponse) -> tuple[str, str] | None:
+    """Return the device authorization and token endpoints, or ``None`` if device code login is not offered."""
     if (
         DEVICE_CODE_GRANT_TYPE not in metadata.grant_types_supported
         or not metadata.device_authorization_endpoint
         or not metadata.token_endpoint
     ):
+        return None
+    return metadata.device_authorization_endpoint, metadata.token_endpoint
+
+
+def _find_browser_login_endpoints(metadata: CliLoginMetadataResponse) -> tuple[str, str] | None:
+    """Return the authorization and token endpoints, or ``None`` if browser login is not offered."""
+    if (
+        "authorization_code" not in metadata.grant_types_supported
+        or "S256" not in metadata.code_challenge_methods_supported
+        or not metadata.authorization_endpoint
+        or not metadata.token_endpoint
+    ):
+        return None
+    return metadata.authorization_endpoint, metadata.token_endpoint
+
+
+def _get_token_with_device_code(
+    metadata: CliLoginMetadataResponse, api_client: Client, api_url: str, timeout: float
+) -> str:
+    endpoints = _find_device_code_endpoints(metadata)
+    if endpoints is None:
+        hint = (
+            " Use --sso to log in with a browser instead." if _find_browser_login_endpoints(metadata) else ""
+        )
         raise AirflowCtlDeviceCodeLoginException(
-            f"{api_url} does not offer device code login (--device-code)."
+            f"{api_url} does not offer device code login (--device-code).{hint}"
         )
 
-    device_authorization_url = resolve_endpoint(api_url, metadata.device_authorization_endpoint)
-    token_url = resolve_endpoint(api_url, metadata.token_endpoint)
+    device_authorization_endpoint, token_endpoint = endpoints
+    device_authorization_url = resolve_endpoint(api_url, device_authorization_endpoint)
+    token_url = resolve_endpoint(api_url, token_endpoint)
     authorization = api_client.login.start_device_authorization(device_authorization_url)
     return wait_for_device_token(
         authorization=authorization,
@@ -111,21 +135,18 @@ def _get_token_with_device_code(
 def _get_token_with_browser(
     args, metadata: CliLoginMetadataResponse, api_client: Client, api_url: str, timeout: float
 ) -> str:
-    if (
-        "authorization_code" not in metadata.grant_types_supported
-        or "S256" not in metadata.code_challenge_methods_supported
-        or not metadata.authorization_endpoint
-        or not metadata.token_endpoint
-    ):
+    endpoints = _find_browser_login_endpoints(metadata)
+    if endpoints is None:
         hint = (
             " Use --device-code to log in with a code instead."
-            if DEVICE_CODE_GRANT_TYPE in metadata.grant_types_supported
+            if _find_device_code_endpoints(metadata)
             else ""
         )
         raise AirflowCtlBrowserLoginException(f"{api_url} does not offer browser login (--sso).{hint}")
 
-    authorization_url = resolve_endpoint(api_url, metadata.authorization_endpoint)
-    token_url = resolve_endpoint(api_url, metadata.token_endpoint)
+    authorization_endpoint, token_endpoint = endpoints
+    authorization_url = resolve_endpoint(api_url, authorization_endpoint)
+    token_url = resolve_endpoint(api_url, token_endpoint)
     authorization_code = get_authorization_code(
         authorization_url=authorization_url,
         open_browser=not args.no_browser,

@@ -102,9 +102,14 @@ def wait_for_device_token(
                 continue
             error = _find_oauth_error(e)
             if error == "authorization_pending":
+                poll_failed = False
+                continue
+            if error == "slow_down":
+                poll_failed = False
+                interval += _SLOW_DOWN_INCREMENT
                 continue
             # A gateway rate limiting the polls answers 429 before the request reaches the token endpoint.
-            if error == "slow_down" or e.response.status_code == 429:
+            if e.response.status_code == 429:
                 interval += _SLOW_DOWN_INCREMENT
                 continue
             if error == "access_denied":

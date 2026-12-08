@@ -171,17 +171,40 @@ def test_wait_for_device_token_stops_on_final_error(clock, error, message):
 
 
 @pytest.mark.parametrize(
-    "failure",
+    "failures",
     [
-        pytest.param(httpx.ReadTimeout("timed out"), id="timeout"),
-        pytest.param(_status_error(504, text="Gateway Timeout"), id="proxy-gateway-timeout"),
+        pytest.param([httpx.ReadTimeout("timed out")], id="timeout"),
+        pytest.param([_status_error(504, text="Gateway Timeout")], id="proxy-gateway-timeout"),
+        pytest.param(
+            [httpx.ReadTimeout("timed out"), _status_error(429, text="Too Many Requests")],
+            id="timeout-then-rate-limited",
+        ),
     ],
 )
-def test_wait_for_device_token_code_used_after_failed_poll(clock, failure):
-    request_token = _make_request_token(failure, _status_error(403, json={"detail": "Invalid device code"}))
+def test_wait_for_device_token_code_used_after_failed_poll(clock, failures):
+    request_token = _make_request_token(*failures, _status_error(403, json={"detail": "Invalid device code"}))
 
     with pytest.raises(AirflowCtlDeviceCodeLoginException, match="Run the login again"):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(
+            _status_error(400, json={"detail": "authorization_pending"}), id="authorization-pending"
+        ),
+        pytest.param(_status_error(400, json={"detail": "slow_down"}), id="slow-down"),
+    ],
+)
+def test_wait_for_device_token_code_rejected_after_poll_recovered(clock, answer):
+    rejection = _status_error(403, json={"detail": "Invalid device code"})
+    request_token = _make_request_token(_status_error(503, text="Service Unavailable"), answer, rejection)
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
+
+    assert exc_info.value is rejection
 
 
 @pytest.mark.parametrize(
