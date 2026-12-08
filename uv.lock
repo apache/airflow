@@ -2298,7 +2298,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-prometheus", marker = "extra == 'otel'", specifier = ">=0.47b0" },
     { name = "opentelemetry-proto", specifier = ">=1.27.0,<9999" },
     { name = "packaging", specifier = ">=25.0" },
-    { name = "pathspec", specifier = ">=0.9.0" },
+    { name = "pathspec", specifier = ">=0.10.1" },
     { name = "pendulum", specifier = ">=3.1.0" },
     { name = "pluggy", specifier = ">=1.5.0" },
     { name = "psutil", specifier = ">=5.8.0" },
@@ -9451,7 +9451,7 @@ mypy = [
 [package.metadata]
 requires-dist = [
     { name = "importlib-metadata", marker = "python_full_version < '3.12'", specifier = ">=6.5" },
-    { name = "pathspec", specifier = ">=0.9.0" },
+    { name = "pathspec", specifier = ">=0.10.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -9840,7 +9840,7 @@ requires-dist = [
     { name = "opentelemetry-proto", marker = "extra == 'all'", specifier = ">=1.27.0,<9999" },
     { name = "opentelemetry-proto", marker = "extra == 'otel'", specifier = ">=1.27.0,<9999" },
     { name = "packaging", specifier = ">=25.0" },
-    { name = "pathspec", specifier = ">=0.9.0" },
+    { name = "pathspec", specifier = ">=0.10.1" },
     { name = "pendulum", specifier = ">=3.1.0" },
     { name = "pluggy", specifier = ">=1.5.0" },
     { name = "psutil", specifier = ">=6.1.0" },
