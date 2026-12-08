@@ -2608,6 +2608,8 @@ class TestBundleManifestCleanup:
         with create_session() as session:
             session.execute(text("DELETE FROM dag_bundle_manifest"))
             session.execute(text("DELETE FROM dag_bundle_manifest_ref"))
+            for name in _get_archived_table_names(["dag_bundle_manifest"], session):
+                session.execute(text(f"DROP TABLE {name}"))
             session.commit()
 
     teardown_method = setup_method
