@@ -1751,9 +1751,11 @@ class TestPopenActivitySubprocessXComBackend:
             ("GET", _XCOM_PATH),
             ("GET", f"{_XCOM_PATH}/slice"),
         ]
-        # Missing rows stay an empty response; they must not be serialized as a successful XComResult
-        # with value=None, since the runtime uses that distinction to apply the caller's default.
-        assert _sent_body(proc) is None
+        # A missing row is a not-found error, not a successful XComResult with value=None: the runtime
+        # relies on that distinction to apply the caller's default.
+        body = _sent_body(proc)
+        assert body["type"] == "ErrorResponse"
+        assert body["error"] == "XCOM_NOT_FOUND"
 
     def test_get_xcom_stored_null_is_serialized_as_a_successful_result(self, make_proc):
         api = _FakeApi({("GET", _XCOM_PATH): (200, {"key": "summary", "value": None})})

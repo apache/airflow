@@ -33,8 +33,10 @@ from airflow.sdk.bases.xcom import (
     is_legacy_xcom_backend,
     is_stored_through_backend,
 )
+from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
+    ErrorResponse,
     GetXCom,
     GetXComSequenceSlice,
     SetXCom,
@@ -42,6 +44,10 @@ from airflow.sdk.execution_time.comms import (
     XComSequenceSliceResult,
 )
 from airflow.sdk.types import TaskInstanceKey
+
+
+def _xcom_not_found() -> AirflowRuntimeError:
+    return AirflowRuntimeError(ErrorResponse(error=ErrorType.XCOM_NOT_FOUND))
 
 
 class TestBaseXCom:
@@ -233,7 +239,7 @@ class TestBaseXCom:
         ]
 
     def test_delete_missing_xcom_does_not_purge(self, mock_supervisor_comms):
-        mock_supervisor_comms.send.side_effect = [None, None]
+        mock_supervisor_comms.send.side_effect = [_xcom_not_found(), None]
 
         with mock.patch.object(BaseXCom, "purge", autospec=True) as purge:
             BaseXCom.delete(key="key", task_id="task", dag_id="dag", run_id="run")
@@ -296,7 +302,7 @@ class TestBaseXCom:
     @pytest.mark.asyncio
     async def test_aget_one_returns_none_when_not_found(self, mock_supervisor_comms):
         """aget_one returns None when XCom value is not found."""
-        mock_supervisor_comms.asend = mock.AsyncMock(return_value=None)
+        mock_supervisor_comms.asend = mock.AsyncMock(side_effect=_xcom_not_found())
 
         result = await BaseXCom.aget_one(
             key="test_key",
@@ -326,7 +332,7 @@ class TestBaseXCom:
             stored = await BaseXCom.aget_one(
                 key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
             )
-            mock_supervisor_comms.asend.return_value = None
+            mock_supervisor_comms.asend.side_effect = _xcom_not_found()
             missing = await BaseXCom.aget_one(
                 key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
             )
@@ -335,7 +341,7 @@ class TestBaseXCom:
             stored = BaseXCom.get_one(
                 key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
             )
-            mock_supervisor_comms.send.return_value = None
+            mock_supervisor_comms.send.side_effect = _xcom_not_found()
             missing = BaseXCom.get_one(
                 key="key", dag_id="dag", task_id="task", run_id="run", default="fallback"
             )
