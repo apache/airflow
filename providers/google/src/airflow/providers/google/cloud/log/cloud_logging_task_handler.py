@@ -99,6 +99,10 @@ _TRIGGER_LOG_FILE_RE = re.compile(r"triggers/trigger_id=(\d+)/triggerer_job_id=[
 _TRIGGER_LOG_DIR_RE = re.compile(r"triggers/trigger_id=(\d+)/(?:triggerer_job_id=[\w-]+/)?")
 # The most entries Cloud Logging returns per page, and so how many of a watcher's lines are read when not told.
 _MAX_PAGE_SIZE = 1000
+# Cloud Logging stores a JSON payload's numbers as doubles, which hold every integer up to this size exactly.
+_MAX_EXACT_INTEGER = 2**53
+# The field of a watcher's line that also carries its exact JSON text, when its numbers can't all be stored exactly.
+_EXACT_LINE_FIELD = "airflow_exact_line"
 
 
 @attrs.define(kw_only=True)
@@ -436,11 +440,26 @@ def _get_trigger_id(relative_path: str) -> int | None:
 
 
 def _get_json_payload(event: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return a log line's fields as a JSON payload holds them, or None if they can't be written as JSON."""
+    """
+    Return a log line's fields as a JSON payload holds them, or None if they can't be written as JSON.
+
+    A line that would not be read back as written, because Cloud Logging stores its numbers as doubles, also
+    carries its exact text, and an integer too large for a double to hold exactly is stored as text.
+    """
     try:
-        return json.loads(json.dumps(event, default=str, allow_nan=False))
+        line = json.dumps(event, default=str, allow_nan=False)
     except (TypeError, ValueError):
         return None
+    payload = json.loads(line, parse_int=_parse_payload_int)
+    if _EXACT_LINE_FIELD in payload or json.dumps(_restore_integers(payload)) != line:
+        payload[_EXACT_LINE_FIELD] = line
+    return payload
+
+
+def _parse_payload_int(text: str) -> int | str:
+    """Return a JSON integer, or its text if a double can't hold it exactly."""
+    value = int(text)
+    return value if abs(value) <= _MAX_EXACT_INTEGER else text
 
 
 def _restore_integers(value: Any) -> Any:
@@ -458,7 +477,10 @@ def _get_trigger_log_line(entry: LogEntry, trigger_id: int) -> str:
     """Return an asset watcher's entry as the JSON line it wrote to its file, with its ``trigger_id``."""
     pb = LogEntry.pb(entry)
     payload = json_format.MessageToDict(pb.json_payload) if pb.HasField("json_payload") else {}
-    if "event" in payload:
+    if isinstance(exact_line := payload.get(_EXACT_LINE_FIELD), str):
+        # Sent with its exact text, as its numbers could not all be stored as written.
+        line = json.loads(exact_line)
+    elif "event" in payload:
         line = _restore_integers(payload)
     else:
         # Sent before whole lines were: only its time, severity and message are known.

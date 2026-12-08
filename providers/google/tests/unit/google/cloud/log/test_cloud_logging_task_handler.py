@@ -816,6 +816,42 @@ class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
         assert request.order_by == "timestamp desc"
         assert request.page_size == 1000
 
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param({"offset": 2**53 + 1}, id="integer-past-2**53"),
+            pytest.param({"offsets": [-(2**53) - 1]}, id="negative-integer-in-a-list"),
+            pytest.param({"size": 10**400}, id="integer-past-a-double"),
+            pytest.param({"seconds": 2.0, "stats": {"ratio": -0.0}}, id="whole-floats"),
+        ],
+    )
+    def test_a_number_cloud_logging_cannot_store_exactly_is_read_back_as_written(self, fields):
+        event = {
+            "timestamp": "2026-12-08T10:00:00.000001Z",
+            "level": "info",
+            "event": "Poll",
+            "trigger_id": 5,
+            **fields,
+        }
+        payload, _ = self._send(event)
+        self._store([_stored_entry(payload)])
+
+        _, logs = self.io.read(WATCHER_LOG, None)
+
+        assert _canonical(logs[0]) == _canonical(event)
+        # Cloud Logging stores numbers as doubles, so the line also carries its exact text.
+        assert payload["airflow_exact_line"] == json.dumps(event)
+
+    def test_a_line_with_a_field_named_as_its_exact_text_is_read_back_as_written(self):
+        event = {"event": "Poll", "trigger_id": 5, "airflow_exact_line": "the watcher's own field"}
+        payload, _ = self._send(event)
+        self._store([_stored_entry(payload)])
+
+        _, logs = self.io.read(WATCHER_LOG, None)
+
+        assert json.loads(logs[0]) == event
+        assert payload["airflow_exact_line"] == json.dumps(event)
+
     def test_a_line_sent_as_its_message_only_is_read_with_its_time_and_level(self):
         self._store(
             [

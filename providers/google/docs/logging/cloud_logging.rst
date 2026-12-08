@@ -90,7 +90,10 @@ runs it, and the handler sends each line to Cloud Logging as it is written, with
 ``log_path`` label. A watcher's line is sent whole, as a JSON payload with the same fields as the line in the
 file, rather than as its message only, so its message is in ``jsonPayload.event`` and not in ``textPayload``.
 Log-based metrics, sinks and alerts that match a watcher's lines on ``textPayload`` need to match
-``jsonPayload.event`` instead.
+``jsonPayload.event`` instead. Cloud Logging stores the payload's numbers as doubles, so an integer larger
+than ``2**53`` would lose its last digits and a float with no fractional part would come back as an integer.
+A line holding such a number also carries its exact text in ``jsonPayload.airflow_exact_line``, and an integer
+larger than ``2**53`` is kept in the payload as a string.
 
 The trigger's logs (``GET /api/v2/triggers/{trigger_id}/logs``) read a watcher's newest lines back by that label,
 so its history is still shown after it has left its triggerer. Such a read makes one ``entries.list`` request for
