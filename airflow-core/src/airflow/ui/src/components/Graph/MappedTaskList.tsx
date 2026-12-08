@@ -41,13 +41,23 @@ export const MappedTaskList = ({ dagId, instances, runId, taskId }: Props) => {
 
   return (
     // The node's LinkOverlay stretches a link over the whole card; sit above it so rows get the clicks.
-    <Box className="nodrag nowheel" mt={2} position="relative" zIndex={2}>
+    // The node is filled with the operator's color, which stays light in dark mode; the list sits on the
+    // theme bg so its hover and selected rows match the Grid's.
+    <Box
+      bg="bg"
+      borderRadius="sm"
+      className="nodrag nowheel"
+      color="fg"
+      mt={2}
+      position="relative"
+      zIndex={2}
+    >
       {instances.map((instance) => {
         const isSelected = selectedTaskId === taskId && selectedMapIndex === String(instance.map_index);
 
         return (
           <Flex
-            _hover={{ bg: "bg.muted" }}
+            _hover={isSelected ? undefined : { bg: "brand.muted" }}
             alignItems="center"
             asChild
             bg={isSelected ? "brand.emphasized" : undefined}
