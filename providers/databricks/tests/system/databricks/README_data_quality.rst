@@ -27,9 +27,9 @@ Before running it:
   See `Create a data profile using the API <https://docs.databricks.com/aws/en/data-quality-monitoring/data-profiling/create-monitor-api>`_.
 * Wait for the monitor's initial refresh to complete. Use an isolated monitor without a refresh schedule.
 * Set ``DATA_QUALITY_TABLE_NAME`` to its three-level table name.
-* Configure ``databricks_default`` for that workspace. The principal needs ``USE_CATALOG``,
-  ``USE_SCHEMA``, ``SELECT`` and ``MANAGE`` on the table, or the equivalent catalog/schema privileges
-  described in the refresh API.
+* Configure ``databricks_default`` for that workspace. For table-level access, grant the principal ``USE CATALOG`` on
+  the parent catalog, ``USE SCHEMA`` on the parent schema, and ``SELECT`` and ``MANAGE`` on the table.
+  The refresh API also documents catalog- and schema-level alternatives.
 * Ensure serverless data profiling is available in the workspace. Refreshes use billable serverless compute.
 
 Run the example through ``breeze testing system-tests``, forwarding the connection and table-name

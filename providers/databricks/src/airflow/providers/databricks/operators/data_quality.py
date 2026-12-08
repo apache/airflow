@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from functools import cached_property
 from typing import TYPE_CHECKING, Any
+
+from tenacity import stop_after_attempt
 
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook
@@ -36,13 +37,17 @@ class DatabricksDataQualityRefreshOperator(BaseOperator):
 
     Return the submitted ``refresh_id``, after waiting for success by default.
 
+    .. seealso::
+
+        :ref:`howto/operator:DatabricksDataQualityRefreshOperator`
+
     :param table_name: Three-level Unity Catalog table name. (templated)
     :param databricks_conn_id: Databricks connection ID. Defaults to ``databricks_default``. (templated)
     :param wait_for_completion: Wait for the submitted refresh to succeed. Defaults to ``True``.
     :param polling_period_seconds: Interval between status checks. Defaults to 30 seconds.
     :param timeout: Maximum wait after submission, including status requests and retries. Defaults to 3600 seconds.
-    :param databricks_retry_limit: Maximum HTTP attempts, including the initial request. Defaults to 1
-        to avoid replaying a refresh submission after an ambiguous failure.
+    :param databricks_retry_limit: Maximum HTTP attempts, including the initial request. By default, use three attempts
+        for reads and one for submission. An explicit value applies to all requests.
     :param databricks_retry_delay: Minimum delay between retryable HTTP attempts. Defaults to 1 second.
     :param databricks_retry_args: Optional ``tenacity.Retrying`` configuration for HTTP retries.
     """
@@ -59,7 +64,7 @@ class DatabricksDataQualityRefreshOperator(BaseOperator):
         wait_for_completion: bool = True,
         polling_period_seconds: float = 30,
         timeout: float = 3600,
-        databricks_retry_limit: int = 1,
+        databricks_retry_limit: int | None = None,
         databricks_retry_delay: float = 1,
         databricks_retry_args: dict[Any, Any] | None = None,
         **kwargs,
@@ -75,23 +80,30 @@ class DatabricksDataQualityRefreshOperator(BaseOperator):
         self.databricks_retry_args = databricks_retry_args
         DatabricksDataQualityHook.validate_wait_parameters(timeout, polling_period_seconds)
 
-    @cached_property
-    def _hook(self) -> DatabricksDataQualityHook:
+    def _make_hook(self, default_retry_limit: int) -> DatabricksDataQualityHook:
+        limit = (
+            self.databricks_retry_limit if self.databricks_retry_limit is not None else default_retry_limit
+        )
+        retry_args = self.databricks_retry_args
+        if retry_args and "stop" not in retry_args:
+            retry_args = {**retry_args, "stop": stop_after_attempt(limit)}
         return DatabricksDataQualityHook(
             databricks_conn_id=self.databricks_conn_id,
-            retry_limit=self.databricks_retry_limit,
+            retry_limit=limit,
             retry_delay=self.databricks_retry_delay,
-            retry_args=self.databricks_retry_args,
+            retry_args=retry_args,
             caller=self.__class__.__name__,
         )
 
     def execute(self, context: Context) -> int:
-        table_id = self._hook.get_table_id(self.table_name)
-        refresh_id = self._hook.create_refresh(table_id)
+        read_hook = self._make_hook(default_retry_limit=3)
+        table_id = read_hook.get_table_id(self.table_name)
+        submit_hook = self._make_hook(default_retry_limit=1)
+        refresh_id = submit_hook.create_refresh(table_id)
         self.log.info("Created data quality refresh %s for table %s.", refresh_id, self.table_name)
         if self.wait_for_completion:
             asyncio.run(
-                self._hook.a_wait_for_refresh(
+                read_hook.a_wait_for_refresh(
                     table_id,
                     refresh_id,
                     timeout=self.timeout,

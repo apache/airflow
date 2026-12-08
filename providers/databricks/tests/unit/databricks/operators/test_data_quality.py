@@ -18,8 +18,11 @@ from __future__ import annotations
 
 from unittest import mock
 
+import aiohttp
 import pytest
+from tenacity import stop_after_attempt
 
+from airflow.providers.databricks.exceptions import DatabricksApiError
 from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook
 from airflow.providers.databricks.operators.data_quality import DatabricksDataQualityRefreshOperator
 
@@ -33,6 +36,7 @@ class TestDatabricksDataQualityRefreshOperator:
         hook = mock_hook_class.return_value
         hook.get_table_id.return_value = "table-id"
         hook.create_refresh.return_value = 42
+        retry_args = {"stop": stop_after_attempt(2)}
         task = DatabricksDataQualityRefreshOperator(
             task_id="refresh",
             table_name="catalog.schema.table",
@@ -42,14 +46,14 @@ class TestDatabricksDataQualityRefreshOperator:
             timeout=120,
             databricks_retry_limit=2,
             databricks_retry_delay=3,
-            databricks_retry_args={"reraise": True},
+            databricks_retry_args=retry_args,
         )
         assert task.execute({}) == 42
-        mock_hook_class.assert_called_once_with(
+        mock_hook_class.assert_called_with(
             databricks_conn_id="custom_databricks",
             retry_limit=2,
             retry_delay=3,
-            retry_args={"reraise": True},
+            retry_args=retry_args,
             caller="DatabricksDataQualityRefreshOperator",
         )
         hook.get_table_id.assert_called_once_with("catalog.schema.table")
@@ -67,8 +71,50 @@ class TestDatabricksDataQualityRefreshOperator:
     def test_default_wait_and_single_http_attempt(self, mock_table, mock_create, mock_wait):
         task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
         assert task.execute({}) == 0
-        assert task._hook.retry_limit == 1
-        mock_wait.assert_awaited_once_with(task._hook, "table-id", 0, timeout=3600, polling_period_seconds=30)
+        assert mock_create.call_args.args[0].retry_limit == 1
+        mock_wait.assert_awaited_once_with(
+            mock_table.call_args.args[0], "table-id", 0, timeout=3600, polling_period_seconds=30
+        )
+
+    @mock.patch("aiohttp.ClientSession.get", autospec=True)
+    @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
+    def test_retry_status_read_without_resubmitting(self, submit, get, monkeypatch):
+        monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")
+        submit.side_effect = [{"table_id": "table-id"}, {"refresh_id": 42}]
+        response = mock.create_autospec(aiohttp.ClientResponse, instance=True)
+        response.__aenter__.return_value = response
+        response.json.return_value = {"state": "MONITOR_REFRESH_STATE_SUCCESS", "refresh_id": 42}
+        get.side_effect = [
+            aiohttp.ClientResponseError(mock.Mock(spec=aiohttp.RequestInfo), (), status=503),
+            response,
+        ]
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+
+        assert task.execute({}) == 42
+        assert [call.args[1][0] for call in submit.call_args_list] == ["GET", "POST"]
+        assert [call.args[1] for call in get.call_args_list] == [
+            "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes/42"
+        ] * 2
+
+    def test_submit_503_with_custom_retry_args(self, requests_mock, monkeypatch):
+        monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")
+        requests_mock.get(
+            "https://unit.invalid/api/2.1/unity-catalog/tables/catalog.schema.table",
+            json={"table_id": "table-id"},
+        )
+        submit = requests_mock.post(
+            "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes",
+            [{"status_code": 503}, {"json": {"refresh_id": 42}}],
+        )
+        task = DatabricksDataQualityRefreshOperator(
+            task_id="refresh",
+            table_name="catalog.schema.table",
+            wait_for_completion=False,
+            databricks_retry_args={"reraise": True},
+        )
+        with pytest.raises(DatabricksApiError, match="503"):
+            task.execute({})
+        assert submit.call_count == 1
 
     def test_templating(self):
         task = DatabricksDataQualityRefreshOperator(
