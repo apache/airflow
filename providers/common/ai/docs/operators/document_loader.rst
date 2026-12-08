@@ -73,14 +73,47 @@ Install the ``docx`` extra to parse Word documents via
 
     pip install "apache-airflow-providers-common-ai[docx]"
 
-All non-empty paragraphs are concatenated into a single document per file.
+Paragraphs and tables in the document body are concatenated, in document
+order, into a single document per file. Empty paragraphs and table rows are
+skipped. Each table row becomes one line:
+
+.. code-block:: text
+
+    Quarterly results
+
+    | Region | Revenue |
+    | EMEA | 1.2M |
+
+A cell merged across columns appears once, with an empty cell for each further
+column it spans, so later values stay under their headers. A cell merged down
+several rows is repeated on each of those rows, so every row still reads on its own.
+A table nested inside a cell is flattened into that cell, with ``/`` between its
+cells and ``;`` between its rows. A table is skipped with a warning when it is
+malformed, such as one with a broken vertical merge or a cell whose column span
+does not fit the table, when it has more than 1,000 columns, or when its output,
+including any tables nested in it, would be longer than about 1,000,000
+characters. If a skipped table is nested inside a cell, only that table is left
+out. The document's metadata then gets ``"truncated": True``, since its text is
+not the whole file.
+
+Reading stops with a warning once the text passes about 10,000,000 characters,
+or the document has more than 1,000,000 elements: paragraphs, runs of text and
+the text, tab and break elements in them, hyperlinks, tables, table rows and
+cells, including the empty cells that pad out a row. The text read up to that
+point is kept, the rest of the document is left out, and the document's metadata
+gets ``"truncated": True``. A table that reading
+stops inside is left out whole, together with the rows already read from it, so a
+document laid out inside one table comes back empty. The text of a table skipped
+for being longer than about 1,000,000 characters still counts toward the
+10,000,000.
 
 .. note::
 
-   DOCX extraction reads paragraph text only. Tables, headers, footers, and
-   footnotes are not included. For richer DOCX parsing, use a dedicated
-   extraction tool (``Unstructured``, ``docling``) as a custom parser
-   backend.
+   Only paragraphs and tables in the document body are read. Headers, footers,
+   footnotes, content controls, text boxes, and pending tracked insertions are
+   not included. For richer DOCX parsing, use a dedicated extraction tool
+   (``Unstructured``, ``docling``) in a ``@task`` that returns the same
+   ``list[dict(text, metadata)]`` shape.
 
 Directory mode and filtering
 ----------------------------
@@ -251,6 +284,10 @@ Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
 ``item_index``, ``page_number`` -- take precedence over keys with the same
 name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
+
+Do not put ``truncated`` in ``metadata_fields``. A DOCX document only gets it
+when part of the file was left out, so a value given there would also appear on
+documents that were read in full.
 
 Parameters
 ----------

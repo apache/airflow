@@ -32,7 +32,7 @@ Node.js. There are two ways to use it:
 
 Both use the same task API and the same build tool, and one bundle can serve both.
 
-The SDK is the ``@apache-airflow/ts-sdk`` npm package (ESM-only). It is in **beta**, and its API may change.
+The SDK is the ``@apache-airflow/ts-sdk`` npm package (ESM-only). Its API may change.
 
 .. warning::
 
@@ -306,8 +306,8 @@ to label the branches of ``dag.if`` or ``dag.switch`` (see below):
 Task groups
 ~~~~~~~~~~~
 
-``dag.taskGroup(groupId)`` opens a group with the same ``task`` and ``taskGroup`` methods as the Dag. Every id
-declared in it is prefixed with the group's, as in Python:
+``dag.taskGroup(groupId)`` opens a group with the same ``task``, ``taskGroup``, ``if`` and ``switch`` methods
+as the Dag. Every id declared in it is prefixed with the group's, as in Python:
 
 .. code-block:: typescript
 
@@ -375,6 +375,56 @@ task it chose.
 Exactly one case runs, and there is no default: a decider that returns anything else fails, naming what it
 returned and what it could have returned. To run several tasks together on one outcome, put them behind a
 single task, or give each its own ``dag.if``.
+
+Task loops
+~~~~~~~~~~
+
+``loop`` runs a task group again and again, up to ``maxIterations``, until its handler says stop. The handler
+runs after every iteration as the loop's gate task, and ``getLoop()`` gives a task its iteration and the
+previous iteration's result:
+
+.. code-block:: typescript
+
+    import { getLoop, type LoopDecision, type XComSequence } from "@apache-airflow/ts-sdk";
+
+    type Metrics = { estimate: number; error: number };
+
+    const refine = dag.taskGroup("refine");
+
+    const improve = refine.task("improve", async () => {
+      const loop = await getLoop();
+      const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
+      return (estimate + 2.0 / estimate) / 2.0;
+    });
+    const evaluate = refine.task("evaluate", ({ estimate }: { estimate: number }) => ({
+      estimate,
+      error: Math.abs(estimate * estimate - 2),
+    }));
+
+    async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
+      return { stop: result.error < 1e-6, reason: `error ${result.error.toExponential(1)}` };
+    }
+
+    const report = dag.task("report", async ({ history }: { history: XComSequence<Metrics> }) => {
+      console.log(`settled after ${await history.length()} iterations`);
+    });
+    const cleanup = dag.task("cleanup", () => {});
+
+    const estimate = improve();
+    const evaluated = evaluate({ estimate });
+    const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
+
+    report({ history: refinement.all(evaluated) });   // every iteration's Metrics, as an XComSequence
+    refinement.before(cleanup());                     // after the whole loop
+
+Without a handler, ``poll.loop({ maxIterations: 3 })`` runs the group a fixed number of times. A task outside
+the loop reads a body task's output through the loop's ``all()``, which gives every iteration's value as an
+``XComSequence``. See :ref:`loops-and-mapped-tasks` for when to use a loop. The API reference for
+`loop <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/taskgroupref/#loop>`__,
+`LoopRef <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/loopref/>`__,
+`getLoop <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/getloop/>`__ and
+`XComSequence <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/xcomsequence/>`__ lists the rules
+a loop follows.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -452,7 +502,7 @@ on a ``Bundle``:
 
     export async function buildMessage() {
       const client = getClient();
-      const upstream = await client.getXCom<string>({ key: "return_value", taskId: "python_start" });
+      const upstream = await client.getXCom<string>({ taskId: "python_start" });
       const greeting = await client.getVariable("typescript_example_greeting");
       return `${greeting ?? "hello from TypeScript"}; upstream=${upstream ?? "missing"}`;
     }
@@ -552,10 +602,14 @@ Two functions give it what it needs while it runs:
      - Returns
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``conf`` (the Dag run's
-       conf, ``{}`` when the run has none), and ``signal``, an ``AbortSignal`` that fires when Airflow stops the task.
+       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
+       an ``AbortSignal`` that fires when Airflow stops the task.
+       ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
+       ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
+       run has no logical date), ``runType`` (such as ``"scheduled"`` or ``"manual"``), and ``conf``
+       (``{}`` when the run has none).
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
-       ``getContext<T>()`` types ``conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
+       ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getClient()``
      - A ``TaskClient`` for Airflow Variables, Connections, XComs and the task state store.
 
@@ -564,8 +618,9 @@ throw outside it. Await everything the handler starts: work still running after 
 after Airflow has recorded the task's result.
 
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
-downstream task receives. An uncaught exception or a rejected promise fails the task, and retries it if the task
-has retries.
+downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
+stores a null XCom. An uncaught exception or a rejected promise fails the task, and retries it if the task has
+retries.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~
@@ -591,12 +646,15 @@ The ``TaskClient``
        exist.
    * - ``getConnectionOrThrow(connId)``
      - Same, but throws ``ConnectionNotFoundError``, like Python's ``BaseHook.get_connection``.
-   * - ``getXCom<T>({ key, ... })``
-     - An XCom value, or ``null`` when it does not exist. ``dagId``, ``runId``, ``taskId`` and ``mapIndex``
-       default to the current task; pass ``taskId`` to read an upstream task's XCom. See
-       :ref:`typescript-sdk/types`.
-   * - ``setXCom({ key, value, ... })``
-     - Publishes an XCom value.
+   * - ``getXCom<T>({ taskId, ... })``
+     - The XCom value ``taskId`` pushed, or ``null`` when it does not exist. ``key`` defaults to
+       ``return_value``, and ``dagId`` and ``runId`` to the current task's. For a mapped task, it is the values
+       of all its instances in an array ordered by map index; pass ``mapIndex`` to read one instance. A map
+       index that selects no task instance reads ``null``. See :ref:`typescript-sdk/types`.
+   * - ``setXCom({ value, ... })``
+     - Publishes an XCom value. ``key`` defaults to ``return_value``, and ``dagId``, ``runId`` and ``taskId``
+       to the current task's. ``mapIndex`` defaults to the current task's own map index when the target is the
+       current task, and to the unmapped value otherwise.
    * - ``taskStateStore``
      - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
        ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.
@@ -892,6 +950,10 @@ Limitations
   run when the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in TypeScript.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
-* **Beta.** The API may change in incompatible ways between releases.
+* **Only a loop's ``all()`` reads every iteration of a loop task from outside the loop.** The ``TaskHandler``
+  of a Python Dag's stub task and ``getClient().getXCom()`` read one value, and Airflow refuses a one-value
+  read of a loop task from outside its loop. Read the loop's output in a Python task, or declare the Dag in
+  TypeScript and pass the loop's ``all()`` as an input.
+* **Experimental.** The API may change in incompatible ways between releases.
 * **One Node.js process per task instance.** Tasks cannot share in-process state; use XComs or an external
   store.

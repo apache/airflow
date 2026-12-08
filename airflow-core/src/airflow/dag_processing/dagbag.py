@@ -46,6 +46,7 @@ from airflow.exceptions import (
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.pool import Pool
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME  # noqa: SDK001
 from airflow.sdk.exceptions import AirflowDagCycleException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import DagImportError, get_importer_registry
 from airflow.serialization.definitions.dag import SerializedDAG
@@ -655,6 +656,12 @@ class BundleDagBag(DagBag):
 
         if str(bundle_path) not in sys.path:
             sys.path.append(str(bundle_path))
+
+        # Left set after parsing, like the Dag and task IDs, so it is still readable while a task runs.
+        if bundle_name := kwargs.get("bundle_name"):
+            os.environ[_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME] = bundle_name
+        else:
+            os.environ.pop(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME, None)
 
         kwargs["bundle_path"] = bundle_path
         super().__init__(*args, **kwargs)

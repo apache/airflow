@@ -68,6 +68,7 @@ class PermissionEntry:
     resource: str  # e.g. "DAG", "DAG.RUN", "Variable", "View"
     required_permission: str  # e.g. "GET", "POST", "DELETE", "multi", "PLUGINS"
     source_file: str  # route file basename for traceability
+    also_requires: tuple[str, str] | None = None  # (resource, on what) the dependency checks as well
 
 
 # ---------------------------------------------------------------------------
@@ -281,8 +282,14 @@ _FN_TO_RESOURCE_INFO: dict[str, tuple[str, str | None]] = {
     "requires_access_asset_alias": ("AssetAlias", None),
     "requires_access_view": ("View", None),
     "requires_access_dag_bundles": ("View", "DAG_BUNDLES"),
-    # Any one of these lets the caller in, and shows the triggers of that kind of owner.
+    # Any one of these lets the caller in, and shows the triggers used by that kind of thing.
     "requires_access_trigger": ("DAG.TASK_INSTANCE or DAG.RUN or Asset", None),
+    "requires_access_trigger_logs": ("DAG.TASK_INSTANCE or DAG.RUN or Asset", None),
+}
+
+# Access a dependency checks on top of its resource above, on the row it loads.
+_FN_ALSO_REQUIRES: dict[str, tuple[str, str]] = {
+    "requires_access_trigger_logs": ("DAG.TASK_LOGS", "on a Dag that uses the trigger"),
 }
 
 
@@ -405,6 +412,7 @@ def extract_from_file(path: pathlib.Path) -> list[PermissionEntry]:
                             resource=resource,
                             required_permission=permission,
                             source_file=path.name,
+                            also_requires=_FN_ALSO_REQUIRES.get(fn_name),
                         )
                     )
                     has_permission_dependency = True
@@ -520,10 +528,13 @@ RST_TABLE_HEADER = """\
 
 
 def _rst_table_row(entry: PermissionEntry) -> str:
+    resource = f"``{entry.resource}``"
+    if entry.also_requires:
+        resource += f", and ``{entry.also_requires[0]}`` {entry.also_requires[1]}"
     return (
         f"   * - ``{entry.http_method}``\n"
         f"     - ``{entry.full_path}``\n"
-        f"     - ``{entry.resource}``\n"
+        f"     - {resource}\n"
         f"     - ``{entry.required_permission}``\n"
     )
 
