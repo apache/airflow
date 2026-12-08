@@ -165,7 +165,8 @@ export const useGridTiSummariesStream = ({
 
   // Trigger a re-stream periodically while active runs are in flight.
   useEffect(() => {
-    if (!hasActiveRuns || typeof baseRefetchInterval !== "number") {
+    // An interval of 0 means auto-refresh is turned off, as React Query treats it.
+    if (!hasActiveRuns || typeof baseRefetchInterval !== "number" || baseRefetchInterval <= 0) {
       return undefined;
     }
 

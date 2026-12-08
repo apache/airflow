@@ -1018,7 +1018,6 @@ providers/http/tests/unit/http/operators/test_http.py::4
 providers/http/tests/unit/http/sensors/test_http.py::13
 providers/http/tests/unit/http/triggers/test_http.py::18
 providers/huggingface/tests/unit/huggingface/assets/test_huggingface.py::1
-providers/huggingface/tests/unit/huggingface/hooks/test_huggingface.py::2
 providers/huggingface/tests/unit/huggingface/operators/test_datasets.py::4
 providers/ibm/db2/tests/unit/ibm/db2/dialects/test_db2.py::1
 providers/ibm/db2/tests/unit/ibm/db2/hooks/test_db2.py::15
