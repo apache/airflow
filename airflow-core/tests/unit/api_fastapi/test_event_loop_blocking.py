@@ -105,6 +105,14 @@ def _send_request(client: TestClient, records: list, method: str, path: str, mod
     return sorted({record.site for record in records})
 
 
+def _clear_db_rows_the_routes_create() -> None:
+    clear_db_logs()
+    clear_db_connections()
+    clear_db_variables()
+    clear_db_pools()
+    clear_db_backfills()
+
+
 @pytest.mark.db_test
 class TestNoSyncDbOnEventLoop:
     """
@@ -120,11 +128,7 @@ class TestNoSyncDbOnEventLoop:
     """
 
     def teardown_method(self):
-        clear_db_logs()
-        clear_db_connections()
-        clear_db_variables()
-        clear_db_pools()
-        clear_db_backfills()
+        _clear_db_rows_the_routes_create()
 
     @pytest.mark.parametrize("mode", MODES)
     def test_unlisted_routes_do_not_block_the_event_loop(self, test_client, event_loop_queries, mode):
@@ -227,11 +231,7 @@ class TestNoAuthManagerCallOnEventLoop:
     """
 
     def teardown_method(self):
-        clear_db_logs()
-        clear_db_connections()
-        clear_db_variables()
-        clear_db_pools()
-        clear_db_backfills()
+        _clear_db_rows_the_routes_create()
 
     @pytest.mark.parametrize("mode", MODES)
     def test_no_route_calls_the_auth_manager_on_the_event_loop(
