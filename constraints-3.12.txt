@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-08T11:16:36.620349
+# This constraints file was automatically generated on 2026-12-08T12:37:11.512135
 # via `uv pip install --resolution highest` for the "v3-4-test" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -334,7 +334,7 @@ gcloud-aio-auth==5.6.1
 gcloud-aio-bigquery==7.3.1
 gcloud-aio-storage==9.6.5
 gcsfs==2026.10.1
-genai-prices==0.2.5
+genai-prices==0.3.0
 geomet==1.1.0
 gevent==26.9.0
 gitdb==4.0.12
