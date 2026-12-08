@@ -23,6 +23,7 @@ import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { MappedPager } from "src/components/MappedPager";
 import { StateBadge } from "src/components/StateBadge";
+import { MiddleTruncatedLabel } from "src/components/TaskName";
 
 import { stripExecutionParams } from "src/utils/executionParams";
 
@@ -89,18 +90,15 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
               <Text flexShrink={0} fontWeight={isSelected ? "bold" : "normal"}>
                 [{instance.map_index}]
               </Text>
-              <Text
+              <Flex
                 color={isSelected ? undefined : "fg.muted"}
                 flex={1}
                 fontWeight={isSelected ? "bold" : "normal"}
                 minWidth={0}
-                overflow="hidden"
-                textOverflow="ellipsis"
                 title={renderedLabel}
-                whiteSpace="nowrap"
               >
-                {renderedLabel}
-              </Text>
+                {renderedLabel === undefined ? undefined : <MiddleTruncatedLabel label={renderedLabel} />}
+              </Flex>
               <StateBadge flexShrink={0} fontSize="2xs" py={0.5} state={instance.state}>
                 {instance.state}
               </StateBadge>

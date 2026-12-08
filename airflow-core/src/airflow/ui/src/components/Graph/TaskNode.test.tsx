@@ -161,8 +161,15 @@ describe("TaskNode mapped toggle", () => {
     expect(screen.queryByRole("button", { name: /graph.mappedCount/u })).not.toBeInTheDocument();
   });
 
+  it("is hidden while the run has not expanded the task", () => {
+    // An unexpanded mapped task still has one task instance, at map_index -1.
+    renderMapped({ child_states: { upstream_failed: 1 }, mapped_count: 0 });
+
+    expect(screen.queryByRole("button", { name: /graph.mappedCount/u })).not.toBeInTheDocument();
+  });
+
   it("shows once the run has expanded the task", () => {
-    renderMapped({ child_states: { failed: 1, success: 2 } });
+    renderMapped({ child_states: { failed: 1, success: 2 }, mapped_count: 3 });
 
     expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toHaveAttribute(
       "aria-expanded",
@@ -184,7 +191,7 @@ describe("TaskNode mapped toggle", () => {
             label: "mapped",
             mappedInstances: [{ map_index: 0, rendered_map_index: null, state: "success" }],
             mappedTotal: 25,
-            taskInstance: { child_states: { success: 3 } },
+            taskInstance: { child_states: { success: 3 }, mapped_count: 3 },
             type: "task",
             width: 200,
           },
@@ -215,7 +222,7 @@ describe("TaskNode mapped toggle", () => {
   });
 
   it("leaves the count to the toggle and marks the name with an empty bracket", () => {
-    renderMapped({ child_states: { failed: 1, success: 2 } });
+    renderMapped({ child_states: { failed: 1, success: 2 }, mapped_count: 3 });
 
     expect(screen.getByRole("link", { name: "mapped [ ]" })).toBeInTheDocument();
   });

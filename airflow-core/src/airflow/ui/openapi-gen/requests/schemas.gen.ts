@@ -14387,6 +14387,17 @@ export const $LightGridTaskInstanceSummary = {
                 }
             ],
             title: 'Retry At'
+        },
+        mapped_count: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Mapped Count'
         }
     },
     type: 'object',

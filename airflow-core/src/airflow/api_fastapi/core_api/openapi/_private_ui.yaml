@@ -5648,6 +5648,11 @@ components:
             format: date-time
           - type: 'null'
           title: Retry At
+        mapped_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Mapped Count
       type: object
       required:
       - task_id

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { GridNodeResponse, NodeResponse } from "openapi/requests/types.gen";
+import type { GridNodeResponse, GridTISummaries, NodeResponse } from "openapi/requests/types.gen";
 
 import { MAPPED_PAGE_SIZE, TASK_NAME_COLUMN_MAX_WIDTH_PX, TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
 
@@ -143,6 +143,29 @@ export const flattenGraphNodes = (
 };
 
 /** The ids of the task groups enclosing a node, outermost first; empty when it is not in the structure. */
+/**
+ * Mapped tasks that no loaded run has expanded yet, e.g. ones waiting on an upstream result.
+ * They have nothing to list, so their expand toggle is hidden. A task no run reports is left out
+ * rather than guessed at.
+ */
+export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTISummaries>): Set<string> => {
+  const reported = new Set<string>();
+  const expanded = new Set<string>();
+
+  for (const summary of summaries) {
+    for (const ti of summary.task_instances) {
+      if (ti.mapped_count !== null && ti.mapped_count !== undefined) {
+        reported.add(ti.task_id);
+        if (ti.mapped_count > 0) {
+          expanded.add(ti.task_id);
+        }
+      }
+    }
+  }
+
+  return new Set([...reported].filter((taskId) => !expanded.has(taskId)));
+};
+
 export const findGroupAncestorIds = (nodes: Array<NodeResponse>, nodeId: string): Array<string> => {
   for (const node of nodes) {
     if (node.id === nodeId) {

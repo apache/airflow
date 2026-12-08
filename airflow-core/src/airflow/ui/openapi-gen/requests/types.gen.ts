@@ -3667,6 +3667,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_id?: string | null;
     latest_region_index?: number | null;
     retry_at?: string | null;
+    mapped_count?: number | null;
 };
 
 /**

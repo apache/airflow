@@ -58,7 +58,7 @@ import { useGridRunsWithVersionFlags } from "./useGridRunsWithVersionFlags";
 import { useGridScrollRestore } from "./useGridScrollRestore";
 import { buildSelectableGroups, getCoveredCellKeys, useGridSelection } from "./useGridSelection";
 import { useMappedRows } from "./useMappedRows";
-import { estimateTaskNameColumnWidthPx, flattenNodes } from "./utils";
+import { estimateTaskNameColumnWidthPx, findUnexpandedMappedTaskIds, flattenNodes } from "./utils";
 
 dayjs.extend(dayjsDuration);
 
@@ -146,6 +146,11 @@ export const Grid = ({
     runIds,
     states: gridRuns?.map((dr: GridRunsResponse) => dr.state),
   });
+
+  const unexpandedMappedTaskIds = useMemo(
+    () => findUnexpandedMappedTaskIds(summariesByRunId.values()),
+    [summariesByRunId],
+  );
 
   const { data: dagStructure } = useGridStructure({
     dagRunState,
@@ -355,6 +360,7 @@ export const Grid = ({
             nodes={rows}
             onRowClick={handleRowClick}
             tiSummaries={selectedRunId === undefined ? undefined : summariesByRunId.get(selectedRunId)}
+            unexpandedMappedTaskIds={unexpandedMappedTaskIds}
             virtualItems={virtualItems}
           />
         </Box>

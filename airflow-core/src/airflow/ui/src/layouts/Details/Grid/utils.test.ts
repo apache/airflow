@@ -18,10 +18,13 @@
  */
 import { describe, expect, it } from "vitest";
 
+import type { GridTISummaries, LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
+
 import {
   type GridTask,
   estimateTaskNameColumnWidthPx,
   findGroupAncestorIds,
+  findUnexpandedMappedTaskIds,
   flattenGraphNodes,
   isMapRowListedFor,
   isTaskRowSelected,
@@ -137,5 +140,27 @@ describe("findGroupAncestorIds", () => {
     { expected: [], id: "missing" },
   ])("returns $expected for $id", ({ expected, id }) => {
     expect(findGroupAncestorIds(nodes, id)).toEqual(expected);
+  });
+});
+
+const summaryOf = (counts: Record<string, number | null>) =>
+  ({
+    task_instances: Object.entries(counts).map(
+      ([taskId, count]) => ({ mapped_count: count, task_id: taskId }) as LightGridTaskInstanceSummary,
+    ),
+  }) as GridTISummaries;
+
+describe("findUnexpandedMappedTaskIds", () => {
+  it("keeps mapped tasks that no loaded run has expanded", () => {
+    const summaries = [
+      summaryOf({ extract: 0, load: 0, plain: null }),
+      summaryOf({ extract: 0, load: 4, plain: null }),
+    ];
+
+    expect([...findUnexpandedMappedTaskIds(summaries)]).toEqual(["extract"]);
+  });
+
+  it("leaves out mapped tasks before any run reports them", () => {
+    expect(findUnexpandedMappedTaskIds([]).size).toBe(0);
   });
 });

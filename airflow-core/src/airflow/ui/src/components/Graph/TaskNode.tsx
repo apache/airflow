@@ -104,11 +104,9 @@ export const TaskNode = ({
   const displayLabel = dagId === undefined ? label : taskId;
   const displayOperator = operator ?? dagId;
 
-  const thisChildCount = Object.entries(taskInstance?.child_states ?? {})
-    .map(([_state, count]) => count)
-    .reduce((sum, val) => sum + val, 0);
   // Without a run (or before the task expands) there are no map indexes to list or page through.
-  const isMappedTask = Boolean(isMapped) && !isGroup && thisChildCount > 0;
+  const mappedCount = taskInstance?.mapped_count ?? 0;
+  const isMappedTask = Boolean(isMapped) && !isGroup && mappedCount > 0;
   const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
   // Paged from the list's own total, which also sizes the node, so the pager always fits.
   const mappedPageCount = Math.ceil((mappedTotal ?? 0) / MAPPED_PAGE_SIZE);
@@ -248,7 +246,7 @@ export const TaskNode = ({
                 zIndex={2}
               >
                 {isMappedOpen ? "- " : "+ "}
-                {translate("graph.mappedCount", { count: thisChildCount })}
+                {translate("graph.mappedCount", { count: mappedCount })}
               </Button>
             ) : undefined}
             {Boolean(isMapped) || Boolean(isGroup && !isOpen) ? (

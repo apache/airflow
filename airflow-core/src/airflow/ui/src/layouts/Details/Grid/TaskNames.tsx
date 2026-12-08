@@ -43,12 +43,20 @@ type Props = {
   readonly nodes: Array<GridTask>;
   readonly onRowClick?: () => void;
   readonly tiSummaries?: GridTISummaries;
+  readonly unexpandedMappedTaskIds?: ReadonlySet<string>;
   readonly virtualItems?: Array<VirtualItem>;
 };
 
 const indent = (depth: number) => `${depth * 0.75 + 0.5}rem`;
 
-export const TaskNames = ({ defaultRunId, nodes, onRowClick, tiSummaries, virtualItems }: Props) => {
+export const TaskNames = ({
+  defaultRunId,
+  nodes,
+  onRowClick,
+  tiSummaries,
+  unexpandedMappedTaskIds,
+  virtualItems,
+}: Props) => {
   const { t: translate } = useTranslation("dag");
   const { toggleGroupId } = useGroups();
   const { setPage, toggle: toggleMappedTask } = useMappedExpansion();
@@ -203,7 +211,7 @@ export const TaskNames = ({ defaultRunId, nodes, onRowClick, tiSummaries, virtua
                       />
                     </RouterLink>
                   </Link>
-                  {node.is_mapped === true ? (
+                  {node.is_mapped === true && unexpandedMappedTaskIds?.has(node.id) !== true ? (
                     <>
                       <chakra.button
                         aria-label={translate("grid.buttons.toggleMappedTask")}
