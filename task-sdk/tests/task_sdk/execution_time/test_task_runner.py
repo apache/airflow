@@ -5719,6 +5719,59 @@ class TestDagParamRuntime:
             SucceedTask(state=TaskInstanceState.SUCCESS, end_date=instant, task_outlets=[], outlet_events=[]),
         )
 
+    class ValueOperator(BaseOperator):
+        template_fields = ("value",)
+
+        def __init__(self, *, value, **kwargs):
+            super().__init__(**kwargs)
+            self.value = value
+
+        def execute(self, context): ...
+
+    @pytest.mark.parametrize(
+        ("conf_overrides_params", "task_params", "dag_run_conf", "expected"),
+        [
+            pytest.param("False", None, {"x": "from-conf"}, "from-dag", id="params-are-constants"),
+            pytest.param("True", {"x": "from-task"}, None, "from-task", id="task-params-override"),
+        ],
+    )
+    def test_dag_argument_matches_params_in_context(
+        self,
+        create_runtime_ti,
+        mock_supervisor_comms,
+        conf_overrides_params,
+        task_params,
+        dag_run_conf,
+        expected,
+    ):
+        @dag_decorator(schedule=None, start_date=timezone.datetime(2024, 12, 3))
+        def dag_with_argument(x="from-dag"):
+            self.ValueOperator(task_id="task_with_argument", value=x, params=task_params)
+
+        dag = dag_with_argument()
+
+        with conf_vars({("core", "dag_run_conf_overrides_params"): conf_overrides_params}):
+            runtime_ti = create_runtime_ti(task=dag.get_task("task_with_argument"), conf=dag_run_conf)
+            context = runtime_ti.get_template_context()
+            run(runtime_ti, context=context, log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+        assert runtime_ti.task.value == context["params"]["x"] == expected
+
+    def test_dag_argument_matches_mapped_params(self, create_runtime_ti, mock_supervisor_comms):
+        @dag_decorator(schedule=None, start_date=timezone.datetime(2024, 12, 3))
+        def dag_with_argument(x="from-dag"):
+            self.ValueOperator.partial(task_id="task_with_argument", value=x).expand(
+                params=[{"x": "first"}, {"x": "second"}]
+            )
+
+        dag = dag_with_argument()
+
+        runtime_ti = create_runtime_ti(task=dag.get_task("task_with_argument"), map_index=1)
+        context = runtime_ti.get_template_context()
+        run(runtime_ti, context=context, log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+        assert runtime_ti.task.value == context["params"]["x"] == "second"
+
     @pytest.mark.parametrize("value", [VALUE, 0])
     def test_set_params_for_dag(
         self, create_runtime_ti, mock_supervisor_comms, time_machine, make_ti_context, value
