@@ -21,18 +21,20 @@ from __future__ import annotations
 import contextlib
 import copy
 import inspect
+import itertools
+import json
 import logging
 import os
 import re
 import shutil
 import sys
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from functools import cached_property
 from logging import getLogRecordFactory
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 
 import attrs
@@ -40,7 +42,9 @@ from google.cloud import logging as gcp_logging
 from google.cloud.logging import Resource
 from google.cloud.logging.handlers.transports import BackgroundThreadTransport, Transport
 from google.cloud.logging_v2.services.logging_service_v2 import LoggingServiceV2Client
-from google.cloud.logging_v2.types import ListLogEntriesRequest, ListLogEntriesResponse
+from google.cloud.logging_v2.types import ListLogEntriesRequest, ListLogEntriesResponse, LogEntry
+from google.logging.type import log_severity_pb2
+from google.protobuf import json_format
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import conf
@@ -87,6 +91,14 @@ LABEL_TI_ID = "ti_id"
 LABEL_RUN_ID = "run_id"
 LABEL_MAP_INDEX = "map_index"
 LABEL_LOG_PATH = "log_path"
+
+# An asset watcher's own log, as Airflow core lays it out (``airflow.utils.log.trigger_log``): a file per triggerer
+# that ran the watcher, under the trigger's directory. Matched here rather than imported, so that the provider
+# still loads on cores without asset watcher logs. A triggerer is named by its job id, or by a UUID without a job.
+_TRIGGER_LOG_FILE_RE = re.compile(r"triggers/trigger_id=(\d+)/triggerer_job_id=[\w-]+/[\w.-]+\.log")
+_TRIGGER_LOG_DIR_RE = re.compile(r"triggers/trigger_id=(\d+)/(?:triggerer_job_id=[\w-]+/)?")
+# The most entries Cloud Logging returns per page, and so how many of a watcher's lines are read when not told.
+_MAX_PAGE_SIZE = 1000
 
 
 @attrs.define(kw_only=True)
@@ -236,7 +248,11 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
                     labels[LABEL_MAP_INDEX] = str(map_index)
 
             labels[LABEL_LOG_PATH] = str(log_path)
-            _transport.send(record, str(msg.get("event", "")), resource=self.resource, labels=labels)
+            message: str | dict[str, Any] = str(msg.get("event", ""))
+            if _TRIGGER_LOG_FILE_RE.fullmatch(labels[LABEL_LOG_PATH]):
+                # ``read`` returns an asset watcher's lines as they are in its file, so the whole line is sent.
+                message = _get_json_payload(event) or message
+            _transport.send(record, message, resource=self.resource, labels=labels)
             return event
 
         return (proc,)
@@ -261,16 +277,54 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             if parent.exists():
                 shutil.rmtree(parent, ignore_errors=True)
 
-    def read(self, relative_path: str, ti: RuntimeTI | None) -> LogResponse:
-        """Read logs from Cloud Logging using task instance labels."""
+    def read(self, relative_path: str, ti: RuntimeTI | None, tail_lines: int | None = None) -> LogResponse:
+        """
+        Read a task instance's logs by its labels, or an asset watcher's newest lines by their log path.
+
+        :param tail_lines: How many of an asset watcher's newest lines to read; one page (1,000) if not given.
+        """
         if ti is None:
-            # Entries are found by task instance labels, so logs without a task instance can't be read.
-            return [], None
+            # Without a task instance, only an asset watcher's lines are found, by the file they were written to.
+            if (trigger_id := _get_trigger_id(relative_path)) is None:
+                return [], None
+            return self._read_trigger_log(relative_path, trigger_id, tail_lines or _MAX_PAGE_SIZE)
         ti_labels = _task_instance_to_labels(ti)
         # The writer's path went through ``pathlib``, which drops empty and ``.`` segments.
         log_filter = self.prepare_log_filter(ti_labels, log_path=PurePosixPath(relative_path).as_posix())
         messages, end_of_log, _ = self.read_logs(log_filter, next_page_token=None, all_pages=True)
         return [f"Reading remote log from Cloud Logging for {relative_path}"], [messages] if messages else []
+
+    def _read_trigger_log(self, relative_path: str, trigger_id: int, tail_lines: int) -> LogResponse:
+        """
+        Read an asset watcher's newest ``tail_lines`` lines, from one file or from every file under a directory.
+
+        Each file's lines are returned as one log, oldest first, and each line as the watcher wrote it to its file,
+        so that core sees a line it also reads from a triggerer's disk as the same line.
+        """
+        if relative_path.endswith("/"):
+            # Core reads the whole trigger's directory when it knows no triggerer of the watcher.
+            path_condition = f'labels.{LABEL_LOG_PATH}=~"^{re.escape(relative_path)}"'
+        else:
+            path_condition = f'labels.{LABEL_LOG_PATH}="{relative_path}"'
+        _, project = self.credentials_and_project
+        request = ListLogEntriesRequest(
+            resource_names=[f"projects/{project}"],
+            # Without task labels, the filter keeps only this handler's log name and resource.
+            filter="\n".join([self.prepare_log_filter({}), path_condition]),
+            order_by="timestamp desc",
+            page_size=min(tail_lines, _MAX_PAGE_SIZE),
+        )
+        lines_by_path: dict[str, list[str]] = {}
+        read = 0
+        for page in self._logging_service_client.list_log_entries(request=request).pages:
+            for entry in itertools.islice(page.entries, tail_lines - read):
+                path = entry.labels.get(LABEL_LOG_PATH, relative_path)
+                lines_by_path.setdefault(path, []).append(_get_trigger_log_line(entry, trigger_id))
+                read += 1
+            if read >= tail_lines:
+                break
+        sources = [f"Reading remote log from Cloud Logging for {path}" for path in lines_by_path]
+        return sources, ["\n".join(reversed(lines)) for lines in lines_by_path.values()]
 
     def prepare_log_filter(self, ti_labels: dict[str, str], log_path: str | None = None) -> str:
         def escape_label_key(key: str) -> str:
@@ -372,6 +426,50 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             elif entry.text_payload:
                 messages.append(entry.text_payload)
         return "\n".join(messages), page.next_page_token
+
+
+def _get_trigger_id(relative_path: str) -> int | None:
+    """Return the trigger id of an asset watcher's log file or directory, or None for any other log."""
+    if match := _TRIGGER_LOG_FILE_RE.fullmatch(relative_path) or _TRIGGER_LOG_DIR_RE.fullmatch(relative_path):
+        return int(match[1])
+    return None
+
+
+def _get_json_payload(event: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return a log line's fields as a JSON payload holds them, or None if they can't be written as JSON."""
+    try:
+        return json.loads(json.dumps(event, default=str, allow_nan=False))
+    except (TypeError, ValueError):
+        return None
+
+
+def _restore_integers(value: Any) -> Any:
+    """Return a JSON payload's value with its whole numbers as integers: Cloud Logging stores numbers as floats."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _restore_integers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_restore_integers(item) for item in value]
+    return value
+
+
+def _get_trigger_log_line(entry: LogEntry, trigger_id: int) -> str:
+    """Return an asset watcher's entry as the JSON line it wrote to its file, with its ``trigger_id``."""
+    pb = LogEntry.pb(entry)
+    payload = json_format.MessageToDict(pb.json_payload) if pb.HasField("json_payload") else {}
+    if "event" in payload:
+        line = _restore_integers(payload)
+    else:
+        # Sent before whole lines were: only its time, severity and message are known.
+        line = {
+            "timestamp": pb.timestamp.ToJsonString() if pb.HasField("timestamp") else None,
+            "level": log_severity_pb2.LogSeverity.Name(pb.severity).lower(),
+            "event": pb.text_payload or payload.get("message", ""),
+        }
+    # Core keeps only the lines that carry the watcher's trigger_id.
+    line["trigger_id"] = trigger_id
+    return json.dumps(line)
 
 
 def _task_instance_to_labels(ti) -> dict[str, str]:
