@@ -107,7 +107,8 @@ export const TaskNode = ({
   const thisChildCount = Object.entries(taskInstance?.child_states ?? {})
     .map(([_state, count]) => count)
     .reduce((sum, val) => sum + val, 0);
-  const isMappedTask = Boolean(isMapped) && !isGroup;
+  // Without a run (or before the task expands) there are no map indexes to list or page through.
+  const isMappedTask = Boolean(isMapped) && !isGroup && thisChildCount > 0;
   const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
   const mappedPageCount = Math.ceil(thisChildCount / MAPPED_PAGE_SIZE);
   const hasTaskInstance = isGroup

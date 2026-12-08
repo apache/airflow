@@ -134,6 +134,39 @@ describe("TaskNode links", () => {
   });
 });
 
+const renderMapped = (taskInstance?: Partial<LightGridTaskInstanceSummary>) =>
+  render(
+    <TaskNode
+      {...({
+        data: {
+          height: 80,
+          id: "mapped",
+          isMapped: true,
+          label: "mapped",
+          taskInstance,
+          type: "task",
+          width: 200,
+        },
+        id: "mapped",
+      } as unknown as ComponentProps<typeof TaskNode>)}
+    />,
+    { wrapper: TestWrapper },
+  );
+
+describe("TaskNode mapped toggle", () => {
+  it("is hidden when there is no run to list map indexes from", () => {
+    renderMapped();
+
+    expect(screen.queryByRole("button", { name: /graph.mappedCount/u })).not.toBeInTheDocument();
+  });
+
+  it("shows once the run has expanded the task", () => {
+    renderMapped({ child_states: { failed: 1, success: 2 } });
+
+    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toBeInTheDocument();
+  });
+});
+
 describe("readableTextForFill", () => {
   it.each([
     { color: "#ffffff", expected: "black" },
