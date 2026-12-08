@@ -30,6 +30,7 @@ import { MappedTaskList } from "./MappedTaskList";
 const instances = [
   { map_index: 3, rendered_map_index: null, state: "success" },
   { map_index: 4, rendered_map_index: "us-east", state: "failed" },
+  { map_index: 5, rendered_map_index: "5", state: "skipped" },
 ] as unknown as Array<TaskInstanceResponse>;
 
 const renderAt = (url: string, pageCount = 1) => {
@@ -66,11 +67,15 @@ describe("MappedTaskList", () => {
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
       "/dags/dag/runs/run/tasks/load/mapped/3?view=graph",
       "/dags/dag/runs/run/tasks/load/mapped/4?view=graph",
+      "/dags/dag/runs/run/tasks/load/mapped/5?view=graph",
     ]);
     expect(screen.getByText("[3]")).toBeInTheDocument();
     // The index leads a rendered label so truncated labels stay apart.
     expect(screen.getByText("[4]")).toBeInTheDocument();
     expect(screen.getByText("us-east")).toBeInTheDocument();
+    // Without a map_index_template the API renders the bare index, which is not repeated.
+    expect(screen.getByText("[5]")).toBeInTheDocument();
+    expect(screen.queryByText("5")).not.toBeInTheDocument();
   });
 
   it("ends with the pager when the map indexes span more than one page", () => {

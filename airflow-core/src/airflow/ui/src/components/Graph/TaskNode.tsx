@@ -235,6 +235,7 @@ export const TaskNode = ({
             ) : undefined}
             {isMappedTask ? (
               <Button
+                aria-expanded={isMappedOpen}
                 className="nodrag"
                 color={readableFgColor}
                 height={8}

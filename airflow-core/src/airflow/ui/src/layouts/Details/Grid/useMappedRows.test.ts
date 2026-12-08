@@ -137,4 +137,18 @@ describe("summarizeMappedPages", () => {
     expect(totals.get("load")).toBe(12);
     expect([...renderedLabels]).toEqual([["load|0", "a"]]);
   });
+
+  it("drops a rendered label that only repeats the map index", () => {
+    const results: Array<MappedPageResult> = [
+      {
+        data: { task_instances: [instance("run_1", 7, "7")], total_entries: 8 },
+        isPlaceholderData: false,
+        page: 0,
+        runId: "run_1",
+        taskId: "load",
+      },
+    ];
+
+    expect(summarizeMappedPages(results).renderedLabels.size).toBe(0);
+  });
 });

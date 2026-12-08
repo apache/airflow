@@ -59,6 +59,11 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
     >
       {instances.map((instance) => {
         const isSelected = selectedTaskId === taskId && selectedMapIndex === String(instance.map_index);
+        // Without a map_index_template the API falls back to the bare index, which the row already shows.
+        const renderedLabel =
+          instance.rendered_map_index === String(instance.map_index)
+            ? undefined
+            : (instance.rendered_map_index ?? undefined);
 
         return (
           <Flex
@@ -91,10 +96,10 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
                 minWidth={0}
                 overflow="hidden"
                 textOverflow="ellipsis"
-                title={instance.rendered_map_index ?? undefined}
+                title={renderedLabel}
                 whiteSpace="nowrap"
               >
-                {instance.rendered_map_index}
+                {renderedLabel}
               </Text>
               <StateBadge flexShrink={0} fontSize="2xs" py={0.5} state={instance.state}>
                 {instance.state}

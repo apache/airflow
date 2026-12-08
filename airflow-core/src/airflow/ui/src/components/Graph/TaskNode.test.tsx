@@ -164,7 +164,10 @@ describe("TaskNode mapped toggle", () => {
   it("shows once the run has expanded the task", () => {
     renderMapped({ child_states: { failed: 1, success: 2 } });
 
-    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 
   it("pages through the list's own total, not the run summary's count", () => {
@@ -204,6 +207,10 @@ describe("TaskNode mapped toggle", () => {
     );
 
     expect(screen.getByText("1/3")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     vi.mocked(useGroups).mockReturnValue(groups);
   });
 

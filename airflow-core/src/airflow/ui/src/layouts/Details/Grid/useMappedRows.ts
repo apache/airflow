@@ -85,7 +85,8 @@ export const summarizeMappedPages = (results: Array<MappedPageResult>) => {
     totals.set(taskId, Math.max(totals.get(taskId) ?? 0, data?.total_entries ?? 0));
     for (const ti of data?.task_instances ?? []) {
       cells.set(getMappedCellKey(ti.dag_run_id, ti.task_id, ti.map_index), ti);
-      if (ti.rendered_map_index !== null) {
+      // Without a map_index_template the API falls back to the bare index, which the row already shows.
+      if (ti.rendered_map_index !== null && ti.rendered_map_index !== String(ti.map_index)) {
         renderedLabels.set(`${ti.task_id}|${ti.map_index}`, ti.rendered_map_index);
       }
     }
