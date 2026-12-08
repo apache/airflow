@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.exhausted
 import io.ktor.utils.io.readByteArray
@@ -822,6 +823,15 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setXCom rejects an object with no properties and a type id with the same message")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComRejectsTypedEmptyBeanBeforeWriting() {
+    val error = assertSetXComRejectedWithoutWriting(TypedNoProperties())
+    Assertions.assertTrue(TypedNoProperties::class.java.name in error.message.orEmpty(), error.message)
+    Assertions.assertTrue("would be stored as {}" in error.message.orEmpty(), error.message)
+  }
+
+  @Test
   @DisplayName("setXCom encodes a type with the Jackson module registered for it on the classpath")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun setXComUsesJacksonModulesOnTheClasspath() {
@@ -934,6 +944,10 @@ class CommsTest {
 
   /** A class with no JavaBean properties. */
   private class NoProperties
+
+  /** A class with no JavaBean properties that Jackson writes with a type id. */
+  @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
+  private class TypedNoProperties
 
   /** A class Jackson stores as its bean properties. */
   @Suppress("unused")

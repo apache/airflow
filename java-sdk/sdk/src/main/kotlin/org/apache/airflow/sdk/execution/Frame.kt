@@ -29,6 +29,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationConfig
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.databind.SerializerProvider
+import com.fasterxml.jackson.databind.jsontype.TypeSerializer
 import com.fasterxml.jackson.databind.module.SimpleModule
 import com.fasterxml.jackson.databind.ser.BeanSerializerModifier
 import com.fasterxml.jackson.databind.ser.impl.UnknownSerializer
@@ -214,6 +215,15 @@ private class EmptyBeanSerializer(
         "to the bundle (jackson-module-scala for Scala collections, Option and case classes).",
     )
   }
+
+  // Jackson calls this instead of serialize for a type with @JsonTypeInfo; the default fails with
+  // "Type id handling not implemented", which hides the message above.
+  override fun serializeWithType(
+    value: Any,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+    typeSer: TypeSerializer,
+  ) = serialize(value, gen, provider)
 }
 
 private fun Discriminator.discriminate(body: Map<*, *>): Class<*>? {

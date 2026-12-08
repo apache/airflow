@@ -19,12 +19,14 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.module.SimpleModule
 import org.apache.airflow.sdk.execution.ModuleEncoded
 import org.apache.airflow.sdk.execution.TestValueModule
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.util.ServiceConfigurationError
@@ -35,6 +37,14 @@ class JacksonModulesTest {
     private val error: Throwable,
   ) : SimpleModule("FailingModule") {
     override fun setupModule(context: SetupContext): Unit = throw error
+  }
+
+  /** Adds TestValueModule's serializer, then fails, as a module can partway through its setup. */
+  private class HalfSetUpModule : SimpleModule("HalfSetUpModule") {
+    override fun setupModule(context: SetupContext) {
+      TestValueModule().setupModule(context)
+      throw NoClassDefFoundError("com/fasterxml/jackson/Missing")
+    }
   }
 
   /** A module so broken that even its name cannot be read. */
@@ -72,6 +82,15 @@ class JacksonModulesTest {
       .registerDiscoveredModules(
         providersOf({ FailingModule(NoClassDefFoundError("com/fasterxml/jackson/Missing")) }, { TestValueModule() }),
       ).encodesThroughTestValueModule()
+  }
+
+  @Test
+  @DisplayName("registerDiscoveredModules keeps nothing from a module that fails partway through its setup")
+  fun keepsNothingFromModuleThatFailsPartway() {
+    val mapper = ObjectMapper().registerDiscoveredModules(providersOf({ HalfSetUpModule() }))
+
+    assertEquals(emptySet<Any>(), mapper.registeredModuleIds)
+    assertThrows(JsonMappingException::class.java) { mapper.writeValueAsString(ModuleEncoded()) }
   }
 
   @Test

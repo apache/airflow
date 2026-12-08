@@ -68,6 +68,9 @@ internal fun ObjectMapper.registerDiscoveredModules(
       }
     consecutiveFailures = 0
     try {
+      // A module that fails partway through setup keeps whatever it added before failing, so it
+      // is tried on a copy first and only registered here once that succeeds.
+      copy().registerModule(module)
       registerModule(module)
     } catch (e: Throwable) {
       rethrowIfFatal(e)
