@@ -18,13 +18,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from json import JSONDecodeError
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException, Request
 from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
-from sqlalchemy import select
+from sqlalchemy import Result, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 
@@ -1827,6 +1828,32 @@ class TestFastApiSecurity:
         request.path_params = {"backfill_id": "42"}
 
         await requires_access_backfill("GET")(request, Mock(spec=BaseUser))
+
+        assert ran_on_event_loop == [False]
+
+    @pytest.mark.db_test
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    async def test_requires_access_event_log_non_dag_row_calls_the_auth_manager_off_the_event_loop(
+        self, mock_get_auth_manager, lookup_session
+    ):
+        """The event loop sweep reaches this path only if a log row with its made-up id happens to exist."""
+        ran_on_event_loop = []
+
+        def record_event_loop(**kwargs):
+            ran_on_event_loop.append(is_on_event_loop())
+            return True
+
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.authorize_view.side_effect = record_event_loop
+        mock_get_auth_manager.return_value = auth_manager
+        result = Mock(spec=Result)
+        result.one_or_none.return_value = SimpleNamespace(id=7, dag_id=None)
+        lookup_session.execute.return_value = result
+        request = Mock(spec=Request)
+        request.path_params = {"event_log_id": "7"}
+        request.query_params = {}
+
+        await requires_access_event_log("GET")(request, Mock(spec=BaseUser))
 
         assert ran_on_event_loop == [False]
 
