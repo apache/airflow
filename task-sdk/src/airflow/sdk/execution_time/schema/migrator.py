@@ -29,6 +29,7 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 import attrs
+from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from cadwyn_core import VersionBundle
@@ -134,14 +135,19 @@ class SchemaVersionMigrator:
 
         # Imported here so importing this module does not import cadwyn_core.
         from cadwyn_core import migrate_request
+        from cadwyn_core.exceptions import CadwynHeadRequestValidationError
 
-        return migrate_request(
-            self._bundle,
-            model,
-            body=body,
-            version=source_version,
-            to_version=self._supervisor_version,
-        ).body.model_dump()
+        try:
+            migrated = migrate_request(
+                self._bundle,
+                model,
+                body=body,
+                version=source_version,
+                to_version=self._supervisor_version,
+            )
+        except CadwynHeadRequestValidationError as exc:  # A version can drop a value without a converter.
+            raise ValidationError.from_exception_data(model.__name__, exc.errors) from exc
+        return migrated.body.model_dump()
 
 
 @functools.cache

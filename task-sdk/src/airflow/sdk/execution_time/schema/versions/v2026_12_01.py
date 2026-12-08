@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from cadwyn import VersionChange, schema
+from cadwyn_core import VersionChange, schema
 from pydantic import JsonValue
 
 from airflow.sdk.api.datamodels._generated import TIDeferredStatePayload
