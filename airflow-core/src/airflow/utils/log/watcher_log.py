@@ -240,8 +240,8 @@ def _store(handler, relative_path: str, path: Path) -> bool:
     """
     Upload a link to ``path`` with ``delete_local_copy`` on, and return whether the handler stored it.
 
-    A handler removes a file it stored when told to delete local copies, and leaves one it failed to store,
-    which some report only in their own log.
+    A handler that does not return the result removes a file it stored when told to delete local copies, and
+    leaves one it failed to store, which some report only in their own log.
     """
     if not path.is_file():
         return False
@@ -260,8 +260,8 @@ def _store(handler, relative_path: str, path: Path) -> bool:
         except OSError:
             shutil.copyfile(path, link)
         storing.base_log_folder = root
-        storing.upload(relative_path, None)
-        return not link.exists()
+        stored = storing.upload(relative_path, None)
+        return not link.exists() if stored is None else stored
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
