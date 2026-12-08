@@ -192,6 +192,37 @@ class TestPoolImportCommand:
         action = call_args["pools"].actions[0]
         assert action.action_on_existence == expected_enum
 
+    @pytest.mark.parametrize(
+        "supplied_fields",
+        [
+            pytest.param({}, id="none-supplied"),
+            pytest.param(
+                {"description": "Test pool", "include_deferred": True, "team_name": "data-team"},
+                id="all-supplied",
+            ),
+            pytest.param(
+                {"description": None, "include_deferred": None, "team_name": None}, id="all-explicit-null"
+            ),
+            pytest.param({"include_deferred": False}, id="some-supplied"),
+        ],
+    )
+    def test_import_sends_only_supplied_optional_fields(self, mock_client, tmp_path, supplied_fields):
+        """An omitted field stays unset so an overwrite keeps the stored value; an explicit null is kept."""
+        pools_file = tmp_path / "pools.json"
+        pools_file.write_text(json.dumps([{"name": "test_pool", "slots": 1, **supplied_fields}]))
+
+        mock_response = mock.MagicMock()
+        mock_response.success = ["test_pool"]
+        mock_response.errors = []
+        mock_bulk_builder = mock.MagicMock()
+        mock_bulk_builder.create = mock_response
+        mock_client.pools.bulk.return_value = mock_bulk_builder
+
+        pool_command.import_(mock.MagicMock(file=pools_file, action_on_existing_key="overwrite"))
+
+        entity = mock_client.pools.bulk.call_args[1]["pools"].actions[0].entities[0]
+        assert entity.model_dump(exclude_unset=True) == {"name": "test_pool", "slots": 1, **supplied_fields}
+
     def test_import_forwards_team_name(self, mock_client, tmp_path):
         """Test that team_name in the file reaches the server instead of being sent as null."""
         pools_file = tmp_path / "pools.json"

@@ -2391,6 +2391,27 @@ class TestPoolsOperations:
         response = client.pools.bulk(pools=self.pools_bulk_body)
         assert response == self.pool_bulk_response
 
+    def test_bulk_leaves_out_unset_pool_fields(self):
+        sent = {}
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            sent.update(json.loads(request.content))
+            return httpx.Response(200, json=json.loads(self.pool_bulk_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        client.pools.bulk(
+            pools=BulkBodyPoolBody(
+                actions=[
+                    BulkCreateActionPoolBody(
+                        action="create",
+                        entities=[PoolBody(name=self.pool_name, slots=2, team_name=None)],
+                    )
+                ]
+            )
+        )
+
+        assert sent["actions"][0]["entities"] == [{"name": self.pool_name, "slots": 2, "team_name": None}]
+
     def test_delete(self):
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == f"/api/v2/pools/{self.pool_name}"
