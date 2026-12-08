@@ -1243,6 +1243,65 @@ class AssetStateStoreAccessors:
         return f"<AssetStateStoreAccessors [{', '.join(parts)}]>"
 
 
+@attrs.define
+class _TriggerAssetStateStoreAccessors(AssetStateStoreAccessors):
+    """
+    Accessors for watcher triggers.
+
+    A shared trigger keeps one value across its assets. Writes go to every asset, and reads use
+    the first asset by name that has the key.
+    """
+
+    def _build_sorted_accessors(self) -> list[AssetStateStoreAccessor]:
+        # Sorted so reads pick the same asset on every triggerer, whatever order the assets were loaded in.
+        return [self._by_name[n] for n in sorted(self._by_name)] + [
+            self._by_uri[u] for u in sorted(self._by_uri)
+        ]
+
+    def _single_accessor(self) -> AssetStateStoreAccessor:
+        if self._total != 1:
+            raise ValueError(
+                f"clear() needs exactly one watched asset, but this trigger watches {self._total}; "
+                "use delete() for this trigger's keys"
+            )
+        return super()._single_accessor()
+
+    def get(self, key: str, default: JsonValue = None) -> JsonValue:
+        """Return the value from the first asset (by name) holding ``key``, or ``default`` if none does."""
+        for accessor in self._build_sorted_accessors():
+            # set() rejects None, so None means the asset does not hold the key.
+            if (value := accessor.get(key)) is not None:
+                return value
+        return default
+
+    async def aget(self, key: str, default: JsonValue = None) -> JsonValue:
+        """Async version of `get` that awaits instead of blocking the event loop."""
+        for accessor in self._build_sorted_accessors():
+            if (value := await accessor.aget(key)) is not None:
+                return value
+        return default
+
+    def set(self, key: str, value: JsonValue) -> None:
+        """Write the value for ``key`` to every asset the trigger watches."""
+        for accessor in self._build_sorted_accessors():
+            accessor.set(key, value)
+
+    async def aset(self, key: str, value: JsonValue) -> None:
+        """Async version of `set` that awaits instead of blocking the event loop."""
+        for accessor in self._build_sorted_accessors():
+            await accessor.aset(key, value)
+
+    def delete(self, key: str) -> None:
+        """Delete ``key`` from every asset the trigger watches."""
+        for accessor in self._build_sorted_accessors():
+            accessor.delete(key)
+
+    async def adelete(self, key: str) -> None:
+        """Async version of `delete` that awaits instead of blocking the event loop."""
+        for accessor in self._build_sorted_accessors():
+            await accessor.adelete(key)
+
+
 class MacrosAccessor:
     """Wrapper to access Macros module lazily."""
 

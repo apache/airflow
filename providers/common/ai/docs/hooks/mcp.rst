@@ -30,13 +30,18 @@ Three transport types are supported: HTTP (Streamable HTTP), SSE, and stdio.
 .. seealso::
     :ref:`howto/connection:mcp` for connection configuration and JSON examples.
 
-Role in a Dag: use ``MCPToolset``, not the hook directly
-----------------------------------------------------------
+Role in a Dag: give an agent ``MCPToolset``, not the hook
+---------------------------------------------------------
 
-Most Dags should not instantiate ``MCPHook`` directly. The recommended entry
-point is :class:`~airflow.providers.common.ai.toolsets.mcp.MCPToolset` (see
+A Dag that lets a model choose among a server's tools should not instantiate
+``MCPHook`` directly. The entry point for an agent is
+:class:`~airflow.providers.common.ai.toolsets.mcp.MCPToolset` (see
 :doc:`../toolsets/mcp`), which resolves the hook lazily from an Airflow connection
-and manages the underlying session lifecycle for you:
+and manages the underlying session lifecycle for you. To call a tool the Dag
+already knows, with no model, use
+:class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator` (see
+:doc:`../operators/mcp`) or the hook's ``call_tool`` and ``get_client`` methods
+described :ref:`below <howto/hook:mcp:direct>`.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_mcp.py
     :language: python
@@ -69,12 +74,39 @@ name gets that prefix (e.g. ``"weather"`` yields ``weather_get_forecast``).
 The result is cached for the lifetime of the hook instance.
 
 ``test_connection()`` validates that the connection has the fields required
-for its configured transport, but does not connect to the server -- doing so
-requires the async context manager that ``MCPToolset`` drives.
+for its configured transport, but does not connect to the server. Connecting
+would start a ``stdio`` server's command on the API server whenever someone
+tests the connection.
+
+.. _howto/hook:mcp:direct:
+
+Calling a server without an agent
+---------------------------------
+
+Two methods call the server directly. Both are experimental, like
+``MCPToolOperator``: they return FastMCP's own types, so they can change in a
+minor release of this provider.
+
+- ``call_tool(tool_name, arguments, timeout=...)`` opens a session, calls one
+  tool, closes the session, and returns FastMCP's ``CallToolResult``. It raises
+  :class:`~airflow.providers.common.ai.exceptions.MCPToolCallError` when the
+  server answers with ``isError: true``, and ``TimeoutError`` when an HTTP or
+  SSE server does not open the session within ``timeout`` seconds.
+  :class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator` uses it
+  (see :doc:`../operators/mcp`).
+- ``get_client(timeout=...)`` returns a new FastMCP ``Client`` for anything
+  else, such as listing tools or several calls in one session. Each call reads
+  the connection again and runs ``token_provider`` or ``env_provider`` again. A
+  ``stdio`` server stops when the client disconnects, and ``tool_prefix`` does
+  not apply. Its ``timeout`` does not cover the wait for an SSE server to open
+  its event stream, so put ``asyncio.timeout()`` around ``async with client``
+  for an SSE server.
 
 ``token_provider`` and ``env_provider`` replace a static token or a static
-``Extra.env`` value with a zero-argument callable, invoked once the first time the
-hook establishes a connection; :doc:`../toolsets/mcp` explains both.
+``Extra.env`` value with a zero-argument callable. ``get_conn()`` invokes it
+once, the first time the hook builds its toolset, and caches the toolset for the
+hook's lifetime. ``get_client()`` and ``call_tool()`` invoke it again on every
+call. :doc:`../toolsets/mcp` explains both callables.
 
 Connection fields
 ------------------
