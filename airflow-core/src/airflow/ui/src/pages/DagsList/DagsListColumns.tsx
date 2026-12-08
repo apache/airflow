@@ -175,7 +175,7 @@ const DeleteCell = ({ row: { original } }: CellProps) => (
 );
 
 export const createColumns = (
-  translate: (key: string, options?: Record<string, unknown>) => string,
+  translate: (key: string) => string,
   { multiTeam, showRecentTasks }: GetColumnsParams,
 ): Array<ColumnDef<DataTableFeatures, DAGWithLatestDagRunsResponse>> => [
   {

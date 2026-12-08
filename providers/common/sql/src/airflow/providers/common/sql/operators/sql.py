@@ -1916,11 +1916,12 @@ class SQLInsertRowsOperator(BaseSQLOperator):
             raise AirflowSkipException(f"Skipping task {self.task_id} because no rows.")
 
         self.log.debug("Table: %s", self.table_name_with_schema)
-        self.log.debug("Column names: %s", self.column_names)
         if self.preoperator:
             self.log.debug("Running preoperator")
             self.log.debug(self.preoperator)
             self.get_db_hook().run(self.preoperator)
+        # Read after the preoperator, which may create or alter the table.
+        self.log.debug("Column names: %s", self.column_names)
         self._insert_rows(rows=rows, context=context)
         if self.postoperator:
             self.log.debug("Running postoperator")

@@ -16,13 +16,15 @@
 # under the License.
 from __future__ import annotations
 
+import re
 from http.cookies import SimpleCookie
 from unittest.mock import ANY, Mock, patch
 
 import pytest
-from keycloak import KeycloakConnectionError, KeycloakGetError
+from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
+from airflow.providers.keycloak.auth_manager.routes.login import _build_code_challenge
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -33,6 +35,14 @@ CLI_LOGIN_PARAMS = {
     "code_challenge": "c" * 43,
     "code_challenge_method": "S256",
 }
+
+
+def test_build_code_challenge_matches_rfc_7636_example():
+    # RFC 7636, appendix B.
+    assert (
+        _build_code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    )
 
 
 class TestLoginRouter:
@@ -109,6 +119,43 @@ class TestLoginRouter:
         assert "location" in response.headers
         assert response.headers["location"] == redirect_url
 
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_sends_pkce_challenge_of_stored_verifier(self, mock_get_keycloak_client, client):
+        mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
+        mock_get_keycloak_client.return_value.auth_url.return_value = "redirect_url"
+
+        response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login", follow_redirects=False)
+
+        set_cookies = [
+            c for c in response.headers.get_list("set-cookie") if c.startswith("_oauth_code_verifier=")
+        ]
+        assert len(set_cookies) == 1
+        cookie = SimpleCookie(set_cookies[0])["_oauth_code_verifier"]
+        assert cookie["httponly"]
+        assert cookie["max-age"] == "300"
+        verifier = cookie.value
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43,128}", verifier)
+        auth_url_kwargs = mock_get_keycloak_client.return_value.auth_url.call_args.kwargs
+        assert auth_url_kwargs["code_challenge"] == _build_code_challenge(verifier)
+        assert auth_url_kwargs["code_challenge_method"] == "S256"
+
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_callback_without_code_verifier(self, mock_get_keycloak_client, client):
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login_callback?code=code&state=state",
+            follow_redirects=False,
+            cookies={"_oauth_state": "state"},
+        )
+
+        assert response.status_code == 403
+        mock_get_keycloak_client.assert_not_called()
+
     @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
     @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
     def test_login_callback(self, mock_get_keycloak_client, mock_get_auth_manager, client):
@@ -132,12 +179,13 @@ class TestLoginRouter:
         response = client.get(
             AUTH_MANAGER_FASTAPI_APP_PREFIX + f"/login_callback?code={code}&state={state}",
             follow_redirects=False,
-            cookies={"_oauth_state": state},
+            cookies={"_oauth_state": state, "_oauth_code_verifier": "verifier"},
         )
         mock_keycloak_client.token.assert_called_once_with(
             grant_type="authorization_code",
             code=code,
             redirect_uri=ANY,
+            code_verifier="verifier",
         )
         mock_keycloak_client.userinfo.assert_called_once_with("access_token")
         mock_auth_manager.generate_jwt.assert_called_once()
@@ -148,6 +196,9 @@ class TestLoginRouter:
         assert user.refresh_token == "refresh_token"
         assert response.status_code == 303
         assert "location" in response.headers
+        set_cookies = response.headers.get_list("set-cookie")
+        for name in ("_oauth_code_verifier", "_oauth_state"):
+            assert any(c.startswith(f'{name}=""') and "Max-Age=0" in c for c in set_cookies)
         assert "_token" in response.cookies
         assert response.cookies["_token"] == token
         assert response.cookies["_id_token"] == "id_token"
@@ -180,7 +231,7 @@ class TestLoginRouter:
         response = client.get(
             AUTH_MANAGER_FASTAPI_APP_PREFIX + f"/login_callback?code={code}&state={state}",
             follow_redirects=False,
-            cookies={"_oauth_state": state},
+            cookies={"_oauth_state": state, "_oauth_code_verifier": "verifier"},
         )
         mock_auth_manager.generate_jwt.assert_called_once()
         user = mock_auth_manager.generate_jwt.call_args[0][0]
@@ -200,6 +251,7 @@ class TestLoginRouter:
         )
         set_cookies = response.headers.get_list("set-cookie")
         assert any("_oauth_state" in c and "Secure" in c for c in set_cookies)
+        assert any("_oauth_code_verifier" in c and "Secure" in c for c in set_cookies)
 
     @patch("airflow.providers.keycloak.auth_manager.routes.login.get_auth_manager")
     @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
@@ -226,7 +278,7 @@ class TestLoginRouter:
             + AUTH_MANAGER_FASTAPI_APP_PREFIX
             + f"/login_callback?code=code&state={state}",
             follow_redirects=False,
-            cookies={"_oauth_state": state},
+            cookies={"_oauth_state": state, "_oauth_code_verifier": "verifier"},
         )
         set_cookies = response.headers.get_list("set-cookie")
         assert any("_token=" in c and "Secure" in c for c in set_cookies)
@@ -274,7 +326,7 @@ class TestLoginRouter:
             + AUTH_MANAGER_FASTAPI_APP_PREFIX
             + f"/login_callback?code=code&state={state}",
             follow_redirects=False,
-            cookies={"_oauth_state": state},
+            cookies={"_oauth_state": state, "_oauth_code_verifier": "verifier"},
         )
         redirect_uri = mock_keycloak_client.token.call_args.kwargs["redirect_uri"]
         assert (
@@ -370,7 +422,7 @@ class TestLoginRouter:
         mock_auth_manager = Mock()
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_jwt.return_value = "token"
-        cookies = {"_oauth_state": state}
+        cookies = {"_oauth_state": state, "_oauth_code_verifier": "verifier"}
         if next_url_cookie:
             cookies["_login_next_url"] = next_url_cookie
         response = client.get(
