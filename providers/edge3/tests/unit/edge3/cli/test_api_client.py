@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -24,12 +25,21 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from aiohttp import ClientResponseError, ConnectionTimeoutError
+from aiohttp import (
+    ClientConnectionError,
+    ClientConnectorCertificateError,
+    ClientConnectorSSLError,
+    ClientResponseError,
+    ConnectionTimeoutError,
+    ServerFingerprintMismatch,
+)
+from aiohttp.client_reqrep import ConnectionKey
 from fastapi import Request
 
 from airflow.providers.common.compat.sdk import TaskInstanceKey
 from airflow.providers.edge3.cli.api_client import (
     _make_generic_request,
+    is_recoverable_error,
     jobs_fetch,
     jobs_set_state,
     jwt_generator,
@@ -46,6 +56,42 @@ pytestmark = [pytest.mark.asyncio]
 
 MOCK_ENDPOINT = "https://mock-api-test-endpoint"
 MOCK_OK_PAYLOAD = {"test": "ok"}
+MOCK_CONNECTION_KEY = ConnectionKey("localhost", 443, True, True, None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("error", "recoverable"),
+    [
+        (ClientConnectionError("connection lost"), True),
+        (TimeoutError(), True),
+        (ConnectionTimeoutError(), True),
+        (ClientConnectorCertificateError(MOCK_CONNECTION_KEY, ssl.CertificateError()), False),
+        (ClientConnectorSSLError(MOCK_CONNECTION_KEY, ssl.SSLError()), False),
+        (ServerFingerprintMismatch(b"expected", b"received", "localhost", 443), False),
+        (ValueError("invalid payload"), False),
+        (RuntimeError("unexpected error"), False),
+    ],
+)
+async def test_is_recoverable_error(error, recoverable):
+    assert is_recoverable_error(error) is recoverable
+
+
+@pytest.mark.parametrize(
+    ("status", "recoverable"),
+    [
+        (400, False),
+        (401, False),
+        (403, False),
+        (404, False),
+        (409, False),
+        (429, True),
+        (500, True),
+        (503, True),
+    ],
+)
+async def test_is_recoverable_http_error(status, recoverable):
+    error = ClientResponseError(request_info=None, history=(), status=status)
+    assert is_recoverable_error(error) is recoverable
 
 
 @dataclass
@@ -74,7 +120,7 @@ def _build_request_side_effect(
 ):
     iterator = iter(sequence)
 
-    def _request(method: str, *, url: str, data: str | None = None, headers=None):
+    def _request(method: str, *, url: str, data: str | None = None, headers=None, timeout=None):
         calls.append((method, url, data))
         current = next(iterator)
         if isinstance(current, Exception):
@@ -112,6 +158,43 @@ async def test_jobs_fetch_sends_worker_capability(mocker, uuid_capability):
 
 
 class TestApiClient:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ClientConnectorCertificateError(MOCK_CONNECTION_KEY, ssl.SSLError()),
+            ClientConnectorSSLError(MOCK_CONNECTION_KEY, ssl.SSLError()),
+            ServerFingerprintMismatch(b"expected", b"received", "localhost", 443),
+        ],
+    )
+    async def test_make_generic_request_does_not_retry_tls_errors(self, error, mocker):
+        request = mocker.patch(
+            "airflow.providers.edge3.cli.api_client.request",
+            autospec=True,
+            return_value=_MockRequestContext(exc=error),
+        )
+        with conf_vars({("edge", "api_url"): MOCK_ENDPOINT}):
+            with pytest.raises(type(error)):
+                await _make_generic_request("PATCH", "worker/test")
+        request.assert_called_once()
+
+    async def test_make_generic_request_passes_request_timeout(self, mocker):
+        request = mocker.patch(
+            "airflow.providers.edge3.cli.api_client.request",
+            autospec=True,
+            return_value=_MockRequestContext(
+                response=MockAiohttpClientResponse(status=HTTPStatus.NO_CONTENT)
+            ),
+        )
+        with conf_vars({("edge", "api_url"): MOCK_ENDPOINT, ("edge", "api_request_timeout"): "12"}):
+            await _make_generic_request("PATCH", "worker/test")
+        assert request.call_args.kwargs["timeout"].total == 12
+
+    @pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf"])
+    async def test_make_generic_request_rejects_invalid_timeout(self, timeout):
+        with conf_vars({("edge", "api_url"): MOCK_ENDPOINT, ("edge", "api_request_timeout"): timeout}):
+            with pytest.raises(ValueError, match="api_request_timeout"):
+                await _make_generic_request("PATCH", "worker/test")
+
     @patch.dict("os.environ", {"AIRFLOW__EDGE__API_RETRIES": "10"}, clear=False)
     async def test_make_generic_request_success(self):
         calls: list[tuple[str, str, str | None]] = []
@@ -186,7 +269,7 @@ async def test_job_state_identity_preserves_signed_request_path(uuid_job):
     captured = {}
     key = TaskInstanceKey("dag", "task", "run", 1, -1)
 
-    def send_request(method, *, url, data, headers):
+    def send_request(method, *, url, data, headers, timeout):
         captured.update(url=url, data=data, headers=headers)
         return _MockRequestContext(
             response=MockAiohttpClientResponse(
@@ -228,7 +311,7 @@ async def test_log_requests_identify_the_task_instance_without_changing_the_sign
     captured = []
     key = TaskInstanceKey("dag", "task", "run", 1, -1)
 
-    def send_request(method, *, url, data, headers):
+    def send_request(method, *, url, data, headers, timeout):
         captured.append({"url": url, "data": data, "headers": headers})
         return _MockRequestContext(
             response=MockAiohttpClientResponse(

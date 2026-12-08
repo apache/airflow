@@ -210,6 +210,33 @@ config:
         type: integer
         example: "10"
         default: "30"
+      api_request_timeout:
+        description: |
+          Maximum seconds for one Edge API HTTP request, including reading the response.
+          Must be greater than zero. Requests may be retried within the worker operation timeout.
+        version_added: 5.3.0
+        type: float
+        example: "10.0"
+        default: "5.0"
+      api_operation_timeout:
+        description: |
+          Maximum seconds for an Edge worker API operation, including HTTP requests and retry waits.
+          Must be greater than zero. Recoverable failures pause new job acquisition while existing
+          processes continue to be monitored and their state reports are retained for recovery.
+        version_added: 5.3.0
+        type: float
+        example: "60.0"
+        default: "30.0"
+      api_outage_timeout:
+        description: |
+          Seconds of failed Edge API communication before the worker enters drain permanently.
+          Set to zero to keep recovering without automatically entering drain. Must be nonnegative.
+          Existing drain timeout and kill-grace settings apply after entering drain.
+          Task SDK and scheduler heartbeat limits apply independently to running tasks.
+        version_added: 5.3.0
+        type: float
+        example: "300.0"
+        default: "0.0"
       drain_timeout_sec:
         description: |
           Maximum seconds the worker waits for running jobs to finish after entering drain

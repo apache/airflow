@@ -194,7 +194,14 @@ def state(
                 task_instance_id,
             )
         return
-    if job.state == TaskInstanceState.RUNNING and state in (
+    if job.state in (
+        TaskInstanceState.SUCCESS,
+        TaskInstanceState.FAILED,
+        TaskInstanceState.UP_FOR_RETRY,
+        TaskInstanceState.REMOVED,
+    ):
+        return
+    if job.state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING) and state in (
         TaskInstanceState.SUCCESS,
         TaskInstanceState.FAILED,
     ):

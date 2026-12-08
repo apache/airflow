@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import asdict, dataclass
+import time
+from dataclasses import asdict, dataclass, field
 from multiprocessing import Process
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from airflow.providers.edge3.models.edge_worker import EdgeWorkerState
     from airflow.providers.edge3.worker_api.datamodels import EdgeJobFetched
+    from airflow.utils.state import TaskInstanceState
 
 
 @dataclass
@@ -56,6 +58,12 @@ class WorkerStatus:
     maintenance: bool
     maintenance_comments: str | None
     drain: bool
+    communication_error: bool = False
+    outage_duration: float = 0.0
+    pending_job_reports: int = 0
+    oldest_pending_report_age: float = 0.0
+    last_successful_communication: str | None = None
+    acquisition_paused: bool = False
 
     @property
     def json(self) -> str:
@@ -112,3 +120,15 @@ class Job:
         """Remove transient files owned by this job."""
         if self.stderr_file_path:
             self.stderr_file_path.unlink(missing_ok=True)
+
+
+@dataclass
+class JobReport:
+    """An Edge job state that still needs acknowledgement from the API."""
+
+    edge_job: EdgeJobFetched
+    state: TaskInstanceState
+    job: Job | None = None
+    failure_details: str | None = None
+    logs_pushed: bool = False
+    queued_at: float = field(default_factory=time.monotonic)
