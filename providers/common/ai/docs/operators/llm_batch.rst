@@ -141,8 +141,8 @@ result, :func:`~airflow.providers.common.ai.batch.repair.plan_repair` reads the 
 builds a second batch's requests. An ``invalid_output`` request gets the model's previous answer and
 the validation error added to its prompt. One that got no answer at all (a refusal, or a reasoning
 model that spent its whole ``max_tokens``) has nothing to correct: it is sent again unchanged, with
-``empty_output_max_tokens`` as its budget when set, since the same budget most likely fails the
-same way. :func:`~airflow.providers.common.ai.batch.repair.merge_repair` then puts the second batch's
+``empty_output_max_tokens`` as its budget when set (a request whose own ``max_tokens`` is larger
+keeps it), since the same budget most likely fails the same way. :func:`~airflow.providers.common.ai.batch.repair.merge_repair` then puts the second batch's
 valid answers back at their original indexes. Both read the rows one at a time and are experimental.
 
 A few things the chain relies on:

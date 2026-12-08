@@ -109,7 +109,7 @@ def plan_repair(
     :param statuses: Which row statuses to ask again, from :data:`REPAIRABLE_STATUSES`. Defaults to
         all of them.
     :param empty_output_max_tokens: Token budget for an ``invalid_output`` request that got no answer.
-        ``None`` keeps the request's own.
+        ``None`` keeps the request's own, and so does a request whose own ``max_tokens`` is larger.
     :raises ValueError: If ``requests`` is not a list, ``statuses`` holds anything outside
         :data:`REPAIRABLE_STATUSES`, ``empty_output_max_tokens`` is not positive, or a row's index is
         not an index of ``requests``.
@@ -150,7 +150,7 @@ def plan_repair(
                     message=error.get("message") or "(no details)",
                 )
             elif empty_output_max_tokens is not None:
-                request["max_tokens"] = empty_output_max_tokens
+                request["max_tokens"] = max(empty_output_max_tokens, request.get("max_tokens") or 0)
         planned.append((index, request))
 
     planned.sort(key=lambda item: item[0])

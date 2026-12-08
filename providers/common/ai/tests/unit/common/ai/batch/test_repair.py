@@ -97,6 +97,13 @@ class TestPlanRepair:
         assert plan["requests"][1]["max_tokens"] == 100
         assert "max_tokens" not in plan["requests"][2]
 
+    def test_invalid_output_without_an_answer_keeps_a_larger_own_budget(self):
+        request = {"prompt": "p", "max_tokens": 8000}
+
+        plan = plan_repair([request], [_invalid(0, None, "no text content")], empty_output_max_tokens=4096)
+
+        assert plan["requests"][0]["max_tokens"] == 8000
+
     @pytest.mark.parametrize("value", [0, -1])
     def test_rejects_non_positive_empty_output_max_tokens(self, value):
         with pytest.raises(ValueError, match="empty_output_max_tokens must be positive"):
