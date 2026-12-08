@@ -295,6 +295,8 @@ class AirflowDocsBuilder:
             f"airflow_spelling_output={self.spelling_output_file.as_posix()}",
         ]
         if self.is_autobuild:
+            if host := os.environ.get("SPHINX_AUTOBUILD_HOST"):
+                build_cmd.extend(["--host", host, "--port", "8000"])
             theme_watch_dir = Path("/opt/sphinx_airflow_theme/sphinx_airflow_theme")
             if theme_watch_dir.is_dir():
                 build_cmd.extend(["--watch", theme_watch_dir.as_posix()])

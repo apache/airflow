@@ -27,7 +27,7 @@ from click.testing import CliRunner
 
 from airflow_breeze.commands import developer_commands
 from airflow_breeze.commands.developer_commands import build_docs, doctor, down, run
-from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION, DOCS_AUTOBUILD_HOST_PORT
 from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.confirm import Answer
 
@@ -323,12 +323,18 @@ class TestBuildDocsSphinxAirflowTheme:
         shell_params = docker_mocks["execute_command_in_shell"].call_args.args[0]
         assert shell_params.sphinx_airflow_theme_path == (str(tmp_path / "theme") if pass_option else "")
 
-    def test_autobuild_flag_is_forwarded_to_docs_builder(self, runner, docker_mocks):
-        result = runner.invoke(build_docs, ["--autobuild", "apache-airflow"], catch_exceptions=False)
+    @pytest.mark.parametrize("autobuild", [True, False])
+    def test_autobuild_forwards_the_docs_port_and_prints_the_url(self, runner, docker_mocks, autobuild):
+        args = ["--autobuild", "apache-airflow"] if autobuild else ["apache-airflow"]
+        result = runner.invoke(build_docs, args, catch_exceptions=False)
 
         assert result.exit_code == 0
-        command = docker_mocks["execute_command_in_shell"].call_args.kwargs["command"]
-        assert "--autobuild" in command
+        shell_call = docker_mocks["execute_command_in_shell"].call_args
+        assert shell_call.args[0].forward_docs_autobuild_port is autobuild
+        assert ("--autobuild" in shell_call.kwargs["command"]) is autobuild
+        output = click.unstyle(result.output)
+        assert (f"Docs will be served at http://localhost:{DOCS_AUTOBUILD_HOST_PORT}" in output) is autobuild
+        assert ("Run ./docs/start_doc_server.sh" in output) is not autobuild
 
     def test_theme_without_generated_assets_is_rejected(self, runner, docker_mocks, tmp_path):
         theme_checkout = tmp_path / "airflow-site"

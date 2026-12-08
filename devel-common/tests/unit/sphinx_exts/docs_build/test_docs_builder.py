@@ -236,3 +236,24 @@ class TestBuildSphinxDocsSpelling:
             assert seen_cmd[watch_index + 1] == "/opt/sphinx_airflow_theme/sphinx_airflow_theme"
         else:
             assert "--watch" not in seen_cmd
+
+    @pytest.mark.parametrize("autobuild", [True, False])
+    @pytest.mark.parametrize("host", [None, "0.0.0.0"])
+    def test_autobuild_bind_address(self, builder, monkeypatch, autobuild, host):
+        builder.is_autobuild = autobuild
+        if host is None:
+            monkeypatch.delenv("SPHINX_AUTOBUILD_HOST", raising=False)
+        else:
+            monkeypatch.setenv("SPHINX_AUTOBUILD_HOST", host)
+        run_sphinx = mock.create_autospec(builder._run_sphinx, return_value=2)
+        monkeypatch.setattr(builder, "_run_sphinx", run_sphinx)
+
+        builder.build_sphinx_docs(verbose=False)
+
+        command = run_sphinx.call_args.args[0]
+        if autobuild and host:
+            assert command[command.index("--host") + 1] == host
+            assert command[command.index("--port") + 1] == "8000"
+        else:
+            assert "--host" not in command
+            assert "--port" not in command
