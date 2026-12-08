@@ -236,6 +236,12 @@ lines, however many it asks for, and does not say that older lines were left out
 ``write_stdout``, the same fields are written to stdout for a log shipper to forward, and the file counts as
 stored once written there.
 
+Each Airflow installation numbers its triggers and triggerer jobs from 1, and a watcher's lines are found by those
+numbers alone, so installations that store their logs in the same indices read each other's watcher lines: the
+logs of trigger 1 in one installation also show the lines of trigger 1 in the other. Store each installation's logs
+in its own index, with its own ``target_index``, and set ``index_patterns`` or ``index_patterns_callable`` to
+match only that index.
+
 .. _write-logs-elasticsearch-tls:
 
 Writing logs to Opensearch over TLS
