@@ -28,23 +28,18 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { BackfillProgressBar } from "./BackfillProgressBar";
 
-const { listBackfillDagRuns, mockCounts } = vi.hoisted(() => {
-  const counts = { current: {} as Record<string, number> };
+const { getBackfillProgress, mockProgress } = vi.hoisted(() => {
+  const progress = { current: { failed: 0, success: 0, total: 0 } };
 
   return {
-    listBackfillDagRuns: vi.fn(({ state }: { state: Array<string> }) =>
-      Promise.resolve({
-        backfill_dag_runs: [],
-        total_entries: state.reduce((sum, st) => sum + (counts.current[st] ?? 0), 0),
-      }),
-    ),
-    mockCounts: counts,
+    getBackfillProgress: vi.fn(() => Promise.resolve(progress.current)),
+    mockProgress: progress,
   };
 });
 
 vi.mock("openapi/requests/services.gen", async (importOriginal) => ({
   ...(await importOriginal<typeof Services>()),
-  BackfillService: { listBackfillDagRuns },
+  BackfillService: { getBackfillProgress },
 }));
 
 vi.mock("src/utils", async (importOriginal) => ({
@@ -53,13 +48,13 @@ vi.mock("src/utils", async (importOriginal) => ({
 }));
 
 afterEach(() => {
-  mockCounts.current = {};
-  listBackfillDagRuns.mockClear();
+  mockProgress.current = { failed: 0, success: 0, total: 0 };
+  getBackfillProgress.mockClear();
 });
 
 describe("BackfillProgressBar", () => {
-  it("shows finished over created runs, ignoring skipped slots", async () => {
-    mockCounts.current = { failed: 1, none: 2, queued: 2, running: 1, success: 3 };
+  it("shows finished over total runs", async () => {
+    mockProgress.current = { failed: 1, success: 3, total: 7 };
 
     render(<BackfillProgressBar backfillId={1} />, { wrapper: Wrapper });
 
@@ -69,22 +64,23 @@ describe("BackfillProgressBar", () => {
         i18n.t("backfill.progressSummary", { failed: 1, ns: "components", remaining: 3, success: 3 }),
       ),
     ).toBeInTheDocument();
+    expect(getBackfillProgress).toHaveBeenCalledWith({ backfillId: 1 });
   });
 
   it("renders nothing when the backfill has created no runs", async () => {
     const { container } = render(<BackfillProgressBar backfillId={1} />, { wrapper: Wrapper });
 
-    await waitFor(() => expect(listBackfillDagRuns).toHaveBeenCalled());
+    await waitFor(() => expect(getBackfillProgress).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
   });
 
   it("refreshes the counts while shown", async () => {
-    mockCounts.current = { running: 1 };
+    mockProgress.current = { failed: 0, success: 0, total: 1 };
 
     render(<BackfillProgressBar backfillId={1} />, { wrapper: Wrapper });
     await screen.findByText("0/1");
 
-    mockCounts.current = { success: 1 };
+    mockProgress.current = { failed: 0, success: 1, total: 1 };
 
     expect(await screen.findByText("1/1")).toBeInTheDocument();
   });

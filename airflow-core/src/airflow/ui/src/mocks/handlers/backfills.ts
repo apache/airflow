@@ -65,8 +65,8 @@ const backfillRunning = {
 };
 
 export const handlers: Array<HttpHandler> = [
-  http.get("/api/v2/backfills/:backfillId/dag_runs", () =>
-    HttpResponse.json({ backfill_dag_runs: [], total_entries: 0 }),
+  http.get("/ui/backfills/:backfillId/progress", () =>
+    HttpResponse.json({ failed: 0, success: 0, total: 0 }),
   ),
   http.get("/ui/backfills", ({ request }) => {
     const url = new URL(request.url);

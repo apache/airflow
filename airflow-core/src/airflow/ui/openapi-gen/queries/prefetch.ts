@@ -272,17 +272,15 @@ export const prefetchUseBackfillServiceGetBackfill = (queryClient: QueryClient, 
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, sort_ordinal`
-* @param data.state
 * @returns BackfillDagRunCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseBackfillServiceListBackfillDagRuns = (queryClient: QueryClient, { backfillId, limit, offset, orderBy, state }: {
+export const prefetchUseBackfillServiceListBackfillDagRuns = (queryClient: QueryClient, { backfillId, limit, offset, orderBy }: {
   backfillId: number;
   limit?: number;
   offset?: number;
   orderBy?: string[];
-  state?: string[];
-}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy, state }), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy, state }) });
+}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy }), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy }) });
 /**
 * List Backfills Ui
 * @param data The data for the request.
@@ -351,6 +349,17 @@ export const prefetchUseBackfillServiceListBackfillsUi = (queryClient: QueryClie
   toDateLt?: string;
   toDateLte?: string;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) });
+/**
+* Get Backfill Progress
+* Return Dag run progress counts for a backfill, excluding skipped slots.
+* @param data The data for the request.
+* @param data.backfillId
+* @returns BackfillProgressResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseBackfillServiceGetBackfillProgress = (queryClient: QueryClient, { backfillId }: {
+  backfillId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceGetBackfillProgressKeyFn({ backfillId }), queryFn: () => BackfillService.getBackfillProgress({ backfillId }) });
 /**
 * Get Connection
 * Get a connection entry.
