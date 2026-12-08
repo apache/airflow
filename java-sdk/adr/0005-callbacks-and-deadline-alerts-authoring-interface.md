@@ -50,11 +50,14 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    store throw.
 3. **`DagDef.deadline(DeadlineAlert...)` adds deadline alerts.** Built-in references come
    from `org.apache.airflow.sdk.deadline.Deadlines`, and a custom reference is
-   `Python.deadlineReferenceRef`. A `DeadlineAlert` with a `Callback` takes a required name, unique
-   in the Dag; the overloads for a Python callback take an optional one.
+   `Python.deadlineReferenceRef`. An alert's SDK callback is a `DeadlineCallback`, a serializable
+   `Callback`, so the SDK reads the method that a method reference names from its `SerializedLambda`,
+   such as `com.example.Reports.escalate` for `Reports::escalate` (core ADR-0020 decision 10). It
+   rejects a lambda, or a method reference bound to an object, at registration. An `@Airflow.Deadline`
+   method is named by its class and method. The alert's name is optional.
 4. **`Python` adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.**
    `PythonCallback` and `PythonAsyncCallback` are final classes, not functional interfaces, so a
-   lambda or method reference resolves to the `Callback` overload only. `PythonAsyncCallback` is
+   lambda or method reference resolves to the `Callback` or `DeadlineCallback` overload only. `PythonAsyncCallback` is
    accepted only by `DeadlineAlert`, so the compiler rejects it elsewhere. The `executor` argument
    of `callbackRef` is rejected at registration outside a deadline alert.
 5. **The annotation surface has one annotation per callback.** `@Airflow.OnSuccessCallback` and
@@ -77,6 +80,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 interface Callback {
   void call(CallbackContext context, Client client) throws Exception;
 }
+@FunctionalInterface
+interface DeadlineCallback extends Callback, java.io.Serializable {}
 final class CallbackContext {
   public final CallbackSource source;    // TASK, DAG, DEADLINE
   public final TaskInstance ti;          // task callbacks, otherwise null; ADR-0018's ti with a nested dagRun
@@ -103,7 +108,8 @@ TaskRef<T> onRetryCallback(Callback... callbacks);
 TaskRef<T> onSkippedCallback(Callback... callbacks);
 
 final class DeadlineAlert {
-  DeadlineAlert(String name, DeadlineReference reference, Duration interval, Callback callback);
+  DeadlineAlert(DeadlineReference reference, Duration interval, DeadlineCallback callback);
+  DeadlineAlert(String name, DeadlineReference reference, Duration interval, DeadlineCallback callback);
   DeadlineAlert(DeadlineReference reference, Duration interval, PythonCallback callback);
   DeadlineAlert(String name, DeadlineReference reference, Duration interval, PythonCallback callback);
   DeadlineAlert(DeadlineReference reference, Duration interval, PythonAsyncCallback callback);
@@ -132,7 +138,7 @@ static DeadlineReference deadlineReferenceRef(String path, Map<String, Object> k
 @interface OnRetryCallback { String task(); }
 @interface OnSkippedCallback { String task(); }
 @interface Deadline {
-  String name();
+  String name() default "";            // optional
   DeadlineRef reference();                 // enum Airflow.DeadlineRef: DAG_RUN_LOGICAL_DATE, DAG_RUN_QUEUED_AT,
                                            //   FIXED_DATETIME, AVERAGE_RUNTIME
   String interval();                       // ISO 8601 duration, such as "PT1H"
@@ -247,7 +253,7 @@ public class DailyReport {
   `sdk/build.gradle.kts`. The processor finds methods by each annotation and by its generated
   container, both listed in `@SupportedAnnotationTypes`, since a repeated annotation appears only as
   its container, and reads them with `getAnnotationsByType`. It rejects a `task` that names no task
-  of the Dag, a callback method with other arguments, and a duplicate deadline name.
+  of the Dag and a callback method with other arguments.
 - The serializer writes `has_on_*_callback` from these calls and the deadline alerts into
   `deadline`, which it writes as `null` today.
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and

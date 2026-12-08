@@ -47,7 +47,10 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
    in the triggerer.
 3. **`DagSpec.deadline` takes `DeadlineAlert` objects.** Built-in references come from the
    `deadlines` module, and a custom reference is `python.deadlineReferenceRef`. `interval` is
-   seconds. An alert whose callback is a function must have a `name` unique in the Dag.
+   seconds. An alert's callback function must be named, since the runtime finds it by its name,
+   which `airflow-ts-pack` keeps through minification (core ADR-0020 decision 10). The SDK rejects a
+   function with an empty name, or with the name `callback` that an inline function takes from the
+   alert's key, and two different functions with one name in a Dag. The alert's `name` is optional.
 4. **The `python` module adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.** The
    types accept `asyncCallbackRef` only in a deadline alert. The `executor` option of `callbackRef`
    is also accepted only there, and the SDK rejects it elsewhere when it builds the Dag. Each ref is
@@ -88,10 +91,12 @@ interface CallbackContext {
   readonly deadline: { id: string; deadlineTime: Date } | null;   // deadline callbacks
 }
 
-type DeadlineAlert =
-  | { name: string; reference: DeadlineReference; interval: number; callback: CallbackFn }
-  | { name?: string; reference: DeadlineReference; interval: number;
-      callback: PythonCallbackRef | PythonAsyncCallbackRef };
+interface DeadlineAlert {
+  readonly name?: string;
+  readonly reference: DeadlineReference;
+  readonly interval: number;
+  readonly callback: CallbackFn | PythonCallbackRef | PythonAsyncCallbackRef;   // a named CallbackFn
+}
 
 // @apache-airflow/ts-sdk/deadlines
 function dagRunLogicalDate(): DeadlineReference;
