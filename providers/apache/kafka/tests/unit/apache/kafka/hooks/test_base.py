@@ -182,20 +182,19 @@ class TestKafkaBaseHook:
         connection = hook.test_connection()
         assert connection == (False, "some error")
 
-    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook", autospec=True)
     @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
-    def test_test_connection_injects_managed_kafka_oauth(
-        self, mock_get_connection, admin_client, managed_kafka_hook, hook
-    ):
+    def test_test_connection_injects_managed_kafka_oauth(self, mock_get_connection, admin_client, hook):
         # A managed Kafka cluster needs an oauth_cb token callback. test_connection must apply
         # the same injection as get_conn, otherwise "Test Connection" fails in the UI even though
         # the hook itself authenticates correctly.
+        managed_kafka = pytest.importorskip("airflow.providers.google.cloud.hooks.managed_kafka")
         config = {
             "bootstrap.servers": "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092"
         }
         mock_get_connection.return_value.extra_dejson = config
-        connection = hook.test_connection()
+        with mock.patch.object(managed_kafka, "ManagedKafkaHook", autospec=True) as managed_kafka_hook:
+            connection = hook.test_connection()
         admin_client.assert_called_once()
         passed_config = admin_client.call_args.args[0]
         assert passed_config["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
