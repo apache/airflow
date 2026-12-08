@@ -242,9 +242,10 @@ class TestNoAuthManagerCallOnEventLoop:
 
         offenders = []
         for method, path in routes:
-            if sites := _send_request(test_client, event_loop_auth_calls, method, path, mode):
+            if sites := _send_request(test_client, event_loop_auth_calls.on_event_loop, method, path, mode):
                 offenders.append("\n    ".join([f"{method} {path}::{mode}", *sites]))
 
+        assert event_loop_auth_calls.total, "no route called the auth manager, so this would pass vacuously"
         assert not offenders, (
             "These routes called the auth manager on the event loop. Run the check in the threadpool:\n"
             + "\n".join(offenders)

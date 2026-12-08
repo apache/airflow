@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import datetime
 import inspect
 import os
 import re
 import sys
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 from unittest import mock
 
@@ -34,7 +34,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
-from airflow.api_fastapi.app import create_app
+from airflow.api_fastapi.app import _AuthManagerState, create_app
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.models import Connection
@@ -225,6 +225,12 @@ class EventLoopAuthCall(NamedTuple):
     site: str
 
 
+@dataclass
+class AuthManagerCalls:
+    on_event_loop: list[EventLoopAuthCall] = field(default_factory=list)
+    total: int = 0
+
+
 AUTH_CHECK_PREFIXES = (
     "is_authorized_",
     "batch_is_authorized_",
@@ -243,6 +249,15 @@ def _get_coroutine_site() -> str:
             return f"{path}:{frame.f_lineno} {frame.f_code.co_name}"
         frame = frame.f_back
     return "?"
+
+
+def _is_on_event_loop() -> bool:
+    """Only the event loop thread has a running loop; threadpool workers have none."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 @pytest.fixture
@@ -275,16 +290,21 @@ def event_loop_queries():
 
 @pytest.fixture
 def event_loop_auth_calls(test_client, monkeypatch):
-    """Collect the auth manager checks called on the event loop thread."""
-    calls: list[EventLoopAuthCall] = []
+    """
+    Collect the auth manager checks called, and which of them ran on the event loop thread.
+
+    Routes reach the checks through both ``app.state`` and ``get_auth_manager()``, and other tests can
+    replace that singleton, so it is pinned to the app's auth manager.
+    """
     auth_manager = test_client.app.state.auth_manager
+    monkeypatch.setattr(_AuthManagerState, "instance", auth_manager)
+    calls = AuthManagerCalls()
 
     def record(name, check):
         def wrapper(*args, **kwargs):
-            # Only the event loop thread has a running loop; threadpool workers raise here.
-            with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop()
-                calls.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
+            calls.total += 1
+            if _is_on_event_loop():
+                calls.on_event_loop.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
             return check(*args, **kwargs)
 
         return wrapper
