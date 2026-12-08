@@ -29,7 +29,7 @@ import tempfile
 import warnings
 from collections import namedtuple
 from collections.abc import Generator
-from datetime import date, datetime, timezone as _timezone
+from datetime import UTC, date, datetime
 from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
@@ -74,6 +74,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_2_PLUS,
     NOTSET,
 )
 
@@ -290,6 +291,31 @@ class TestPythonOperator(BasePythonTest):
         )
         rendered_op_kwargs = task.op_kwargs
         assert rendered_op_kwargs["a_callable"] == a_fn
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_2_PLUS, reason="context_merge empty-dict fix (#77137) is in Airflow 3.4.2+"
+    )
+    @pytest.mark.parametrize(
+        "use_async",
+        [pytest.param(False, id="sync"), pytest.param(True, id="async")],
+    )
+    def test_execute_with_empty_context_passes_op_kwargs(self, use_async):
+        class CustomPythonOperator(self.opcls):
+            pass
+
+        def add(a, b):
+            return a + b
+
+        async def async_add(a, b):
+            return a + b
+
+        task = CustomPythonOperator(
+            task_id="custom_python",
+            python_callable=async_add if use_async else add,
+            op_kwargs={"a": 1, "b": 2},
+        )
+        assert task.is_async is use_async
+        assert task.execute(context={}) == 3
 
     def test_python_operator_shallow_copy_attr(self):
         def not_callable(x):
@@ -967,6 +993,7 @@ class TestDagBundleImportInSubprocess(BasePythonTest):
     pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Dag Bundle import fix is for Airflow 3.x+")
+    @mock.patch.dict(os.environ, {"AIRFLOW_VAR_PYTHON_VIRTUALENV_OPERATOR_CACHE_KEY": ""})
     @mock.patch("airflow.providers.standard.operators.python._execute_in_subprocess")
     def test_dag_bundle_import_in_subprocess(
         self, mock_execute_subprocess, dag_maker, opcls, test_class_ref, tmp_path
@@ -1588,6 +1615,7 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
             op_args=[4],
         )
 
+    @pytest.mark.filterwarnings("error:Using Variable.get from:DeprecationWarning")
     def test_caching(self):
         def f(a):
             import sys
@@ -2023,7 +2051,7 @@ class _SubprocessBehaviourTests:
         def f(_):
             return None
 
-        self.run_as_task(f, op_args=[datetime.now(tz=_timezone.utc)])
+        self.run_as_task(f, op_args=[datetime.now(tz=UTC)])
 
     def test_context(self):
         def f(templates_dict):

@@ -19,9 +19,11 @@ from __future__ import annotations
 import json
 import os
 from importlib.util import find_spec
+from tomllib import loads as load_tomllib
 
 import pytest
 import yaml
+from packaging.specifiers import SpecifierSet
 from python_on_whales import DockerException
 
 from docker_tests.constants import AIRFLOW_ROOT_PATH
@@ -35,11 +37,7 @@ from docker_tests.docker_utils import (
 
 PROD_IMAGE_PROVIDERS_FILE_PATH = AIRFLOW_ROOT_PATH / "prod_image_installed_providers.txt"
 AIRFLOW_CORE_PYPROJECT_TOML = AIRFLOW_ROOT_PATH / "airflow-core" / "pyproject.toml"
-
-try:
-    from tomllib import loads as load_tomllib
-except ImportError:
-    from tomli import loads as load_tomllib  # type: ignore[no-redef]
+WORKSPACE_PYPROJECT_TOML = AIRFLOW_ROOT_PATH / "pyproject.toml"
 
 airflow_core_pyproject_toml = load_tomllib(AIRFLOW_CORE_PYPROJECT_TOML.read_text())
 
@@ -91,6 +89,32 @@ def _get_excluded_provider_ids(python_minor: str) -> set[str]:
     return {pid for pid, versions in PROVIDER_PYTHON_EXCLUSIONS.items() if python_minor in versions}
 
 
+def _get_python_version_and_editable_install(image: str) -> tuple[str, bool]:
+    # Images built from local wheels can also have AIRFLOW_INSTALLATION_METHOD=".".
+    output = run_python_in_docker(
+        "import json, sys\n"
+        "from importlib.metadata import distribution\n"
+        "origin = json.loads(distribution('apache-airflow').read_text('direct_url.json') or '{}')\n"
+        "version = '.'.join(map(str, sys.version_info[:3]))\n"
+        "print(json.dumps([version, origin.get('dir_info', {}).get('editable', False)]))\n",
+        image=image,
+    )
+    version, editable = json.loads(output)
+    return version, editable
+
+
+def _get_compatible_workspace_providers(python_version: str) -> set[str]:
+    workspace = load_tomllib(WORKSPACE_PYPROJECT_TOML.read_text())["tool"]["uv"]["workspace"]
+    providers = set()
+    for member in workspace["members"]:
+        project = load_tomllib((AIRFLOW_ROOT_PATH / member / "pyproject.toml").read_text())["project"]
+        if project["name"].startswith("apache-airflow-providers-") and python_version in SpecifierSet(
+            project.get("requires-python", "")
+        ):
+            providers.add(project["name"])
+    return providers
+
+
 class TestCommands:
     def test_without_command(self, default_docker_image):
         """Checking the image without a command. It should return non-zero exit code."""
@@ -124,11 +148,20 @@ class TestPythonPackages:
     def test_required_providers_are_installed(self, default_docker_image):
         if testing_slim_image:
             packages_to_install = set(SLIM_IMAGE_PROVIDERS)
+            provider_source = AIRFLOW_CORE_PYPROJECT_TOML
         else:
-            python_minor = _get_python_minor_version(default_docker_image)
-            excluded_ids = _get_excluded_provider_ids(python_minor)
-            excluded_packages = {f"apache-airflow-providers-{pid.replace('.', '-')}" for pid in excluded_ids}
-            packages_to_install = set(REGULAR_IMAGE_PROVIDERS) - excluded_packages
+            python_version, editable = _get_python_version_and_editable_install(default_docker_image)
+            if editable:
+                packages_to_install = _get_compatible_workspace_providers(python_version)
+                provider_source = WORKSPACE_PYPROJECT_TOML
+            else:
+                python_minor = python_version.rsplit(".", 1)[0]
+                excluded_ids = _get_excluded_provider_ids(python_minor)
+                excluded_packages = {
+                    f"apache-airflow-providers-{pid.replace('.', '-')}" for pid in excluded_ids
+                }
+                packages_to_install = set(REGULAR_IMAGE_PROVIDERS) - excluded_packages
+                provider_source = PROD_IMAGE_PROVIDERS_FILE_PATH
         assert len(packages_to_install) != 0
         output = run_bash_in_docker(
             "airflow providers list --output json",
@@ -142,13 +175,7 @@ class TestPythonPackages:
         message = "List of expected installed packages and image content mismatch.\n"
         message += f"Expected packages: {sorted(packages_to_install)}\n"
         message += f"Installed packages: {sorted(packages_installed)}\n"
-        if testing_slim_image:
-            message += (
-                f"Please check the {AIRFLOW_CORE_PYPROJECT_TOML} file for the "
-                f"'apache-airflow-providers-' packages in `dependencies`.\n"
-            )
-        else:
-            message += f"Please check the {PROD_IMAGE_PROVIDERS_FILE_PATH} file for the expected packages.\n"
+        message += f"Please check {provider_source} for the expected packages.\n"
 
         assert packages_to_install == packages_installed, message
 
@@ -184,11 +211,9 @@ class TestPythonPackages:
             "googleapiclient",
             "google.auth",
             "google_auth_httplib2",
-            "google.cloud.automl",
             "google.cloud.bigquery_datatransfer",
             "google.cloud.bigtable",
             "google.cloud.container",
-            "google.cloud.datacatalog",
             "google.cloud.dataproc",
             "google.cloud.dlp",
             "google.cloud.kms",
@@ -242,9 +267,6 @@ class TestPythonPackages:
         if package_name == "providers":
             excluded_imports = {f"airflow.providers.{pid}" for pid in excluded_ids}
             import_names = [name for name in import_names if name not in excluded_imports]
-            # FAB provider has import issues on Python 3.13
-            if python_minor == "3.13":
-                import_names = [name for name in import_names if name != "airflow.providers.fab"]
         if import_names:
             run_python_in_docker(f"import {','.join(import_names)}", image=default_docker_image)
 
@@ -253,6 +275,29 @@ class TestPythonPackages:
             "find /opt/airflow/airflow/ 2>/dev/null | wc -l", image=default_docker_image
         )
         assert output == "0"
+
+    def test_prek_tool_environment_is_not_installed(self, default_docker_image):
+        # An image built from sources installs the dev dependency group, where apache-airflow-breeze
+        # brings prek in as a dependency. What the PROD image must not have is prek's own uv tool
+        # environment, with its second copy of uv.
+        output = run_bash_in_docker(
+            "ls -d ~/.local/share/uv/tools/prek 2>/dev/null; true",
+            image=default_docker_image,
+        )
+        assert output == ""
+
+
+class TestOsPackages:
+    def test_no_package_has_a_stale_status_d_record(self, default_docker_image):
+        # Image scanners read both files, so a package listed in both is reported in two versions.
+        output = run_bash_in_docker(
+            'cd /var/lib/dpkg && for record in status.d/*; do [ -f "${record}" ] || continue; '
+            "sed -n 's/^Package: //p' \"${record}\"; done | sort -u "
+            "| while read -r package; do "
+            'if grep -qx "Package: ${package}" status; then echo "${package}"; fi; done',
+            image=default_docker_image,
+        )
+        assert output == ""
 
 
 class TestExecuteAsRoot:

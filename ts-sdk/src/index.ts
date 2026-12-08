@@ -17,17 +17,27 @@
  * under the License.
  */
 
-export { Dag } from "./sdk/dag.js";
+export { Dag, Label } from "./sdk/dag.js";
+export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { Bundle } from "./sdk/bundle.js";
 export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext } from "./sdk/task.js";
+export { getLoop } from "./sdk/loop.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export { NEVER_EXPIRE } from "./sdk/client-types.js";
 export { SUPERVISOR_API_VERSION } from "./coordinator/index.js";
 export type { ArgNameMap } from "./sdk/arg-names.js";
 export type { Registerable } from "./sdk/bundle.js";
+export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/trigger-dag-run.js";
 export type {
+  Branch,
+  Condition,
+  ConditionElse,
+  DeciderArgs,
   DagSpec,
+  LoopOptions,
+  LoopRef,
   Node,
   TaskFactory,
   TaskGroupOptions,
@@ -38,6 +48,14 @@ export type {
   TaskRef,
   TaskSpec,
 } from "./sdk/dag.js";
-export type { TaskClient } from "./sdk/client.js";
-export type { ConnectionResult, GetXComOpts, JsonValue, SetXComOpts } from "./sdk/client-types.js";
-export type { TaskContext, TaskFunction } from "./sdk/task.js";
+export type { TaskClient, TaskStateStore } from "./sdk/client.js";
+export type {
+  ConnectionResult,
+  GetXComOpts,
+  JsonValue,
+  SetXComOpts,
+  TaskStateStoreSetOpts,
+} from "./sdk/client-types.js";
+export type { DagRun, DagRunType, TaskContext, TaskFunction } from "./sdk/task.js";
+export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
+export type { XComSequence } from "./sdk/xcom-sequence.js";

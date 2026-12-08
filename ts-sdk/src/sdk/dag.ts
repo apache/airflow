@@ -22,6 +22,7 @@
 // Dag and supplies its arguments, the way calling a TaskFlow function does in
 // Python.
 
+import type { CoordinatorClient } from "../coordinator/client.js";
 import {
   DAG_SCHEMA_FIELDS,
   TASK_SCHEMA_FIELDS,
@@ -30,8 +31,14 @@ import {
 } from "../generated/dag-schema-fields.js";
 import { brand, DUPLICATE_COPY_HINT, hasBrand } from "./brand.js";
 import type { JsonValue } from "./client-types.js";
+import { buildDagGraph } from "./dag-graph.js";
+import { errorMessage } from "./error-message.js";
+import type { UntilCallable } from "./loop.js";
+import { createLoopGate } from "./loop-gate.js";
+import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
-import type { TaskFunction } from "./task.js";
+import { isOperator, isOwnOperator, type Operator } from "./operator.js";
+import { getClient, type TaskFunction } from "./task.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -109,6 +116,7 @@ export interface DagSpec extends GeneratedDagFields {
    * A native Dag's tasks are executed by the Node coordinator, which the
    * deployment's `queue_to_coordinator` maps a queue to, so this is what
    * routes them there. `queue` on a {@link TaskSpec} wins for that task.
+   * A `queue` that is set cannot be blank.
    */
   readonly queue?: string;
 }
@@ -205,11 +213,11 @@ export interface TaskRef<TReturn = unknown> extends Node {
  * A scope that declares tasks under a shared id prefix, and carries edges as a
  * whole — Python's `TaskGroup`, spelled to TypeScript convention.
  *
- * Offers the same `task` and `taskGroup` methods as the Dag, so nesting is the
- * same call at every depth. Each id it declares is prefixed with the group id
- * unless {@link TaskGroupOptions.prefixGroupId} turns that off, and the group
- * itself stands at either end of an edge, so a whole group can be ordered
- * against a task or against another group.
+ * Offers the same `task`, `taskGroup`, `if` and `switch` methods as the Dag,
+ * so nesting is the same call at every depth. Each id it declares is prefixed
+ * with the group id unless {@link TaskGroupOptions.prefixGroupId} turns that
+ * off, and the group itself stands at either end of an edge, so a whole group
+ * can be ordered against a task or against another group.
  */
 export interface TaskGroupRef extends Node {
   /** Identifier of the Dag this group belongs to. */
@@ -227,10 +235,130 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   /** Nest a group inside this one. */
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
+  /** Declare a condition in this group; its id is prefixed as a task's is. */
+  if<TArgs extends object | void = void>(
+    handler: (args: TArgs) => boolean | Promise<boolean>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Condition;
+  /** Declare a switch in this group; its id is prefixed as a task's is. */
+  switch<TArgs extends object | void = void>(
+    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Branch;
+  /**
+   * Run this group again and again, `maxIterations` times at most, as a task loop.
+   *
+   * With no handler the loop runs exactly `maxIterations` times. With one, `until` runs after
+   * every iteration as the loop's gate task and decides whether another follows; it reads what
+   * the body produced through `inputs`, wired as a task's own inputs are.
+   *
+   * ```ts
+   * const refine = dag.taskGroup("refine");
+   * const evaluated = evaluate({ estimate: improve() });
+   * refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
+   *
+   * poll.loop({ maxIterations: 3 }); // a fixed count, with no handler
+   * ```
+   *
+   * The gate is an ordinary task of the group, named after `until`, or `__loop_gate` when there is
+   * no handler. If a task already has that name, the gate gets a `__1` style suffix, as in Python.
+   * A body task declared after `loop()` that takes the gate's name moves the gate on, as if the body
+   * had come first. `options` also takes the gate's {@link TaskSpec}, such as `taskId` and
+   * `retries`, but not `triggerRule`, `dependsOnPast`, `startDate` or `endDate`, which would change
+   * when the gate runs. A handler that still says to continue at `maxIterations` fails the gate,
+   * without a retry.
+   *
+   * The body has to end in one task, the terminal task, whose result is the iteration's answer and
+   * what {@link LoopContext.getPrevious} reads. Inside the loop a body task's reference reads that
+   * iteration's value. A task outside the loop reads every iteration's value through
+   * {@link LoopRef.all}, and runs after the last iteration; the bare reference is rejected there
+   * when the Dag is read. Order the whole loop against other tasks through the {@link LoopRef} this
+   * returns: an order-only edge from a body task to a task outside the loop is rejected too, since it
+   * would follow one iteration. A loop cannot be nested in another. Call it once per group, after or
+   * before filling the group.
+   */
+  loop(options: LoopOptions): LoopRef;
+  /**
+   * Run this group as a task loop whose gate is the handler `until`. It runs after every iteration
+   * and returns a boolean or a {@link LoopDecision}; `inputs` wires its own data as a task's inputs
+   * are wired, and `options` takes `maxIterations` and the gate's {@link TaskSpec}.
+   *
+   * ```ts
+   * refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
+   * ```
+   *
+   * The gate's name, the body's terminal task, how a task outside the loop reads the body and how
+   * to order the loop are the rules of `loop(options)`.
+   */
+  loop<TArgs extends object>(
+    until: UntilCallable<TArgs>,
+    // NoInfer keeps TArgs coming from the handler alone, so inputs is checked key by key against
+    // it rather than widening it, as dag.if takes its inputs.
+    inputs: TaskInputs<NoInfer<TArgs>>,
+    options: LoopOptions,
+  ): LoopRef;
   before(...downstream: readonly Node[]): TaskGroupRef;
   after(...upstream: readonly Node[]): TaskGroupRef;
+}
+
+/** Options of a loop, the trailing argument of `loop()`: the bound, and the gate task's own spec. */
+export interface LoopOptions extends Omit<
+  TaskSpec,
+  "triggerRule" | "dependsOnPast" | "startDate" | "endDate"
+> {
+  /**
+   * The most iterations the loop runs, a positive integer. A loop with an `until` handler fails,
+   * without a retry, when the handler still says to continue at this iteration.
+   */
+  readonly maxIterations: number;
+}
+
+/** The {@link TaskSpec} fields a loop's gate rejects: each would change when the gate runs. */
+const LOOP_GATE_REJECTED_OPTIONS = [
+  "triggerRule",
+  "dependsOnPast",
+  "startDate",
+  "endDate",
+] as const satisfies readonly Exclude<keyof TaskSpec, keyof LoopOptions>[];
+
+/**
+ * A task group that runs as a loop, returned by {@link TaskGroupRef.loop}.
+ *
+ * Its edges order the whole loop: a task after it waits for the last iteration, and one before it
+ * runs once before the first.
+ */
+export interface LoopRef extends Node {
+  /** Group ID of the loop, including any enclosing group's prefix. */
+  readonly groupId: string;
+  /**
+   * Every iteration's value of `task`, in iteration order: what a task outside the loop reads.
+   *
+   * ```ts
+   * const loop = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
+   * report({ history: loop.all(evaluated) }); // XComSequence<Metrics>
+   * ```
+   *
+   * The reading task runs after the last iteration. The reference it returns cannot be ordered:
+   * order the whole loop through the {@link LoopRef} instead.
+   *
+   * @throws when `task` is not a task of this loop, or when the returned reference is used with
+   * `before()`, `after()`, `Label.of(...).on()`, `then()` or `case()`.
+   */
+  all<TReturn>(task: TaskRef<TReturn>): TaskRef<XComSequence<TReturn>>;
+  before(...downstream: readonly Node[]): LoopRef;
+  after(...upstream: readonly Node[]): LoopRef;
 }
 
 /** Options of a task group, the trailing argument of `taskGroup()`. */
@@ -258,6 +386,18 @@ export interface TaskGroupOptions {
 export interface OrderEdge {
   readonly upstream: string;
   readonly downstream: string;
+  readonly label?: string;
+}
+
+/**
+ * Internal: one label that a call of `before` or `after` set on an order-only edge. `receiver` is
+ * the end of the edge whose method was called.
+ */
+export interface EdgeLabelling {
+  readonly upstream: string;
+  readonly downstream: string;
+  readonly label: string;
+  readonly receiver: "upstream" | "downstream";
 }
 
 // A task id cannot hold a NUL, so a joined pair cannot collide with one.
@@ -279,6 +419,15 @@ export interface TaskGroupRecord {
 
 /** Separates a group ID from what it contains, as Python's `prefix_group_id` does. */
 const GROUP_SEPARATOR = ".";
+
+/**
+ * Internal: suffixes of the join nodes the Airflow UI draws at each end of a
+ * task group, as Python's `TaskGroup.upstream_join_id` and
+ * `downstream_join_id` name them.
+ */
+export const UPSTREAM_JOIN_SUFFIX = ".upstream_join_id";
+export const DOWNSTREAM_JOIN_SUFFIX = ".downstream_join_id";
+const JOIN_SUFFIXES = [UPSTREAM_JOIN_SUFFIX, DOWNSTREAM_JOIN_SUFFIX];
 
 /** The Dag's own view of a group, which it appends to as an author declares. */
 interface MutableTaskGroupRecord extends TaskGroupRecord {
@@ -303,6 +452,137 @@ export function isTaskRef(value: unknown): value is TaskRef {
   return hasBrand(value, "TaskRef");
 }
 
+// What a placed construct stands for at either end of an edge: a condition or branch its deciding
+// task, a loop its group.
+const placedNodes = new WeakMap<object, Node>();
+
+// Each reference a loop's `all()` returned, to the body task whose every iteration it reads.
+const allIterationReads = new WeakMap<object, TaskRef>();
+
+const labelledNodes = new WeakMap<
+  object,
+  { readonly nodes: readonly Node[]; readonly text: string }
+>();
+
+function resolveNode(node: Node): Node {
+  if (typeof node !== "object" || node === null) return node;
+  return placedNodes.get(node) ?? node;
+}
+
+/** `use` is the call that was given `node`, such as `before() or after()`. */
+function rejectAllIterations(node: unknown, use: string): void {
+  if (typeof node !== "object" || node === null || !allIterationReads.has(node)) return;
+  const { dagId, taskId } = node as TaskRef;
+  throw new Error(
+    `The all() of "${taskId}" of Dag "${dagId}" cannot be used with ${use}. Order the whole ` +
+      "loop through the reference loop() returned",
+  );
+}
+
+/**
+ * A text label for an edge. The Airflow UI shows the label on the edge in the graph, as it does
+ * for Python's `Label`. The text comes before the task that the label is put on. That way the
+ * text sits between the two tasks of the edge in the code, just as the label sits between them in
+ * the graph:
+ *
+ * ```ts
+ * // load >> Label("when empty") >> report_empty
+ * loaded.before(Label.of("when empty").on(reportedEmpty));
+ * // load >> Label("always") >> cleanup
+ * cleaned.after(Label.of("always").on(loaded));
+ * ```
+ */
+export class Label {
+  readonly #text: string;
+
+  // The constructor is private only in TypeScript. Plain JavaScript can still call
+  // `new Label("")`, so the text check lives here and not in `of`. A check in `of` would not run
+  // for that call.
+  private constructor(text: string) {
+    if (typeof text !== "string") {
+      throw new Error(
+        `Label.of() takes a string to name the edge with, not ${describeValue(text)}`,
+      );
+    }
+    if (text.trim() === "") {
+      throw new Error(
+        "Label.of() takes the text to put on the edge, not " +
+          (text === "" ? "an empty string" : "a blank string"),
+      );
+    }
+    this.#text = text;
+  }
+
+  /**
+   * Make a label with the given `text`. Use `on` to put the label on edges. `text` must not be
+   * empty or only whitespace.
+   */
+  static of(text: string): Label {
+    return new Label(text);
+  }
+
+  /**
+   * Put the label on each edge that a `before` or `after` call draws between its receiver and
+   * `node` or a node in `more`.
+   *
+   * So each edge of a fan-out can have its own label, and one label can go on several edges:
+   *
+   * ```ts
+   * checked.before(Label.of("rows found").on(processed), Label.of("no rows").on(reportedEmpty));
+   * // load >> Label("forks") >> [report_empty, notify]
+   * loaded.before(Label.of("forks").on(reportedEmpty, notified));
+   * ```
+   *
+   * Pass the value that `on` returns to `before` or `after`. Calling `before` or `after` on that
+   * value throws an error.
+   */
+  on(node: Node, ...more: readonly Node[]): Node {
+    const text = this.#text;
+    const nodes = [node, ...more].flatMap((each) => {
+      rejectAllIterations(each, "Label.of(...).on()");
+      // Labelling a labelled node again replaces its label.
+      const labelled = labelledNodes.get(each);
+      if (labelled !== undefined) return labelled.nodes;
+      const target = resolveNode(each);
+      if (nodeId(target) === undefined) {
+        throw new Error(
+          `Label.of(${JSON.stringify(text)}).on() takes a task or task group reference, ` +
+            `not ${describeValue(each)}`,
+        );
+      }
+      return [target];
+    });
+    const { dagId } = nodes[0]!;
+    const stranger = nodes.find((each) => each.dagId !== dagId);
+    if (stranger !== undefined) {
+      throw new Error(
+        `Label.of(${JSON.stringify(text)}).on() takes nodes of one Dag, but ` +
+          `"${nodeId(nodes[0]!)}" is in Dag "${dagId}" and "${nodeId(stranger)}" is in Dag ` +
+          `"${stranger.dagId}"`,
+      );
+    }
+    const ids = nodes.map((each) => `"${nodeId(each)}"`).join(", ");
+    const misuse = (verb: "before" | "after"): never => {
+      throw new Error(
+        `Label.of(${JSON.stringify(text)}) on ${ids} of Dag "${dagId}" labels edges, so pass it ` +
+          `to before() or after() rather than calling ${verb}() on it`,
+      );
+    };
+    const labelled: Node = {
+      dagId,
+      before: () => misuse("before"),
+      after: () => misuse("after"),
+    };
+    brand(labelled, "LabelledNode");
+    labelledNodes.set(labelled, { nodes, text });
+    return Object.freeze(labelled);
+  }
+}
+
+function isLabelledNode(value: unknown): boolean {
+  return hasBrand(value, "LabelledNode");
+}
+
 /**
  * The first reference reachable inside `value`, or `undefined` when there is
  * none.
@@ -316,6 +596,8 @@ export function isTaskRef(value: unknown): value is TaskRef {
 function findNestedTaskRef(value: unknown, seen: WeakSet<object>): TaskRef | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   if (isTaskRef(value)) return value;
+  const labelled = labelledNodes.get(value);
+  if (labelled !== undefined) return labelled.nodes.find(isTaskRef);
   // A literal that refers back to itself is not JSON either, but it reaches
   // here before anything else has rejected it.
   if (seen.has(value)) return undefined;
@@ -401,11 +683,108 @@ export type TaskFactory<TArgs extends object | void = void, TReturn = unknown> =
  */
 export type TaskOptions = TaskSpec;
 
-/** Per-task record a Dag retains: the reference, the handler, and its spec. */
-export interface TaskRecord {
+/**
+ * A placed condition: name the task each outcome runs. `else` is optional.
+ *
+ * ```ts
+ * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+ * ```
+ */
+export interface Condition extends Node {
+  /** Airflow task ID of the deciding task. */
+  readonly taskId: string;
+  then(taskRef: TaskRef | Condition | Branch): ConditionElse;
+  before(...downstream: readonly Node[]): Condition;
+  after(...upstream: readonly Node[]): Condition;
+}
+
+/** What `.then(...)` returns: the other side, which a one-sided condition omits. */
+export interface ConditionElse {
+  else(taskRef: TaskRef | Condition | Branch): void;
+}
+
+/** The arguments after a decider's handler: its inputs, then its {@link TaskSpec}. */
+export type DeciderArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, spec?: TaskOptions]
+  : [inputs: TaskInputs<TArgs>, spec?: TaskOptions];
+
+/**
+ * A placed multi-way branch: name each task the decider chooses between.
+ *
+ * ```ts
+ * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+ * ```
+ */
+export interface Branch extends Node {
+  /** Airflow task ID of the deciding task. */
+  readonly taskId: string;
+  case(taskRef: TaskRef): Branch;
+  before(...downstream: readonly Node[]): Branch;
+  after(...upstream: readonly Node[]): Branch;
+}
+
+/** Per-task record a Dag retains: the reference, what runs it, and its spec. */
+export type TaskRecord = {
   readonly task: TaskRef;
-  readonly fn: TaskFunction;
   readonly spec: TaskSpec;
+  /** Whether this task decides which of its downstream tasks to skip. */
+  readonly canSkipDownstream?: boolean;
+} & TaskBody;
+
+/** Internal: one loop of a Dag, keyed by its group. */
+export interface LoopRecord {
+  /** Group ID of the loop, including any enclosing group's prefix. */
+  readonly groupId: string;
+  readonly maxIterations: number;
+  /** Whether the gate runs an `until` handler; without one the loop runs a fixed count. */
+  readonly hasUntil: boolean;
+  /** The task that runs after each iteration and decides whether another follows. */
+  readonly gateTaskId: string;
+}
+
+/** What `loop()` was called with. Its gate is added once the body exists, as Python adds it. */
+interface LoopDeclaration {
+  readonly maxIterations: number;
+  readonly until: UntilCallable<never> | undefined;
+  /** What `until` is called with, as it was when `loop()` checked it. */
+  readonly inputs: RecordedInputs | undefined;
+  readonly gateSpec: TaskOptions;
+  /** The gate's id the author gave, used as it is, or the name it takes, numbered if taken. */
+  readonly gateId: { readonly given: string } | { readonly name: string };
+  /** The tasks declared before `loop()`, which Python's gate numbering sees besides the body. */
+  readonly declaredBefore: ReadonlySet<string>;
+}
+
+/** What the gate of a loop with no handler is called, as Python names it. */
+const DEFAULT_LOOP_GATE_ID = "__loop_gate";
+
+/** The names Python's `create_loop` gives a gate: an ASCII identifier, or its fallback. */
+const LOOP_GATE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** What a task runs: the author's handler, or an operator the runtime runs. */
+type TaskBody =
+  | { readonly fn: TaskFunction; readonly operator?: never }
+  | { readonly fn?: never; readonly operator: Operator<never, unknown> };
+
+interface ConditionRecord {
+  whenTrue?: TaskRef;
+  whenFalse?: TaskRef;
+}
+
+// Mirrors `SkipMixin.skip` in `task-sdk/src/airflow/sdk/bases/skipmixin.py`.
+const SKIPMIXIN_XCOM_KEY = "skipmixin_key";
+const SKIPMIXIN_SKIPPED = "skipped";
+
+/**
+ * Internal: skip `taskIds` of the running task's Dag run, as `SkipMixin.skip` does. The skipped
+ * IDs are written first, so a downstream task that is cleared later is skipped again.
+ */
+export async function skipTasks(
+  client: CoordinatorClient,
+  taskIds: readonly string[],
+): Promise<void> {
+  await client.setXCom({ key: SKIPMIXIN_XCOM_KEY, value: { [SKIPMIXIN_SKIPPED]: [...taskIds] } });
+  await client.skipDownstreamTasks(taskIds);
 }
 
 /**
@@ -429,8 +808,10 @@ export type RecordedInputs = Readonly<Record<string, TaskRef | JsonValue>>;
 let taskRecordsOf: (dag: Dag) => ReadonlyMap<string, TaskRecord>;
 let inputsOf: (dag: Dag) => ReadonlyMap<string, RecordedInputs>;
 let orderEdgesOf: (dag: Dag) => readonly OrderEdge[];
+let labellingsOf: (dag: Dag) => readonly EdgeLabelling[];
 let definedInOf: (dag: Dag) => string | undefined;
 let groupsOf: (dag: Dag) => ReadonlyMap<string, TaskGroupRecord>;
+let loopsOf: (dag: Dag) => ReadonlyMap<string, LoopRecord>;
 let finalizeOf: (dag: Dag) => void;
 
 /** Internal: whether `value` is a Dag built by any copy of this package. */
@@ -467,21 +848,35 @@ export class Dag {
   // Keyed by the two task ids, so declaring an edge twice records it once, and
   // insertion-ordered so the serialized Dag reads as written.
   readonly #orderEdges = new Map<string, OrderEdge>();
+  // Every label set on an order-only edge, in the order it was set. The serializer replays them
+  // the way Python writes `edge_info`. The end that set a label decides which task edges the
+  // label also covers, and the label set last on an entry is the one kept.
+  readonly #labellings: EdgeLabelling[] = [];
   readonly #definedIn: string | undefined;
+  readonly #conditions = new Map<string, ConditionRecord>();
+  readonly #branches = new Map<string, readonly TaskRef[]>();
   // Keyed by full group ID; a group's own record holds what it declares, so
   // the tree is reconstructed by walking from the roots.
   readonly #groups = new Map<string, MutableTaskGroupRecord>();
   // The one reference each group was handed out as, so an edge endpoint can be
   // checked by identity the way a task's is.
   readonly #groupRefs = new Map<string, TaskGroupRef>();
+  // Both keyed by the loop's group ID, in the order loop() was called. A loop has its record once
+  // the Dag is read and its gate added.
+  readonly #loopDeclarations = new Map<string, LoopDeclaration>();
+  readonly #loops = new Map<string, LoopRecord>();
+  // Each body task's reference to the one a loop's all() returned for it.
+  readonly #allIterationRefs = new WeakMap<TaskRef, TaskRef>();
   #finalized = false;
 
   static {
     taskRecordsOf = (dag) => dag.#tasks;
     inputsOf = (dag) => dag.#inputs;
     orderEdgesOf = (dag) => [...dag.#orderEdges.values()];
+    labellingsOf = (dag) => [...dag.#labellings];
     definedInOf = (dag) => dag.#definedIn;
     groupsOf = (dag) => dag.#groups;
+    loopsOf = (dag) => dag.#loops;
     finalizeOf = (dag) => dag.#finalize();
   }
 
@@ -497,7 +892,10 @@ export class Dag {
     this.#definedIn = getCurrentModuleSource();
   }
 
-  /** Task IDs attached to this Dag, in attachment order. */
+  /**
+   * Task IDs attached to this Dag, in attachment order. A loop's gate is attached when the Dag is
+   * read, after its body is complete, so it is listed only from then on.
+   */
   get taskIds(): readonly string[] {
     return [...this.#tasks.keys()];
   }
@@ -532,12 +930,227 @@ export class Dag {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /**
+   * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
+   * operator's own. It has no handler to take an id from, so the id is required.
+   */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   task<TArgs extends object | void = void, TReturn = unknown>(
-    taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
-    handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+    taskIdOrHandler:
+      string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
+    handlerOrOptions?:
+      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
     maybeOptions?: TaskOptions,
   ): TaskFactory<TArgs, TReturn> {
     return this.#addTask(undefined, taskIdOrHandler, handlerOrOptions, maybeOptions);
+  }
+
+  /**
+   * Declare a task whose boolean picks a branch; the side not taken is skipped.
+   *
+   * ```ts
+   * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+   * dag.if(hasRows, { rows: validated }, { taskId: "has_rows", retries: 2 }).then(loadIfReady);
+   * ```
+   */
+  if<TArgs extends object | void = void>(
+    handler: (args: TArgs) => boolean | Promise<boolean>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Condition {
+    return this.#placeCondition("dag.if", undefined, handler, args);
+  }
+
+  #placeDecider(
+    groupId: string | undefined,
+    handler: (args: never) => unknown,
+    args: readonly unknown[],
+  ): TaskRef {
+    const [inputs, spec] = args as [unknown, TaskOptions | undefined];
+    const factory = this.#addTask(groupId, handler, spec) as (...inputs: unknown[]) => TaskRef;
+    return inputs === undefined ? factory() : factory(inputs);
+  }
+
+  #placeCondition(
+    method: string,
+    groupId: string | undefined,
+    handler: (args: never) => boolean | Promise<boolean>,
+    args: readonly unknown[],
+  ): Condition {
+    const condition = this.#placeDecider(groupId, handler, args) as TaskRef<boolean>;
+    const taskId = condition.taskId;
+    const branches: ConditionRecord = {};
+    this.#conditions.set(taskId, branches);
+    this.#wrapDecider(method, taskId, async (held: unknown) => {
+      if (typeof held !== "boolean") {
+        throw new Error(
+          `Condition "${taskId}" of Dag "${this.dagId}" returned ${describeValue(held)} ` +
+            "rather than a boolean, so there is no branch to take",
+        );
+      }
+      const skipped = held ? branches.whenFalse : branches.whenTrue;
+      return { skip: skipped ? [skipped.taskId] : [], result: held };
+    });
+
+    const named = new Set<"then" | "else">();
+    const name = (side: "then" | "else", target: TaskRef | Condition | Branch): void => {
+      // `await` calls `then(resolve, reject)`, so a function here means the condition was awaited.
+      if (typeof target === "function") {
+        throw new Error(
+          `${method}(...) of Dag "${this.dagId}" was awaited. It builds a branch rather than ` +
+            "doing work, so there is nothing to wait for; drop the await",
+        );
+      }
+      if (named.has(side)) {
+        throw new Error(
+          `Condition "${taskId}" of Dag "${this.dagId}" already has a "${side}" branch; ` +
+            "a condition names each side once",
+        );
+      }
+      this.#rejectLabel(target, `The "${side}" branch of "${taskId}"`, taskId);
+      rejectAllIterations(target, "then() or else()");
+      const taskRef = resolveNode(target) as TaskRef;
+      this.#validateOwnNode(taskRef, `the "${side}" branch of "${taskId}"`);
+      if (!isTaskRef(taskRef)) {
+        throw new Error(
+          `The "${side}" branch of Dag "${this.dagId}" condition "${taskId}" has to be a task, ` +
+            "not a task group",
+        );
+      }
+      if (side === "else" && taskRef === branches.whenTrue) {
+        throw new Error(
+          `Both branches of Dag "${this.dagId}" condition "${taskId}" are ` +
+            `"${taskRef.taskId}", so the condition decides nothing; drop the else branch`,
+        );
+      }
+      named.add(side);
+      if (side === "then") branches.whenTrue = taskRef;
+      else branches.whenFalse = taskRef;
+      condition.before(taskRef);
+    };
+
+    const elseStep: ConditionElse = {
+      else: (taskRef) => name("else", taskRef),
+    };
+    const placed: Condition = {
+      dagId: this.dagId,
+      taskId,
+      then: (taskRef) => {
+        name("then", taskRef);
+        return elseStep;
+      },
+      ...this.#forwardEdges(condition, () => placed),
+    };
+    placedNodes.set(placed, condition);
+    return Object.freeze(placed);
+  }
+
+  #wrapDecider(
+    method: string,
+    taskId: string,
+    decide: (returned: unknown) => Promise<{ skip: string[]; result: unknown }>,
+  ): void {
+    const record = this.#tasks.get(taskId)!;
+    // Only an operator task has no handler.
+    if (record.fn === undefined) {
+      const { label, operatorName } = record.operator;
+      throw new Error(
+        `A ${label ?? operatorName} task of Dag "${this.dagId}" was given to ${method}, ` +
+          "which needs a handler to decide the branch with",
+      );
+    }
+    const { task, spec, fn: inner } = record;
+    const wrapped: TaskFunction = async (args) => {
+      const { skip, result } = await decide(await inner(args as never));
+      if (skip.length > 0) await skipTasks(getClient() as CoordinatorClient, skip);
+      return result;
+    };
+    this.#tasks.set(taskId, { task, spec, canSkipDownstream: true, fn: wrapped });
+  }
+
+  /**
+   * Declare a task that returns one of its cases; every other case is skipped.
+   *
+   * ```ts
+   * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+   * ```
+   */
+  switch<TArgs extends object | void = void>(
+    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    ...args: DeciderArgs<NoInfer<TArgs>>
+  ): Branch {
+    return this.#placeBranch("dag.switch", undefined, handler, args);
+  }
+
+  #forwardEdges<T>(ref: TaskRef, self: () => T) {
+    return {
+      before: (...downstream: readonly Node[]) => {
+        ref.before(...downstream);
+        return self();
+      },
+      after: (...upstream: readonly Node[]) => {
+        ref.after(...upstream);
+        return self();
+      },
+    };
+  }
+
+  #placeBranch(
+    method: string,
+    groupId: string | undefined,
+    handler: (args: never) => TaskRef | Promise<TaskRef>,
+    args: readonly unknown[],
+  ): Branch {
+    const decider = this.#placeDecider(groupId, handler, args) as TaskRef<TaskRef>;
+    const taskId = decider.taskId;
+    const candidates: TaskRef[] = [];
+    this.#branches.set(taskId, candidates);
+    this.#wrapDecider(method, taskId, async (chosen: unknown) => {
+      const known = candidates.map((ref) => ref.taskId);
+      const picked = isTaskRef(chosen) && chosen.dagId === this.dagId ? chosen.taskId : undefined;
+      if (picked === undefined || !known.includes(picked)) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" chose ` +
+            `${isTaskRef(chosen) ? `"${chosen.taskId}"` : describeValue(chosen)}, ` +
+            `which is not one of its cases: ${known.join(", ")}`,
+        );
+      }
+      return { skip: known.filter((id) => id !== picked), result: picked };
+    });
+
+    const branch: Branch = {
+      dagId: this.dagId,
+      taskId,
+      case: (taskRef) => {
+        this.#rejectLabel(taskRef, `A case of "${taskId}"`, taskId);
+        rejectAllIterations(taskRef, "case()");
+        this.#validateOwnNode(taskRef, `a case of "${taskId}"`);
+        if (!isTaskRef(taskRef)) {
+          throw new Error(
+            `A case of Dag "${this.dagId}" branch "${taskId}" has to be a task, not a task group`,
+          );
+        }
+        if (candidates.some((candidate) => candidate.taskId === taskRef.taskId)) {
+          throw new Error(
+            `Dag "${this.dagId}" branch "${taskId}" lists "${taskRef.taskId}" twice; ` +
+              "each case names a different task",
+          );
+        }
+        candidates.push(taskRef);
+        decider.before(taskRef);
+        return branch;
+      },
+      ...this.#forwardEdges(decider, () => branch),
+    };
+    placedNodes.set(branch, decider);
+    return Object.freeze(branch);
   }
 
   /**
@@ -558,14 +1171,21 @@ export class Dag {
 
   #addTask<TArgs extends object | void, TReturn>(
     groupId: string | undefined,
-    taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
-    handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+    taskIdOrHandler:
+      string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
+    handlerOrOptions?:
+      ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
     maybeOptions?: TaskOptions,
   ): TaskFactory<TArgs, TReturn> {
     const idGiven = typeof taskIdOrHandler === "string";
-    const handler = (idGiven ? handlerOrOptions : taskIdOrHandler) as (
-      args: TArgs,
-    ) => TReturn | Promise<TReturn>;
+    const body = idGiven ? handlerOrOptions : taskIdOrHandler;
+    const operator = isOperator(body) ? body : undefined;
+    if (operator !== undefined && !isOwnOperator(operator)) {
+      throw new Error(
+        `A ${operator.label ?? operator.operatorName} task of Dag "${this.dagId}" ${DUPLICATE_COPY_HINT}`,
+      );
+    }
+    const handler = body as (args: TArgs) => TReturn | Promise<TReturn>;
     const given = idGiven ? maybeOptions : (handlerOrOptions as TaskOptions | undefined);
     // Defaulted only when absent: an explicit `null` is a bad spec, not an
     // omitted one, and #taskSpecOf is what reports it.
@@ -576,12 +1196,18 @@ export class Dag {
     // wins and the spec's is dropped without a word.
     if (idGiven && specTaskId !== undefined) {
       throw new Error(
-        `Task "${taskIdOrHandler}" of Dag "${this.dagId}" also carries taskId "${specTaskId}" in ` +
-          "its spec; give the id once, either positionally or in the spec",
+        `Task "${taskIdOrHandler as string}" of Dag "${this.dagId}" also carries taskId ` +
+          `"${specTaskId}" in its spec; give the id once, either positionally or in the spec`,
       );
     }
     const defaulted = idGiven ? undefined : (specTaskId ?? readFunctionName(handler));
-    const declared = idGiven ? taskIdOrHandler : defaulted;
+    const declared = idGiven ? (taskIdOrHandler as string) : defaulted;
+    if (declared === undefined && operator?.requiresTaskId) {
+      throw new Error(
+        `A ${operator.label ?? operator.operatorName} task of Dag "${this.dagId}" has no taskId; ` +
+          `name it with ${operator.taskIdExample ?? 'dag.task("my_task", operator)'}`,
+      );
+    }
     if (declared === undefined) {
       throw new Error(
         `A task of Dag "${this.dagId}" has no id: its handler has no name to take one from. ` +
@@ -608,12 +1234,12 @@ export class Dag {
       );
     }
     const taskId = this.#childId(groupId, declared);
-    if (typeof handler !== "function") {
+    if (operator === undefined && typeof handler !== "function") {
       throw new Error(`handler for Dag "${this.dagId}" task "${taskId}" must be a function`);
     }
     // TypeScript already says so, but a plain-JavaScript author lands here
     // with the argument list Python would take.
-    if (handler.length > 1) {
+    if (operator === undefined && handler.length > 1) {
       throw new Error(
         `Handler for Dag "${this.dagId}" task "${taskId}" declares ${handler.length} parameters; ` +
           "a handler takes one object of named arguments — async ({ rows, region }) => ...",
@@ -628,14 +1254,27 @@ export class Dag {
       );
     }
     const spec = this.#taskSpecOf(taskId, options);
+    if (
+      operator?.executionTimeoutAlternative !== undefined &&
+      spec.executionTimeout !== undefined
+    ) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" is a ${operator.label ?? operator.operatorName} ` +
+          "task, which does not enforce executionTimeout; use " +
+          `${operator.executionTimeoutAlternative} instead`,
+      );
+    }
     this.#reserveNodeId(taskId, "Task");
     const task = this.#createTaskRef(taskId);
     if (groupId !== undefined) this.#groups.get(groupId)!.taskIds.push(taskId);
+    // The runtime dispatches every handler through one instantiation, as it
+    // does a registered TaskHandler.
+    const runs: TaskBody & { readonly canSkipDownstream?: boolean } = operator
+      ? { operator, canSkipDownstream: operator.canSkipDownstream }
+      : { fn: handler as unknown as TaskFunction };
     this.#tasks.set(taskId, {
       task,
-      // The runtime dispatches every handler through one instantiation, as it
-      // does a registered TaskHandler.
-      fn: handler as unknown as TaskFunction,
+      ...runs,
       spec: freezeSpec(spec, () => `The spec for Dag "${this.dagId}" task "${taskId}"`),
     });
     return ((...inputs: unknown[]) => {
@@ -645,6 +1284,12 @@ export class Dag {
         throw new Error(
           `Task "${taskId}" of Dag "${this.dagId}" was given ${inputs.length} arguments; ` +
             "it takes one object naming its inputs: myTask({ rows, region })",
+        );
+      }
+      if (operator?.takesNoInputs && inputs[0] !== undefined) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" is a ` +
+            `${operator.label ?? operator.operatorName} task, which takes no inputs`,
         );
       }
       this.#wire(taskId, inputs[0]);
@@ -668,6 +1313,8 @@ export class Dag {
       }
       spec[key] = value[key];
     }
+    rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
+    rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     return spec as TaskSpec;
   }
 
@@ -756,10 +1403,20 @@ export class Dag {
 
   // Tasks and groups share one namespace, as they do in Python: a serialized
   // Dag addresses both by a bare ID, so `dag.task("x")` and `dag.taskGroup("x")`
-  // cannot both exist.
+  // cannot both exist. A group's join node IDs are in it too, since edge labels
+  // at a group end are keyed by them.
   #reserveNodeId(id: string, kind: "Task" | "Task group"): void {
     if (this.#tasks.has(id) || this.#groups.has(id)) {
       throw new Error(`${kind} "${id}" is already registered for Dag "${this.dagId}"`);
+    }
+    for (const suffix of JOIN_SUFFIXES) {
+      const groupId = id.endsWith(suffix) ? id.slice(0, -suffix.length) : undefined;
+      if (groupId !== undefined && this.#groups.has(groupId)) {
+        throw new Error(
+          `${kind} "${id}" of Dag "${this.dagId}" takes the ID of a join node of task group ` +
+            `"${groupId}"; pick another ID`,
+        );
+      }
     }
   }
 
@@ -768,12 +1425,19 @@ export class Dag {
       dagId: this.dagId,
       groupId,
       task: <TArgs extends object | void, TReturn>(
-        taskIdOrHandler: string | ((args: TArgs) => TReturn | Promise<TReturn>),
-        handlerOrOptions?: ((args: TArgs) => TReturn | Promise<TReturn>) | TaskOptions,
+        taskIdOrHandler:
+          string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
+        handlerOrOptions?:
+          ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown> | TaskOptions,
         maybeOptions?: TaskOptions,
       ) => this.#addTask<TArgs, TReturn>(groupId, taskIdOrHandler, handlerOrOptions, maybeOptions),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
+      if: (handler: (args: never) => boolean | Promise<boolean>, ...args: readonly unknown[]) =>
+        this.#placeCondition(`taskGroup("${groupId}").if`, groupId, handler, args),
+      switch: (handler: (args: never) => TaskRef | Promise<TaskRef>, ...args: readonly unknown[]) =>
+        this.#placeBranch(`taskGroup("${groupId}").switch`, groupId, handler, args),
+      loop: (...args: readonly unknown[]) => this.#placeLoop(group, args),
       before: (...downstream) => {
         for (const other of downstream) this.#addOrderEdge(group, other, "before");
         return group;
@@ -785,6 +1449,271 @@ export class Dag {
     } as TaskGroupRef;
     brand(group, "TaskGroupRef");
     return Object.freeze(group);
+  }
+
+  #placeLoop(group: TaskGroupRef, args: readonly unknown[]): LoopRef {
+    const { groupId } = group;
+    const label = `Loop "${groupId}" of Dag "${this.dagId}"`;
+    if (this.#finalized) {
+      throw new Error(
+        `${label} was declared after the Dag was read; declare every loop while the module is ` +
+          "loading",
+      );
+    }
+    if (this.#loopDeclarations.has(groupId)) {
+      throw new Error(`${label} was already declared; call loop() once per task group`);
+    }
+    const [first] = args;
+    const until = typeof first === "function" ? (first as UntilCallable<never>) : undefined;
+    const expected = until === undefined ? 1 : 3;
+    // TypeScript already says so, but from plain JavaScript a dropped argument would leave the
+    // gate without the inputs or the bound it was meant to have.
+    if (args.length !== expected) {
+      throw new Error(
+        until === undefined
+          ? `${label} takes either loop({ maxIterations }) or loop(until, inputs, ` +
+              `{ maxIterations }), not ${args.length} arguments of which the first is ` +
+              describeValue(first)
+          : `${label} takes loop(until, inputs, { maxIterations }), not ${args.length} arguments`,
+      );
+    }
+    const options: unknown = args[expected - 1];
+    if (!isPlainRecord(options)) {
+      throw new Error(`The options of ${label} must be an object holding maxIterations`);
+    }
+    const { maxIterations, ...gateSpec } = options;
+    if (
+      typeof maxIterations !== "number" ||
+      !Number.isSafeInteger(maxIterations) ||
+      maxIterations <= 0
+    ) {
+      throw new Error(
+        `maxIterations of ${label} must be a positive integer, not ${describeValue(maxIterations)}`,
+      );
+    }
+    for (const key of LOOP_GATE_REJECTED_OPTIONS) {
+      if (gateSpec[key] !== undefined) {
+        throw new Error(
+          `The options of ${label} cannot set ${key}: it would change when the gate runs, and the ` +
+            "gate has to run after every iteration",
+        );
+      }
+    }
+    // The gate is named after its handler, as a task is, and Python's fallback stands in for a
+    // handler that has no name Airflow accepts, or for no handler at all. A `taskId` the author
+    // gave is used as it is, so a clash with it is theirs to fix.
+    const named = readFunctionName(until);
+    const givenId = gateSpec["taskId"];
+    const gateId: LoopDeclaration["gateId"] =
+      typeof givenId === "string"
+        ? { given: givenId }
+        : {
+            name: named !== undefined && LOOP_GATE_NAME.test(named) ? named : DEFAULT_LOOP_GATE_ID,
+          };
+    // Checked now, so a mistake in them is reported at this call rather than when the Dag is read.
+    const shownId = this.#childId(groupId, "given" in gateId ? gateId.given : gateId.name);
+    this.#taskSpecOf(shownId, gateSpec as TaskOptions);
+    const inputs =
+      until === undefined
+        ? undefined
+        : this.#checkInputs(shownId, this.#inputsByName(shownId, args[1]));
+    this.#loopDeclarations.set(groupId, {
+      maxIterations,
+      until,
+      inputs,
+      gateSpec: gateSpec as TaskOptions,
+      gateId,
+      declaredBefore: new Set(this.#tasks.keys()),
+    });
+    const placed: LoopRef = {
+      dagId: this.dagId,
+      groupId,
+      all: <TReturn>(task: TaskRef<TReturn>) =>
+        this.#readAllIterations(groupId, task) as TaskRef<XComSequence<TReturn>>,
+      before: (...downstream) => {
+        group.before(...downstream);
+        return placed;
+      },
+      after: (...upstream) => {
+        group.after(...upstream);
+        return placed;
+      },
+    };
+    placedNodes.set(placed, group);
+    return Object.freeze(placed);
+  }
+
+  /**
+   * Add each loop's gate after its body, as Python's `create_loop` does once the body exists. A
+   * gate numbered as `get_unique_task_id` numbers it counts what Python's would have seen: the tasks
+   * declared before `loop()`, the body, and the gates of the loops declared earlier.
+   */
+  #addLoopGates(): void {
+    for (const [groupId, loop] of this.#loopDeclarations) {
+      // Added on an earlier read that failed a later check.
+      if (this.#loops.has(groupId)) continue;
+      const { until, gateSpec, gateId } = loop;
+      const gate = createLoopGate(until);
+      let gateTask: TaskRef;
+      try {
+        let factory;
+        if ("given" in gateId) {
+          factory = this.#addTask(groupId, gate, gateSpec);
+        } else {
+          const gateTaskIds = new Set([...this.#loops.values()].map((other) => other.gateTaskId));
+          const seen = (id: string) =>
+            loop.declaredBefore.has(id) ||
+            gateTaskIds.has(id) ||
+            this.#findEnclosingLoop(id) === groupId;
+          const taskId = this.#getUniqueGateId(groupId, gateId.name, seen);
+          factory = this.#addTask(groupId, taskId, gate, gateSpec);
+        }
+        // The inputs were checked when loop() was called, so wiring cannot fail once the gate is
+        // registered and leave it half added.
+        gateTask = (factory as (inputs?: unknown) => TaskRef)(loop.inputs);
+      } catch (err) {
+        throw new Error(`The gate of Loop "${groupId}" cannot be added: ` + errorMessage(err), {
+          cause: err,
+        });
+      }
+      this.#loops.set(
+        groupId,
+        Object.freeze({
+          groupId,
+          maxIterations: loop.maxIterations,
+          hasUntil: until !== undefined,
+          gateTaskId: gateTask.taskId,
+        }),
+      );
+    }
+  }
+
+  /**
+   * `taskId`, or `taskId__N` with N one past the highest in use when a task `seen` of `groupId`
+   * already has it, as Python's `get_unique_task_id` names the gate of a loop.
+   */
+  #getUniqueGateId(groupId: string, taskId: string, seen: (id: string) => boolean): string {
+    const taken = [...this.#tasks.keys()].filter(seen);
+    const fullId = this.#childId(groupId, taskId);
+    if (!taken.includes(fullId)) return taskId;
+    const numbered = /__\d+$/;
+    const stem = fullId.replace(numbered, "");
+    const numbers = taken.flatMap((id) => {
+      const rest = id.startsWith(`${stem}__`) ? id.slice(stem.length + 2) : "";
+      return /^\d+$/.test(rest) ? [Number(rest)] : [];
+    });
+    return `${taskId.replace(numbered, "")}__${Math.max(0, ...numbers) + 1}`;
+  }
+
+  /** The loop holding `nodeId`, a task or a group nested in the loop, if any. */
+  #findEnclosingLoop(nodeId: string): string | undefined {
+    if (this.#loopDeclarations.size === 0) return undefined;
+    let groupId = this.#groups.has(nodeId)
+      ? this.#groups.get(nodeId)!.parentGroupId
+      : this.#findTaskGroupId(nodeId);
+    while (groupId !== undefined) {
+      if (this.#loopDeclarations.has(groupId)) return groupId;
+      groupId = this.#groups.get(groupId)!.parentGroupId;
+    }
+    return undefined;
+  }
+
+  #findTaskGroupId(taskId: string): string | undefined {
+    for (const group of this.#groups.values()) {
+      if (group.taskIds.includes(taskId)) return group.groupId;
+    }
+    return undefined;
+  }
+
+  #checkLoops(): void {
+    this.#checkLoopReads();
+    if (this.#loops.size === 0) return;
+    for (const { groupId } of this.#loops.values()) {
+      const outer = this.#findEnclosingLoop(groupId);
+      if (outer !== undefined) {
+        throw new Error(
+          `Loop "${groupId}" of Dag "${this.dagId}" is inside loop "${outer}"; ` +
+            "a loop cannot be nested in another",
+        );
+      }
+    }
+    for (const { upstream, downstream } of this.#orderEdges.values()) {
+      const loop = this.#findEnclosingLoop(upstream);
+      if (loop === undefined || this.#findEnclosingLoop(downstream) === loop) continue;
+      throw new Error(
+        `"${upstream}" of Dag "${this.dagId}" is in loop "${loop}", so an edge from it to ` +
+          `"${downstream}" would run "${downstream}" after one iteration rather than after the ` +
+          `loop; order the loop itself through the reference loop() returned for "${loop}"`,
+      );
+    }
+    const { loopTerminals, downstreamTaskIds } = buildDagGraph(this);
+    for (const { groupId, gateTaskId } of this.#loops.values()) {
+      const found = loopTerminals.get(groupId) ?? [];
+      if (found.length !== 1) {
+        throw new Error(
+          `The body of loop "${groupId}" of Dag "${this.dagId}" has to end in exactly one task, ` +
+            "whose result is the iteration's answer, but " +
+            (found.length === 0
+              ? this.#describeEmptyEnd(groupId, gateTaskId, downstreamTaskIds)
+              : `${found.map((id) => `"${id}"`).join(", ")} all end it`),
+        );
+      }
+    }
+    for (const { groupId, gateTaskId } of this.#loops.values()) {
+      const cycle = findCycleThrough(downstreamTaskIds, gateTaskId);
+      if (cycle !== undefined) {
+        throw new Error(
+          `Loop "${groupId}" of Dag "${this.dagId}" would wait for itself: ${formatPath(cycle)}. ` +
+            "A task downstream of the loop runs after its last iteration, so no body task can " +
+            "depend on it",
+        );
+      }
+    }
+  }
+
+  /** Why a loop body has no task that ends it: it holds none, or its tasks wait for each other. */
+  #describeEmptyEnd(
+    groupId: string,
+    gateTaskId: string,
+    downstreamTaskIds: ReadonlyMap<string, ReadonlySet<string>>,
+  ): string {
+    const cycle = [...this.#tasks.keys()]
+      .filter((id) => id !== gateTaskId && this.#findEnclosingLoop(id) === groupId)
+      .map((id) => findCycleThrough(downstreamTaskIds, id))
+      .find((path) => path !== undefined);
+    return cycle === undefined
+      ? "it holds no task"
+      : `its tasks wait for each other: ${formatPath(cycle)}`;
+  }
+
+  /**
+   * Reject a read of a loop task that core cannot serve: one iteration's value from outside the loop,
+   * where only every iteration's is served, and every iteration's value from inside the loop.
+   */
+  #checkLoopReads(): void {
+    for (const [taskId, inputs] of this.#inputs) {
+      const ownLoop = this.#findEnclosingLoop(taskId);
+      for (const [name, value] of Object.entries(inputs)) {
+        if (!isTaskRef(value)) continue;
+        const producer = value.taskId;
+        const loop = this.#findEnclosingLoop(producer);
+        const label = `Input "${name}" of task "${taskId}" of Dag "${this.dagId}"`;
+        if (allIterationReads.has(value)) {
+          if (loop === ownLoop) {
+            throw new Error(
+              `${label} reads every iteration of "${producer}" with all() from inside loop ` +
+                `"${loop}", where a task reads one iteration's value; pass the reference itself`,
+            );
+          }
+        } else if (loop !== undefined && loop !== ownLoop) {
+          throw new Error(
+            `${label} takes "${producer}", a task of loop "${loop}", from outside that loop, ` +
+              "where only every iteration's value can be read; read it with all() on the " +
+              `reference loop() returned for "${loop}"`,
+          );
+        }
+      }
+    }
   }
 
   #createTaskRef(taskId: string): TaskRef {
@@ -804,7 +1733,62 @@ export class Dag {
     return Object.freeze(task);
   }
 
-  #addOrderEdge(upstream: Node, downstream: Node, verb: "before" | "after"): void {
+  /** The reference that reads every iteration of `task`, a task of loop `loopId`: one per task. */
+  #readAllIterations(loopId: string, task: unknown): TaskRef {
+    const label = `all() of loop "${loopId}" of Dag "${this.dagId}"`;
+    if (!isTaskRef(task) || allIterationReads.has(task)) {
+      throw new Error(`${label} takes a task reference, not ${describeValue(task)}`);
+    }
+    if (task.dagId !== this.dagId || this.#findEnclosingLoop(task.taskId) !== loopId) {
+      throw new Error(`${label} takes a task of the loop, and "${task.taskId}" is not one`);
+    }
+    const cached = this.#allIterationRefs.get(task);
+    if (cached !== undefined) return cached;
+    const every: TaskRef = {
+      dagId: this.dagId,
+      taskId: task.taskId,
+      before: (...downstream) => {
+        for (const other of downstream) this.#addOrderEdge(every, other, "before");
+        return every;
+      },
+      after: (...upstream) => {
+        for (const other of upstream) this.#addOrderEdge(other, every, "after");
+        return every;
+      },
+    };
+    brand(every, "TaskRef");
+    allIterationReads.set(every, task);
+    this.#allIterationRefs.set(task, Object.freeze(every));
+    return every;
+  }
+
+  #addOrderEdge(upstreamNode: Node, downstreamNode: Node, verb: "before" | "after"): void {
+    // Calling before() or after() on a labelled node throws, so only the argument can be a
+    // labelled node.
+    const argument = verb === "before" ? downstreamNode : upstreamNode;
+    const labelled = labelledNodes.get(argument);
+    // Every edge is checked before the first one is recorded, so a label on several nodes draws
+    // all of its edges or none of them.
+    const edges = (labelled?.nodes ?? [argument]).map((node) =>
+      verb === "before"
+        ? this.#checkOrderEdge(upstreamNode, node, verb)
+        : this.#checkOrderEdge(node, downstreamNode, verb),
+    );
+    for (const [upstreamId, downstreamId] of edges) {
+      this.#recordOrderEdge(upstreamId, downstreamId, labelled?.text, verb);
+    }
+  }
+
+  #checkOrderEdge(
+    upstreamNode: Node,
+    downstreamNode: Node,
+    verb: "before" | "after",
+  ): readonly [string, string] {
+    // An edge on it would order the body task, which runs once per iteration, not the whole loop.
+    rejectAllIterations(upstreamNode, "before() or after()");
+    rejectAllIterations(downstreamNode, "before() or after()");
+    const upstream = resolveNode(upstreamNode);
+    const downstream = resolveNode(downstreamNode);
     if (this.#finalized) {
       throw new Error(
         `An edge was drawn on Dag "${this.dagId}" after the Dag was read; ` +
@@ -814,36 +1798,73 @@ export class Dag {
     // The argument is the one that can be foreign: the receiver is a node this
     // Dag handed out, since it is what carries the method.
     const other = verb === "before" ? downstream : upstream;
-    this.#validateOwnNode(other, verb);
-    const upstreamId = nodeId(upstream);
-    const downstreamId = nodeId(downstream);
+    this.#validateOwnNode(other, `${verb}()`);
+    const upstreamId = nodeId(upstream)!;
+    const downstreamId = nodeId(downstream)!;
     if (upstreamId === downstreamId) {
       throw new Error(
         `${verb}() cannot draw an edge from node "${upstreamId}" of Dag "${this.dagId}" to ` +
           "itself; an edge orders two different nodes",
       );
     }
+    return [upstreamId, downstreamId];
+  }
+
+  #recordOrderEdge(
+    upstreamId: string,
+    downstreamId: string,
+    text: string | undefined,
+    verb: "before" | "after",
+  ): void {
     const key = `${upstreamId}${EDGE_KEY_SEPARATOR}${downstreamId}`;
     // Idempotent, so an edge drawn from both ends is one edge.
-    if (!this.#orderEdges.has(key)) {
-      this.#orderEdges.set(
-        key,
-        Object.freeze({ upstream: upstreamId!, downstream: downstreamId! }),
+    const edgeLabel = text ?? this.#orderEdges.get(key)?.label;
+    this.#orderEdges.set(
+      key,
+      Object.freeze({
+        upstream: upstreamId,
+        downstream: downstreamId,
+        ...(edgeLabel === undefined ? {} : { label: edgeLabel }),
+      }),
+    );
+    if (text !== undefined) {
+      this.#labellings.push(
+        Object.freeze({
+          upstream: upstreamId,
+          downstream: downstreamId,
+          label: text,
+          receiver: verb === "before" ? "upstream" : "downstream",
+        }),
       );
     }
   }
 
-  #validateOwnNode(node: Node, verb: string): void {
+  #rejectLabel(node: unknown, context: string, deciderId: string): void {
+    if (isLabelledNode(node)) {
+      throw new Error(
+        `${context} of Dag "${this.dagId}" was given Label.of(...).on(...); label a branch edge ` +
+          `by redrawing it from "${deciderId}" with before(Label.of("text").on(task))`,
+      );
+    }
+  }
+
+  #validateOwnNode(node: Node, context: string): void {
     const id = nodeId(node);
+    if (id === undefined && isLabelledNode(node)) {
+      throw new Error(
+        `${context} on Dag "${this.dagId}" was given Label.of(...).on(...), which ` +
+          DUPLICATE_COPY_HINT,
+      );
+    }
     if (id === undefined) {
       throw new Error(
-        `${verb}() on Dag "${this.dagId}" takes tasks and task groups this Dag handed out, ` +
+        `${context} on Dag "${this.dagId}" takes tasks and task groups this Dag handed out, ` +
           "not arbitrary values",
       );
     }
     if (node.dagId !== this.dagId) {
       throw new Error(
-        `${verb}() cannot draw an edge to Dag "${node.dagId}" node "${id}" from Dag ` +
+        `${context} cannot reach Dag "${node.dagId}" node "${id}" from Dag ` +
           `"${this.dagId}"; an edge joins two nodes of one Dag`,
       );
     }
@@ -853,7 +1874,7 @@ export class Dag {
     // the edge at this Dag's own group of that name.
     if (isTaskRef(node) ? this.#tasks.get(id)?.task !== node : this.#groupRefs.get(id) !== node) {
       throw new Error(
-        `${verb}() was given a reference to "${id}" that this Dag did not hand out; ` +
+        `${context} was given a reference to "${id}" that this Dag did not hand out; ` +
           `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
       );
     }
@@ -899,6 +1920,12 @@ export class Dag {
         );
       }
       const value = inputs[key];
+      if (isLabelledNode(value)) {
+        throw new Error(
+          `Input "${key}" of task "${taskId}" was given Label.of(...).on(...), which only goes ` +
+            "into before() or after(); pass the reference itself",
+        );
+      }
       // Anything unbranded is a literal argument, including a look-alike
       // `{dagId, taskId}` object: only a real reference makes an edge.
       if (!isTaskRef(value)) {
@@ -926,7 +1953,7 @@ export class Dag {
       // Identity, not just the ID pair: two Dag objects can carry the same
       // dagId, and a second resolved copy of this package brands its own
       // references, so matching IDs do not make a reference this Dag handed out.
-      if (upstream.task !== value) {
+      if (upstream.task !== (allIterationReads.get(value) ?? value)) {
         throw new Error(
           `Input "${key}" of task "${taskId}" was not returned by this Dag's "${value.taskId}"; ` +
             `it comes from another Dag object with the same ID, or ${DUPLICATE_COPY_HINT}`,
@@ -938,6 +1965,23 @@ export class Dag {
 
   #finalize(): void {
     if (this.#finalized) return;
+    this.#addLoopGates();
+    for (const [taskId, branches] of this.#conditions) {
+      if (branches.whenTrue === undefined) {
+        throw new Error(
+          `Condition "${taskId}" of Dag "${this.dagId}" names no branch, so it decides nothing; ` +
+            "give it one with .then(task)",
+        );
+      }
+    }
+    for (const [taskId, cases] of this.#branches) {
+      if (cases.length === 0) {
+        throw new Error(
+          `Branch "${taskId}" of Dag "${this.dagId}" has no cases, so it decides nothing; ` +
+            "give it the tasks to choose between with .case(task)",
+        );
+      }
+    }
     for (const taskId of this.#tasks.keys()) {
       if (!this.#inputs.has(taskId)) {
         throw new Error(
@@ -946,6 +1990,7 @@ export class Dag {
         );
       }
     }
+    this.#checkLoops();
     // Last, so a Dag that failed the check reports that same failure again
     // rather than reporting itself as already read.
     this.#finalized = true;
@@ -960,6 +2005,42 @@ const TASK_ID_CHARACTERS = /^[\p{L}\p{N}_.-]+$/u;
 // since the dot is what joins it to what it holds.
 const GROUP_ID_CHARACTERS = /^[\p{L}\p{N}_-]+$/u;
 const GROUP_ID_MAX_LENGTH = 200;
+
+function formatPath(path: readonly string[]): string {
+  return path.map((id) => `"${id}"`).join(" -> ");
+}
+
+/** The shortest path along `edges` from `start` back to `start`, or `undefined` when there is none. */
+function findCycleThrough(
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+  start: string,
+): string[] | undefined {
+  const parent = new Map<string, string>();
+  const queue = [start];
+  for (let i = 0; i < queue.length; i += 1) {
+    const task = queue[i]!;
+    for (const next of edges.get(task) ?? []) {
+      if (next === start) {
+        const path = [task];
+        while (path[0] !== start) path.unshift(parent.get(path[0]!)!);
+        return [...path, start];
+      }
+      if (!parent.has(next)) {
+        parent.set(next, task);
+        queue.push(next);
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A value as an error message names it: its type, or the literal when short. */
+function describeValue(value: unknown): string {
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "object") return Array.isArray(value) ? "an array" : "an object";
+  return `the ${typeof value} ${typeof value === "string" ? JSON.stringify(value) : String(value)}`;
+}
 
 /**
  * A handler's own function name, or undefined when it has none.
@@ -984,6 +2065,53 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
       throw new Error(`Unknown option "${String(key)}" in the spec for Dag "${dagId}"`);
     }
   }
+  rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
+}
+
+function rejectBlankQueue(queue: unknown, owner: string): void {
+  if (typeof queue === "string" && queue.trim() === "") {
+    throw new Error(`queue in the spec for ${owner} must not be blank`);
+  }
+}
+
+// The Dag schema types trigger_rule and weight_rule as plain strings, so these mirror
+// airflow/task/trigger_rule.py and weight_rule.py; dag.test.ts checks they still match.
+export const TRIGGER_RULES: ReadonlySet<string> = new Set([
+  "all_success",
+  "all_failed",
+  "all_done",
+  "all_done_min_one_success",
+  "all_done_setup_success",
+  "one_success",
+  "one_failed",
+  "one_done",
+  "none_failed",
+  "none_skipped",
+  "always",
+  "none_failed_min_one_success",
+  "all_skipped",
+]);
+export const WEIGHT_RULES: ReadonlySet<string> = new Set(["downstream", "upstream", "absolute"]);
+
+// Airflow accepts an unknown rule when the Dag is saved: a trigger rule then leaves the task
+// never running and a weight rule fails every run of the Dag. A value that is not a string is
+// left to the serializer, which rejects it.
+function rejectUnknownRules(spec: Record<string, unknown>, owner: string): void {
+  const triggerRule = spec["triggerRule"];
+  if (typeof triggerRule === "string" && !TRIGGER_RULES.has(triggerRule)) {
+    throw new Error(
+      `triggerRule in the spec for ${owner} is ${JSON.stringify(triggerRule)}; ` +
+        `use one of ${[...TRIGGER_RULES].join(", ")}`,
+    );
+  }
+  const weightRule = spec["weightRule"];
+  // Python also accepts a plugin's PriorityWeightStrategy import path; like the Go SDK, this does not.
+  if (typeof weightRule === "string" && !WEIGHT_RULES.has(weightRule)) {
+    throw new Error(
+      `weightRule in the spec for ${owner} is ${JSON.stringify(weightRule)}; ` +
+        `use one of ${[...WEIGHT_RULES].join(", ")}`,
+    );
+  }
 }
 
 /**
@@ -996,6 +2124,19 @@ export function getDagTaskRecords(dag: Dag): ReadonlyMap<string, TaskRecord> {
   return taskRecordsOf(dag);
 }
 
+/** Internal: every loop of a Dag, keyed by the full ID of its group. */
+export function getDagLoops(dag: Dag): ReadonlyMap<string, LoopRecord> {
+  return loopsOf(dag);
+}
+
+/** Internal: the arguments of task `taskId` that read every iteration of a loop task, by name. */
+export function getAllIterationsArgNames(dag: Dag, taskId: string): ReadonlySet<string> {
+  const inputs = inputsOf(dag).get(taskId) ?? {};
+  return new Set(
+    Object.keys(inputs).filter((name) => allIterationReads.has(inputs[name] as object)),
+  );
+}
+
 /** Internal: every task group of a Dag, keyed by full group ID. */
 export function getDagTaskGroups(dag: Dag): ReadonlyMap<string, TaskGroupRecord> {
   return groupsOf(dag);
@@ -1004,6 +2145,11 @@ export function getDagTaskGroups(dag: Dag): ReadonlyMap<string, TaskGroupRecord>
 /** Internal: the order-only edges of a Dag, in the order they were drawn. */
 export function getDagOrderEdges(dag: Dag): readonly OrderEdge[] {
   return orderEdgesOf(dag);
+}
+
+/** Internal: every label set on an order-only edge of a Dag, in the order it was set. */
+export function getDagEdgeLabellings(dag: Dag): readonly EdgeLabelling[] {
+  return labellingsOf(dag);
 }
 
 /** Internal: what each task of a Dag was called with, keyed by task ID.

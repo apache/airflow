@@ -34,12 +34,12 @@ You can use additional ``breeze`` flags to choose your environment. You can spec
 version to use, and backend (the meta-data database). Thanks to that, with Breeze, you can recreate the same
 environments as we have in matrix builds in the CI. See next chapter for backend selection.
 
-For example, you can choose to run Python 3.10 tests with MySQL as backend and with mysql version 8
+For example, you can choose to run Python 3.11 tests with MySQL as backend and with mysql version 8
 as follows:
 
 .. code-block:: bash
 
-    breeze --python 3.10 --backend mysql --mysql-version 8.0
+    breeze --python 3.11 --backend mysql --mysql-version 8.0
 
 .. note:: Note for Windows WSL2 users
 
@@ -57,9 +57,9 @@ with ``--builder``. For example:
 
 .. code-block:: bash
 
-    breeze --docker-host unix://$HOME/.colima/default/docker.sock --python 3.10 --backend mysql --mysql-version 8.0
+    breeze --docker-host unix://$HOME/.colima/default/docker.sock --python 3.11 --backend mysql --mysql-version 8.0
     # or:
-    breeze --builder=default --python 3.10 --backend mysql --mysql-version 8.0
+    breeze --builder=default --python 3.11 --backend mysql --mysql-version 8.0
 
 The choices you make are persisted in the ``./.build/`` cache directory so that next time when you use the
 ``breeze`` script, it could use the values that were used previously. This way you do not have to specify
@@ -82,7 +82,7 @@ supports Sqlite, MySQL and Postgres as backends - MySQL and Postgres are support
 
 You can choose which backend to use by adding ``--backend`` flag and additionally you can select version
 of the backend, if you want to start a different version of backend (for example for ``--backend postgres``
-you can specify ``--postgres-version 13`` to start Postgres 13). The ``--help`` command in breeze commands
+you can specify ``--postgres-version 15`` to start Postgres 15). The ``--help`` command in breeze commands
 will show you which backends are supported and which versions are available for each backend.
 
 The choice you made for backend and version are ``sticky`` - the last used selection is cached in the
@@ -95,7 +95,7 @@ last selected backend and version.
   used via ``BACKEND_VERSION`` environment variable. This is used mostly in CI where we have common way of
   running tests for all backends and we want to specify different parameters. In order to override the
   backend version, it has to be a valid version for the backend you are using. For example if you set
-  ``BACKEND_VERSION`` to ``13`` and you are using ``--backend postgres``, Postgres 13 will be used, but
+  ``BACKEND_VERSION`` to ``15`` and you are using ``--backend postgres``, Postgres 15 will be used, but
   if you set ``BACKEND_VERSION`` to ``8.0`` and you are using ``--backend postgres``, the last used Postgres
   version will be used.
 
@@ -178,6 +178,13 @@ This will create the following test users:
     * op:op               (Op role)
     * testadmin:testadmin (Admin role)
 
+**KeycloakAuthManager**
+
+Run Breeze with ``--backend postgres --auth-manager KeycloakAuthManager`` to use the Keycloak auth manager. Breeze
+starts Keycloak and creates a realm and a client for Airflow, but no users or permissions. See
+`Setting up Keycloak Client for Breeze <../../../contributing-docs/21_keycloak_client_settings.rst>`_ for the
+next steps.
+
 .. note::
     ``airflow users`` command is only available when `FAB auth manager <https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/index.html>`_ is enabled.
 
@@ -251,18 +258,8 @@ To build documentation in Breeze, use the ``build-docs`` command:
 
 Results of the build can be found in the ``generated/_build`` folder.
 
-The documentation build consists of three steps:
-
-* verifying consistency of indexes
-* building documentation
-* spell checking
-
-You can choose only one stage of the two by providing ``--spellcheck-only`` or ``--docs-only`` after
-extra ``--`` flag.
-
-.. code-block:: bash
-
-    breeze build-docs --spellcheck-only
+Spelling is checked while the documentation is built, so a single build reports both build and
+spelling errors.
 
 This process can take some time, so in order to make it shorter you can filter by package, using package
 short ``provider id`` (might be multiple of them).
@@ -315,6 +312,72 @@ If the provider name is ``apache-airflow-providers-cncf-kubernetes``, it will be
 
 Note: For building docs for apache-airflow-providers index, use ``apache-airflow-providers``
 as the short hand operator.
+
+Finding out what CI will run for your change
+--------------------------------------------
+
+``breeze verify`` reads the files changed against the target branch (the merge-base of
+``--base-ref`` and ``HEAD``, plus untracked files), runs the same selective-checks logic CI uses
+and lists the commands to run locally for the change. Nothing is executed unless you pass ``--run``.
+Without ``--run``, the only non-zero exit is a usage error such as a base ref git cannot resolve.
+
+By default ``--base-ref`` is ``main`` on the git remote that points at apache/airflow (``upstream``
+if several do), the same base GitHub compares a PR with. A local ``main`` that is behind the
+``main`` your branch has merged would count every merged-in commit as your change. Without such a
+remote, ``breeze verify`` falls back to the local ``main`` branch and says so. It also warns when
+the base may be out of date: the branch has merged commits the base does not have, for example
+after GitHub's "Update branch" when the remote was not fetched since, or the branch was rebased onto
+a remote's ``main`` that is newer than the base. A merge of another unmerged branch looks the same,
+so the warning can be a false alarm. With ``--json`` the warnings go to stderr.
+
+.. code-block:: bash
+
+     breeze verify
+     breeze verify --json
+     breeze verify --full
+     breeze verify --base-ref main
+     breeze verify --run
+
+Each row says what kind of check it is, whether it runs on the host or needs Docker and the
+CI image (``breeze``), and the exact command. When there is no command to list, a single line
+says so instead of an empty table. Jobs CI runs on every PR regardless of the change
+(breeze's own unit tests, the shared distributions) only show up with ``--full``. The translation
+check is never listed: CI runs it with ``|| true``, so it cannot fail a PR.
+Static checks are not listed either: ``prek`` already picks the hooks to run for the changed files,
+so run it as usual. The exception is the ``mypy-providers`` and ``migration-round-trip`` hooks,
+which CI runs but a default ``prek install`` does not (they are ``pre-push`` or ``manual`` stage
+hooks). When the change triggers them, ``breeze verify`` prints the
+``prek run --stage manual <hook> --all-files`` command to run each one, as CI does, and ``--json``
+lists them under ``manual_prek_hooks``.
+Use ``--json`` for machine-readable output with the same fields.
+
+``--run`` runs the listed commands one after another from the repository root, then the manual
+prek hooks. A failure does not stop the rest. ``breeze verify`` ends with the commands that failed
+and exits non-zero if any did. Ctrl+C stops the run and still prints what failed and what did not
+finish. A change touching providers, core and docs can take hours, so look at the list first.
+The listed breeze commands pass the default Python and the backend, and ``--run`` does not save
+them as your breeze choices.
+
+When a change touches CI tooling or dependency files, selective checks make CI run the full suite.
+The default list leaves that expansion out and only shows what the changed files match themselves,
+with a note that CI will run more. ``--full`` lists everything CI runs for the default matrix cell
+(default Python, sqlite), apart from static checks.
+
+Even ``--full`` is not the full CI matrix. Other Python versions, Postgres and MySQL,
+lowest-dependency runs, Kubernetes, Helm, e2e suites, the provider compatibility matrix and ARM
+runners only run in CI. Two more caveats. Selective checks compare ``pyproject.toml`` contents
+between ``HEAD`` and ``HEAD^`` only, so dependency changes that are uncommitted or in earlier
+commits of your branch are not detected as such (test selection is unaffected, only the
+dependency-bump checks are). Packaging steps CI runs around some tests (building and
+twine-checking the Task SDK and airflow-ctl wheels, regenerating the Python API client from its
+own repository) are not listed.
+
+These are all available flags of ``verify`` command:
+
+.. image:: ./images/output_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_verify.svg
+  :width: 100%
+  :alt: Breeze verify
 
 Running static checks
 ---------------------
@@ -431,7 +494,7 @@ When you are starting Airflow from local sources, www asset compilation is autom
 
 .. code-block:: bash
 
-    breeze --python 3.10 --backend mysql start-airflow
+    breeze --python 3.11 --backend mysql start-airflow
 
 You can also use it to start different executor.
 
@@ -444,7 +507,7 @@ You can also use it to start any released version of Airflow from ``PyPI`` with 
 
 .. code-block:: bash
 
-    breeze start-airflow --python 3.10 --backend mysql --use-airflow-version 2.7.0
+    breeze start-airflow --python 3.11 --backend mysql --use-airflow-version 2.7.0
 
 When you are installing version from PyPI, it's also possible to specify extras that should be used
 when installing Airflow - you can provide several extras separated by coma - for example to install
@@ -472,13 +535,13 @@ To start Airflow with an integration, use the following command:
 
 .. code-block:: bash
 
-    breeze --python 3.10 --backend postgres --integration <integration_name>
+    breeze --python 3.11 --backend postgres --integration <integration_name>
 
 For example, to run Airflow with Kafka:
 
 .. code-block:: bash
 
-    breeze --python 3.10 --backend postgres --integration kafka
+    breeze --python 3.11 --backend postgres --integration kafka
 
 Check the available integrations by running:
 
@@ -503,6 +566,24 @@ have multiple terminals in the host (Linux/MacOS/WSL2 on Windows) and you can si
 to enter the running container. It's as easy as launching ``breeze exec`` while you already started the
 Breeze environment. You will be dropped into bash and environment variables will be read in the same
 way as when you enter the environment. You can do it multiple times and open as many terminals as you need.
+
+``breeze exec`` looks for the container in the default compose project of the checkout. If you started
+the environment with ``--project-name``, pass the same name:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project
+
+Arguments after ``--`` are passed to ``bash`` in the container, so you can run a command without entering
+the shell. ``breeze exec`` exits with the exit code of the command:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project -- -c "airflow dags list"
+
+When its input or its output is not a terminal, for example in a pipe or in CI, ``breeze exec`` does not
+allocate one. Breeze and the setup scripts in the container print their messages to standard error, so the
+standard output holds only the output of the command.
 
 These are all available flags of ``exec`` command:
 
@@ -718,14 +799,28 @@ After returning to the host shell, stop the remaining Docker Compose services:
 
    breeze down
 
-In a linked Git worktree, Breeze defaults to the project name ``breeze-<worktree directory name>``.
-The directory name is lowercased, and characters other than letters, digits, underscores, and
-hyphens are replaced with hyphens. The main checkout defaults to ``breeze``. Use ``--project-name``
-to override this default; worktrees with the same normalized directory name share a default project name.
+In a linked Git worktree, Breeze defaults to the project name
+``breeze-<worktree directory name>-<path hash>``. The directory name is lowercased, and characters
+other than letters, digits, underscores, and hyphens are replaced with hyphens. The six-character hash
+of the worktree's absolute path keeps same-named worktrees in different locations or clones apart.
+The main checkout defaults to ``breeze``. Use ``--project-name`` to override this default.
 
-Before Docker-backed commands run, Breeze removes labelled resources belonging to deleted worktrees.
-This includes running containers and leftover named volumes, even when no containers remain.
-Help and commands that do not use Docker do not trigger cleanup.
+Worktree isolation is enabled by default. ``breeze setup config --no-worktree-isolation`` turns it off
+for every worktree of the checkout: worktrees then share the ``breeze`` project with the main checkout,
+and their resources are not removed when a worktree is deleted. The setting is stored in the main
+checkout's ``.build`` directory. The ``BREEZE_WORKTREE_ISOLATION`` environment variable (``true`` or
+``false``) overrides it.
+
+Breeze removes the Docker resources of a deleted worktree in two ways:
+
+* The first Docker-backed Breeze command in an isolated worktree starts a small detached watcher
+  process. It checks the worktree directory every 30 seconds and, once the directory is gone, removes
+  the worktree's containers, volumes, and networks. The watcher exits after an hour without any of
+  the worktree's containers running; the next Docker-backed Breeze command in the worktree starts it
+  again. It is not started in CI or with ``--dry-run``.
+* Before Docker-backed commands run, Breeze removes labelled resources belonging to deleted worktrees.
+  This includes running containers and leftover named volumes, even when no containers remain.
+  Help and commands that do not use Docker do not trigger cleanup.
 
 Please note that automatic cleanup is best-effort: disappearing or busy resources produce a warning without
 aborting the command. Remaining resources are retried on the next Docker-backed command.
@@ -733,9 +828,11 @@ Explicit ``breeze down`` reports Docker failures as errors.
 
 ``breeze down`` removes containers, networks, and volumes for Breeze projects with no worktree path
 and for projects belonging to the current checkout.
-It also removes Breeze-owned resources whose absolute worktree path no longer exists,
-including running containers. Paths are checked on the machine running Breeze, so this
-stale-worktree detection assumes a local Docker daemon.
+It also removes Breeze-owned resources of deleted worktrees - those whose ``.git`` link to the main
+repository is gone - including running containers. Resources record an id of the machine that created
+them (stored in ``~/.config/breeze/host-id``), and a worktree is only checked for resources created on the machine running Breeze, so a
+Docker daemon shared between machines does not lose another machine's resources. Afterwards it lists
+other worktrees that still have Breeze containers or volumes.
 
 Pass ``--all-worktrees`` to include other checkouts and every project with the ``org.apache.airflow.breeze=true``
 ownership label. Projects predating the Breeze labels are included when their name is ``breeze``
@@ -747,8 +844,14 @@ Discovery includes volumes and networks even when no containers remain. Resource
 directly through Docker, so deleted worktrees do not need their Compose files restored.
 ``--preserve-volumes`` keeps named and anonymous volumes, including those from deleted worktrees.
 Shared MyPy and bytecode caches remain controlled by their explicit cleanup flags.
+``down`` keeps the build cache volume of each project (``/root/.cache`` in the container) until
+``--cleanup-build-cache`` is passed, which also works together with ``--preserve-volumes``.
+Without ``--preserve-volumes``, build cache volumes of deleted worktrees are removed without the flag.
+``breeze doctor`` removes the build cache volumes of existing worktrees only when you confirm the
+cache removal. Other commands that bring a project down, such as ``breeze shell --restart``, still
+remove its build cache volume with the other volumes.
 Unlike ``breeze cleanup``, ``down`` does not delete local source files, environments, images,
-or build caches unless an explicit cache-cleanup flag is passed.
+or the build caches of existing worktrees unless an explicit cache-cleanup flag is passed.
 
 These are all available flags of ``down`` command:
 

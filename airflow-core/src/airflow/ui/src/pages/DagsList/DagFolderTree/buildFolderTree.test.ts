@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { buildFolderTree, groupFoldersByBundle } from "./buildFolderTree";
+import { buildFolderTree, buildFolderTreeNodes, groupFoldersByBundle } from "./buildFolderTree";
 
 describe("buildFolderTree", () => {
   it("returns an empty array for no folders", () => {
@@ -115,5 +115,62 @@ describe("groupFoldersByBundle", () => {
     expect(bundles).toHaveLength(1);
     expect(bundles[0]?.tree[0]?.path).toBe("team_a");
     expect(bundles[0]?.tree[0]?.children.map((node) => node.name)).toEqual(["etl", "report"]);
+  });
+});
+
+describe("buildFolderTreeNodes", () => {
+  it("drops the bundle level when a single bundle has only root-level Dags", () => {
+    expect(buildFolderTreeNodes([{ bundle_name: "root_only", folder: "" }])).toEqual([]);
+  });
+
+  it("keeps the bundle level when one bundle has folders and another only has root-level Dags", () => {
+    const nodes = buildFolderTreeNodes([
+      { bundle_name: "bundle_a", folder: "team_a/etl" },
+      { bundle_name: "bundle_b", folder: "" },
+    ]);
+
+    expect(nodes).toEqual([
+      {
+        bundleName: "bundle_a",
+        children: [
+          {
+            bundleName: "bundle_a",
+            children: [
+              {
+                bundleName: "bundle_a",
+                folder: "team_a/etl",
+                label: "etl",
+                value: "folder:bundle_a:team_a/etl",
+              },
+            ],
+            folder: "team_a",
+            label: "team_a",
+            value: "folder:bundle_a:team_a",
+          },
+        ],
+        label: "bundle_a",
+        value: "bundle:bundle_a",
+      },
+      {
+        bundleName: "bundle_b",
+        label: "bundle_b",
+        value: "bundle:bundle_b",
+      },
+    ]);
+  });
+
+  it("ignores empty root entries when a bundle also has folders", () => {
+    expect(
+      buildFolderTreeNodes([
+        { bundle_name: "bundle_a", folder: "" },
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]),
+    ).toEqual(
+      buildFolderTreeNodes([
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]),
+    );
   });
 });
