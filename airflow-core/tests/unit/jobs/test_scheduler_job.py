@@ -2464,6 +2464,24 @@ class TestSchedulerJob:
         compiled_query = str(captured_queries[0].compile(dialect=mysql.dialect()))
         assert compiled_query.count("USE INDEX (ti_state)") == 1
 
+    def test_acquire_pool_capacity_does_not_count_scheduled_task_instances(self, dag_maker, session):
+        with dag_maker(dag_id="pool_capacity_without_scheduled", session=session):
+            EmptyOperator(task_id="running", pool="a")
+            EmptyOperator(task_id="scheduled", pool="a", pool_slots=2)
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        states = {"running": State.RUNNING, "scheduled": State.SCHEDULED}
+        for ti in dr.get_task_instances(session=session):
+            ti.state = states[ti.task_id]
+        session.add(Pool(pool="a", slots=4, description="a", include_deferred=False))
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        pools, _, _ = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["a"]["scheduled"] == 0
+        assert pools["a"]["open"] == 3
+        assert pools["a"]["running"] == 1
+
     def test_find_executable_task_instances_pool(self, dag_maker):
         dag_id = "SchedulerJobTest.test_find_executable_task_instances_pool"
         task_id_1 = "dummy"
