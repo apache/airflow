@@ -35,6 +35,15 @@ export type HITLResponseParams = {
 export const isHITLPending = (state?: TaskInstanceState | null): boolean =>
   state === "deferred" || state === "awaiting_input";
 
+// Defaults apply on timeout, so they are not highlighted. Options preloaded through the URL are, until answered.
+export const isHighlightOption = (
+  option: string,
+  hitlDetail: Pick<HITLDetailHistory, "response_received">,
+  preloadedHITLOptions: Array<string>,
+): boolean =>
+  !hitlDetail.response_received &&
+  (preloadedHITLOptions.length === 0 || preloadedHITLOptions.includes(option));
+
 const getChosenOptionsValue = (hitlDetail: HITLDetailHistory) => {
   // if response_received is true, display the chosen_options, otherwise display the defaults
   const sourceValues = hitlDetail.response_received ? hitlDetail.chosen_options : hitlDetail.defaults;
