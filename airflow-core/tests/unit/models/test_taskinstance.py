@@ -3020,7 +3020,7 @@ class TestTaskInstance:
         )
 
     @pytest.mark.parametrize("failure_kind", [None, *TaskFailureKind])
-    @patch("airflow._shared.observability.metrics.stats._get_backend")
+    @patch(target="airflow._shared.observability.metrics.stats._get_backend", autospec=True)
     def test_handle_failure_tags_classified_cause(self, mock_get_backend, failure_kind, dag_maker):
         backend = mock.MagicMock(spec=StatsLogger)
         mock_get_backend.return_value = backend

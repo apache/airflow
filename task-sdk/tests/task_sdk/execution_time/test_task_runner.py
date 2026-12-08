@@ -7301,14 +7301,14 @@ class TestTaskInstanceMetrics:
             backend.incr.assert_any_call("ti_successes", tags=stats_tags)
 
     @pytest.mark.parametrize("failure_kind", [None, *TaskFailureKind])
-    @mock.patch("airflow.sdk._shared.observability.metrics.stats._get_backend")
+    @mock.patch(target="airflow.sdk._shared.observability.metrics.stats._get_backend", autospec=True)
     def test_failure_metric_kind_is_bounded(self, mock_get_backend, failure_kind, create_runtime_ti):
         task = PythonOperator(task_id="test", python_callable=lambda: None)
         ti = create_runtime_ti(task=task)
         backend = mock.MagicMock(spec=StatsLogger)
         mock_get_backend.return_value = backend
 
-        task_runner._finalize_task_failure(ti=ti, log=mock.MagicMock(), failure_kind=failure_kind)
+        task_runner._finalize_task_failure(ti=ti, log=structlog.get_logger(), failure_kind=failure_kind)
 
         tags = {
             **ti.stats_tags,
