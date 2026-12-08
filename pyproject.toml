@@ -1105,6 +1105,36 @@ exclude_also = [
 ]
 
 
+## TY settings ##
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.environment]
+python = ".venv"
+extra-paths = [
+    "./airflow-core/src",
+    "./devel-common/src",
+    "./task-sdk/src",
+    "./providers/common/compat/src",
+    "./providers/common/io/src",
+    "./providers/common/sql/src",
+    "./providers/standard/src",
+    "./providers/openlineage/src",
+    "./providers/postgres/src",
+    "./providers/snowflake/src",
+    "./providers/smtp/src",
+    "./providers/teradata/src",
+    "./providers/papermill/src",
+    "./providers/yandex/src",
+    "./providers/opsgenie/src",
+    "./dev/mypy/src",
+    "./task-sdk/tests",
+    "./scripts/ci/prek"
+]
+
+#[tool.ty.project-manager]
+#script = "uv"
+
 ## mypy settings ##
 [tool.mypy]
 ignore_missing_imports = true
@@ -1436,6 +1466,7 @@ dev = [
     "apache-airflow-shared-state",
     "apache-airflow-shared-template-rendering",
     "apache-airflow-shared-timezones",
+    "ty>=0.0.114",
 ]
 
 # To build docs:
@@ -1666,6 +1697,7 @@ gremlinpython = "2026-12-01T00:00:00Z"
 # and dev/breeze/pyproject.toml.
 pip = false
 uv = false
+ty = false
 
 # pypdf 6.21.4 fixes GHSA-mfr5-77xh-9j7h, GHSA-cggf-277g-3q54 and GHSA-5849-834g-hvw5 (high).
 # Remove this `exclude-newer-package` after 2026-11-02, when that release has been out for 4 days.

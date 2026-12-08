@@ -46,10 +46,10 @@ dependencies = [
 
 [project.optional-dependencies]
 "all" = [
-    "apache-airflow-devel-common[coverage,duckdb,debuggers,devscripts,doc,docs-gen,mypy,pytest,sentry,sqlalchemy]",
+    "apache-airflow-devel-common[coverage,duckdb,debuggers,devscripts,doc,docs-gen,ty,mypy,pytest,sentry,sqlalchemy]",
 ]
 "basic" = [
-    "apache-airflow-devel-common[coverage,debuggers,mypy,pytest,sqlalchemy]"
+    "apache-airflow-devel-common[coverage,debuggers,ty,mypy,pytest,sqlalchemy]"
 ]
 "coverage" = [
     "coverage>=7.4.0",
@@ -107,6 +107,11 @@ dependencies = [
     "diagrams>=0.24.4",
     "eralchemy>=1.6",
 ]
+"ty" = [
+    # Type checker ty dependencies
+    # TODO: upgrade to newer versions of ty continuously as they are released
+    "ty==1.1.0"
+]
 "mypy" = [
     # Mypy dependencies
     # TODO: upgrade to newer versions of MyPy continuously as they are released
@@ -134,7 +139,7 @@ dependencies = [
     "types-cachetools>=6.2.0.20251022",
 ]
 "no-doc" = [
-    "apache-airflow-devel-common[coverage,duckdb,debuggers,devscripts,mypy,pytest,sentry]"
+    "apache-airflow-devel-common[coverage,duckdb,debuggers,devscripts,ty,mypy,pytest,sentry]"
 ]
 "pytest" = [
     # General pytest devel tools
@@ -170,6 +175,9 @@ docs = [
 ]
 docs-gen = [
     "apache-airflow-devel-common[docs-gen]",
+]
+ty = [
+    "apache-airflow-devel-common[ty]",
 ]
 mypy = [
     "apache-airflow-devel-common[mypy]",
