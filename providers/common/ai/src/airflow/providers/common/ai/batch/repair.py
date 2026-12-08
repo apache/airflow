@@ -24,17 +24,21 @@ Re-ask the requests of a landed batch that did not produce a valid result.
 
 A batch has no conversation to retry in, so a row the model answered in the wrong shape stays
 ``invalid_output``. :func:`plan_repair` picks the rows to ask again and builds their requests, and
-:func:`merge_repair` puts the second batch's answers back at the original indexes. Both work on rows
-already read from the results JSONL and return plain lists and dicts, so they can pass through XCom.
+:func:`merge_repair` puts the second batch's answers back at the original indexes.
+
+Both take the rows one at a time, so pass an iterator over the results JSONL rather than a list:
+:func:`plan_repair` keeps only the requests it asks again, and :func:`merge_repair` keeps only the
+repaired ``success`` rows and yields the rest straight through.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from typing_extensions import TypedDict
 
+from airflow.providers.common.ai.batch.base import normalize_request
 from airflow.providers.common.ai.batch.results import (
     STATUS_CANCELLED,
     STATUS_ERROR,
@@ -81,61 +85,99 @@ def plan_repair(
     rows: Iterable[Mapping[str, Any]],
     *,
     statuses: Collection[str] = REPAIRABLE_STATUSES,
+    empty_output_max_tokens: int | None = None,
 ) -> RepairPlan:
     """
     Build the requests that ask again for every row whose status is in ``statuses``.
 
-    An ``invalid_output`` row's request gets the model's previous answer and the validation error
-    appended to its prompt, as ``output_retries`` does for ``LLMOperator``. Every other row is asked
-    again unchanged. Rows are taken in index order, so the plan is the same however the JSONL was read.
+    Rows are selected by the ``status`` written in each JSONL row, not by the manifest's ``counts``:
+    the manifest spells two buckets differently (``errored``, ``succeeded``), and it counts part of
+    ``missing`` as ``expired`` or ``cancelled`` while those rows still say ``missing``.
 
-    :param requests: The requests the original batch was submitted with, in the same order.
+    An ``invalid_output`` row with an answer gets that answer and the validation error appended to
+    its prompt, as ``output_retries`` does for ``LLMOperator``. An ``invalid_output`` row with no
+    answer at all (a refusal, or a model that spent its whole token budget before any visible output)
+    has nothing to correct, so its request is sent again unchanged, with ``empty_output_max_tokens``
+    as its token budget when set. Every other row is asked again unchanged. The plan is in index
+    order, however the JSONL was read.
+
+    :param requests: The requests the original batch submitted, in the same order. ``requests`` is a
+        template field of ``LLMBatchOperator``, so this must be the rendered list: a Dag-file list
+        with ``{{ ds }}`` in a prompt would reach the repair batch unrendered. Build the list in an
+        upstream task and pass the same XCom to the batch and to this function.
     :param rows: The rows of the original batch's results JSONL.
-    :param statuses: Which row statuses to ask again. Defaults to every status but ``success``.
-    :raises ValueError: If ``statuses`` includes ``success``, or a row's index is not an index of
-        ``requests``.
+    :param statuses: Which row statuses to ask again, from :data:`REPAIRABLE_STATUSES`. Defaults to
+        all of them.
+    :param empty_output_max_tokens: Token budget for an ``invalid_output`` request that got no answer.
+        ``None`` keeps the request's own.
+    :raises ValueError: If ``requests`` is not a list, ``statuses`` holds anything outside
+        :data:`REPAIRABLE_STATUSES`, ``empty_output_max_tokens`` is not positive, or a row's index is
+        not an index of ``requests``.
     """
-    if STATUS_SUCCESS in statuses:
-        raise ValueError("statuses must not include 'success': a valid result is never asked again.")
-    selected = sorted((row for row in rows if row["status"] in statuses), key=lambda row: row["index"])
-    plan: RepairPlan = {"requests": [], "indexes": []}
-    for row in selected:
+    if isinstance(requests, (str, bytes, Mapping)) or not isinstance(requests, Sequence):
+        raise ValueError(
+            f"requests must be the list the batch was submitted with; got {type(requests).__name__}."
+        )
+    if isinstance(statuses, str):
+        raise ValueError(f"statuses must be a collection of row statuses, not the string {statuses!r}.")
+    unknown = sorted(set(statuses) - set(REPAIRABLE_STATUSES))
+    if unknown:
+        raise ValueError(
+            f"statuses must be row statuses from {list(REPAIRABLE_STATUSES)}; got {unknown}. The manifest's "
+            "'errored' is 'error' in the rows, and 'success' is never asked again."
+        )
+    if empty_output_max_tokens is not None and empty_output_max_tokens <= 0:
+        raise ValueError(f"empty_output_max_tokens must be positive; got {empty_output_max_tokens}.")
+
+    planned: list[tuple[int, BatchRequest]] = []
+    for row in rows:
+        if row["status"] not in statuses:
+            continue
         index = row["index"]
         if not 0 <= index < len(requests):
             raise ValueError(
                 f"Row index {index} is outside the {len(requests)} requests given; pass the requests the "
                 "batch was submitted with."
             )
-        request = _as_request(requests[index])
+        request = normalize_request(requests[index], index)
         if row["status"] == STATUS_INVALID_OUTPUT:
-            error = row.get("error") or {}
-            request["prompt"] = _FEEDBACK.format(
-                prompt=request["prompt"],
-                raw_output=row.get("raw_output") or "(empty)",
-                message=error.get("message") or "(no details)",
-            )
-        plan["requests"].append(request)
-        plan["indexes"].append(index)
-    return plan
+            raw_output = row.get("raw_output")
+            if raw_output and raw_output.strip():
+                error = row.get("error") or {}
+                request["prompt"] = _FEEDBACK.format(
+                    prompt=request["prompt"],
+                    raw_output=raw_output,
+                    message=error.get("message") or "(no details)",
+                )
+            elif empty_output_max_tokens is not None:
+                request["max_tokens"] = empty_output_max_tokens
+        planned.append((index, request))
+
+    planned.sort(key=lambda item: item[0])
+    return {"requests": [request for _, request in planned], "indexes": [index for index, _ in planned]}
 
 
 def merge_repair(
     rows: Iterable[Mapping[str, Any]],
     repaired_rows: Iterable[Mapping[str, Any]],
     indexes: Sequence[int],
-) -> list[dict[str, Any]]:
+) -> Iterator[dict[str, Any]]:
     """
-    Return the original rows with each repaired ``success`` row put back at its original index.
+    Yield the original rows, each repaired ``success`` row in place of the row it answers.
 
-    A repaired row that is still not ``success`` leaves the original row in place. A merged row keeps
-    the original ``custom_id`` and ``index``, so the result lines up with the original requests.
+    ``repaired_rows`` is read when this is called, keeping only its ``success`` rows. ``rows`` is then
+    read one row at a time as the result is iterated, and comes out in the same order (the results
+    JSONL is not sorted by index; the manifest says ``ordered: false``), so the merge can be written
+    straight to a file. A repaired row that is still not ``success`` leaves the original row in place.
+    A merged row keeps the original ``custom_id`` and ``index``.
 
     :param rows: The rows of the original batch's results JSONL.
     :param repaired_rows: The rows of the repair batch's results JSONL.
     :param indexes: ``RepairPlan["indexes"]`` of the plan the repair batch was submitted from.
-    :raises ValueError: If a repaired row's index is not an index of ``indexes``.
+    :raises ValueError: If a repaired row's index is not an index of ``indexes``; or, once ``rows`` is
+        used up, if a repaired row answers an index that ``rows`` did not have.
     """
-    merged = {row["index"]: dict(row) for row in rows}
+    repaired_by_index: dict[int, Mapping[str, Any]] = {}
     for repaired in repaired_rows:
         position = repaired["index"]
         if not 0 <= position < len(indexes):
@@ -143,19 +185,22 @@ def merge_repair(
                 f"Repaired row index {position} is outside the {len(indexes)} repaired requests; pass the "
                 "indexes of the plan the repair batch was submitted from."
             )
-        if repaired["status"] != STATUS_SUCCESS:
-            continue
-        original_index = indexes[position]
-        original = merged.get(original_index)
-        merged[original_index] = {
-            **repaired,
-            "index": original_index,
-            "custom_id": original["custom_id"] if original else repaired.get("custom_id"),
-        }
-    return [merged[index] for index in sorted(merged)]
+        if repaired["status"] == STATUS_SUCCESS:
+            repaired_by_index[indexes[position]] = repaired
+    return _merge(rows, repaired_by_index)
 
 
-def _as_request(item: str | Mapping[str, Any]) -> BatchRequest:
-    if isinstance(item, str):
-        return {"prompt": item}
-    return dict(item)  # type: ignore[return-value]
+def _merge(
+    rows: Iterable[Mapping[str, Any]], repaired_by_index: dict[int, Mapping[str, Any]]
+) -> Iterator[dict[str, Any]]:
+    for row in rows:
+        repaired = repaired_by_index.pop(row["index"], None)
+        if repaired is None:
+            yield dict(row)
+        else:
+            yield {**repaired, "index": row["index"], "custom_id": row["custom_id"]}
+    if repaired_by_index:
+        raise ValueError(
+            f"Repaired rows answer indexes {sorted(repaired_by_index)} that the original rows do not have; "
+            "pass the rows of the batch the plan was built from."
+        )

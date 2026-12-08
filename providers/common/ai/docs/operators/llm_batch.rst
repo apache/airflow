@@ -139,8 +139,27 @@ A batch has no conversation to retry in, so ``output_retries`` does not apply, a
 task re-lands the same results. To ask again only for the requests that did not produce a valid
 result, :func:`~airflow.providers.common.ai.batch.repair.plan_repair` reads the landed rows and
 builds a second batch's requests. An ``invalid_output`` request gets the model's previous answer and
-the validation error added to its prompt. :func:`~airflow.providers.common.ai.batch.repair.merge_repair`
-then puts the second batch's valid answers back at their original indexes. Both are experimental.
+the validation error added to its prompt. One that got no answer at all (a refusal, or a reasoning
+model that spent its whole ``max_tokens``) has nothing to correct: it is sent again unchanged, with
+``empty_output_max_tokens`` as its budget when set, since the same budget most likely fails the
+same way. :func:`~airflow.providers.common.ai.batch.repair.merge_repair` then puts the second batch's
+valid answers back at their original indexes. Both read the rows one at a time and are experimental.
+
+A few things the chain relies on:
+
+- ``plan_repair`` needs the requests exactly as the first batch submitted them. ``requests`` is a
+  template field, so pass the rendered list: build it in an upstream task and give the same XCom to
+  the batch and to ``plan_repair``. ``@task.llm_batch`` does not keep its callable's return value,
+  so use ``LLMBatchOperator`` for a batch you want to repair.
+- Both batches need ``fail_on_partial_error=False`` (the default). With ``True`` the first task fails
+  on exactly the rows this is for, and one row still failing in the repair batch stops the merge.
+- Rows are selected by the ``status`` in each row, not by the manifest's ``counts``, which spell
+  ``error`` as ``errored`` and count some ``missing`` rows as ``expired`` or ``cancelled``.
+- A batch with cancelled requests raises ``LLMBatchCancelledError`` instead of returning a manifest
+  (a retry submits it again), so ``cancelled`` rows only reach ``plan_repair`` from a batch that
+  ended ``expired``.
+- In the example, ``merge`` runs whether or not a repair was needed and returns the URI of the final
+  results, so downstream tasks always read that one XCom.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_batch.py
     :language: python
