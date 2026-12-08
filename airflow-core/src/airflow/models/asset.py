@@ -876,6 +876,8 @@ class AssetEvent(Base):
     source_run_id: Mapped[str | None] = mapped_column(StringID(), nullable=True)
     source_task_instance_id: Mapped[UUID | None] = mapped_column(sa.Uuid(), nullable=True)
     source_map_index: Mapped[int | None] = mapped_column(Integer, nullable=True, server_default="-1")
+    source_trigger_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_watcher_name: Mapped[str | None] = mapped_column(String(1500), nullable=True)
     timestamp: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
     partition_key: Mapped[str | None] = mapped_column(StringID(), nullable=True)
 

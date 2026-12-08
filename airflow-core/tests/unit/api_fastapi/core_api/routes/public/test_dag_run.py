@@ -2139,6 +2139,8 @@ class TestGetDagRunAssetTriggerEvents:
                     "source_dag_id": ti.dag_id,
                     "source_map_index": ti.map_index,
                     "source_task_instance_id": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_region_id": None,
                     "source_region_index": None,
                     "source_run_id": ti.run_id,

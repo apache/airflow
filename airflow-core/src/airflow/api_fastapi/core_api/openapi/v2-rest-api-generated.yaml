@@ -13110,6 +13110,16 @@ components:
             format: uuid
           - type: 'null'
           title: Source Task Instance Id
+        source_trigger_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Source Trigger Id
+        source_watcher_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Watcher Name
         source_region_id:
           anyOf:
           - type: string
