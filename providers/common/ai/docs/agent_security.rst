@@ -210,8 +210,8 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   taken for the CTE only under ``WITH RECURSIVE`` in the last branch of a ``UNION`` or
   ``UNION ALL`` (not DuckDB's ``UNION BY NAME``); anywhere else it is checked as a
   table. The database/catalog is part of the match, so a cross-database reference like
-  ``otherdb.public.orders`` is refused. Names are compared ignoring ASCII case only
-  (see :ref:`sql-toolset-name-matching`).
+  ``otherdb.public.orders`` is refused. Table names are compared ignoring ASCII case only, while a
+  reference names a CTE only when spelled in the same case (see :ref:`sql-toolset-name-matching`).
 - Constructs the list cannot describe are rejected outright while it is active:
   table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
   ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``

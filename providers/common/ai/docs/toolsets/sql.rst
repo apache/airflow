@@ -197,10 +197,15 @@ checks and where it stops.
 How names are matched
 ^^^^^^^^^^^^^^^^^^^^^
 
-Table, schema, CTE and function names are compared ignoring ASCII case only, as SQLite, DuckDB
+Table, schema and function names are compared ignoring ASCII case only, as SQLite, DuckDB
 and PostgreSQL fold unquoted identifiers. Write a table or function name with non-ASCII letters
 in ``allowed_tables`` or ``allowed_functions`` in the case the database stores it. Column names
 in ``allowed_columns`` follow the same rule (see :ref:`sql-toolset-allowed-columns`).
+
+CTE names are compared exactly. A reference names a CTE only when it is spelled in the same
+case as the CTE, because MySQL with ``lower_case_table_names=0`` compares CTE names
+case-sensitively. A reference in another case is treated as a real table: it must be in
+``allowed_tables`` and it is narrowed by ``allowed_columns``.
 
 A reference to a CTE's own name inside its definition is taken for the CTE only when the
 ``WITH`` has ``RECURSIVE`` and the reference is in the last branch of a ``UNION`` or

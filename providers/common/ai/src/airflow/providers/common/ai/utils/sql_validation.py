@@ -181,20 +181,16 @@ _DML_TYPES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, ex
 
 def _same_identifier(a: exp.Identifier, b: exp.Identifier) -> bool:
     """
-    Compare two identifiers under standard identifier-folding rules.
+    Compare two identifiers exactly, without folding case.
 
-    Unquoted names fold their ASCII letters only, as databases fold unquoted identifiers, so
-    names that differ in any other character are different names; quoted names are
-    case-preserving and distinct from unquoted ones. Used to decide whether a table
-    reference names a CTE: being *stricter* here is safe -- a near-miss falls through to
-    the allow-list check.
+    A quoted name is distinct from an unquoted one. Unquoted names are not folded either: an
+    engine such as MySQL on Linux (``lower_case_table_names=0``) compares CTE names
+    case-sensitively and reads the real table for ``customers`` after ``WITH CUSTOMERS``. Used to
+    decide whether a table reference names a CTE: being *stricter* here is safe -- a near-miss
+    falls through to the allow-list check and to narrowing.
     """
     aq, bq = bool(a.args.get("quoted")), bool(b.args.get("quoted"))
-    if not aq and not bq:
-        return fold_ascii_case(str(a.this)) == fold_ascii_case(str(b.this))
-    if aq and bq:
-        return str(a.this) == str(b.this)
-    return False
+    return aq == bq and str(a.this) == str(b.this)
 
 
 def _enclosing_cte(table: exp.Expr, with_: exp.With) -> exp.CTE | None:

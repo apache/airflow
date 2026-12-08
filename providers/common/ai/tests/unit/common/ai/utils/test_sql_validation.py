@@ -603,14 +603,34 @@ class TestCollectTableReferences:
         assert scan.tables == [("", "", table)]
 
     @pytest.mark.parametrize(
-        "sql",
+        ("sql", "dialect", "table"),
         [
-            pytest.param("WITH Secret AS (SELECT 1 AS x) SELECT * FROM secret", id="cte-in-upper-case"),
-            pytest.param("WITH secret AS (SELECT 1 AS x) SELECT * FROM SECRET", id="table-in-upper-case"),
+            pytest.param(
+                "WITH Secret AS (SELECT 1 AS x) SELECT * FROM secret", None, "secret", id="cte-in-upper-case"
+            ),
+            pytest.param(
+                "WITH secret AS (SELECT 1 AS x) SELECT * FROM SECRET",
+                None,
+                "SECRET",
+                id="table-in-upper-case",
+            ),
+            pytest.param(
+                "WITH SECRETS AS (SELECT 1) SELECT * FROM secrets",
+                "mysql",
+                "secrets",
+                id="mysql-cte-in-upper-case",
+            ),
         ],
     )
-    def test_cte_name_in_another_ascii_case_is_the_cte(self, sql):
-        scan = collect_table_references(parse_sql(sql))
+    def test_cte_name_in_another_ascii_case_is_a_table(self, sql, dialect, table):
+        """A CTE name is compared exactly: MySQL reads the real table for a name in another case."""
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+        assert scan.tables == [("", "", table)]
+
+    def test_cte_reference_in_the_same_case_is_the_cte(self):
+        scan = collect_table_references(
+            parse_sql("WITH SECRETS AS (SELECT 1) SELECT * FROM SECRETS", dialect="mysql")
+        )
         assert scan.tables == []
 
     @pytest.mark.parametrize("sql", _RECURSIVE_SELF_REFERENCES)
@@ -1505,18 +1525,6 @@ class TestNarrowRestrictedTables:
                 id="recursive-cte-inside-a-cte",
             ),
             pytest.param(
-                "WITH RECURSIVE CUSTOMERS AS (SELECT * FROM customers) SELECT email FROM customers",
-                "duckdb",
-                _SAME_NAMED_CTE_REFUSAL,
-                id="recursive-cte-in-another-case",
-            ),
-            pytest.param(
-                "WITH RECURSIVE customers AS (SELECT * FROM CUSTOMERS) SELECT email FROM customers",
-                "duckdb",
-                _SAME_NAMED_CTE_REFUSAL.replace("named customers", "named CUSTOMERS"),
-                id="recursive-cte-in-another-case-reversed",
-            ),
-            pytest.param(
                 "PRAGMA table_info(customers)",
                 "sqlite",
                 _build_unnamed_table_statement_refusal("a Pragma statement"),
@@ -1634,6 +1642,18 @@ class TestNarrowRestrictedTables:
                 default_schema=None,
                 dialect="postgres",
             )
+
+    def test_a_cte_named_in_another_case_does_not_stand_for_the_table(self):
+        """MySQL compares CTE names case-sensitively: ``customers`` is the table after ``WITH CUSTOMERS``."""
+        sql = "WITH CUSTOMERS AS (SELECT 1 AS id) SELECT * FROM customers"
+        assert _narrow(sql, "mysql") == (
+            "WITH CUSTOMERS AS (SELECT 1 AS id) SELECT * FROM "
+            "(SELECT `id`, `name`, `region` FROM customers) customers"
+        )
+
+    def test_a_cte_named_in_the_same_case_is_not_narrowed(self):
+        sql = "WITH CUSTOMERS AS (SELECT 1 AS id) SELECT * FROM CUSTOMERS"
+        assert _narrow(sql, "mysql") == sql
 
     def test_cte_references_are_told_apart_as_allowed_tables_does(self):
         sql = (
@@ -1791,6 +1811,14 @@ _DUCKDB_LEAKS = [
     pytest.param("SELECT C.* FROM customers c", id="star-with-differently-cased-alias"),
     pytest.param("WITH c AS (SELECT phone FROM customers) SELECT * FROM c", id="cte-body"),
     pytest.param(
+        "WITH RECURSIVE CUSTOMERS AS (SELECT * FROM customers) SELECT email FROM customers",
+        id="recursive-cte-in-another-case",
+    ),
+    pytest.param(
+        "WITH RECURSIVE customers AS (SELECT * FROM CUSTOMERS) SELECT email FROM customers",
+        id="recursive-cte-in-another-case-reversed",
+    ),
+    pytest.param(
         "SELECT o.id, (SELECT phone FROM customers c WHERE c.id = o.customer_id) FROM orders o",
         id="correlated-bare-name",
     ),
@@ -1910,16 +1938,6 @@ _DUCKDB_REFUSED_LEAKS = [
         "SELECT * FROM (WITH RECURSIVE customers AS (SELECT email FROM customers) SELECT * FROM customers)",
         _SAME_NAMED_CTE_REFUSAL,
         id="recursive-cte-in-a-subquery",
-    ),
-    pytest.param(
-        "WITH RECURSIVE CUSTOMERS AS (SELECT * FROM customers) SELECT email FROM customers",
-        _SAME_NAMED_CTE_REFUSAL,
-        id="recursive-cte-in-another-case",
-    ),
-    pytest.param(
-        "WITH RECURSIVE customers AS (SELECT * FROM CUSTOMERS) SELECT email FROM customers",
-        _SAME_NAMED_CTE_REFUSAL.replace("named customers", "named CUSTOMERS"),
-        id="recursive-cte-in-another-case-reversed",
     ),
 ]
 
