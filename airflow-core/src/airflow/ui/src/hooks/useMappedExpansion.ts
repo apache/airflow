@@ -16,7 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useEffect } from "react";
+
 import { useGroups } from "src/context/groups";
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+import type { MappedPageResult } from "src/queries/useMappedTaskInstances";
 
 /** Which mapped tasks are expanded (shared with task groups) and the page of map indexes each one shows. */
 export const useMappedExpansion = () => {
@@ -28,4 +32,30 @@ export const useMappedExpansion = () => {
     setPage: setMappedPage,
     toggle: toggleGroupId,
   };
+};
+
+/**
+ * Moves a mapped task back to its last page when it is past it, as after switching to a run with
+ * fewer map indexes. Waits until every run asked about has answered for the task.
+ */
+export const useClampMappedPages = (results: Array<MappedPageResult>) => {
+  const { getPage, setPage } = useMappedExpansion();
+
+  useEffect(() => {
+    const totals = new Map<string, number | undefined>();
+
+    for (const { data, isPlaceholderData, taskId } of results) {
+      const total = data === undefined || isPlaceholderData ? undefined : (data.total_entries ?? undefined);
+      const known = totals.has(taskId) ? totals.get(taskId) : 0;
+
+      totals.set(taskId, known === undefined || total === undefined ? undefined : Math.max(known, total));
+    }
+    for (const [taskId, total] of totals) {
+      const lastPage = total === undefined ? undefined : Math.max(0, Math.ceil(total / MAPPED_PAGE_SIZE) - 1);
+
+      if (lastPage !== undefined && getPage(taskId) > lastPage) {
+        setPage(taskId, lastPage);
+      }
+    }
+  });
 };

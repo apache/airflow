@@ -19,7 +19,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { useDagRunServiceGetDagRun } from "openapi/queries";
+import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
@@ -196,6 +196,46 @@ describe("Graph", () => {
       // Two map indexes on this page, plus a row for the pager since 12 entries span two pages.
       expect.objectContaining({ mappedRowCounts: { load: 3 } }),
     );
+    vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
+    vi.mocked(useMappedTaskInstances).mockReturnValue([]);
+  });
+  it("lists no map indexes for a mapped task inside a collapsed group", () => {
+    mockParams = { dagId: "test_dag", runId: "run_1" };
+    vi.mocked(useStructureServiceStructureData).mockReturnValue({
+      data: {
+        edges: [],
+        nodes: [{ children: [{ id: "ingest.load", is_mapped: true, label: "load" }], id: "ingest", label: "ingest" }],
+      },
+    } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+    vi.mocked(useGroups).mockReturnValue({
+      ...collapsedGroups,
+      mappedTaskIds: ["ingest.load"],
+      openGroupIds: ["ingest.load"],
+    } as unknown as ReturnType<typeof useGroups>);
+
+    render(<Graph />, { wrapper: Wrapper });
+
+    expect(vi.mocked(useMappedTaskInstances)).toHaveBeenCalledWith({ dagId: "test_dag", requests: [] });
+    vi.mocked(useStructureServiceStructureData).mockReturnValue({
+      data: { edges: [], nodes: [] },
+    } as unknown as ReturnType<typeof useStructureServiceStructureData>);
+    vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
+  });
+
+  it("keeps the usual node size for a mapped task with no map indexes", () => {
+    mockParams = { dagId: "test_dag", runId: "run_1" };
+    vi.mocked(useGroups).mockReturnValue({
+      ...collapsedGroups,
+      mappedTaskIds: ["load"],
+      openGroupIds: ["load"],
+    } as unknown as ReturnType<typeof useGroups>);
+    vi.mocked(useMappedTaskInstances).mockReturnValue([
+      { data: { task_instances: [], total_entries: 0 }, isPlaceholderData: false, page: 0, runId: "run_1", taskId: "load" },
+    ] as unknown as ReturnType<typeof useMappedTaskInstances>);
+
+    render(<Graph />, { wrapper: Wrapper });
+
+    expect(vi.mocked(useGraphLayout)).toHaveBeenLastCalledWith(expect.objectContaining({ mappedRowCounts: {} }));
     vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
     vi.mocked(useMappedTaskInstances).mockReturnValue([]);
   });

@@ -26,6 +26,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
+import { useGroups } from "src/context/groups";
 import { BaseWrapper, Wrapper } from "src/utils/Wrapper";
 
 import { TaskNode } from "./TaskNode";
@@ -164,6 +165,46 @@ describe("TaskNode mapped toggle", () => {
     renderMapped({ child_states: { failed: 1, success: 2 } });
 
     expect(screen.getByRole("button", { name: /graph.mappedCount/u })).toBeInTheDocument();
+  });
+
+  it("pages through the list's own total, not the run summary's count", () => {
+    const groups = useGroups();
+
+    vi.mocked(useGroups).mockReturnValue({ ...groups, mappedTaskIds: ["mapped"], openGroupIds: ["mapped"] });
+    render(
+      <TaskNode
+        {...({
+          data: {
+            height: 80,
+            id: "mapped",
+            isMapped: true,
+            label: "mapped",
+            mappedInstances: [{ map_index: 0, rendered_map_index: null, state: "success" }],
+            mappedTotal: 25,
+            taskInstance: { child_states: { success: 3 } },
+            type: "task",
+            width: 200,
+          },
+          id: "mapped",
+        } as unknown as ComponentProps<typeof TaskNode>)}
+      />,
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <BaseWrapper>
+            <ReactFlowProvider>
+              <MemoryRouter initialEntries={["/dags/test_dag/runs/test_run"]}>
+                <Routes>
+                  <Route element={children} path="/dags/:dagId/runs/:runId" />
+                </Routes>
+              </MemoryRouter>
+            </ReactFlowProvider>
+          </BaseWrapper>
+        ),
+      },
+    );
+
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    vi.mocked(useGroups).mockReturnValue(groups);
   });
 
   it("leaves the count to the toggle and marks the name with an empty bracket", () => {

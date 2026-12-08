@@ -114,17 +114,19 @@ describe("summarizeMappedPages", () => {
     const results: Array<MappedPageResult> = [
       {
         data: { task_instances: [instance("run_1", 0, "a")], total_entries: 4 },
+        isPlaceholderData: false,
         page: 0,
         runId: "run_1",
         taskId: "load",
       },
       {
         data: { task_instances: [instance("run_2", 0)], total_entries: 12 },
+        isPlaceholderData: false,
         page: 0,
         runId: "run_2",
         taskId: "load",
       },
-      { data: undefined, page: 0, runId: "run_3", taskId: "load" },
+      { data: undefined, isPlaceholderData: false, page: 0, runId: "run_3", taskId: "load" },
     ];
     const { cells, renderedLabels, totals } = summarizeMappedPages(results);
 

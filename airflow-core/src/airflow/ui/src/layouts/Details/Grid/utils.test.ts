@@ -21,6 +21,7 @@ import { describe, expect, it } from "vitest";
 import {
   type GridTask,
   estimateTaskNameColumnWidthPx,
+  findGroupAncestorIds,
   flattenGraphNodes,
   isMapRowListedFor,
   isTaskRowSelected,
@@ -114,5 +115,21 @@ describe("mapped task row selection", () => {
     expect(isTaskRowSelected({ ...baseNode, depth: 0, id: "grp", isGroup: true }, { groupId: "grp" })).toBe(
       true,
     );
+  });
+});
+
+describe("findGroupAncestorIds", () => {
+  const nodes = [
+    { children: [{ id: "load", label: "load" }, { children: [{ id: "check", label: "check" }], id: "ingest.quality", label: "quality" }], id: "ingest", label: "ingest" },
+    { id: "done", label: "done" },
+  ] as unknown as Parameters<typeof findGroupAncestorIds>[0];
+
+  it.each([
+    { expected: ["ingest", "ingest.quality"], id: "check" },
+    { expected: ["ingest"], id: "load" },
+    { expected: [], id: "done" },
+    { expected: [], id: "missing" },
+  ])("returns $expected for $id", ({ expected, id }) => {
+    expect(findGroupAncestorIds(nodes, id)).toEqual(expected);
   });
 });

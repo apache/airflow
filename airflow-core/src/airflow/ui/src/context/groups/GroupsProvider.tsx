@@ -24,7 +24,7 @@ import { useLocalStorage } from "usehooks-ts";
 
 import { useStructureServiceStructureData } from "openapi/queries";
 
-import { flattenGraphNodes } from "src/layouts/Details/Grid/utils";
+import { findGroupAncestorIds, flattenGraphNodes } from "src/layouts/Details/Grid/utils";
 
 import { allGroupsKey, openGroupsKey } from "src/constants/localStorage";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
@@ -124,6 +124,11 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
   };
 
   const [mappedPages, setMappedPages] = useState<Record<string, number>>({});
+
+  // Pages are keyed by task id, which another Dag can reuse.
+  useEffect(() => {
+    setMappedPages({});
+  }, [dagId]);
   const setMappedPage = useCallback(
     (taskId: string, page: number) => setMappedPages((pages) => ({ ...pages, [taskId]: page })),
     [],
@@ -132,6 +137,7 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
   const { mapIndex, taskId: selectedTaskId } = useParams();
 
   useExpandSelectedMappedTask({
+    ancestorGroupIds: selectedTaskId === undefined ? [] : findGroupAncestorIds(structure.nodes, selectedTaskId),
     mapIndex,
     mappedTaskIds,
     openGroupIds,

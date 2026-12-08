@@ -58,6 +58,7 @@ export const TaskNode = ({
     label,
     loopMaxIterations,
     mappedInstances,
+    mappedTotal,
     operator,
     setupTeardownType,
     taskInstance,
@@ -109,7 +110,8 @@ export const TaskNode = ({
   // Without a run (or before the task expands) there are no map indexes to list or page through.
   const isMappedTask = Boolean(isMapped) && !isGroup && thisChildCount > 0;
   const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
-  const mappedPageCount = Math.ceil(thisChildCount / MAPPED_PAGE_SIZE);
+  // Paged from the list's own total, which also sizes the node, so the pager always fits.
+  const mappedPageCount = Math.ceil((mappedTotal ?? 0) / MAPPED_PAGE_SIZE);
   const hasTaskInstance = isGroup
     ? true
     : taskInstance?.dag_version_number !== null && taskInstance?.dag_version_number !== undefined;
@@ -206,7 +208,7 @@ export const TaskNode = ({
                 </StateBadge>
               </HStack>
             )}
-            {isMappedOpen && mappedInstances !== undefined && runId !== undefined ? (
+            {isMappedOpen && mappedInstances !== undefined && mappedInstances.length > 0 && runId !== undefined ? (
               <MappedTaskList
                 dagId={routeDagId}
                 instances={mappedInstances}

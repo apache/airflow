@@ -20,7 +20,7 @@ import { useMemo } from "react";
 
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { useMappedExpansion } from "src/hooks/useMappedExpansion";
+import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import { useMappedTaskInstances, type MappedPageResult } from "src/queries/useMappedTaskInstances";
 
 import { MAPPED_PAGE_SIZE } from "./constants";
@@ -117,6 +117,7 @@ export const useMappedRows = ({
       runIds.map((runId) => ({ page: getPage(taskId), runId, taskId })),
     ),
   });
+  useClampMappedPages(results);
   const { cells, renderedLabels, totals } = summarizeMappedPages(results);
   const rowsKey = [
     listedTaskIds.map((taskId) => `${taskId}:${getPage(taskId)}`).join(","),

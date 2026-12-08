@@ -27,6 +27,7 @@ const setup = (initial: Partial<Params> = {}) => {
   const setMappedPage = vi.fn();
   const setOpenGroupIds = vi.fn();
   const base: Params = {
+    ancestorGroupIds: [],
     mapIndex: "23",
     mappedTaskIds: ["load"],
     openGroupIds: ["group"],
@@ -46,6 +47,12 @@ describe("useExpandSelectedMappedTask", () => {
 
     expect(setOpenGroupIds).toHaveBeenCalledWith(["group", "load"]);
     expect(setMappedPage).toHaveBeenCalledWith("load", 2);
+  });
+
+  it("opens the groups around the task too, keeping those already open", () => {
+    const { setOpenGroupIds } = setup({ ancestorGroupIds: ["group", "ingest"] });
+
+    expect(setOpenGroupIds).toHaveBeenCalledWith(["group", "ingest", "load"]);
   });
 
   it("leaves an already expanded task open but still pages", () => {

@@ -21,6 +21,8 @@ import { useEffect, useRef } from "react";
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 
 type Params = {
+  /** Task groups enclosing the selected task, which must open for its map index rows to show. */
+  ancestorGroupIds: Array<string>;
   mapIndex?: string;
   mappedTaskIds: Array<string>;
   openGroupIds: Array<string>;
@@ -30,11 +32,13 @@ type Params = {
 };
 
 /**
- * Landing on a mapped task instance expands its task and pages to the selected map index. It
+ * Landing on a mapped task instance expands its task, and the groups around it, and pages to the
+ * selected map index. It
  * acts once per selected instance, so collapsing or paging away afterwards sticks, and
  * switching Dag runs (same task and map index) leaves the expansion alone.
  */
 export const useExpandSelectedMappedTask = ({
+  ancestorGroupIds,
   mapIndex,
   mappedTaskIds,
   openGroupIds,
@@ -60,9 +64,11 @@ export const useExpandSelectedMappedTask = ({
     }
 
     handledKey.current = key;
-    if (!openGroupIds.includes(taskId)) {
-      setOpenGroupIds([...openGroupIds, taskId]);
+    const toOpen = [...ancestorGroupIds, taskId].filter((id) => !openGroupIds.includes(id));
+
+    if (toOpen.length > 0) {
+      setOpenGroupIds([...openGroupIds, ...toOpen]);
     }
     setMappedPage(taskId, Math.floor(index / MAPPED_PAGE_SIZE));
-  }, [mapIndex, mappedTaskIds, openGroupIds, setMappedPage, setOpenGroupIds, taskId]);
+  }, [ancestorGroupIds, mapIndex, mappedTaskIds, openGroupIds, setMappedPage, setOpenGroupIds, taskId]);
 };

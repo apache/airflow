@@ -30,6 +30,8 @@ export type MappedPageRequest = { page: number; runId: string; taskId: string };
 
 export type MappedPageResult = {
   data: TaskInstanceCollectionResponse | undefined;
+  /** The data is an earlier page or run's, shown while this one loads. */
+  isPlaceholderData: boolean;
 } & MappedPageRequest;
 
 /** One page of map indexes for each mapped task and run asked for, in the order asked. */
@@ -60,5 +62,9 @@ export const useMappedTaskInstances = ({
         refetchInterval,
       };
     }),
-  }).map((result, index) => ({ ...(requests[index] as MappedPageRequest), data: result.data }));
+  }).map((result, index) => ({
+    ...(requests[index] as MappedPageRequest),
+    data: result.data,
+    isPlaceholderData: result.isPlaceholderData,
+  }));
 };

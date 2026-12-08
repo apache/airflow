@@ -36,12 +36,13 @@ import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 import { SHOW_ALL_DEPENDENCIES_KEY, directionKey } from "src/constants/localStorage";
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
-import { useMappedExpansion } from "src/hooks/useMappedExpansion";
+import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
@@ -121,17 +122,26 @@ export const Graph = () => {
 
   // A mapped task lists a page of its map indexes in its node, so the node is sized for the page.
   const { expandedTaskIds, getPage } = useMappedExpansion();
+  // Only tasks whose groups are open have a node to list them in.
+  const shownTaskIds = expandedTaskIds.filter((id) =>
+    findGroupAncestorIds(graphData.nodes, id).every((groupId) => openGroupIds.includes(groupId)),
+  );
   const mappedResults = useMappedTaskInstances({
     dagId,
-    requests: runId ? expandedTaskIds.map((id) => ({ page: getPage(id), runId, taskId: id })) : [],
+    requests: runId ? shownTaskIds.map((id) => ({ page: getPage(id), runId, taskId: id })) : [],
   });
-  // One more row for the pager when the map indexes span more than one page.
+
+  useClampMappedPages(mappedResults);
+  // One more row for the pager when the map indexes span more than one page. A task with no map
+  // indexes lists nothing, so its node keeps its usual size.
   const mappedRowCounts = Object.fromEntries(
-    mappedResults.map((result) => [
-      result.taskId,
-      (result.data?.task_instances.length ?? 0) +
-        ((result.data?.total_entries ?? 0) > MAPPED_PAGE_SIZE ? 1 : 0),
-    ]),
+    mappedResults
+      .filter((result) => result.data?.total_entries !== 0)
+      .map((result) => [
+        result.taskId,
+        (result.data?.task_instances.length ?? 0) +
+          ((result.data?.total_entries ?? 0) > MAPPED_PAGE_SIZE ? 1 : 0),
+      ]),
   );
 
   const { data, isPending } = useGraphLayout({
@@ -167,6 +177,7 @@ export const Graph = () => {
         ...node.data,
         isSelected: isNodeSelected(node.id),
         mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
+        mappedTotal: mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
         taskInstance,
       },
     };

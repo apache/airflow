@@ -141,3 +141,21 @@ export const flattenGraphNodes = (
 
   return { allGroupIds, allMappedTaskIds, allOperators: [...operators].sort() };
 };
+
+/** The ids of the task groups enclosing a node, outermost first; empty when it is not in the structure. */
+export const findGroupAncestorIds = (nodes: Array<NodeResponse>, nodeId: string): Array<string> => {
+  for (const node of nodes) {
+    if (node.id === nodeId) {
+      return [];
+    }
+    if (node.children) {
+      const inner = findGroupAncestorIds(node.children, nodeId);
+
+      if (inner.length > 0 || node.children.some((child) => child.id === nodeId)) {
+        return [node.id, ...inner];
+      }
+    }
+  }
+
+  return [];
+};

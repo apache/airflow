@@ -43,6 +43,8 @@ export type CustomNodeProps = {
   loopMaxIterations?: number;
   /** The page of map indexes an expanded mapped task lists in its node. */
   mappedInstances?: Array<TaskInstanceResponse>;
+  /** How many map indexes the expanded mapped task has, which its pager pages through. */
+  mappedTotal?: number;
   operator?: string | null;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
