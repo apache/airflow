@@ -530,27 +530,6 @@ def _get_resource_names_to_create(
     return standard_names, menu_names
 
 
-def _validate_permission_creation_plan(
-    teams: list[str],
-    *,
-    include_global_admin: bool = True,
-    scopes: list[dict],
-) -> None:
-    """Validate permission prerequisites against a provisioning plan."""
-    standard_names, menu_names = _get_resource_names_to_create(teams)
-    resources = [{"name": name} for name in standard_names + menu_names]
-
-    _validate_required_authz_objects(
-        _get_permission_configs(
-            teams,
-            include_global_admin=include_global_admin,
-        ),
-        scopes=scopes,
-        resources=resources,
-        teams=teams,
-    )
-
-
 def _get_roles_to_create(client: KeycloakAdmin, client_uuid: str) -> list[str]:
     """Get the names of the roles to be created, skipping those that exist as realm or client roles."""
     existing_roles = {role["name"] for role in client.get_realm_roles()}
@@ -1062,12 +1041,17 @@ def create_team_command(args):
     team = args.team
     _ensure_multi_team_enabled(teams=[team], command_name="create-team")
 
-    scopes = client.get_client_authz_scopes(client_uuid)
-    _validate_permission_creation_plan(
-        [team],
-        include_global_admin=False,
-        scopes=scopes,
-    )
+    # Team resources are created by this command, so only the scopes can be missing.
+    required_scopes = {
+        scope_name
+        for config in _get_permission_configs([team], include_global_admin=False)
+        for scope_name in config.get("scope_names", [])
+    }
+    available_scopes = {scope["name"] for scope in client.get_client_authz_scopes(client_uuid)}
+    if missing_scopes := sorted(required_scopes - available_scopes):
+        raise ValueError(
+            f"Cannot create permissions: missing scopes={missing_scopes}. Run create-scopes first."
+        )
 
     _create_resources(client, client_uuid, teams=[team], _dry_run=args.dry_run)
     _create_group_membership_mapper(client, client_uuid, _dry_run=args.dry_run)
@@ -1570,6 +1554,17 @@ def _preview_permission_update(
     for policy_name in dict.fromkeys(policy_names):
         if policy_name not in attached_policies:
             print(f"Would attach policy '{policy_name}' to permission '{permission_name}'.")
+
+    # Record the previewed state in the shared snapshot, so later previews of the same
+    # permission (for example one per role) report only what is still pending.
+    if permission is None:
+        permission = {"name": permission_name, "config": {}}
+        settings.setdefault("policies", []).append(permission)
+    permission.update(type=permission_type, logic="POSITIVE", decisionStrategy=decision_strategy)
+    config = permission.setdefault("config", {})
+    config["scopes"] = json.dumps(sorted(scope_names))
+    config["resources"] = json.dumps(sorted(resource_names))
+    config["applyPolicies"] = json.dumps(sorted(attached_policies | set(policy_names)))
 
 
 def _attach_policy_to_scope_permission(

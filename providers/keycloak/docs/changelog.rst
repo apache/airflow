@@ -187,18 +187,14 @@ Bug Fixes
 .....
 
 .. note::
-    In version 0.9.0, upgrading the provider did not update existing Keycloak permissions.
-    The upgrade instructions for that version were: for each existing team,
+    Upgrading the provider does not update existing Keycloak permissions. For each existing team,
     run ``airflow keycloak-auth-manager create-team <team>`` again to update the team-specific
     permissions and repair the global ``ReadOnly`` and ``Admin`` permissions. For non-team
     installations, run ``airflow keycloak-auth-manager create-permissions`` again without
     ``--teams`` to update the global ``ReadOnly`` and ``Admin`` permissions.
 
-    Manually added policies attached to these permissions were also evaluated under the
-    ``AFFIRMATIVE`` strategy after the update. These instructions describe the 0.9.0 permission
-    model. Current non-team provisioning creates resource-specific permissions instead of
-    updating these four broad permission definitions; consult
-    :doc:`auth-manager/manage/permissions` for the current provisioning guidance.
+    Manually added policies attached to these permissions will also be evaluated under the
+    ``AFFIRMATIVE`` strategy after the update.
 
 .. note::
     For Airflow v3.3.0+ Keycloak's access and refresh tokens are now stored in dedicated

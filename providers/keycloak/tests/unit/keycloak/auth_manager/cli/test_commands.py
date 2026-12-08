@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from unittest.mock import DEFAULT, Mock, call, patch
 
 import pytest
@@ -403,6 +404,43 @@ def test_permission_update_preview_reports_only_changes(changes, config_changes,
     assert capsys.readouterr().out == expected_output
 
 
+def test_permission_update_preview_records_planned_state(capsys):
+    settings = {"policies": []}
+
+    for policy_name in ["Allow-Viewer", "Allow-User", "Allow-Viewer"]:
+        _preview_permission_update(
+            settings,
+            permission_name="PoolRead",
+            permission_type="scope",
+            policy_names=[policy_name],
+            scope_names=["LIST", "GET"],
+            resource_names=["Pool"],
+            decision_strategy="AFFIRMATIVE",
+        )
+
+    assert capsys.readouterr().out == (
+        "Would configure permission 'PoolRead': type=scope, logic=POSITIVE, "
+        "decisionStrategy=AFFIRMATIVE, scopes=['GET', 'LIST'], resources=['Pool'].\n"
+        "Would attach policy 'Allow-Viewer' to permission 'PoolRead'.\n"
+        "Would attach policy 'Allow-User' to permission 'PoolRead'.\n"
+    )
+
+
+def test_team_attachment_dry_run_reports_each_permission_once(capsys):
+    client = Mock(spec=[])
+    settings = {"policies": []}
+
+    _attach_team_permissions(client, "test-id", "team-a", _dry_run=True, authz_settings=settings)
+
+    configure_lines = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("Would configure permission")
+    ]
+    configured_permissions = [line.split("'")[1] for line in configure_lines]
+    assert sorted(configured_permissions) == sorted(set(configured_permissions))
+    assert {"ReadOnly-team-a", "GlobalList"} <= set(configured_permissions)
+    assert client.mock_calls == []
+
+
 @pytest.mark.parametrize("permission_type", ["scope", "resource"])
 @pytest.mark.parametrize("exists", [False, True])
 @pytest.mark.parametrize("provided_snapshot", [False, True])
@@ -662,7 +700,12 @@ class TestCommands:
                 ("core", "multi_team"): "True",
             }
         ):
-            with pytest.raises(ValueError, match="Cannot create permissions:"):
+            with pytest.raises(
+                ValueError,
+                match=re.escape(
+                    f"Cannot create permissions: missing scopes=['{missing_scope}']. Run create-scopes first."
+                ),
+            ):
                 create_team_command(self.arg_parser.parse_args(params))
 
         assert client.mock_calls == [
