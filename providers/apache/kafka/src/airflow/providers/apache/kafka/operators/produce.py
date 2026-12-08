@@ -65,13 +65,13 @@ class ProduceToTopicOperator(BaseOperator):
     :param raise_on_delivery_failure: Kafka reports delivery outcomes asynchronously through the
         delivery callback, so a message that is rejected by the broker (e.g. too large, unknown
         topic, insufficient permissions) does not make the task fail by default - the error is only
-        passed to the delivery callback. Set to True to fail the task with an ``AirflowException``
-        when at least one message could not be delivered. Because the task fails after the batch has
-        already been partially produced, a retry re-produces the whole batch, so messages that were
-        delivered successfully the first time will be produced again. Defaults to False to keep
-        backwards compatibility.
-    :raises AirflowException: If ``raise_on_delivery_failure`` is True and at least one message
-        could not be delivered.
+        passed to the delivery callback. Set to True to fail the task with a
+        ``KafkaMessageDeliveryError`` when at least one message could not be delivered. Because the
+        task fails after the batch has already been partially produced, a retry re-produces the
+        whole batch, so messages that were delivered successfully the first time will be produced
+        again. Defaults to False to keep backwards compatibility.
+    :raises KafkaMessageDeliveryError: If ``raise_on_delivery_failure`` is True and at least one
+        message could not be delivered.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
