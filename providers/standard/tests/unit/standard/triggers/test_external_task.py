@@ -141,18 +141,12 @@ class TestWorkflowTrigger:
         assert isinstance(result, TriggerEvent)
         assert result.payload == {"status": "success"}
 
-        # Verify both calls were made
-        assert mock_get_task_states.call_count == 2
-        mock_get_task_states.assert_has_calls(
-            [
-                mock.call(
-                    dag_id="external_task",
-                    task_ids=["external_task_op"],
-                    logical_dates=[self.LOGICAL_DATE],
-                    run_ids=[self.RUN_ID],
-                ),
-            ]
-            * 2
+        # One read of the task states serves both the failed and the allowed check.
+        mock_get_task_states.assert_called_once_with(
+            dag_id="external_task",
+            task_ids=["external_task_op"],
+            logical_dates=[self.LOGICAL_DATE],
+            run_ids=[self.RUN_ID],
         )
 
         # test that it returns after yielding
@@ -276,11 +270,8 @@ class TestWorkflowTrigger:
     async def test_task_workflow_trigger_with_mapped_tasks_and_partial_outcomes(
         self, mock_get_task_states, mock_sleep, task_ids, polls, expected_status
     ):
-        # Each poll reads the task states once per check (failed, skipped, allowed).
-        responses = []
-        for poll in polls:
-            responses.extend([{self.RUN_ID: poll}] * 3)
-        mock_get_task_states.side_effect = responses
+        # Each poll reads the task states once, for the failed, skipped and allowed checks.
+        mock_get_task_states.side_effect = [{self.RUN_ID: poll} for poll in polls]
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -296,6 +287,45 @@ class TestWorkflowTrigger:
 
         assert event == TriggerEvent({"status": expected_status})
         assert mock_sleep.await_count == len(polls) - 1
+
+    @pytest.mark.asyncio
+    @mock.patch("asyncio.sleep")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    async def test_task_workflow_trigger_with_task_ids_whose_state_keys_could_be_confused(
+        self, mock_get_task_states, mock_sleep
+    ):
+        # Map index 1 of "load" and the task "load_1" have the same key in get_task_states; the trigger asks
+        # for them in separate calls, so it waits while "load_1" runs although "load" is done.
+        polls = [
+            {"load": {"load_0": "success", "load_1": "success"}, "load_1": {"load_1": "running"}},
+            {"load": {"load_0": "success", "load_1": "success"}, "load_1": {"load_1": "success"}},
+        ]
+        calls = iter(polls)
+        current: dict = {}
+
+        def get_task_states(*, task_ids, **_):
+            nonlocal current
+            if task_ids == ["load"]:
+                current = next(calls)
+            return {self.RUN_ID: current[task_ids[0]]}
+
+        mock_get_task_states.side_effect = get_task_states
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_ids=["load", "load_1"],
+            allowed_states=["success"],
+            poke_interval=0.2,
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": "success"})
+        assert mock_sleep.await_count == 1
+        assert [c.kwargs["task_ids"] for c in mock_get_task_states.call_args_list] == [
+            ["load"],
+            ["load_1"],
+        ] * 2
 
     @pytest.mark.parametrize(
         (

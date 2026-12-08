@@ -108,12 +108,22 @@ class WorkflowTrigger(BaseTrigger):
         else:
             run_id_or_dates = self.execution_dates or []
 
-        async def get_count(states: Collection[str] | None, *, any_instance: bool = False) -> int:
-            if AIRFLOW_V_3_0_PLUS:
-                return await self._get_count_af_3(states, any_instance=any_instance)
-            return await self._get_count(states)
-
         while True:
+            # On Airflow 3 the task states are read once per poll, for the failed, skipped and allowed checks.
+            task_states = await self._read_task_states_af_3() if AIRFLOW_V_3_0_PLUS else None
+
+            async def get_count(
+                states: Collection[str] | None,
+                *,
+                any_instance: bool = False,
+                task_states: dict[str, dict[str, typing.Any]] | None = task_states,
+            ) -> int:
+                if AIRFLOW_V_3_0_PLUS:
+                    return await self._get_count_af_3(
+                        states, any_instance=any_instance, task_states=task_states
+                    )
+                return await self._get_count(states)
+
             if self.failed_states:
                 failed_count = await get_count(self.failed_states, any_instance=True)
                 if failed_count > 0:
@@ -133,12 +143,55 @@ class WorkflowTrigger(BaseTrigger):
             self.log.info("Sleeping for %s seconds", self.poke_interval)
             await asyncio.sleep(self.poke_interval)
 
-    async def _get_count_af_3(self, states: Collection[str] | None, *, any_instance: bool = False) -> int:
+    async def _read_task_states_af_3(self) -> dict[str, dict[str, typing.Any]] | None:
+        """
+        Read the states of the external task instances, by run; None when waiting for whole Dag runs.
+
+        With ``external_task_ids`` the result is ``{run_id: {task_id: [state of each task instance]}}``:
+        states per task instance rather than a count, as a mapped task has one task instance per map index.
+        Ids whose state keys could be confused (``load`` and ``load_1``) are asked for in separate calls.
+        With ``external_task_group_id`` it is the ``get_task_states`` response.
+        """
+        from airflow.providers.standard.utils.sensor_helper import (
+            _states_by_run_and_task,
+            _unambiguous_task_id_groups,
+        )
+        from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+        if self.external_task_ids:
+            responses = []
+            for group in _unambiguous_task_id_groups(self.external_task_ids):
+                response = await sync_to_async(RuntimeTaskInstance.get_task_states)(
+                    dag_id=self.external_dag_id,
+                    task_ids=group,
+                    logical_dates=self.logical_dates,
+                    run_ids=self.run_ids,
+                )
+                responses.append((group, response))
+            return _states_by_run_and_task(responses)
+        if self.external_task_group_id:
+            return await sync_to_async(RuntimeTaskInstance.get_task_states)(
+                dag_id=self.external_dag_id,
+                task_group_id=self.external_task_group_id,
+                logical_dates=self.logical_dates,
+                run_ids=self.run_ids,
+            )
+        return None
+
+    async def _get_count_af_3(
+        self,
+        states: Collection[str] | None,
+        *,
+        any_instance: bool = False,
+        task_states: dict[str, dict[str, typing.Any]] | None = None,
+    ) -> int:
         """
         Return how many of the external runs match ``states``.
 
         :param any_instance: with ``external_task_ids``, count a run if any of its task instances is in
-            ``states`` (failed and skipped states) instead of only if all of them are.
+            ``states`` (failed and skipped states) instead of only if all of them are. A task group still
+            counts a run only when all of its task instances are in ``states``.
+        :param task_states: the states ``_read_task_states_af_3`` returned for this poll; read when omitted.
         """
         from airflow.providers.standard.utils.sensor_helper import (
             _count_runs_by_task_states,
@@ -146,27 +199,15 @@ class WorkflowTrigger(BaseTrigger):
         )
         from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
+        if (self.external_task_ids or self.external_task_group_id) and task_states is None:
+            task_states = await self._read_task_states_af_3()
         if self.external_task_ids:
-            # States per task instance rather than a count: a mapped task has one task instance per map
-            # index, so counting task instances and dividing by the number of tasks is wrong for it.
-            run_id_task_state_map = await sync_to_async(RuntimeTaskInstance.get_task_states)(
-                dag_id=self.external_dag_id,
-                task_ids=list(self.external_task_ids),
-                logical_dates=self.logical_dates,
-                run_ids=self.run_ids,
-            )
             return _count_runs_by_task_states(
-                run_id_task_state_map, self.external_task_ids, states, any_instance=any_instance
+                task_states or {}, self.external_task_ids, states, any_instance=any_instance
             )
         if self.external_task_group_id:
-            run_id_task_state_map = await sync_to_async(RuntimeTaskInstance.get_task_states)(
-                dag_id=self.external_dag_id,
-                task_group_id=self.external_task_group_id,
-                logical_dates=self.logical_dates,
-                run_ids=self.run_ids,
-            )
             count = await sync_to_async(_get_count_by_matched_states)(
-                run_id_task_state_map=run_id_task_state_map,
+                run_id_task_state_map=task_states or {},
                 states=states or [],
             )
             return count
