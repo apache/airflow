@@ -2559,6 +2559,15 @@ class TestBranchSQLOperatorBuildCheckResults:
 class TestCheckMetrics:
     """Metrics the check operators send for their check results."""
 
+    @pytest.fixture
+    def mock_stats(self):
+        # Stats is replaced by an explicit mock: on some Airflow versions its methods are resolved
+        # dynamically (``__getattr__``), so ``autospec`` would not see ``incr`` and ``gauge``.
+        with mock.patch(
+            "airflow.providers.common.sql.operators.sql.Stats", new=mock.Mock(spec_set=["incr", "gauge"])
+        ) as stats:
+            yield stats
+
     @staticmethod
     def _sent(mock_stats) -> list[tuple[str, str, object, dict]]:
         """Return (method, metric, value, tags) for every Stats call."""
@@ -2585,7 +2594,6 @@ class TestCheckMetrics:
         monkeypatch.setattr(MockHook, "get_records", lambda *args: records)
         return operator
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_column_check_sends_results_status_and_values(self, mock_stats, monkeypatch):
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
 
@@ -2624,7 +2632,6 @@ class TestCheckMetrics:
             ("gauge", "common_sql.check_value", 150.0, base),
         ]
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
     def test_boolean_check_sends_no_value(self, mock_get_db_hook, mock_stats):
         mock_get_db_hook.return_value.get_first.return_value = [True]
@@ -2649,7 +2656,6 @@ class TestCheckMetrics:
             "severity": "error",
         }
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     @mock.patch.object(SQLThresholdCheckOperator, "get_db_hook", autospec=True)
     def test_threshold_check_sends_the_measured_value(self, mock_get_db_hook, mock_stats):
         mock_get_db_hook.return_value.get_first.return_value = (0.25,)
@@ -2674,7 +2680,6 @@ class TestCheckMetrics:
             pytest.param([("id", "null_check", 0)], 1, 2, True, "true", id="passes"),
         ],
     )
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_final_attempt(
         self, mock_stats, monkeypatch, records, try_number, max_tries, retry_on_failure, final_attempt
     ):
@@ -2697,7 +2702,6 @@ class TestCheckMetrics:
         assert [tags["final_attempt"] for tags in counted] == [final_attempt]
 
     @pytest.mark.parametrize("context", [{}, {"ti": None}, {"ti": SimpleNamespace()}])
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_final_attempt_when_attempt_is_unknown(self, mock_stats, monkeypatch, context):
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 5), ("amount", "max", 1)])
 
@@ -2709,7 +2713,6 @@ class TestCheckMetrics:
         ]
         assert {tags["final_attempt"] for tags in counted} == {"true"}
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     @mock.patch.object(BranchSQLOperator, "skip_all_except", autospec=True)
     @mock.patch.object(BranchSQLOperator, "get_db_hook", autospec=True)
     def test_branch_operator_sends_no_metrics(self, mock_get_db_hook, mock_skip, mock_stats):
@@ -2727,7 +2730,6 @@ class TestCheckMetrics:
         assert operator.check_results  # still filled for OpenLineage
         assert mock_stats.mock_calls == []
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_table_check_with_no_rows_and_accept_none_sends_no_metrics(self, mock_stats, monkeypatch):
         """No rows with accept_none=True: nothing was checked and the task passes."""
         operator = SQLTableCheckOperator(
@@ -2743,7 +2745,6 @@ class TestCheckMetrics:
 
         assert mock_stats.mock_calls == []
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_table_check_with_no_rows_fails_without_accept_none(self, mock_stats, monkeypatch):
         operator = SQLTableCheckOperator(
             task_id="row_count",
@@ -2763,7 +2764,6 @@ class TestCheckMetrics:
         ]
         assert statuses == [0]
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_metrics_failure_does_not_affect_the_task(self, mock_stats, monkeypatch):
         mock_stats.incr.side_effect = RuntimeError("statsd is down")
 
@@ -2774,7 +2774,6 @@ class TestCheckMetrics:
         with pytest.raises(AirflowException, match="Test failed"):
             failing.execute(context={})
 
-    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", autospec=True)
     def test_no_check_results_no_metrics(self, mock_stats):
         operator = SQLCheckOperator(task_id="rule", sql="SELECT 1")
         operator._emit_check_metrics({})
