@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-File tools for :class:`~airflow.providers.common.ai.skills.AirflowSkills`.
+File tools for :class:`~airflow.providers.common.ai.skills.AgentSkills`.
 
 ``read_skill_resource`` reads a file bundled with a skill and ``run_skill_script`` runs one of its
 scripts on the worker. Both resolve the skill through the run's own table of skill directories,
@@ -49,7 +49,7 @@ from airflow.providers.common.ai.utils.toolset_base import validate_max_retries
 if TYPE_CHECKING:
     from pydantic_ai.messages import ToolCallPart
 
-TOOLSET_ID = "airflow_skills"
+TOOLSET_ID = "agent_skills"
 
 DEFAULT_RESOURCE_EXCLUDES = ("__pycache__", "*.pyc", "*.pyo", ".DS_Store", ".git")
 

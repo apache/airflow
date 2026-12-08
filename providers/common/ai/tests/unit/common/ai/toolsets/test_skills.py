@@ -77,8 +77,8 @@ class _FakeInner:
 
 
 class TestConstruction:
-    def test_construction_warns_with_the_reason_and_points_to_airflow_skills(self):
-        with pytest.warns(AirflowProviderDeprecationWarning, match=r"skills\.AirflowSkills") as record:
+    def test_construction_warns_with_the_reason_and_points_to_agent_skills(self):
+        with pytest.warns(AirflowProviderDeprecationWarning, match=r"skills\.AgentSkills") as record:
             AgentSkillsToolset(sources=["./skills"])
 
         assert len(record) == 1

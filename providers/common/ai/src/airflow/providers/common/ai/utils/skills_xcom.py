@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The skills XCom that ``AirflowSkills`` and ``AgentSkillsToolset`` both publish for the AI Model tab."""
+"""The skills XCom that ``AgentSkills`` and ``AgentSkillsToolset`` both publish for the AI Model tab."""
 
 from __future__ import annotations
 

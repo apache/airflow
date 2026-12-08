@@ -49,7 +49,7 @@ from pydantic_ai_harness.code_mode import CodeMode
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.exceptions import SkillsConfigurationError
 from airflow.providers.common.ai.skills import (
-    AirflowSkills,
+    AgentSkills,
     GitSkills,
     _find_nested_skill_files,
     _import_harness_skills,
@@ -307,7 +307,7 @@ def make_clone(tmp_path: Path, *skill_names: str, content: str = "x"):
 GIT_SOURCE = GitSkills(repo_url="https://github.com/org/repo", conn_id="git_default")
 
 
-class TestAirflowSkillsConstruction:
+class TestAgentSkillsConstruction:
     @pytest.mark.parametrize(
         ("kwargs", "message"),
         [
@@ -329,11 +329,11 @@ class TestAirflowSkillsConstruction:
     )
     def test_rejects_invalid_arguments(self, kwargs, message):
         with pytest.raises(ValueError, match=message):
-            AirflowSkills(**kwargs)
+            AgentSkills(**kwargs)
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     def test_does_not_resolve_sources_when_built(self, mock_clone):
-        AirflowSkills([GIT_SOURCE])
+        AgentSkills([GIT_SOURCE])
 
         mock_clone.assert_not_called()
 
@@ -345,14 +345,14 @@ class TestAirflowSkillsConstruction:
         ],
     )
     def test_has_a_toolset_only_when_a_tool_is_on(self, resources, scripts, expected):
-        capability = AirflowSkills(["skills"], resources=resources, scripts=scripts)
+        capability = AgentSkills(["skills"], resources=resources, scripts=scripts)
 
         assert (capability.get_toolset() is not None) is expected
 
     @pytest.mark.parametrize("inherit_env", [["PATH", 1], [""]])
     def test_inherit_env_must_be_a_collection_of_names(self, inherit_env):
         with pytest.raises(TypeError, match="inherit_env must be a collection of non-empty variable names"):
-            AirflowSkills(["skills"], inherit_env=inherit_env)
+            AgentSkills(["skills"], inherit_env=inherit_env)
 
     @pytest.mark.parametrize(
         ("parameter", "value"),
@@ -369,10 +369,10 @@ class TestAirflowSkillsConstruction:
         kwargs = {"sources": ["skills"], parameter: value}
 
         with pytest.raises(TypeError, match=f"{parameter} must be a collection, not a string"):
-            AirflowSkills(**kwargs)
+            AgentSkills(**kwargs)
 
     def test_inherit_env_given_as_a_generator_is_kept(self):
-        capability = AirflowSkills(["skills"], inherit_env=(name for name in ["TZ", "HTTP_PROXY"]))
+        capability = AgentSkills(["skills"], inherit_env=(name for name in ["TZ", "HTTP_PROXY"]))
 
         assert capability._script_env_names == ["TZ", "HTTP_PROXY"]
         assert capability.get_toolset()._inherit_env == ("TZ", "HTTP_PROXY")
@@ -380,7 +380,7 @@ class TestAirflowSkillsConstruction:
     @pytest.mark.asyncio
     async def test_a_missing_harness_is_reported(self, tmp_path):
         write_skill(tmp_path, "alpha")
-        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path])])
+        agent = Agent(build_calling_model(), capabilities=[AgentSkills([tmp_path])])
 
         with mock.patch.dict(sys.modules, {"pydantic_ai_harness.skills": None}):
             with pytest.raises(
@@ -389,7 +389,7 @@ class TestAirflowSkillsConstruction:
                 await agent.run("go")
 
 
-class TestAirflowSkillsRun:
+class TestAgentSkillsRun:
     @pytest.mark.asyncio
     async def test_catalog_load_resource_and_script(self, tmp_path):
         write_skill(
@@ -409,7 +409,7 @@ class TestAirflowSkillsRun:
                 ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py", "args": {"n": 1}}),
                 seen=seen,
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         result = await agent.run("go")
@@ -434,9 +434,7 @@ class TestAirflowSkillsRun:
         call = ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"})
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"}), call, call),
-            capabilities=[
-                AirflowSkills([tmp_path], inherit_env=["SKILL_TEST_PRESENT", "SKILL_TEST_MISSING"])
-            ],
+            capabilities=[AgentSkills([tmp_path], inherit_env=["SKILL_TEST_PRESENT", "SKILL_TEST_MISSING"])],
         )
 
         await agent.run("go")
@@ -463,7 +461,7 @@ class TestAirflowSkillsRun:
         nested_file.write_text("---\nname: beta\ndescription: the beta skill\n---\nInstructions for beta\n")
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         result = await agent.run("go")
@@ -495,7 +493,7 @@ class TestAirflowSkillsRun:
             extra_file.write_text("---\nname: other\ndescription: other\n---\nbody\n")
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go")
@@ -518,7 +516,7 @@ class TestAirflowSkillsRun:
             nested_file.write_text(f"---\nname: s{index}\ndescription: nested\n---\nbody\n")
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go")
@@ -557,7 +555,7 @@ class TestAirflowSkillsRun:
                 ("load_capability", {"id": "alpha"}),
                 ("read_skill_resource", call),
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         result = await agent.run("go")
@@ -578,7 +576,7 @@ class TestAirflowSkillsRun:
     async def test_the_model_sees_only_the_enabled_tools(self, tmp_path, options, expected):
         write_skill(tmp_path, "alpha")
         seen: list[AgentInfo] = []
-        agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills([tmp_path], **options)])
+        agent = Agent(build_calling_model(seen=seen), capabilities=[AgentSkills([tmp_path], **options)])
 
         await agent.run("go")
 
@@ -596,7 +594,7 @@ class TestAirflowSkillsRun:
         write_skill(tmp_path, "alpha")
         write_skill(tmp_path, "beta")
         seen: list[AgentInfo] = []
-        agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills([tmp_path], **selection)])
+        agent = Agent(build_calling_model(seen=seen), capabilities=[AgentSkills([tmp_path], **selection)])
 
         await agent.run("go")
 
@@ -619,7 +617,7 @@ class TestAirflowSkillsRun:
         spy = mock.create_autospec(skills_class, side_effect=skills_class)
         mock_import.return_value = (spy, workspace_class)
         write_skill(tmp_path, "alpha")
-        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path], **selection)])
+        agent = Agent(build_calling_model(), capabilities=[AgentSkills([tmp_path], **selection)])
 
         await agent.run("go")
 
@@ -634,7 +632,7 @@ class TestAirflowSkillsRun:
                 ("load_capability", {"id": "dup"}),
                 ("read_skill_resource", {"skill_name": "dup", "resource": "references/which.txt"}),
             ),
-            capabilities=[AirflowSkills([tmp_path / "first", tmp_path / "second"])],
+            capabilities=[AgentSkills([tmp_path / "first", tmp_path / "second"])],
         )
 
         with pytest.warns(UserWarning, match="dup"):
@@ -647,7 +645,7 @@ class TestAirflowSkillsRun:
         write_skill(tmp_path / "skills", "alpha")
         monkeypatch.chdir(tmp_path)
         seen: list[AgentInfo] = []
-        agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills(["skills"])])
+        agent = Agent(build_calling_model(seen=seen), capabilities=[AgentSkills(["skills"])])
 
         await agent.run("go")
 
@@ -658,7 +656,7 @@ class TestAirflowSkillsRun:
         write_skill(tmp_path / "skills", "alpha")
         monkeypatch.setenv("HOME", str(tmp_path))
         seen: list[AgentInfo] = []
-        agent = Agent(build_calling_model(seen=seen), capabilities=[AirflowSkills(["~/skills"])])
+        agent = Agent(build_calling_model(seen=seen), capabilities=[AgentSkills(["~/skills"])])
 
         await agent.run("go")
 
@@ -673,7 +671,7 @@ class TestAirflowSkillsRun:
                 ("load_capability", {"id": "alpha"}),
                 ("read_skill_resource", {"skill_name": "alpha", "resource": "references/creds.txt"}),
             ),
-            capabilities=[AirflowSkills([tmp_path]), MaskingCapability()],
+            capabilities=[AgentSkills([tmp_path]), MaskingCapability()],
         )
 
         result = await agent.run("go")
@@ -685,7 +683,7 @@ class TestAirflowSkillsRun:
     async def test_concurrent_runs_see_only_their_own_clone(self, mock_clone, tmp_path):
         clone, clones = make_clone(tmp_path, "alpha")
         mock_clone.side_effect = clone
-        capability = AirflowSkills([GIT_SOURCE])
+        capability = AgentSkills([GIT_SOURCE])
         gate = asyncio.Event()
         toolset = FunctionToolset()
 
@@ -720,7 +718,7 @@ class TestAirflowSkillsRun:
         assert not any(clone_dir.exists() for clone_dir in clones)
 
 
-class TestAirflowSkillsCleanup:
+class TestAgentSkillsCleanup:
     @staticmethod
     def build_agent(model, capability, *extra_tools):
         toolset = FunctionToolset()
@@ -732,14 +730,14 @@ class TestAirflowSkillsCleanup:
     def hold_run_capabilities(monkeypatch) -> list[Any]:
         """Keep every per-run capability alive, so only the end of the run can have removed its clone."""
         held: list[Any] = []
-        original = AirflowSkills.for_run
+        original = AgentSkills.for_run
 
         async def for_run(self, ctx):
             run = await original(self, ctx)
             held.append(run)
             return run
 
-        monkeypatch.setattr(AirflowSkills, "for_run", for_run)
+        monkeypatch.setattr(AgentSkills, "for_run", for_run)
         return held
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
@@ -747,7 +745,7 @@ class TestAirflowSkillsCleanup:
     async def test_a_successful_run_removes_the_clone(self, mock_clone, tmp_path, monkeypatch):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
         held = self.hold_run_capabilities(monkeypatch)
-        capability = AirflowSkills([GIT_SOURCE])
+        capability = AgentSkills([GIT_SOURCE])
         agent = Agent(build_calling_model(("load_capability", {"id": "alpha"})), capabilities=[capability])
 
         await agent.run("go")
@@ -766,7 +764,7 @@ class TestAirflowSkillsCleanup:
         def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             raise RuntimeError("worker died")
 
-        agent = Agent(FunctionModel(model_fn), capabilities=[AirflowSkills([GIT_SOURCE])])
+        agent = Agent(FunctionModel(model_fn), capabilities=[AgentSkills([GIT_SOURCE])])
 
         with pytest.raises(RuntimeError, match="worker died"):
             await agent.run("go")
@@ -785,7 +783,7 @@ class TestAirflowSkillsCleanup:
             await asyncio.sleep(60)
             return "unreachable"
 
-        agent = self.build_agent(build_calling_model(("hang", {})), AirflowSkills([GIT_SOURCE]), hang)
+        agent = self.build_agent(build_calling_model(("hang", {})), AgentSkills([GIT_SOURCE]), hang)
         task = asyncio.create_task(agent.run("go"))
         await asyncio.wait_for(started.wait(), timeout=10)
         assert clones[0].exists()
@@ -800,7 +798,7 @@ class TestAirflowSkillsCleanup:
     @pytest.mark.asyncio
     async def test_a_harness_failure_while_the_run_starts_removes_the_clone(self, mock_clone, tmp_path):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        capability = AirflowSkills([GIT_SOURCE], exclude=["no-such-skill"])
+        capability = AgentSkills([GIT_SOURCE], exclude=["no-such-skill"])
         agent = Agent(build_calling_model(), capabilities=[capability])
 
         with pytest.raises(SkillsConfigurationError, match="no-such-skill"):
@@ -809,17 +807,17 @@ class TestAirflowSkillsCleanup:
         assert not clones[0].exists()
         assert capability._runs == {}
 
-    def test_a_second_airflow_skills_fails_the_agent_without_a_retry(self, tmp_path):
+    def test_a_second_agent_skills_fails_the_agent_without_a_retry(self, tmp_path):
         """pydantic-ai combines same-type capabilities while the agent is built, and does not wrap the error."""
-        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills"):
-            Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path]), AirflowSkills([tmp_path])])
+        with pytest.raises(SkillsConfigurationError, match="only one AgentSkills"):
+            Agent(build_calling_model(), capabilities=[AgentSkills([tmp_path]), AgentSkills([tmp_path])])
 
     @pytest.mark.asyncio
     async def test_a_missing_local_source_fails_the_run_and_registers_nothing(self, tmp_path):
-        capability = AirflowSkills([tmp_path / "missing"])
+        capability = AgentSkills([tmp_path / "missing"])
         agent = Agent(build_calling_model(), capabilities=[capability])
 
-        with pytest.raises(SkillsConfigurationError, match="AirflowSkills could not load its skills"):
+        with pytest.raises(SkillsConfigurationError, match="AgentSkills could not load its skills"):
             await agent.run("go")
 
         assert capability._runs == {}
@@ -828,7 +826,7 @@ class TestAirflowSkillsCleanup:
     @pytest.mark.asyncio
     async def test_a_failed_clone_is_left_for_airflow_to_retry(self, mock_clone):
         mock_clone.side_effect = RuntimeError("Failed to clone")
-        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([GIT_SOURCE])])
+        agent = Agent(build_calling_model(), capabilities=[AgentSkills([GIT_SOURCE])])
 
         with pytest.raises(RuntimeError, match="Failed to clone") as excinfo:
             await agent.run("go")
@@ -837,7 +835,7 @@ class TestAirflowSkillsCleanup:
 
     @pytest.mark.asyncio
     async def test_an_invalid_git_source_fails_without_a_retry(self):
-        capability = AirflowSkills([GitSkills(repo_url="https://u:p@host/r")])
+        capability = AgentSkills([GitSkills(repo_url="https://u:p@host/r")])
         agent = Agent(build_calling_model(), capabilities=[capability])
 
         with pytest.raises(SkillsConfigurationError, match="must not embed a username or password"):
@@ -853,7 +851,7 @@ class TestAirflowSkillsCleanup:
         def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             raise RuntimeError("worker died")
 
-        agent = Agent(FunctionModel(model_fn), capabilities=[AirflowSkills([library])])
+        agent = Agent(FunctionModel(model_fn), capabilities=[AgentSkills([library])])
 
         with pytest.raises(RuntimeError):
             await agent.run("go")
@@ -864,7 +862,7 @@ class TestAirflowSkillsCleanup:
     @pytest.mark.asyncio
     async def test_a_run_that_never_starts_is_cleaned_up_when_it_is_dropped(self, mock_clone, tmp_path):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
-        capability = AirflowSkills([GIT_SOURCE])
+        capability = AgentSkills([GIT_SOURCE])
         ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), run_id="run-1")
 
         offered = await capability.for_run(ctx)
@@ -878,7 +876,7 @@ class TestAirflowSkillsCleanup:
         assert capability._runs == {}
 
 
-class TestAirflowSkillsXCom:
+class TestAgentSkillsXCom:
     @pytest.mark.asyncio
     @mock.patch(GET_CONTEXT, autospec=True)
     async def test_pushes_offered_skills_and_the_calls_made_for_each(self, mock_get_context, tmp_path):
@@ -892,7 +890,7 @@ class TestAirflowSkillsXCom:
                 ("read_skill_resource", {"skill_name": "alpha", "resource": "references/a.md"}),
                 ("run_skill_script", {"skill_name": "alpha", "script": "missing.py"}),
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
@@ -916,7 +914,7 @@ class TestAirflowSkillsXCom:
         )
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
-        capability = AirflowSkills([tmp_path])
+        capability = AgentSkills([tmp_path])
         ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage(), run_id="run")
 
         # Keep this reference: the run's entry in ``_runs`` is removed when the object is garbage collected.
@@ -938,7 +936,7 @@ class TestAirflowSkillsXCom:
                 ("load_capability", {"id": "alpha"}),
                 ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
@@ -972,7 +970,7 @@ class TestAirflowSkillsXCom:
                 ("load_skill", {"name": "alpha"}),
                 ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
             toolsets=[stand_in],
         )
 
@@ -1020,7 +1018,7 @@ class TestAirflowSkillsXCom:
                 ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
                 seen=seen,
             ),
-            capabilities=[AirflowSkills([tmp_path / "library"])],
+            capabilities=[AgentSkills([tmp_path / "library"])],
         )
 
         result = await agent.run("go", run_id="run")
@@ -1047,7 +1045,7 @@ class TestAirflowSkillsXCom:
         snippet = "await run_skill_script(skill_name='alpha', script='scripts/hello.py')"
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"}), ("run_code", {"code": snippet})),
-            capabilities=[CodeMode(), AirflowSkills([tmp_path])],
+            capabilities=[CodeMode(), AgentSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
@@ -1068,7 +1066,7 @@ class TestAirflowSkillsXCom:
             build_calling_model(
                 ("load_capability", {"id": "not-a-skill"}), ("load_capability", {"id": "alpha"})
             ),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
@@ -1084,7 +1082,7 @@ class TestAirflowSkillsXCom:
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
-        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([GIT_SOURCE])])
+        agent = Agent(build_calling_model(), capabilities=[AgentSkills([GIT_SOURCE])])
 
         await agent.run("go", run_id="run")
 
@@ -1104,12 +1102,12 @@ class TestAirflowSkillsXCom:
         mock_get_context.return_value = {"ti": FakeTaskInstance()}
         earlier = await Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         ).run("go", run_id="other-task")
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
-        await Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path])]).run(
+        await Agent(build_calling_model(), capabilities=[AgentSkills([tmp_path])]).run(
             "go on", message_history=earlier.all_messages(), run_id="run"
         )
 
@@ -1122,14 +1120,14 @@ class TestAirflowSkillsXCom:
     ):
         alpha = write_skill(tmp_path, "alpha")
         mock_get_context.return_value = {"ti": FakeTaskInstance()}
-        seeded = await Agent(build_calling_model(), capabilities=[AirflowSkills([tmp_path])]).run(
+        seeded = await Agent(build_calling_model(), capabilities=[AgentSkills([tmp_path])]).run(
             "go", run_id="other-task"
         )
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_once_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path]), ProcessHistory(lambda messages: messages[-3:])],
+            capabilities=[AgentSkills([tmp_path]), ProcessHistory(lambda messages: messages[-3:])],
         )
 
         await agent.run("go on", message_history=seeded.all_messages() * 3, run_id="run")
@@ -1157,7 +1155,7 @@ class TestAirflowSkillsXCom:
 
         agent = Agent(
             build_once_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path]), ProcessHistory(drop_load_calls)],
+            capabilities=[AgentSkills([tmp_path]), ProcessHistory(drop_load_calls)],
         )
 
         await agent.run("go", run_id="run")
@@ -1180,7 +1178,7 @@ class TestAirflowSkillsXCom:
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         await agent.run("go", run_id="run")
@@ -1207,7 +1205,7 @@ class TestAirflowSkillsXCom:
                 raise RuntimeError("worker died")
             return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "alpha"})])
 
-        agent = Agent(FunctionModel(model_fn), capabilities=[AirflowSkills([GIT_SOURCE])])
+        agent = Agent(FunctionModel(model_fn), capabilities=[AgentSkills([GIT_SOURCE])])
 
         with pytest.raises(RuntimeError, match="worker died"):
             await agent.run("go", run_id="run")
@@ -1231,7 +1229,7 @@ class TestAirflowSkillsXCom:
             return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "alpha"})])
 
         agent = Agent(
-            FunctionModel(model_fn), capabilities=[AirflowSkills([tmp_path], resources=False, scripts=None)]
+            FunctionModel(model_fn), capabilities=[AgentSkills([tmp_path], resources=False, scripts=None)]
         )
 
         if succeeded:
@@ -1251,7 +1249,7 @@ class TestAirflowSkillsXCom:
         beta = write_skill(tmp_path, "beta")
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
-        capability = AirflowSkills([tmp_path])
+        capability = AgentSkills([tmp_path])
         first_steps_done = 0
         released = asyncio.Event()
 
@@ -1295,7 +1293,7 @@ class TestAirflowSkillsXCom:
         toolset = FunctionToolset()
         toolset.tool_plain(hang)
         agent = Agent(
-            build_calling_model(("hang", {})), capabilities=[AirflowSkills([GIT_SOURCE])], toolsets=[toolset]
+            build_calling_model(("hang", {})), capabilities=[AgentSkills([GIT_SOURCE])], toolsets=[toolset]
         )
         task = asyncio.create_task(agent.run("go", run_id="run"))
         await asyncio.wait_for(started.wait(), timeout=10)
@@ -1323,7 +1321,7 @@ class TestAirflowSkillsXCom:
             mock_get_context.side_effect = RuntimeError("no task")
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         result = await agent.run("go", run_id="run")
@@ -1343,7 +1341,7 @@ class TestAirflowSkillsXCom:
     ):
         mock_clone.side_effect, clones = make_clone(tmp_path, "alpha")
         mock_get_context.return_value = {"ti": FakeTaskInstance()}
-        agent = Agent(build_calling_model(), capabilities=[AirflowSkills([GIT_SOURCE])])
+        agent = Agent(build_calling_model(), capabilities=[AgentSkills([GIT_SOURCE])])
 
         result = await agent.run("go", run_id="run")
 
@@ -1360,7 +1358,7 @@ class TestAirflowSkillsXCom:
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
             build_calling_model(("load_capability", {"id": "alpha"})),
-            capabilities=[AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path])],
         )
 
         async with agent:
@@ -1385,7 +1383,7 @@ class TestAirflowSkillsXCom:
             build_calling_model(
                 ("load_capability", {"id": "alpha"}), ("old_load_skill", {"skill_name": "beta"})
             ),
-            capabilities=[AirflowSkills([tmp_path / "new"])],
+            capabilities=[AgentSkills([tmp_path / "new"])],
             toolsets=[toolset],
         )
 

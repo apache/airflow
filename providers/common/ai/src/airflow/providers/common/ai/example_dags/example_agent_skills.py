@@ -18,7 +18,7 @@
 
 `Agent Skills <https://agentskills.io>`__ are ``SKILL.md`` bundles the model
 discovers and loads on demand (progressive disclosure). They are passed to the
-agent as an ``AirflowSkills`` capability in the operator's ``capabilities=`` list. Skill
+agent as an ``AgentSkills`` capability in the operator's ``capabilities=`` list. Skill
 sources are resolved when the task runs, on the worker (not while the DAG
 processor parses the file), so a Git token resolved from an Airflow connection
 is never baked into the serialized DAG.
@@ -33,7 +33,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.skills import AirflowSkills, GitSkills
+from airflow.providers.common.ai.skills import AgentSkills, GitSkills
 from airflow.providers.common.compat.sdk import dag
 
 try:
@@ -61,7 +61,7 @@ if SQLToolset is not None:
             prompt="How many orders did our top 5 customers place last month?",
             llm_conn_id="pydanticai_default",
             system_prompt="You are a data analyst. Consult your skills before writing SQL.",
-            capabilities=[AirflowSkills(sources=[str(SKILLS_DIR)])],
+            capabilities=[AgentSkills(sources=[str(SKILLS_DIR)])],
             toolsets=[
                 SQLToolset(
                     db_conn_id="postgres_default",
@@ -92,7 +92,7 @@ def example_agent_skills_git():
         llm_conn_id="pydanticai_default",
         system_prompt="You are a support agent. Load the relevant skill before answering.",
         capabilities=[
-            AirflowSkills(
+            AgentSkills(
                 sources=[
                     GitSkills(
                         repo_url="https://github.com/my-org/agent-skills",
@@ -123,7 +123,7 @@ def example_agent_skills_restricted():
         prompt="Review this query against our SQL reporting conventions: SELECT * FROM orders",
         llm_conn_id="pydanticai_default",
         capabilities=[
-            AirflowSkills(
+            AgentSkills(
                 sources=[str(SKILLS_DIR)],
                 # Register no tool that runs a skill's scripts on the worker.
                 scripts=None,

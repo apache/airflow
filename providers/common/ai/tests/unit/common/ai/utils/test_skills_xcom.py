@@ -14,14 +14,14 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Tests for the skills XCom helpers that ``AirflowSkills`` and ``AgentSkillsToolset`` share."""
+"""Tests for the skills XCom helpers that ``AgentSkills`` and ``AgentSkillsToolset`` share."""
 
 from __future__ import annotations
 
 import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 
-from airflow.providers.common.ai.skills import GitSkills, _attribute_airflow_skills_call, _SkillsLocation
+from airflow.providers.common.ai.skills import GitSkills, _attribute_agent_skills_call, _SkillsLocation
 from airflow.providers.common.ai.toolsets.skills import _attribute_pydantic_ai_skills_call
 from airflow.providers.common.ai.utils.skills_xcom import (
     _iter_parts,
@@ -100,7 +100,7 @@ class TestCountSkillCalls:
             ),
         ]
 
-        assert count_skill_calls(messages, "run", _attribute_airflow_skills_call) == expected
+        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == expected
 
     def test_nested_values_that_are_not_parts_are_skipped(self):
         # What a code-mode return holds after a JSON round trip: plain dicts instead of parts.
@@ -127,7 +127,7 @@ class TestCountSkillCalls:
         ]
 
         assert list(_iter_parts(request)) == list(request.parts)
-        assert count_skill_calls(messages, "run", _attribute_airflow_skills_call) == {}
+        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == {}
 
     def test_a_code_mode_return_does_not_hide_native_calls(self):
         nested_call = ToolCallPart(
@@ -165,7 +165,7 @@ class TestCountSkillCalls:
             ),
         ]
 
-        assert count_skill_calls(messages, "run", _attribute_airflow_skills_call) == {
+        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == {
             "alpha": {"run_skill_script": 1},
             "beta": {"read_skill_resource": 1},
         }
@@ -206,7 +206,7 @@ class TestDescribeSkillSource:
         assert describe_skill_source(str(skill_dir), locations)["repo_url"] == "https://github.com/org/repo"
 
 
-class TestAttributeAirflowSkillsCall:
+class TestAttributeAgentSkillsCall:
     @pytest.mark.parametrize(
         ("tool_name", "args", "expected"),
         [
@@ -233,10 +233,10 @@ class TestAttributeAirflowSkillsCall:
         ],
     )
     def test_maps_each_skill_tool(self, tool_name, args, expected):
-        assert _attribute_airflow_skills_call(ToolCallPart(tool_name, args)) == expected
+        assert _attribute_agent_skills_call(ToolCallPart(tool_name, args)) == expected
 
 
-class TestCountSkillCallsOfAirflowSkills:
+class TestCountSkillCallsOfAgentSkills:
     def test_counts_a_call_approved_after_a_pause(self):
         messages = [
             ModelResponse(
@@ -249,10 +249,10 @@ class TestCountSkillCallsOfAirflowSkills:
             ),
         ]
 
-        assert count_skill_calls(messages, "resumed", _attribute_airflow_skills_call) == {
+        assert count_skill_calls(messages, "resumed", _attribute_agent_skills_call) == {
             "alpha": {"load_skill": 1}
         }
-        assert count_skill_calls(messages, "paused", _attribute_airflow_skills_call) == {}
+        assert count_skill_calls(messages, "paused", _attribute_agent_skills_call) == {}
 
     @pytest.mark.parametrize(
         ("outcome", "expected"),
@@ -272,4 +272,4 @@ class TestCountSkillCallsOfAirflowSkills:
             ),
         ]
 
-        assert count_skill_calls(messages, "run", _attribute_airflow_skills_call) == expected
+        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == expected

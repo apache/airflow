@@ -104,7 +104,7 @@ from airflow.providers.common.ai.sandbox.base import (
     SandboxBackend,
     SandboxExecResult,
 )
-from airflow.providers.common.ai.skills import AirflowSkills
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
@@ -2459,7 +2459,7 @@ class TestAgentOperatorDurable:
         assert storage.entries == {}
 
     def test_retry_replays_a_skill_script_instead_of_running_it_again(self, tmp_path):
-        """A script an ``AirflowSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects.
+        """A script an ``AgentSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects.
 
         The replayed call is in the transcript, so the retry still counts it for the AI Model tab.
         """
@@ -2477,7 +2477,7 @@ class TestAgentOperatorDurable:
                 llm_conn_id="c",
                 durable=True,
                 enable_tool_logging=False,
-                capabilities=[AirflowSkills([library])],
+                capabilities=[AgentSkills([library])],
             )
             op.llm_hook = MagicMock(spec=["create_agent"])
             op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
@@ -2503,14 +2503,14 @@ class TestAgentOperatorDurable:
     @pytest.mark.parametrize(
         ("toolsets", "capabilities"),
         [
-            pytest.param([FunctionToolset(id="airflow_skills")], [AirflowSkills(["a"])], id="toolset"),
-            pytest.param([], [AirflowSkills(["a"]), AirflowSkills(["b"])], id="two-airflow-skills"),
+            pytest.param([FunctionToolset(id="agent_skills")], [AgentSkills(["a"])], id="toolset"),
+            pytest.param([], [AgentSkills(["a"]), AgentSkills(["b"])], id="two-agent-skills"),
         ],
     )
-    def test_a_second_toolset_with_the_airflow_skills_id_is_refused_when_the_dag_loads(
+    def test_a_second_toolset_with_the_agent_skills_id_is_refused_when_the_dag_loads(
         self, toolsets, capabilities
     ):
-        with pytest.raises(ValueError, match="more than one toolset has the id 'airflow_skills'"):
+        with pytest.raises(ValueError, match="more than one toolset has the id 'agent_skills'"):
             AgentOperator(
                 task_id="t",
                 prompt="hi",
@@ -2529,7 +2529,7 @@ class TestAgentOperatorDurable:
             llm_conn_id="c",
             durable=durable,
             enable_tool_logging=False,
-            capabilities=[AirflowSkills([tmp_path / "missing"])],
+            capabilities=[AgentSkills([tmp_path / "missing"])],
         )
         op.llm_hook = MagicMock(spec=["create_agent"])
         op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
@@ -2544,20 +2544,20 @@ class TestAgentOperatorDurable:
         ):
             op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
 
-    def test_a_second_airflow_skills_fails_the_task_without_a_retry(self, tmp_path):
+    def test_a_second_agent_skills_fails_the_task_without_a_retry(self, tmp_path):
         op = AgentOperator(
             task_id="t",
             prompt="hi",
             llm_conn_id="c",
             enable_tool_logging=False,
-            capabilities=[AirflowSkills([tmp_path]), AirflowSkills([tmp_path])],
+            capabilities=[AgentSkills([tmp_path]), AgentSkills([tmp_path])],
         )
         op.llm_hook = MagicMock(spec=["create_agent"])
         op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
             FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
         )
 
-        with pytest.raises(SkillsConfigurationError, match="only one AirflowSkills"):
+        with pytest.raises(SkillsConfigurationError, match="only one AgentSkills"):
             op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
 
     def test_retry_keeps_the_first_attempts_run_id_and_conversation_id(self):
