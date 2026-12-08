@@ -233,12 +233,33 @@ Tool calling needs a model that supports pydantic-ai's ``tools`` capability
         may return improperly formatted tool calls.
 
 ``AgentOperator`` can call an HTTP endpoint through a small toolset of your own.
-This example uses an HTTP connection named ``my_api`` -- point it at any
-reachable HTTP endpoint that returns JSON:
+This example uses an HTTP connection named ``my_api`` -- point it at the same
+server that runs your model, using the same base URL as the ``pydanticai``
+connection but without the trailing ``/v1``, because the tool adds
+``/v1/models`` itself:
 
-.. code-block:: bash
+.. tab-set::
 
-    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "<your reachable API base URL>"}'
+    .. tab-item:: Ollama
+        :sync: ollama
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:11434"}'
+
+    .. tab-item:: vLLM
+        :sync: vllm
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:8000"}'
+
+    .. tab-item:: LM Studio
+        :sync: lmstudio
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:1234"}'
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
     :language: python
