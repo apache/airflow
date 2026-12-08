@@ -34,7 +34,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-query": "^5.108.4",
     "@tanstack/react-table": "^9.2.6",
-    "@tanstack/react-virtual": "^3.14.28",
+    "@tanstack/react-virtual": "^3.14.32",
     "@visx/group": "^4.0.0",
     "@visx/shape": "^4.0.0",
     "@xyflow/react": "^12.12.1",
