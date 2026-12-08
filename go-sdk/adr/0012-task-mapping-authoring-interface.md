@@ -72,15 +72,17 @@ Three facts about the Go SDK shape it.
    `airflow.Inputs`, it is a reduce, and it is accepted only for an `airflow.XComSequence` parameter.
 3. **What each instance receives is checked against its parameter when the task is added.** The
    element of an `Expand` is:
-   - the element type, for an unmapped task whose result type is a slice or an array;
+   - the element type, for an unmapped task whose result type is a slice or an array, other than a
+     `[]byte` or a type with its own `MarshalJSON` or `MarshalText`, which `encoding/json` does not
+     write as an array;
    - a key and its value, for an unmapped task whose result type is a map with string keys
      (decision 4);
    - the result type, for a mapped task. A nil result reaches its downstream instance as null
      (decision 12), so for a result type that can be nil, such as a pointer, the parameter must hold
-     nil too, which the SDK checks as it checks `Padding(nil)` (decision 7): `encoding/json` would
-     quietly decode null into an `int` parameter as `0`;
-   - each item, for a literal slice or map, which must decode into the parameter as an
-     `airflow.Literal` must today.
+     nil too. The SDK checks that when the task is added, as it checks `Padding(nil)` (decision 7),
+     rather than leave the binder to fail each instance that receives null;
+   - each item, for a literal slice, and each `Entry`, for a literal map. An item must decode into
+     the parameter as an `airflow.Literal` must today.
 
    A result type that is an interface, such as `any`, says nothing about its elements, so those are
    checked when the task runs. Any other result type, such as a string, panics: Python's
@@ -96,8 +98,8 @@ Three facts about the Go SDK shape it.
    `Zip` element is (decision 7). `Entry` is a generic struct, not an interface: the runtime decodes into
    the parameter type the handler declares, which reflection can do for any instantiated type, unlike
    ADR 9's `XComSequence`, which the runtime has to construct. `Entry` only decodes. A task whose
-   result type is or holds an `Entry` panics when it is added, because an XCom goes out as msgpack,
-   which ignores `MarshalJSON`, so the pair would be pushed as an object.
+   result type is or holds an `Entry` panics when it is added: an XCom is written as `encoding/json`
+   writes it, and `Entry` has no `MarshalJSON`, so the pair would be pushed as an object.
 
    ADR-0016 needs every instance of a task to read a literal map's keys in the same order: two orders
    could give two instances the same combination of a cross product. Resolution reads key order from
@@ -131,16 +133,22 @@ Three facts about the Go SDK shape it.
    named. They still chain in declaration order, which is what the rule asks for.
 
    `Map` works over a map, with each `Entry` as its element. `Zip` and `Concat` do not: a `ListSource`
-   over a map panics when the task is added. Inside `zip()` and `concat()` a dict reads as Python
-   iterates one, by key, which no Go author reading `Entry` pairs elsewhere would expect. This differs
-   from the TypeScript SDK, whose `zip` and `concat` take a record and give its `[key, value]` pairs.
+   over a map panics when the task is added. Inside `zip()` and `concat()` a dict does not give its
+   pairs: `concat()` gives its keys, and `zip()` looks each index up as a key (ADR-0016, *What the
+   sidecar resolves*), which no Go author reading `Entry` pairs elsewhere would expect. A producer whose
+   result type is an interface is not checked, so a map it returns reaches them as Python reads it.
+   This differs from the TypeScript SDK, whose `zip` and `concat` take a record and give its
+   `[key, value]` pairs.
 6. **A `Map` callable is a `func(T) (U, error)`.** `T` takes the element, which is checked when the
-   task is added, and `U` is the element the task receives after it. The callable runs in the task's
-   own runtime, found by the binding's name (ADR-0016, *map()*), so a function literal is fine. It
-   skips its instance by returning `airflow.SkipTask`, or an error that wraps it, and fails the instance
-   with any other error. It is serialized as its name from `runtime.FuncForPC`, such as `main.trimRow`
-   or `main.main.func1`, because a compiled Go function keeps no source, and core reads the string
-   only to show the transform.
+   task is added, and `U` is the element the task receives after it. In a chain, each callable's `T`
+   takes the `U` before it, and the last `U` must be assignable to the parameter. After a `Zip`, `T`
+   takes the zip element as decision 7's parameter does. The runtime decodes the element into the
+   first callable's `T` as it decodes an argument, and hands each `U` on as a Go value. The callable
+   runs in the task's own runtime, found by the binding's name (ADR-0016, *map()*), so a function
+   literal is fine. It skips its instance by returning `airflow.SkipTask`, or an error that wraps it,
+   and fails the instance with any other error. It is serialized as its name from `runtime.FuncForPC`,
+   such as `main.trimRow` or `main.main.func1`, because a compiled Go function keeps no source, and
+   core reads the string only to show the transform.
 7. **A `Zip` element is a slice of the parts in zip order.** The parameter that takes it is a slice
    or an array whose element type every part's element can be assigned to, so `[]any` always works
    and `[]string` works for parts that are all strings. An array's length must equal the number of
@@ -178,7 +186,8 @@ Three facts about the Go SDK shape it.
 11. **`airflow.XComSequence` gains `Slice` and `UnmarshalSlice`**, for ADR-0016's `GetXComSequenceSlice`,
     beside ADR 9's `Len`, `At` and `UnmarshalAt`. Its elements are in map-index order. An instance
     that pushed no value is not one of them, and a nil result is one, read as null. An offset runs
-    from 0 to `Len() - 1`: Go slices take no negative index, so neither does the sequence. It is valid
+    from 0 to `Len() - 1`: Go slices take no negative index, so neither does the sequence. `At`, and
+    `Slice` with bounds a Go slice expression would reject, return an error rather than panic. It is valid
     only in the handler call that received it, because it reads through that call's client.
 12. **A mapped instance whose result is nil is an element like any other.** A function that returns a
     nil pointer, a nil interface or a nil `any` pushes null
@@ -187,7 +196,9 @@ Three facts about the Go SDK shape it.
     null the producer stores. This differs from Python, where a task that returns `None` writes no row
     and so gives no downstream instance. A Go function with a result writes a row whenever it
     returns without an error, even for a nil result. A nil slice or map pushes an empty one (also
-    #77281), so it gives an instance with an empty value. An unmapped task that a later `Expand`
+    #77281), so it gives an instance with an empty value; a type with its own `MarshalJSON` or
+    `MarshalText` pushes what that method writes. The TypeScript SDK's ADR-0004 leaves such an instance out, as Python does; this ADR
+    follows ADR-0016 (*Read path*). An unmapped task that a later `Expand`
     reads must return a slice, an array or a map (decision 3).
 13. **A mapped task in a loop body is still a `*TaskRef`.** Inside the loop, `Expand` reads one
     iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
@@ -205,7 +216,8 @@ Three facts about the Go SDK shape it.
     - **Tasks from `airflow.TriggerDagRun`.** They take no `Inputs`, and `dag.Task` already panics on
       one, so there is nothing to expand.
     - **Deciders.** `If` and `Switch`, on a Dag or a task group, panic on an `Expand` among their
-      inputs.
+      inputs, and so does a loop's `airflow.Until` gate, which ADR-0017 (decision 3) refuses when it
+      is mapped.
 
 ## Example
 
@@ -540,14 +552,17 @@ is what ADR-0016 calls a mapped stub task. What it writes matches what `serializ
 writes for a decorated Python task, so core reads one shape. It is also the shape the TypeScript
 SDK's ADR-0004 specifies for its own mapped tasks, which that SDK does not write yet:
 
-- `_is_mapped: true`, with the task's settings under `partial_kwargs` instead of at the top level.
+- `_is_mapped: true`, with the task's settings under `partial_kwargs` instead of at the top level,
+  and `_expand_input_attr: "op_kwargs_expand_input"` and `_disallow_kwargs_override: false`, as
+  `expand()` writes them. Core reads both without a default.
 - The expand input under `op_kwargs_expand_input`, as `dict-of-lists`, one key per `Expand`, named
   after its parameter: `arg1` for the second parameter after the `Context`. A `*TaskRef` is an
   `xcomref` and a literal is its items, in Python's `{__type, __var}` encoding (ADR-0016, decision
   2), every dict inside an item included: core reads `op_kwargs_expand_input` with
   `BaseSerialization.deserialize`, which fails on a bare dict. This differs from `_arg_bindings`,
   whose literals `serializeArgBindings` writes bare.
-- Every other input under `partial_kwargs.op_kwargs`, under the same `argN` names. A `*TaskRef` there
+- Every other input under `partial_kwargs.op_kwargs`, under the same `argN` names and in the same
+  encoding, since Python serializes every `partial_kwargs` value. A `*TaskRef` there
   is an `xcomref` too. A mapped one, as `report` takes `sizes` above, reaches the handler as a
   `sequence` binding: Python's resolution of a mapped upstream's whole output gives a lazy sequence,
   which ADR-0016 (*What the sidecar resolves*) returns as a `sequence` binding.
@@ -568,7 +583,8 @@ only those two kinds today. A `sequence` entry needs the Execution API version t
 like every other part of mapping.
 
 At run time, a task with a map index of 0 or more follows ADR-0016's *Runtime steps*, including its
-rule that a binding kind or field the runtime does not know fails the task before the handler runs.
+rule that a binding kind or field the runtime does not know fails the task before the handler runs,
+without retry. Today, an argument the runtime cannot convert fails the task with a retry.
 It takes its arguments from the bindings resolution returns, not from its own `Inputs`. Its own
 `Inputs` supply only the `Map` callables: for a binding with `apply_map`, the runtime finds the source
 that fills that binding's `argN` parameter and applies its callables in order. It then binds the
@@ -619,8 +635,8 @@ the runtime above ship, and adds a flag for each part of decision 15 when it is 
   - `Map`, `Zip` or `Concat` over a literal;
   - a `ListSource` over a map, a `Padding` value that is not JSON, `Padding` called twice, and
     `Padding(nil)` with an element type that cannot hold nil;
-  - an `Expand` in a decider's inputs, `TriggerRuleAlways` with an upstream to expand over, and an
-    `Expand` over a loop body task from outside its loop.
+  - an `Expand` in a decider's or a loop gate's inputs, `TriggerRuleAlways` with an upstream to
+    expand over, and an `Expand` over a loop body task from outside its loop.
 
   Go has no type that says a task is mapped, so none of these is a compile error, as none of ADR 9's
   is. A stub task handler with an `airflow.XComSequence` struct field fails when it registers.
