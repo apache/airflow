@@ -323,8 +323,8 @@ and call its `retry_policy` on a `LangSdkTaskError`. It is rejected for now:
 - The policy would be written in Python while the code it judges is in another language, by
   another author, so a rule can drift from the errors the handler throws.
 
-A later ADR can add it, together with stub task callbacks, once a stub task run loads its Python
-Dag.
+A later ADR can add it together with stub task callbacks, since both need a stub task run to
+import its Python Dag file, which today only a mapped stub task with `_arg_bindings` does.
 
 ## Consequences
 
