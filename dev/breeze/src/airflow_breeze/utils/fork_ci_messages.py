@@ -54,6 +54,17 @@ CI_PASSED_REVOKED_DESCRIPTION = "Fork CI result no longer trusted for this commi
 # `use project ci`.
 CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION = "Waiting for project CI (use project ci)"
 CI_PASSED_PROJECT_DESCRIPTION = "Project CI passed for this commit"
+# A failure rather than a missing status, which GitHub shows as waiting, on a gated pull request whose
+# fork result cannot count: it changes CI-defining files, or shares its head commit with a gated pull
+# request to another base. It stays until a maintainer adds `use project ci` or the author pushes.
+CI_PASSED_CHANGES_CI_DESCRIPTION = "Changes CI files: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION = "Needs project CI: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+)
+# Replaces that failure when the head commit no longer needs project CI and its fork run is not green.
+CI_PASSED_WAITING_FORK_CI_DESCRIPTION = "Waiting for fork CI to pass for this commit"
 # Also required by the merge rulesets, so GitHub lists it as expected and waiting on every pull
 # request from the moment it is pushed. The reconciler reports it, linking the run: for a gated pull
 # request once the fork has a run for the head commit, for any other once project CI has one.
@@ -552,6 +563,8 @@ def is_fork_ci_passed_description(description: str | None) -> bool:
     ) or description in (
         CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
         CI_PASSED_REVOKED_DESCRIPTION,
+        *CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
+        CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     )
 
 

@@ -59,9 +59,13 @@ from airflow_breeze.utils.fork_ci_gate import (
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
     CI_PASSED_PROJECT_DESCRIPTION,
     CI_PASSED_REVOKED_DESCRIPTION,
+    CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
     CI_RUN_STARTED_CONTEXT,
     CI_RUN_STARTED_DESCRIPTION,
@@ -702,12 +706,40 @@ def _set_ci_passed(
             plan.ci_passed = ("success", target_url, ci_passed_description(base, base_ref=pr.base_ref))
     elif pr.ci_passed_state == "success":
         plan.ci_passed = ("pending", target_url, CI_PASSED_REVOKED_DESCRIPTION)
+    elif (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
+        plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_FORK_CI_DESCRIPTION)
 
 
 def _revoke_fork_ci_passed(plan: Plan, pr: PullRequestSnapshot, target_url: str) -> None:
-    """Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it."""
-    if pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION:
+    """
+    Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it.
+
+    The failure that asked a maintainer for `use project ci` is replaced too, once the label is there.
+    """
+    if (pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION) or (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
         plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
+
+
+def _fail_ci_passed_until_project_ci(
+    plan: Plan, pr: PullRequestSnapshot, target_url: str, *, changes_ci: bool
+) -> None:
+    """
+    Fail `CI passed` while the fork result cannot count, so the pull request shows what it waits for.
+
+    Without a status GitHub lists the required check as expected and waiting, which reads as CI still
+    running. A success project CI earned is kept.
+    """
+    if pr.ci_passed_state == "success" and pr.ci_passed_description == CI_PASSED_PROJECT_DESCRIPTION:
+        return
+    description = CI_PASSED_CHANGES_CI_DESCRIPTION if changes_ci else CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION
+    if (pr.ci_passed_state, pr.ci_passed_description) != ("failure", description):
+        plan.ci_passed = ("failure", target_url, description)
 
 
 def _set_ci_run_started(plan: Plan, pr: PullRequestSnapshot, fork: ForkObservation) -> None:
@@ -907,7 +939,9 @@ def classify(
             find_turn_case(ForkState.NEEDS_PROJECT_CI.value, author_draft=author_draft),
             f"https://github.com/{repo}/pull/{pr.number}/files",
         )
-        _revoke_fork_ci_passed(plan, pr, f"https://github.com/{repo}/pull/{pr.number}/checks")
+        _fail_ci_passed_until_project_ci(
+            plan, pr, f"https://github.com/{repo}/pull/{pr.number}/files", changes_ci=changes_ci
+        )
         since = (
             head_marker.since
             if head_marker is not None and head_marker.state == ForkState.NEEDS_PROJECT_CI.value
@@ -1633,7 +1667,9 @@ def report_project_ci_passed(
                     )
                     continue
                 change = ("success", passed_url, CI_PASSED_PROJECT_DESCRIPTION)
-            elif state == "success":
+            elif state == "success" or (
+                state == "failure" and description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+            ):
                 change = (
                     "pending",
                     f"https://github.com/{repo}/pull/{node['number']}/checks",

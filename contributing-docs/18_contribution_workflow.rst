@@ -253,11 +253,13 @@ If your pull request changes files that decide which CI jobs run and where (anyt
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
 because that run would use the files you changed. As soon as the monitor sees such a commit, the
 pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
-``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` is not reported, whatever fork CI does.
-If the pull request is your draft, it gets ``needs project ci`` only after you mark it ready for
-review. If your fork runs CI, its job checks still show, for information only. A maintainer
-reviews the CI change and adds ``use project ci``. Project CI then starts on the next push, or
-when a maintainer closes and reopens the pull request.
+``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` fails with "Changes CI files: a maintainer
+adds ``use project ci`` after review", whatever fork CI does. There is nothing for you to fix: the
+failure only says that the pull request waits for a maintainer. If the pull request is your draft,
+it gets ``needs project ci`` only after you mark it ready for review. If your fork runs CI, its job
+checks still show, for information only. A maintainer reviews the CI change and adds
+``use project ci``, which turns ``CI passed`` to waiting for project CI. Project CI then starts on
+the next push, or when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 
@@ -291,6 +293,26 @@ To leave, open a pull request that removes your line. Pull requests already labe
 
 The design, for maintainers, is described in `Fork CI for external contributors
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md>`__.
+
+When CI fails
+~~~~~~~~~~~~~
+
+The ``CI passed`` check is the one merging requires. When it fails, its details page (the job
+summary of the run) lists the CI jobs that failed and what to do for each:
+
+* **Static checks**: run ``prek run --from-ref main`` locally. The failing hook prints how to fix
+  the problem, for example to pass ``spec=`` or ``autospec=True`` to a new mock. Commit the fix and
+  push.
+* **Tests**: the end of the failed step's log prints the ``breeze`` command that reproduces the
+  failure locally.
+* **A timed-out job, or building images, packages or constraints**: these are rarely caused by
+  your change. Rebase onto ``main`` and push, or ask a maintainer to re-run the failed jobs.
+
+If your branch is old, rebase onto ``upstream/main`` and push first: the failure may already be fixed
+on ``main``, and CI tests your branch merged with ``main`` as it was when the run started.
+
+On a pull request that uses fork CI, the monitor's comment lists the failed jobs of your fork run,
+and ``CI passed`` says what the pull request waits for.
 
 Step 3: Connect with People
 ---------------------------

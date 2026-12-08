@@ -726,13 +726,13 @@ so the rest cannot be seen, the state is `needs_project_ci`, whatever the fork s
 is not used for that head commit, and the fork run's job statuses still show for information only:
 the pull request is not drafted for missing fork CI setup or a
 missing push (a draft the reconciler made earlier is undone, as for `green`), it is never closed for
-inactivity, and the reconciler reports neither `CI run started` nor `CI passed` from the fork run
-for it. A `CI run started` it reported before the commit entered this state stays, and a `CI passed`
-from the fork is set back to pending. It gets no review
+inactivity, and the reconciler reports no `CI run started` from the fork run for it. A
+`CI run started` it reported before the commit entered this state stays. `CI passed` fails, saying
+that a maintainer adds `use project ci` after review (see "The `CI passed` check"). It gets no review
 label, the status is pending and links the changed files, and it is labelled `needs project ci` so
 maintainers can list these pull requests, review the change and add `use project ci`. A draft the
-author made gets no label until the author marks it ready for review. Without `CI passed` it cannot
-be merged until then. It is not posted to Slack: the label already lists these pull requests, and a
+author made gets no label until the author marks it ready for review. With `CI passed` failing it
+cannot be merged until then. It is not posted to Slack: the label already lists these pull requests, and a
 post for every new commit would bury the CI breakages that channel is for.
 The reconciler removes `needs project ci` as soon as the state is anything else, for example after
 a push that no longer changes these files. A renamed file counts with both its old and its new path,
@@ -1166,13 +1166,21 @@ request never runs project CI, so the reconciler reports it instead: when the st
 commit is `green`, it posts a `CI passed` commit status with state `success`, linking the fork
 run.
 
-- Only `success` is posted. Without the status a gated pull request cannot merge, which is what a
-  pending or failing one would say, and it never competes with project CI's own check.
-- `needs_project_ci` gets no `CI passed` from the fork: a fork run uses the CI files the pull request
-  changes, so it is not evidence. A `success` the fork earned earlier on the same commit, before a
-  retarget for example, is overwritten with `pending` ("Waiting for project CI (use project ci)") in
-  the run that decides the state, as on a release; one that project CI earned is kept. Once a
-  maintainer adds `use project ci`, project CI reports the check.
+- From a fork run, only `success` is posted. Without the status a gated pull request cannot merge,
+  and it never competes with project CI's own check.
+- `needs_project_ci` gets a `failure` `CI passed`, linking the changed files: "Changes CI files: a
+  maintainer adds `use project ci` after review", or "Needs project CI: ..." for a head commit shared
+  with a gated pull request to another base. A fork run uses the CI files the pull request changes,
+  so it is not evidence, and without any status GitHub lists the required check as expected and
+  waiting, which reads as CI still running. The failure says instead that the pull request waits for
+  a maintainer and that the author has nothing to fix. It replaces any earlier status of the commit,
+  such as a `success` the fork earned before a retarget, in the run that decides the state; a
+  `success` that project CI earned is kept. Adding `use project ci` turns it to `pending` ("Waiting
+  for project CI (use project ci)"), in the run that releases the pull request and in the pass over
+  labelled pull requests below, and project CI then reports the check. If the head commit stops
+  needing project CI without the label, for example when the other pull request sharing it closes,
+  the failure becomes `pending` ("Waiting for fork CI to pass for this commit") until the fork run is
+  green.
 - A `green` run whose base is not current gets a `pending` `CI passed` asking to rebase, and one
   whose base could not be compared gets none (see "Tested base").
 - When the head commit leaves `green`, for example a re-run in the fork that fails, a `success`
@@ -1194,7 +1202,8 @@ run.
   exactly `CI passed` exists; a run that has no such job and reports `CI passed (run cancelled)` or
   `CI passed (project CI not run)` is ignored and does not hide an older run's result (a re-run
   keeps its check suite, so one that has both is judged by its `CI passed` job). While that
-  job has not succeeded, a `success` is overwritten with `pending`; once it has, the monitor posts
+  job has not succeeded, a `success`, or the `failure` that asked for the label, is overwritten with
+  `pending`; once it has, the monitor posts
   `success` ("Project CI passed for this commit"). Adding the label does not start project CI (see
   "Override labels"): the pull request stays blocked until a maintainer starts it and it passes,
   and then until the next monitor run posts the `success`, which can take about 5 minutes.
